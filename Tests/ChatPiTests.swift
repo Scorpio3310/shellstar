@@ -283,6 +283,12 @@ final class PiWatch: Sendable {
         }
         return chat
     }
+    /// Whether the watcher has seen the engine's events end, within `limit`: the engine ends them as its program ends,
+    /// and the watcher reads them on its own task.
+    func ended(within limit: Duration = .seconds(5)) async -> Bool {
+        await wait(limit) { _ in false }
+        return done
+    }
 }
 
 private extension ChatTranscript {
@@ -560,6 +566,10 @@ extension Tests {
         try await piRecorded(temp)
         try await piResumed(temp)
         try await piMade()
+        try piInside(temp)
+        try await piNested()
+        try await piUnguarded()
+        try await piOverwrite(temp)
         piWriters()
     }
 
@@ -604,6 +614,12 @@ extension Tests {
               && older.first?.added == 1 && write.first?.path == "b.txt" && write.first?.added == 1 && write.first?.removed == 1
               && PiRpc.diffs("bash", input: input(#"{"path":"a"}"#), folder: folder).isEmpty,
               "pi: what an edit or a write would change, from its input, before it runs")
+        let whole = { (existed: Bool?) in PiRpc.diffs("write", input: input(#"{"path":"c.bin","content":"x\n"}"#), folder: folder, existed: existed).first }
+        check(whole(false)?.created == true && whole(false)?.overwritten == false && whole(true)?.created == false && whole(true)?.overwritten == true
+              && whole(nil)?.created == false && whole(nil)?.overwritten == true
+              && PiRpc.file("@a.txt", folder: folder) == folder + "/a.txt" && PiRpc.file("~/x", folder: folder, home: "/h") == "/h/x"
+              && PiRpc.file("a.txt", folder: "") == nil,
+              "pi: a write is a new file only when the file was not there; one written over, or not known, is no new file")
         let patch = "--- /Users/someone/proj/a.txt\n+++ /Users/someone/proj/a.txt\n@@ -1,2 +1,2 @@\n-canned line\n+edited line\n second line\n"
         let made = PiRpc.diffs(result: .object(["patch": .string(patch)]), folder: folder)
         check(made?.first?.path == "a.txt" && made?.first?.oldPath == nil && made?.first?.hunks.first?.oldStart == 1
@@ -642,9 +658,17 @@ extension Tests {
               && menu.first { $0.name == "tree" }?.group == .terminal && menu.first { $0.name == "compact" }?.group == .conversation,
               "pi: the / menu lists each of Pi's commands once, its /name and /session as the app's panels")
 
-        check(PiChat.approval(#"shellstar-approval {"id":"call_1","tool":"bash"}"#)! == ("call_1", "bash")
+        check(PiChat.approval(#"shellstar-approval {"id":"call_1","tool":"bash"}"#)! == ("call_1", "bash", nil)
+              && PiChat.approval(#"shellstar-approval {"id":"c1/2","tool":"write","parent":"c1"}"#)! == ("c1/2", "write", "c1")
               && PiChat.approval("Which colour?") == nil && PiChat.approval(#"shellstar-approval {"tool":"bash"}"#) == nil,
-              "pi: the extension's own dialog is known by its title, which names the call")
+              "pi: the extension's own dialog is known by its title, which names the call and the call that made it")
+        // The extension asks about calls that other tools make as it does about the model's, and in Accept Edits lets
+        // through only changes in the chat's folder, out of its .git folder.
+        check(!PiChat.source.contains("parentToolCallId) return") && PiChat.source.contains("asked.parent = event.parentToolCallId")
+              && PiChat.source.contains(#"mode === "acceptEdits" && inside(event.input, ctx.cwd)"#)
+              && PiChat.source.contains(#"part.toLowerCase() === ".git""#)
+              && PiChat.source.contains(#"if (!ctx.hasUI || ctx.mode !== "rpc") return { block: true"#),
+              "pi: the extension's rules cover nested calls, Accept Edits only in the folder, and nothing runs unasked when it cannot ask")
         check(PiChat.modes.map(\.id) == ["ask", "acceptEdits", "plan", "bypass"] && PiChat.mode(.auto) == "acceptEdits" && PiChat.mode(.plan) == "plan"
               && PiChat.mode(ChatPermission(rawValue: "dontAsk")) == "ask" && PiChat.source.contains(#"pi.registerCommand("shellstar-mode""#)
               && PiChat.source.contains(PiChat.approvalTitle) && PiChat.choices.map(\.id) == ["allow_once", "allow_always", "reject_once"],
@@ -822,7 +846,8 @@ extension Tests {
               "pi: /compact is a compaction the person asked for, and Pi's reason when there was nothing to compact")
         check(chat.usage?.window == 32768 && (chat.usage?.context ?? 0) > 0, "pi: the context counts against the model's window")
         await engine.stop()
-        check(replay.script.stops == 1 && replay.watch.done, "pi: stopping the engine ends its program")
+        let ended = await replay.watch.ended()
+        check(replay.script.stops == 1 && ended, "pi: stopping the engine ends its program")
     }
 
     /// The same conversation in a new program, a conversation begun in the terminal, and a picture for a model that
@@ -981,6 +1006,158 @@ extension Tests {
         var refused = false
         do { try await broken.send(ChatUserMessage(text: "Hi")) } catch { refused = true }
         check(refused, "pi: an ended program takes no message")
+    }
+}
+
+extension Tests {
+    /// Which changes Accept Edits lets through without asking, as the engine decides it, the extension's way.
+    static func piInside(_ temp: URL) throws {
+        let root = temp.appendingPathComponent("pi-inside").path, folder = root + "/proj", home = root + "/home"
+        for dir in [folder + "/src", folder + "/.git/hooks", home, root + "/elsewhere"] { try fm.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+        try fm.createSymbolicLink(atPath: folder + "/zshrc", withDestinationPath: home + "/.zshrc")
+        try fm.createSymbolicLink(atPath: folder + "/out", withDestinationPath: root + "/elsewhere")
+        try fm.createSymbolicLink(atPath: folder + "/docs", withDestinationPath: folder + "/src")
+        let inside = { (path: String) in PiChat.editsInside(.object(["path": .string(path)]), folder: folder, home: home) }
+        check(inside("notes.txt") && inside("src/new/a.swift") && inside(folder + "/src/b.swift") && inside("@src/c.swift") && inside("./src/../d.txt")
+              && inside("docs/e.md"),
+              "pi: Accept Edits changes files in the chat's folder without asking, by a link within it too")
+        check(!inside("../other/x") && !inside("~/.zshrc") && !inside("~") && !inside(home + "/.ssh/authorized_keys") && !inside(".git/hooks/pre-commit")
+              && !inside(".GIT/config") && !inside("src/../.git/hooks/post-merge") && !inside("zshrc") && !inside("out/x.txt") && !inside(".") && !inside("")
+              && !PiChat.editsInside(nil, folder: folder) && !PiChat.editsInside(.object(["path": .string("a.txt")]), folder: ""),
+              "pi: Accept Edits asks before a change outside the folder, by a link that leads out of it, or in its .git folder")
+    }
+
+    /// Calls another tool makes (a codemode script's) are asked about as the model's are, their cards under that call,
+    /// and in Accept Edits only changes in the folder go through without asking.
+    static func piNested() async throws {
+        let state = #"{"id":"nest-req-1","type":"response","command":"get_state","success":true,"data":{"model":{"id":"demo","provider":"shellstar","input":["text"],"contextWindow":1000},"thinkingLevel":"off","sessionId":"0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e"}}"#
+        let asking = { (id: String, call: String, tool: String, parent: String?) -> PiScript.Step in
+            let title = "shellstar-approval {\\\"id\\\":\\\"\(call)\\\",\\\"tool\\\":\\\"\(tool)\\\"" + (parent.map { ",\\\"parent\\\":\\\"\($0)\\\"" } ?? "") + "}"
+            return .pi(#"{"type":"extension_ui_request","id":"\#(id)","method":"select","title":"\#(title)","options":["allow_once","allow_always","reject_once"]}"#)
+        }
+        let nested = { (call: String, tool: String, args: String) -> PiScript.Step in
+            .pi(#"{"type":"tool_execution_start","toolCallId":"\#(call)","toolName":"\#(tool)","args":\#(args),"parentToolCallId":"c1"}"#)
+        }
+        let ended = { (call: String, failed: Bool) -> PiScript.Step in
+            .pi(#"{"type":"tool_execution_end","toolCallId":"\#(call)","toolName":"t","result":{"content":[{"type":"text","text":"ok"}]},"isError":\#(failed),"parentToolCallId":"c1"}"#)
+        }
+        let steps: [PiScript.Step] = [
+            .app(#"{"id":"nest-req-1","type":"get_state"}"#), .pi(state),
+            .app(#"{"id":"nest-req-2","type":"get_available_thinking_levels"}"#),
+            .pi(#"{"id":"nest-req-2","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off"]}}"#),
+            .app(#"{"id":"nest-req-3","type":"get_available_models"}"#),
+            .pi(#"{"id":"nest-req-3","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shellstar","id":"demo"}]}}"#),
+            .app(#"{"id":"nest-req-4","type":"get_commands"}"#), .pi(#"{"id":"nest-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[]}}"#),
+            .app(#"{"id":"nest-req-5","message":"/shellstar-mode acceptEdits","type":"prompt"}"#),
+            .pi(#"{"id":"nest-req-5","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}"#),
+            .app(#"{"id":"nest-req-6","message":"Go","type":"prompt"}"#),
+            .pi(#"{"id":"nest-req-6","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#),
+            .pi(#"{"type":"agent_start"}"#),
+            .pi(#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"codemode","args":{"code":"await tools.write({path: 'a.txt'})"}}"#),
+            asking("d1", "c1", "codemode", nil),
+            .app(#"{"id":"d1","type":"extension_ui_response","value":"allow_once"}"#),
+            // A change in the folder goes through; one outside it, or in its .git folder, is asked about, under c1.
+            nested("c1/1", "write", #"{"path":"src/a.txt","content":"x"}"#), ended("c1/1", false),
+            nested("c1/2", "write", #"{"path":"/Users/someone/.zshrc","content":"x"}"#),
+            asking("d2", "c1/2", "write", "c1"),
+            .app(#"{"id":"d2","type":"extension_ui_response","value":"reject_once"}"#),
+            ended("c1/2", true),
+            nested("c1/3", "edit", #"{"path":".git/hooks/pre-commit","edits":[{"oldText":"a","newText":"b"}]}"#),
+            asking("d3", "c1/3", "edit", "c1"),
+            .app(#"{"id":"d3","type":"extension_ui_response","value":"allow_once"}"#),
+            ended("c1/3", false),
+            nested("c1/4", "bash", #"{"command":"make deploy"}"#),
+            asking("d4", "c1/4", "bash", "c1"),
+            .app(#"{"id":"d4","type":"extension_ui_response","value":"reject_once"}"#),
+            ended("c1/4", true),
+            .pi(#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"codemode","result":{"content":[{"type":"text","text":"done"}]},"isError":false}"#),
+            .pi(#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done"}],"stopReason":"stop"}}"#),
+            .pi(#"{"type":"agent_settled","aborted":false}"#),
+            .end(143),
+        ]
+        let script = PiScript(steps)
+        let engine = PiRpcEngine(messages: "nest", extensionFile: "/x/pi-chat.js", grace: .milliseconds(150)) { _, _ in script.connection }
+        let watch = PiWatch(engine, folder: piProject, permission: .acceptEdits)
+        try await engine.start(ChatStart(folder: piProject, model: "demo", permission: .acceptEdits))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        var chat = await watch.wait(.seconds(5)) { $0.pendingApproval != nil }
+        if let asked = chat.pendingApproval { try await engine.respond(to: asked.id, with: .once) }
+        // Each nested question: under the call that made it, with its own call waiting.
+        var under: [String?] = [], waited: [ChatToolCall.Status?] = [], answered: Set<String> = []
+        for answer in [ChatApproval.Option.deny, .once, .deny] {
+            // The watcher may not have seen the last answer yet: the next card is one not answered.
+            let seen = answered
+            chat = await watch.wait(.seconds(5)) { chat in
+                chat.pendingApproval.map { !seen.contains($0.id) && chat.item($0.id)?.parent == "c1" } ?? false
+            }
+            guard let asked = chat.pendingApproval, !answered.contains(asked.id) else { break }
+            answered.insert(asked.id)
+            under.append(chat.item(asked.id)?.parent)
+            if let call = asked.approval.tool, case .tool(let tool)? = chat.item(call)?.content { waited.append(tool.status) } else { waited.append(nil) }
+            try await engine.respond(to: asked.id, with: answer)
+        }
+        chat = await watch.wait(.seconds(5)) { $0.openTurn == nil }
+        let calls = Dictionary(chat.turns.flatMap(\.items).compactMap { item -> (String, (ChatItem, ChatToolCall))? in
+            if case .tool(let call) = item.content { (item.id, (item, call)) } else { nil } }, uniquingKeysWith: { first, _ in first })
+        check(under == ["c1", "c1", "c1"] && waited == [.pending, .pending, .pending]
+              && chat.turns.flatMap(\.items).filter { if case .approval = $0.content { true } else { false } }.count == 4,
+              "pi: a call another tool makes is asked about as the model's are, its card under that call, which names it")
+        check(calls["c1/1"]?.0.parent == "c1" && calls["c1/1"]?.1.status == .done && calls["c1/2"]?.1.status == .failed
+              && calls["c1/3"]?.1.status == .done && calls["c1/4"]?.1.status == .failed && script.mismatches.isEmpty,
+              "pi: in Accept Edits a change in the folder runs at once; one outside it or in .git, and a command, wait for the person")
+        await engine.stop()
+    }
+
+    /// A write over a file whose text the engine does not read (not UTF-8, or too large) is no new file, so Review
+    /// does not take it back by sending the file to the Trash; a write of a file that was not there is.
+    static func piOverwrite(_ temp: URL) async throws {
+        let folder = temp.appendingPathComponent("pi-overwrite").path
+        try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try Data([0xff, 0xfe, 0x00, 0x81]).write(to: URL(fileURLWithPath: folder + "/old.bin"))
+        let state = #"{"id":"over-req-1","type":"response","command":"get_state","success":true,"data":{"model":{"id":"demo","provider":"shellstar","input":["text"],"contextWindow":1000},"thinkingLevel":"off","sessionId":"0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e"}}"#
+        let write = { (call: String, file: String) -> [PiScript.Step] in
+            [.pi(#"{"type":"tool_execution_start","toolCallId":"\#(call)","toolName":"write","args":{"path":"\#(file)","content":"new\n"}}"#),
+             .pi(#"{"type":"tool_execution_end","toolCallId":"\#(call)","toolName":"write","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}"#)]
+        }
+        let steps: [PiScript.Step] = [
+            .app(#"{"id":"over-req-1","type":"get_state"}"#), .pi(state),
+            .app(#"{"id":"over-req-2","type":"get_available_thinking_levels"}"#),
+            .pi(#"{"id":"over-req-2","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off"]}}"#),
+            .app(#"{"id":"over-req-3","type":"get_available_models"}"#),
+            .pi(#"{"id":"over-req-3","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shellstar","id":"demo"}]}}"#),
+            .app(#"{"id":"over-req-4","type":"get_commands"}"#), .pi(#"{"id":"over-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[]}}"#),
+            .app(#"{"id":"over-req-5","message":"Go","type":"prompt"}"#),
+            .pi(#"{"id":"over-req-5","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#),
+            .pi(#"{"type":"agent_start"}"#),
+        ] + write("w1", "old.bin") + write("w2", "new.txt") + [
+            .pi(#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done"}],"stopReason":"stop"}}"#),
+            .pi(#"{"type":"agent_settled","aborted":false}"#),
+            .end(143),
+        ]
+        let script = PiScript(steps)
+        let engine = PiRpcEngine(messages: "over", extensionFile: "/x/pi-chat.js", grace: .milliseconds(150)) { _, _ in script.connection }
+        let watch = PiWatch(engine, folder: folder)
+        try await engine.start(ChatStart(folder: folder, model: "demo", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        let chat = await watch.wait(.seconds(5)) { $0.openTurn == nil && !$0.turns.isEmpty }
+        let diffs = chat.turns.flatMap(\.items).compactMap { item -> DiffModel? in if case .tool(let call) = item.content { call.diffs.first } else { nil } }
+        check(diffs.count == 2 && diffs[0].path == "old.bin" && !diffs[0].created && diffs[0].overwritten
+              && diffs[1].path == "new.txt" && diffs[1].created && !diffs[1].overwritten && script.mismatches.isEmpty,
+              "pi: a write over a file that was there, its text unread, is no new file; one of a file that was not there is")
+        await engine.stop()
+    }
+
+    /// Without its extension Pi would ask nothing: a chat in a mode that asks does not start.
+    static func piUnguarded() async throws {
+        // Pi starting would end the chat with other words.
+        let engine = PiRpcEngine(messages: "bare", extensionFile: nil) { _, _ in throw ChatEngineError.refused("Pi started.") }
+        let watch = PiWatch(engine, folder: piProject, permission: .plan)
+        var words = ""
+        do { try await engine.start(ChatStart(folder: piProject, model: "demo", permission: .plan)) } catch { words = "\(error)" }
+        let chat = await watch.wait(.seconds(5)) { $0.session.ended }
+        check(!words.contains("Pi started.") && chat.session.ended && words.contains("does not start in Read Only")
+              && words.contains("start the chat in Never Ask"),
+              "pi: without its extension a chat that should ask does not start, and says why")
     }
 }
 

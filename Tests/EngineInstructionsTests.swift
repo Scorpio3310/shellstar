@@ -69,12 +69,13 @@ extension Tests {
         // Both: Claude Code reads both in the app's chats, the others AGENTS.md.
         let both = base.appendingPathComponent("both")
         try put(lines(15), both.appendingPathComponent("AGENTS.md"))
-        try put(ProjectInstructions.importLine, both.appendingPathComponent("CLAUDE.md"))
+        try put(ProjectInstructions.importLine(both.appendingPathComponent("CLAUDE.md").path, folder: both.path), both.appendingPathComponent("CLAUDE.md"))
         let bothFiles = InstructionFiles.scan(both.path)
         let bothLine = InstructionsRow.line(.init(files: bothFiles))
         check(states(bothFiles)["claude"] == .bridged && states(bothFiles)["codex"] == .reads && !bothFiles.claudeOnly
               && bothLine.text == "AGENTS.md + CLAUDE.md" && bothLine.sign == .bridged && bothLine.help.hasPrefix("Claude Code reads both files")
-              && ProjectInstructions.imports(bothFiles.claudeText) && !ProjectInstructions.imports("See @AGENTS.md\n"),
+              && ProjectInstructions.imports(bothFiles.claudeText, from: bothFiles.claude ?? "", folder: both.path)
+              && !ProjectInstructions.imports("See @AGENTS.md\n", from: bothFiles.claude ?? "", folder: both.path),
               "AGENTS.md and CLAUDE.md: Claude Code reads both in the app's chats, and the row says so")
 
         // The person's own beside the project's.
@@ -367,9 +368,71 @@ extension Tests {
         state.instructions.claudeChoice = .move
         state.saveInstructions()
         await state.settled()
-        check(text(agents) == lines(6) && text(claude) == ProjectInstructions.importLine && !store.readsClaudeEverywhere(project.path)
+        check(text(agents) == lines(6) && text(claude) == "@AGENTS.md\n" && !store.readsClaudeEverywhere(project.path)
               && state.instructions.summary(project.path).map { InstructionsRow.line($0).text } == "AGENTS.md + CLAUDE.md + 1 line for you",
               "Move writes AGENTS.md with the text, and CLAUDE.md becomes the line that imports it, on Save")
+
+        // From .claude/CLAUDE.md the import goes up a folder, where AGENTS.md is, as Claude Code reads it.
+        let dotted = base.appendingPathComponent("dotted"), dottedClaude = dotted.appendingPathComponent(".claude/CLAUDE.md")
+        try put(lines(4), dottedClaude)
+        state.choose(dotted.path)
+        await state.settled()
+        state.showInstructions()
+        state.instructions.claudeChoice = .move
+        state.saveInstructions()
+        await state.settled()
+        let imported = ClaudeMemory.imports(in: text(dottedClaude) ?? "", from: dottedClaude.deletingLastPathComponent())
+        check(text(dottedClaude) == "@../AGENTS.md\n" && text(dotted.appendingPathComponent("AGENTS.md")) == lines(4)
+              && imported.count == 1 && fm.fileExists(atPath: imported[0].path)
+              && ProjectInstructions.imports(text(dottedClaude) ?? "", from: dottedClaude.path, folder: dotted.path)
+              && !ProjectInstructions.imports("@AGENTS.md\n", from: dottedClaude.path, folder: dotted.path),
+              "Move from .claude/CLAUDE.md imports ../AGENTS.md, the file it moved to")
+
+        // A linked AGENTS.md is the file it leads to: read, and saved through the link, which stays.
+        let shared = base.appendingPathComponent("dotfiles"), linked = base.appendingPathComponent("linked")
+        try put("Shared\n", shared.appendingPathComponent("AGENTS.md"))
+        try fm.createDirectory(at: linked, withIntermediateDirectories: true)
+        let link = linked.appendingPathComponent("AGENTS.md")
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "../dotfiles/AGENTS.md")
+        try fm.createSymbolicLink(atPath: linked.appendingPathComponent("CLAUDE.md").path, withDestinationPath: "AGENTS.md")
+        let linkedFiles = InstructionFiles.scan(linked.path)
+        check(linkedFiles.agents == link.path && linkedFiles.agentsText == "Shared\n" && linkedFiles.agentsBytes == 7
+              && linkedFiles.claudeHere && linkedFiles.claudeText == "Shared\n" && !linkedFiles.claudeOnly,
+              "A linked AGENTS.md, and CLAUDE.md linked to it, count as the files they lead to")
+        state.choose(linked.path)
+        await state.settled()
+        state.showInstructions()
+        check(state.instructions.draft == "Shared\n" && state.instructions.existed, "The sheet opens a linked AGENTS.md with its text")
+        state.instructions.draft = "Shared\nMore\n"
+        state.saveInstructions()
+        await state.settled()
+        check(text(shared.appendingPathComponent("AGENTS.md")) == "Shared\nMore\n"
+              && (try? fm.destinationOfSymbolicLink(atPath: link.path)) == "../dotfiles/AGENTS.md" && state.notice.hasPrefix("Saved AGENTS.md"),
+              "Save writes through the link to the file it leads to, and the link stays: \(state.notice)")
+
+        // A link to nowhere is not written over; a CLAUDE.md linked elsewhere, maybe shared, is not moved.
+        let nowhere = base.appendingPathComponent("nowhere")
+        try fm.createDirectory(at: nowhere, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: nowhere.appendingPathComponent("AGENTS.md").path, withDestinationPath: "../gone/AGENTS.md")
+        var said = ""
+        do { try ProjectInstructions.write("x\n", to: nowhere.appendingPathComponent("AGENTS.md").path) } catch { said = error.localizedDescription }
+        check(said == "AGENTS.md is a link to a file that is not there." && !fm.fileExists(atPath: base.appendingPathComponent("gone").path)
+              && (try? fm.destinationOfSymbolicLink(atPath: nowhere.appendingPathComponent("AGENTS.md").path)) == "../gone/AGENTS.md",
+              "A link that leads nowhere is not written, and says why")
+        let sharing = base.appendingPathComponent("sharing")
+        try put(lines(3), shared.appendingPathComponent("CLAUDE.md"))
+        try fm.createDirectory(at: sharing, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: sharing.appendingPathComponent("CLAUDE.md").path, withDestinationPath: shared.appendingPathComponent("CLAUDE.md").path)
+        state.choose(sharing.path)
+        await state.settled()
+        state.showInstructions()
+        check(state.instructions.files.claudeOnly, "A linked CLAUDE.md alone counts as CLAUDE.md alone")
+        state.instructions.claudeChoice = .move
+        state.saveInstructions()
+        await state.settled()
+        check(text(shared.appendingPathComponent("CLAUDE.md")) == lines(3) && !fm.fileExists(atPath: sharing.appendingPathComponent("AGENTS.md").path)
+              && state.notice.contains("is a link to another file"),
+              "Move leaves a linked CLAUDE.md as it is, and says why: \(state.notice)")
     }
 }
 

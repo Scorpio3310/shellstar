@@ -107,8 +107,9 @@ actor PiRpcEngine: ChatEngine {
         /// The output said so far, while the call runs.
         var output = ""
         var done = false
-        /// What the file held before a write, for its diff.
+        /// What the file held before a write, for its diff, and whether it was there; nil when not known.
         var previous: String?
+        var existed: Bool?
         var started = false
     }
     /// The dialogs that wait for the person, by the card's id.
@@ -154,7 +155,8 @@ actor PiRpcEngine: ChatEngine {
     }
 
     /// A chat in the window, whose program `connect` starts. The extension is written to `files`, the app's folder of
-    /// files for the harnesses; Pi runs without it, asking nothing, when it cannot be written.
+    /// files for the harnesses. When it cannot be written, Pi runs only in Never Ask, which asks nothing: a chat in
+    /// another mode does not start (`start`).
     init(files: String, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.init(extensionFile: BrowserWiring.save(Data(PiChat.source.utf8), as: PiChat.file, in: files), connect: connect)
     }
@@ -172,6 +174,13 @@ actor PiRpcEngine: ChatEngine {
 
     func start(_ start: ChatStart) async throws {
         guard connection == nil, !ended else { throw ChatEngineError.refused("This chat has started already.") }
+        // Without the extension nothing asks, so a chat that should ask does not run unguarded.
+        if extensionFile == nil, start.permission != .bypass {
+            let name = PiChat.modes.first { $0.id == PiChat.mode(start.permission) }?.name ?? "its mode"
+            let words = "Shellstar could not write its extension for Pi, which asks before commands and changes in the Chat view, so this chat does not start in \(name). Open Pi in the terminal, or start the chat in Never Ask."
+            finish(error: words)
+            throw ChatEngineError.refused(words)
+        }
         begun = start
         engineModel = start.model
         do {
@@ -282,7 +291,9 @@ actor PiRpcEngine: ChatEngine {
         offered.picked = chosen.id
         emit(.approval(id: approval, offered))
         emit(.approvalResolved(id: approval, .chosen(chosen.option)))
-        if chosen.kind.allows, let call = dialog.call, tools[call]?.done == false { emit(.toolUpdated(id: call, ChatToolUpdate(status: .running))) }
+        if chosen.kind.allows, let call = dialog.call, tools[call]?.done == false {
+            emit(.toolUpdated(id: call, ChatToolUpdate(status: .running)), under: tools[call]?.parent)
+        }
     }
 
     /// Answers an extension's dialog: the choice or the words of its one part, yes or no to a confirmation. Nothing
@@ -705,14 +716,14 @@ actor PiRpcEngine: ChatEngine {
         let title = PiRpc.title(name, input: input, folder: folder)
         if title != name { emit(.toolUpdated(id: id, ChatToolUpdate(title: title)), under: parent) }
         // What the file holds before a write, while Pi has not run it yet.
-        if name == "write", let path = input["path"]?.string, path.hasPrefix("/") || !folder.isEmpty {
-            let whole = path.hasPrefix("/") ? path : (folder as NSString).appendingPathComponent(path)
+        if name == "write", let path = input["path"]?.string, let whole = PiRpc.file(path, folder: folder) {
+            tools[id]?.existed = fm.fileExists(atPath: whole)
             if let size = (try? fm.attributesOfItem(atPath: whole))?[.size] as? Int, size <= Self.previousLimit,
                let data = fm.contents(atPath: whole) {
                 tools[id]?.previous = String(data: data, encoding: .utf8)
             }
         }
-        let diffs = PiRpc.diffs(name, input: input, folder: folder, previous: tools[id]?.previous)
+        let diffs = PiRpc.diffs(name, input: input, folder: folder, previous: tools[id]?.previous, existed: tools[id]?.existed)
         if !diffs.isEmpty { emit(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs)), under: parent) }
     }
 
@@ -725,15 +736,17 @@ actor PiRpcEngine: ChatEngine {
         call(id, name: name, input: event["args"], parent: tools[id]?.parent ?? parent)
         guard tools[id]?.started == false else { return }
         tools[id]?.started = true
-        if !asks(name, nested: parent != nil) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .running)), under: tools[id]?.parent) }
+        if !asks(name, input: tools[id]?.input) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .running)), under: tools[id]?.parent) }
     }
 
-    /// Whether the app's extension asks before the tool runs, as it decides it.
-    private func asks(_ tool: String, nested: Bool) -> Bool {
-        guard extensionFile != nil, mode != ChatPermission.bypass.rawValue, !nested, !Self.reading.contains(tool),
-              !allowed.contains(tool) else { return false }
-        if Self.writing.contains(tool) { return mode == ChatPermission.ask.rawValue }
-        return true
+    /// Whether the app's extension asks before the tool runs, as it decides it: for a call another tool makes too.
+    private func asks(_ tool: String, input: PiJSON?) -> Bool {
+        guard extensionFile != nil, mode != ChatPermission.bypass.rawValue, !Self.reading.contains(tool) else { return false }
+        if Self.writing.contains(tool) {
+            if mode == ChatPermission.plan.rawValue { return false }
+            if mode == ChatPermission.acceptEdits.rawValue, PiChat.editsInside(input, folder: begun?.folder ?? "") { return false }
+        }
+        return !allowed.contains(tool)
     }
 
     private func finished(_ event: PiJSON) {
@@ -751,7 +764,7 @@ actor PiRpcEngine: ChatEngine {
         if !failed, PiRpc.kind(tool.name) == .edit {
             let folder = begun?.folder ?? ""
             let diffs = PiRpc.diffs(result: result?["details"], folder: folder)
-                ?? PiRpc.diffs(tool.name, input: tool.input, folder: folder, previous: tool.previous)
+                ?? PiRpc.diffs(tool.name, input: tool.input, folder: folder, previous: tool.previous, existed: tool.existed)
             if !diffs.isEmpty { emit(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs)), under: tool.parent) }
         }
         emit(.toolFinished(id: id, output: PiRpc.output(result), failed: failed), under: tool.parent)
@@ -833,7 +846,7 @@ actor PiRpcEngine: ChatEngine {
         switch method {
         case "select" where PiChat.approval(title) != nil:
             guard let asked = PiChat.approval(title) else { return }
-            approve(pi, call: asked.call, tool: asked.tool.isEmpty ? tools[asked.call]?.name ?? "tool" : asked.tool)
+            approve(pi, call: asked.call, tool: asked.tool.isEmpty ? tools[asked.call]?.name ?? "tool" : asked.tool, parent: asked.parent)
         case "select", "confirm", "input", "editor":
             var text = method == "confirm" ? request["message"]?.string ?? title : title
             if method == "editor", let prefill = request["prefill"]?.string, !prefill.isEmpty { text += "\n\n" + prefill }
@@ -865,11 +878,13 @@ actor PiRpcEngine: ChatEngine {
         }
     }
 
-    /// The app's extension asks whether a call may run.
-    private func approve(_ request: String, call: String, tool: String) {
+    /// The app's extension asks whether a call may run. One that another tool made is asked under that call, whose card
+    /// names it as the asker.
+    private func approve(_ request: String, call: String, tool: String, parent: String?) {
         if turn == nil { open() }
         let folder = begun?.folder ?? ""
-        if tools[call] == nil { self.call(call, name: tool, input: nil, parent: nil) }
+        if tools[call] == nil { self.call(call, name: tool, input: nil, parent: parent) }
+        let parent = tools[call]?.parent
         let input = tools[call]?.input
         let (summary, detail) = PiRpc.describe(tool, input: input, folder: folder)
         let approval = ChatApproval(tool: call, kind: PiRpc.kind(tool), summary: summary, detail: detail,
@@ -877,7 +892,7 @@ actor PiRpcEngine: ChatEngine {
         asking += 1
         let id = unique("approval:" + call)
         dialogs[id] = Dialog(request: request, method: "select", call: call, tool: tool, approval: approval, number: asking)
-        emit(.approval(id: id, approval))
+        emit(.approval(id: id, approval), under: parent)
     }
 
     /// A dialog with a timeout is answered by Pi itself once it is over.

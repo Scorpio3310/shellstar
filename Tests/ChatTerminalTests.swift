@@ -170,7 +170,7 @@ extension Tests {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                          windowNumber: chat.view.window?.windowNumber ?? 0, context: nil, characters: typed,
                                          charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code)!
-            if !terminals.intercept(event, responder: chat.view) { chat.view.keyDown(with: event) }
+            if !terminals.intercept(event, responder: chat.view) { chat.view.window?.sendEvent(event) }
         }
     }
     /// Hands one engine to every run a check starts, and keeps how each was started.
@@ -631,7 +631,7 @@ extension Tests {
             bench.terminals.close(chat)
         }
 
-        // Page Up and Page Down scroll the terminal, and are the program's on the other screen, which has nothing to scroll.
+        // Page Up and Page Down scroll the terminal, and are the program's on the other screen: SwiftTerm's own rule.
         let (chat, folder) = try await bench.chat("pages", "seq 1 200; " + raw), file = folder.appendingPathComponent("typed")
         let up = String(UnicodeScalar(NSPageUpFunctionKey)!), down = String(UnicodeScalar(NSPageDownFunctionKey)!)
         func top() -> String { chat.view.terminalContentSnapshot(region: .viewport)?.rows.first?.text.trimmingCharacters(in: .whitespaces) ?? "" }

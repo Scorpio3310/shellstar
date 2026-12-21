@@ -436,17 +436,6 @@ extension TerminalKeys {
     static func suspends(_ characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
         modifiers.intersection([.shift, .control, .option, .command]) == .control && characters?.lowercased() == "z"
     }
-    /// Page Up and Page Down alone. SwiftTerm scrolls the terminal with them, also under a program on the other screen,
-    /// which has nothing to scroll: nothing happened, and the program never heard of the key. What it is to be sent
-    /// there. One with the kitty keyboard protocol gets them from SwiftTerm.
-    static func page(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, enhanced: Bool) -> [UInt8]? {
-        guard !enhanced, modifiers.intersection([.shift, .control, .option, .command]).isEmpty else { return nil }
-        switch keyCode {
-        case 116: return Array("\u{1B}[5~".utf8)
-        case 121: return Array("\u{1B}[6~".utf8)
-        default: return nil
-        }
-    }
 }
 
 /// What a program leaves switched on when it is killed, and what switches it off again. The text in

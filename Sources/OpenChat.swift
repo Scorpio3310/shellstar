@@ -700,11 +700,6 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             submitted(self)
             return false
         }
-        if let bytes = TerminalKeys.page(keyCode: event.keyCode, modifiers: event.modifierFlags, enhanced: !view.keyboardEnhancementFlags.isEmpty),
-           view.terminalInputStateSnapshot()?.isAlternateBuffer == true {
-            view.send(bytes)
-            return true
-        }
         guard TerminalKeys.lineFeed(keyCode: event.keyCode, modifiers: event.modifierFlags,
                                     enhanced: !view.keyboardEnhancementFlags.isEmpty, composing: composing) else { return false }
         view.send([0x0A])

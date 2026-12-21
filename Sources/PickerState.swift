@@ -1507,7 +1507,7 @@ final class PickerState {
         let minimum = harness.minimum ?? 0
         let size = chosen?.size ?? 0
         let others = catalog.models
-            .filter { $0.id != modelID && !$0.blocked && ($0.limit ?? Int.max) >= minimum }
+            .filter { $0.id != modelID && !$0.blocked && !$0.cloud && ($0.limit ?? Int.max) >= minimum }
             .sorted { a, b in
                 if a.favorite != b.favorite { return a.favorite }
                 return abs((a.size ?? 0) - size) < abs((b.size ?? 0) - size)
@@ -2643,7 +2643,7 @@ final class PickerState {
     /// no Load or Unload buttons at all: the model it serves is the one it has loaded.
     var loadable: Bool { engine.capabilities.contains(.loadUnload) }
     func canChange(_ model: Model) -> Bool {
-        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked)
+        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked && !model.cloud)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
     func hint(_ model: Model, load: String = "Load the model now (L)") -> String {
@@ -2660,10 +2660,11 @@ final class PickerState {
     /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
     func facts(_ model: Model) -> [String] {
         let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
-        return [state, catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
+        return [state, model.cloud && !model.blocked ? model.reason : catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
     }
     func explanation(_ model: Model) -> String {
         if model.blocked { return model.reason }
+        if let remote = model.remote { return "Runs at \(remote), not on this Mac: every prompt, file and reply of a chat goes there" }
         var parts: [String] = []
         if let bytes = model.memory {
             parts.append(model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")

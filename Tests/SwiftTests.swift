@@ -346,8 +346,9 @@ struct Tests {
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
-        /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, and
-        /// =welcome only those of a first start and of a project with no model.
+        /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, =projects
+        /// those of the window with its projects, its sheets and Settings, and =welcome only those of a first start and of a
+        /// project with no model.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -463,7 +464,14 @@ struct Tests {
             }
             return { undo.forEach { $0() } }
         }
-        /// `ready`: what the window has to say before it is drawn and closed, waited for 3 seconds at most.
+        /// Gives the main thread's tasks and layouts their turns: for a moment, and then on until what is meant is there. On
+        /// a busy Mac that can take longer than any moment; 5 seconds are the most.
+        func settle(_ moment: TimeInterval, _ done: () -> Bool) {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: moment))
+            let end = Date(timeIntervalSinceNow: 5)
+            while !done() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        }
+        /// `ready`: what the window has to say before it is drawn and closed, waited for as `settle` does.
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?, ready: () -> Bool = { true }) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
@@ -486,8 +494,13 @@ struct Tests {
                 window.displayIfNeeded()
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
             }
-            let end = Date(timeIntervalSinceNow: 3)
-            while !ready() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            // A project's branch and the count of its changes, and its earlier chats, are read away from the main thread.
+            func looked() -> Bool {
+                if name.hasPrefix("Projects") { return state.chosen == nil || state.repository?.changes != nil }
+                if name.hasPrefix("Chats") { return children(view).compactMap { $0 as? NSTableView }.first?.numberOfRows == sample.count }
+                return true
+            }
+            settle(0) { looked() && ready() }
             window.displayIfNeeded()
             view.layoutSubtreeIfNeeded()
             let output = view.superview ?? view
@@ -635,12 +648,12 @@ struct Tests {
                 func visibleRows() -> Int? { children(output).compactMap { $0 as? NSOutlineView }.first?.numberOfRows }
                 let searchField = children(output).first { $0 is NSSearchField }
                 state.search = "coffee-store"
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                settle(0.1) { visibleRows() == 1 && window.title == "coffee-store" }
                 check(visibleRows() == 1 && state.selected?.name == "coffee-store" && window.title == "coffee-store",
                       "Native sidebar and window title follow project search · " + name)
                 check(children(output).first { $0 is NSSearchField } === searchField, "Sidebar search stays mounted · " + name)
                 state.search = ""
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                settle(0.1) { visibleRows() == 4 }
                 check(visibleRows() == 4, "Clearing search lists every project again · " + name)
                 state.path = state.projects[0].path
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
@@ -665,11 +678,7 @@ struct Tests {
                 func list(_ harnesses: [Harness]?) {
                     found.withLock { $0 = harnesses }
                     Task { await state.survey() }
-                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
-                    // The survey is a task of its own, which the windows drawn before it can hold up a moment longer: its
-                    // answer is waited for.
-                    let deadline = Date(timeIntervalSinceNow: 2)
-                    while state.listed != harnesses && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+                    settle(0.15) { state.listed == harnesses }
                 }
                 let keptLeave = state.notificationLeave
                 state.projects = []
@@ -684,14 +693,14 @@ struct Tests {
                 let ownSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)
                 overrides.set([ownSettings])
                 state.readClaudeSettings()
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.claudeOverrides == [ownSettings] }
                 state.notificationLeave = .allowed
                 check(state.requirements.map(\.kind) == [.server, .harness, .models, .settings] && !state.requirements[3].met,
                       "A first start whose Claude Code settings send chats elsewhere · " + suffix)
                 try render(PickerView(state: state), "Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
                 overrides.set([])
                 state.readClaudeSettings()
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.claudeOverrides.isEmpty }
                 state.catalog = Catalog(state: .offline)
                 state.notificationLeave = .denied
                 list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
@@ -701,7 +710,7 @@ struct Tests {
                 // No engine at all, and Ollama alone while oMLX is the one chosen: where to get one, and the one that is there.
                 engineThere.set(false)
                 list(nil)
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                settle(0.1) { state.absent }
                 check(state.absent && state.requirements[0].remedy == .download && !state.lacksOnlyOMLX, "A first start with no engine · " + suffix)
                 try render(PickerView(state: state), "Welcome-" + suffix + "-NoEngine", LauncherLayout.standard, appearance)
                 engineThere.set(true)
@@ -817,7 +826,7 @@ struct Tests {
             func read(_ version: String?) {
                 installed.set(version)
                 Task { await state.checkVersion(fresh: true) }
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.upgrade?.installed == version }
             }
             read("2.1.332")
             check(state.upgrade == Upgrade(harness: state.harness, installed: "2.1.332", newest: "2.1.346"), "A project with a newer harness · " + suffix)
@@ -828,7 +837,7 @@ struct Tests {
             func settings(_ found: [ClaudeOverride]) {
                 overrides.set(found)
                 state.readClaudeSettings()
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.claudeOverrides == found }
             }
             let userSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user,
                                               keys: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"], local: false)
@@ -861,6 +870,7 @@ struct Tests {
             try store.saveEndpoint(nil)
             state.readEngines()
             state.settingsNavigation.show(.general)
+            if only == "projects" { continue }
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try renderStuck(state, suffix) { try render($0, $1, $2, appearance) }
             try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }

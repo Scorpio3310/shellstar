@@ -165,13 +165,14 @@ enum BrowserWiring {
             + (setup.unasked ? [key + "default_tools_approval_mode=" + toml("approve")] : [])
     }
     /// OpenCode's inline configuration: the one the chat would have, with the server added, and with
-    /// `unasked` an allow for the browser's tools after the agents' own rules. Nil when that one is not a
-    /// JSON object, or its servers are not one: it is left as it is and nothing is added. Its members keep
-    /// their order: OpenCode reads permission rules in order, and the last one that matches wins.
+    /// `unasked` an allow for the browser's tools after the agents' own rules. Read as OpenCode reads it, JSONC
+    /// with comments and trailing commas, and written again as plain JSON. Nil when that one is not an object,
+    /// or its servers are not one: it is left as it is and nothing is added. Its members keep their order:
+    /// OpenCode reads permission rules in order, and the last one that matches wins.
     static func opencode(_ setup: Setup, existing: String?) -> String? {
         var config: [OrderedJSON.Member] = []
         if let existing, !blank(existing) {
-            guard case .object(let members)? = OrderedJSON.parse(existing) else { return nil }
+            guard case .object(let members)? = OpenCodeRules.parse(existing) else { return nil }
             config = members
         }
         var servers: [OrderedJSON.Member] = []

@@ -957,6 +957,19 @@ extension Tests {
             check(false, "acp: a file's one action for every tool gets the app's rules")
         }
 
+        // The person's JSONC with the browser: the browser's wiring reads it as OpenCode does, and its server and the
+        // browser's allow stay beside the app's asks.
+        let wired = BrowserWiring.Setup(helper: "/A/shellstar-browser", socket: "/S/browser.sock", resources: "/R", files: "/F", unasked: true)
+        let browsed = BrowserWiring.opencode(wired, existing: "{ // theirs\n \"permission\": {\"bash\": {\"rm *\": \"deny\",},},}")
+        let both = try browsed.flatMap { try made($0) }.flatMap(OrderedJSON.parse)
+        if case .object(let members)? = both, case .object(let servers)? = members[member: "mcp"] {
+            check(servers[member: "shellstar-browser"] != nil && decides([], both?.text, "build", browser, browser) == "allow"
+                  && decides([], both?.text, "build", "bash", "rm x") == "deny" && decides([], both?.text, "build", "bash", "ls") == "ask",
+                  "acp: OpenCode's JSONC gets the browser, its allow, the person's refusal and the app's asks: \(both?.text ?? "-")")
+        } else {
+            check(false, "acp: OpenCode's JSONC gets the browser: \(browsed ?? "-")")
+        }
+
         // One the app cannot read: the chat does not start, as OpenCode would not ask.
         let unreadable = ["[1]", #"{"agent":[]}"#, #"{"permission":3}"#, #"{"agent":{"build":"x"}}"#, "{ broken"].filter { text in
             (try? made(text)) != nil

@@ -175,8 +175,11 @@ extension Tests {
               "OpenCode's own inline configuration is kept, with its servers, and an older entry of this one is replaced")
         check(["", "  \n"].allSatisfy { parsed(opencode($0)[BrowserWiring.opencodeVariable]) as? NSDictionary == ["mcp": ["shellstar-browser": server]] },
               "An empty inline configuration counts as none")
-        check([#"{"mcp":"#, "[1]", #"{"mcp":[]}"#, #"{"mcp":"x"}"#, "nope", "// comment\n{}"].allSatisfy { opencode($0) == both },
+        check([#"{"mcp":"#, "[1]", #"{"mcp":[]}"#, #"{"mcp":"x"}"#, "nope", "// comment\n[1]"].allSatisfy { opencode($0) == both },
               "An inline configuration that is no JSON object, or whose servers are not one, is left alone and nothing is added")
+        check(parsed(opencode("// the person's own\n{\"model\": \"omlx/Qwen\", /* theirs */ \"mcp\": {},}")[BrowserWiring.opencodeVariable]) as? NSDictionary
+                == ["model": "omlx/Qwen", "mcp": ["shellstar-browser": server]],
+              "OpenCode's JSONC, with comments and trailing commas, is read as OpenCode reads it, and the server is added")
 
         // MARK: Mistral Vibe
 
@@ -387,8 +390,10 @@ extension Tests {
               && opencode(#"{"agent":{"build":"x","plan":{"permission":7}}}"#)
                   == #"{"agent":{"build":"x","plan":{"permission":7},"general":\#(allow)},"# + server + "}",
               "Agents or rules of a form OpenCode would not take are left as they are, and the server is still added")
-        check([#"{"mcp":"#, "[1]", #"{"mcp":[]}"#, "// comment\n{}", #"{"a":1,}"#].allSatisfy { opencode($0) == nil },
+        check([#"{"mcp":"#, "[1]", #"{"mcp":[]}"#, "// comment\n[1]", #"{"a":1,,}"#].allSatisfy { opencode($0) == nil },
               "An inline configuration that is no JSON object, or whose servers are not one, is still left alone")
+        check(opencode("// comment\n{}") == opencode(nil) && opencode(#"{"a":1,}"#, false) == #"{"a":1,"# + server + "}",
+              "OpenCode's JSONC is read as OpenCode reads it, and written again as JSON with the server")
     }
 
     /// `BROWSER` for the programs in a chat.

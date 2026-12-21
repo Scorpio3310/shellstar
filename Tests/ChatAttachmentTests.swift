@@ -675,6 +675,29 @@ extension Tests {
         board.setString("words", forType: .string)
         check(!monitor.takes(key("v", .command)), "⌘V of words is left to the text field")
 
+        // The detail area's composer stays for the next chat shown (QA round 3, bug-09): a picture went to the chat
+        // first shown in it, hidden by then. It goes to the chat shown now, and a composer of a chat not shown takes
+        // none, whatever its focus said last.
+        let next = ChatSessionController(harness: "codex", folder: root.path, model: "m", permission: .ask) { _ in FakeChatEngine(harness: "codex") }
+        var shown = conversation
+        monitor.shown = { $0 === shown }
+        conversation.attachments = []
+        board.clearContents()
+        board.setData(png, forType: .png)
+        shown = next
+        check(!monitor.takes(key("v", .command)), "A composer whose chat is no longer shown takes no paste")
+        monitor.start(next)
+        check(monitor.takes(key("v", .command)), "Once it shows the next chat, ⌘V pastes there")
+        check(await until { next.attachments.count == 1 } && conversation.attachments.isEmpty,
+              "The picture goes to the chat shown now, not to the one shown before: \(conversation.attachments.count)")
+        // Only from the composer's own window, while it is the key one: not from Settings, say.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .borderless, backing: .buffered, defer: true)
+        check(ChatPasteMonitor.meant(pressed: nil, composer: nil) && !ChatPasteMonitor.meant(pressed: window, composer: nil)
+              && !ChatPasteMonitor.meant(pressed: nil, composer: window) && !ChatPasteMonitor.meant(pressed: window, composer: window),
+              "A key goes to the composer only from its own window, and only while that window is the key one")
+        monitor.shown = { _ in true }
+        monitor.start(conversation)
+
         // The model's sight decides how the pictures go.
         conversation.attachments = []
         conversation.vision = .blind

@@ -38,6 +38,9 @@ final class ChatSessionController {
         case ended(error: String?)
         /// The conversation's name, as the harness gave it or the person changed it.
         case title(String)
+        /// A message the person sent, for a chat that has no name yet: it is called by its first line until the harness
+        /// names it, as Claude Code, Codex, Pi, Qwen Code and Oh My Pi do not in the Chat view.
+        case prompted(String)
     }
 
     /// The harness, by the app's id for it.
@@ -177,13 +180,19 @@ final class ChatSessionController {
         self.session = session
         self.make = make
         capabilities = .standard(harness)
-        modes = AcpHarness.modes(harness)
+        modes = Self.modes(harness)
         rewinding = ChatRewinding.standard(harness)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
     }
 
     /// How far a harness goes without asking until the person says otherwise: as each does in its terminal.
     static func standard(_ harness: String) -> ChatPermission { harness == "codex" ? .auto : .ask }
+    /// The modes the harness offers in its own words, as far as the app knows them before its program has said: an ACP
+    /// agent's, and Pi's, which the app's extension gives it. None for Claude Code and Codex, which the app has its own
+    /// words for.
+    static func modes(_ harness: String) -> [ChatModeOption] {
+        harness == "pi" ? PiChat.modes : AcpHarness.modes(harness)
+    }
 
     // MARK: What the Chat view shows
 
@@ -344,6 +353,7 @@ final class ChatSessionController {
         try await ready().send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
         untold.removeAll { files.contains($0) }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
+        if transcript.title == nil { heard(.prompted(text)) }
     }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
     /// (see `ChatEngine.run`). A chat with nothing running starts its harness first.
@@ -476,7 +486,13 @@ final class ChatSessionController {
     }
     /// The mode the chat is in, for the menu's label.
     var permissionMode: ChatPermissionMode {
-        modes.first { $0.id == permission.rawValue }.map(ChatPermissionMode.init)
+        Self.mode(permission, in: modes, harness: harness)
+    }
+    /// The mode of a harness with modes of its own for one of the app's, as its engine puts it in: the one by that id,
+    /// else the one nearest to it. A new chat is in the app's Ask First until its program says, which is Qwen Code's
+    /// Default and OpenCode's Build, never Claude Code's words.
+    static func mode(_ permission: ChatPermission, in modes: [ChatModeOption], harness: String) -> ChatPermissionMode {
+        (modes.first { $0.id == permission.rawValue } ?? modes.first { $0.nearest == permission }).map(ChatPermissionMode.init)
             ?? ChatPermissionMode.named(permission, harness: harness)
     }
     /// Ends the program and everything it started, and returns once it has gone. The turns stay.

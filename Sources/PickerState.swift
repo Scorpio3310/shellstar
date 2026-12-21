@@ -1813,7 +1813,9 @@ final class PickerState {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
-                     composer: $0.surface == .chat && $0.session != nil ? KeptComposer($0.conversation) : nil)
+                     composer: $0.surface == .chat && $0.session != nil ? KeptComposer($0.conversation) : nil,
+                     title: SidebarWords.own($0).map { String($0.prefix(300)) },
+                     mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil)
         }.filter(\.sound)
     }
     /// Which conversation each running chat is. A harness can begin another one in the same process,
@@ -2585,7 +2587,9 @@ final class PickerState {
     func resume(in chat: OpenChat) {
         let own = resumes(chat) ? chat.session : nil, tool = chat.tool, words = chat.moveWords
         guard adopt(chat) else { return }
-        if let own { launch("resume", chat: own, tool: tool, words: words, replacing: chat) } else { launch("continue", tool: tool, replacing: chat) }
+        // It keeps its name until the harness gives its terminal one.
+        let topic = SidebarWords.own(chat) ?? ""
+        if let own { launch("resume", chat: own, tool: tool, topic: topic, words: words, replacing: chat) } else { launch("continue", tool: tool, topic: topic, replacing: chat) }
     }
     /// Whether Resume under an ended chat can start anything: its own conversation, or the folder's newest of its harness,
     /// with the harness's own way to continue or by its id.

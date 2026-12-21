@@ -30,6 +30,7 @@ extension Tests {
         try chatStateCodexHistory(root)
         try await chatStateRestored(root)
         try await chatStateKeptEnded(root)
+        try await chatStateKeptMode(root)
         try await chatStateRestartWaits(root)
         try await chatStateMoving(root)
         try await chatStateLateStart(root)
@@ -823,17 +824,92 @@ extension Tests {
         check(await until { chat.over } && chat.surface == .chat, "The program ends by itself, and the chat stays in the Chat view")
         await first.remember()
         await first.settled()
-        check(store.openChats() == [kept], "A chat in Chat mode whose program ended is kept for the next start: \(store.openChats())")
+        // Named by its first message, as Claude Code names a conversation only in its terminal (QA round 3).
+        var named = kept
+        named.title = "Fix the build"
+        named.mode = ChatPermission.ask.rawValue
+        check(SidebarWords.title(chat) == "Fix the build" && store.openChats() == [named],
+              "A chat in Chat mode whose program ended is kept for the next start, with its name and mode: \(store.openChats())")
         first.freeze()
         first.terminals.endAll()
         _ = await until { !first.terminals.busy }
-        check(store.openChats() == [kept], "Quitting keeps it")
+        check(store.openChats() == [named], "Quitting keeps it")
 
         let second = window(FakeChatEngine())
         second.restoreChats()
         check(await until { second.chatsRestored } && second.terminals.chats.count == 1
-              && second.terminals.chats.first?.surface == .chat && second.terminals.chats.first?.session == id,
-              "The next start has it in the Chat view, on the same conversation")
+              && second.terminals.chats.first?.surface == .chat && second.terminals.chats.first?.session == id
+              && second.terminals.chats.first.map(SidebarWords.title) == "Fix the build",
+              "The next start has it in the Chat view, on the same conversation, by its name rather than as “From last time”")
+        second.terminals.endAll()
+        _ = await until { !second.terminals.busy }
+    }
+
+    /// The mode menu says a harness's own words before its program has started, and a chat in the Chat view keeps its
+    /// mode and its name across a quit (QA round 3). Qwen Code's records, read by its agent alone, say neither: it came
+    /// back in its Default, as Pi and Mistral Vibe did in theirs, and as “From last time”.
+    static func chatStateKeptMode(_ root: URL) async throws {
+        let claude = ChatPermissionMode.modes("claude").first?.note
+        for (harness, words) in [("qwen", "Ask First"), ("opencode", "Build"), ("copilot", "Agent"), ("goose", "Ask First"),
+                                 ("omp", "Ask First"), ("vibe", "Ask First"), ("pi", "Ask First"), ("hermes", "Ask First")] {
+            let fresh = ChatSessionController(harness: harness, folder: "/p", model: "m") { _ in FakeChatEngine(harness: harness) }
+            check(fresh.permissionMode.title == words && fresh.permissionMode.note != claude
+                  && fresh.permissionModes.contains { $0.permission == fresh.permissionMode.permission },
+                  "Before \(harness)'s program has started its menu says its own mode, not Claude Code's: \(fresh.permissionMode.title), \(fresh.permissionMode.note ?? "")")
+        }
+        check(ChatSessionController(harness: "claude", folder: "/p", model: "m") { _ in FakeChatEngine() }.permissionMode.title == ChatPermissionMode.askFirst
+              && ChatSessionController(harness: "codex", folder: "/p", model: "m") { _ in FakeChatEngine(harness: "codex") }.permissionMode.title == ChatPermissionMode.auto,
+              "Claude Code and Codex keep the app's words")
+
+        let store = Store(root.appendingPathComponent("chat-state-kept-mode"))
+        let project = root.appendingPathComponent("kept-mode-shop")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let id = "kept-mode-qwen-1"
+        try store.keep(chats: [KeptChat(folder: project.path, harness: "qwen", model: "demo-model", session: id, surface: .chat)])
+        func window(_ engine: FakeChatEngine) -> PickerState {
+            let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+            var host = ChatModeHost()
+            host.engine = { _, _ in engine }
+            host.history = { _, _, _ in nil }
+            host.retire = { _ in }
+            state.terminals.chatMode = host
+            return state
+        }
+        let engine = FakeChatEngine(harness: "qwen", modes: AcpHarness.modes("qwen")), first = window(engine)
+        first.restoreChats()
+        check(await until { first.chatsRestored } && first.terminals.chats.first?.conversation != nil, "The Qwen Code chat comes back in the Chat view")
+        guard let chat = first.terminals.chats.first, let conversation = chat.conversation else { return }
+        try await conversation.setMode("auto-edit")
+        try await conversation.send("Fix the cart total\nIt adds the tax twice")
+        check(await until { chat.running } && SidebarWords.title(chat) == "Fix the cart total",
+              "With no name from its harness, the chat is called by the first line of its first message: \(SidebarWords.title(chat))")
+        await engine.say(.title("Cart total fix"))
+        check(await until { SidebarWords.title(chat) == "Cart total fix" }, "The harness's own name for it wins")
+        try await conversation.send("Also the shipping")
+        check(await until { (await engine.asked).contains("send Also the shipping") } && SidebarWords.title(chat) == "Cart total fix",
+              "A later message renames nothing")
+        await engine.say(.turnEnded(.endTurn, usage: nil), .ended(error: nil))
+        check(await until { chat.over }, "Its program ends")
+        await first.remember()
+        await first.settled()
+        let kept = store.openChats().first
+        check(kept?.title == "Cart total fix" && kept?.mode == "auto-edit", "It is kept with its name and its mode: \(String(describing: kept))")
+        first.freeze()
+        first.terminals.endAll()
+        _ = await until { !first.terminals.busy }
+
+        let later = FakeChatEngine(harness: "qwen", modes: AcpHarness.modes("qwen")), second = window(later)
+        second.restoreChats()
+        check(await until { second.chatsRestored } && second.terminals.chats.first?.conversation != nil, "The next start has it in the Chat view")
+        guard let again = second.terminals.chats.first, let resumed = again.conversation else { return }
+        check(SidebarWords.title(again) == "Cart total fix" && resumed.permission.rawValue == "auto-edit"
+              && resumed.permissionMode.title == ChatPermissionMode.acceptEdits,
+              "By its name, and in the mode it was in, before anything runs: \(SidebarWords.title(again)), \(resumed.permissionMode.title)")
+        try await resumed.send("Go on")
+        check(await until { again.running }, "A message starts its program")
+        let starts = await later.starts
+        check(starts.map(\.permission.rawValue) == ["auto-edit"] && starts.first?.resume == id,
+              "Its program goes on with the conversation in that mode, which the engine sets again: \(starts)")
         second.terminals.endAll()
         _ = await until { !second.terminals.busy }
     }

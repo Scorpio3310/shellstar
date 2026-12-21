@@ -165,6 +165,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.phase = .ended(nil)
         chat.dormant = true
         chat.session = item.session
+        // What it was called, and the mode it was in in the Chat view, which only some harnesses' records say.
+        if let title = item.title { chat.name(topic: title) }
+        if let session = item.session, let mode = item.mode { chat.leftChatView = (session, ChatPermission(rawValue: mode)) }
         // The terminal would be blank otherwise, and a blank terminal looks like a fault.
         chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
                        + "  Nothing runs here until you continue it or start a new one.\u{1B}[0m\r\n")
@@ -184,6 +187,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The conversation chosen from the list is called this. The row shows it while the program's own title says less.
     func name(topic text: String) {
         topic = TerminalText.plain(text)
+    }
+    /// A message's first line with words in it, as a chat's name.
+    static func firstLine(_ text: String) -> String? {
+        text.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
     }
     /// The conversation that runs here turned out to be this one.
     func note(session id: String) {
@@ -565,6 +572,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         case .title(let words):
             // As the harness named the conversation, or the person renamed it: the row says it.
             name(topic: words)
+        case .prompted(let words):
+            // Called by what it was first asked, until the harness names it.
+            if SidebarWords.own(self) == nil, let line = Self.firstLine(words) { name(topic: line) }
         case .activity(let next, let reason):
             guard running else { return }
             turnReason = reason

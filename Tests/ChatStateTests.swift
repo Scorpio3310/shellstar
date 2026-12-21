@@ -638,11 +638,14 @@ extension Tests {
             return
         }
         let turns = history.turns
-        check(turns.map(\.id) == ["u-1", "u-2", "u-3"] && turns.map(\.stop) == [.endTurn, .cancelled, .error(TurnError.connection)],
-              "Each prompt begins a turn; an interrupted one was stopped, and one Claude Code answered with an error failed")
+        check(turns.map(\.id) == ["u-1", "cmd-1", "u-2", "u-3"] && turns.map(\.stop) == [.endTurn, .endTurn, .cancelled, .error(TurnError.connection)],
+              "Each prompt begins a turn, and a /compact; an interrupted one was stopped, and one Claude Code answered with an error failed")
         let first = turns[0].items
-        check(first.map(\.id) == ["u-1", "msg_1#0", "msg_1#1", "toolu_1", "toolu_2", "toolu_3", "msg_4#0", "c-1"],
-              "The person's words, the reply's blocks named as the stream names them, the tool calls, the plan and the compaction; a TodoWrite Claude Code refused is no plan (QA round 3, LM3)")
+        check(first.map(\.id) == ["u-1", "msg_1#0", "msg_1#1", "toolu_1", "toolu_2", "toolu_3", "msg_4#0"],
+              "The person's words, the reply's blocks named as the stream names them, the tool calls and the plan; a TodoWrite Claude Code refused is no plan (QA round 3, LM3)")
+        // The /compact reads as it showed live: the person's /compact, and the compaction in its turn (QA round 4, N7).
+        check(turns[1].items.map(\.id) == ["cmd-1", "c-1"] && turns[1].items.first?.content == .user(ChatUserMessage(text: "/compact")),
+              "A /compact begins a turn of its own, with its compaction, though Claude Code wrote the compaction down first: \(turns[1].items.map(\.id))")
         check(first[1].content == .thinking(ChatThinking(text: "It says hi.", streaming: false))
               && first[2].content == .assistant(ChatText(text: "I'll read it.", streaming: false))
               && first[5].content == .plan([ChatTodo(text: "Fix the greeting", status: .done)]),
@@ -656,15 +659,33 @@ extension Tests {
         } else {
             check(false, "The tool calls read back as tool calls")
         }
-        if case .compaction(let compaction) = first[7].content {
+        if case .compaction(let compaction) = turns[1].items.last?.content {
             check(!compaction.automatic && compaction.before == 1060 && compaction.done, "A compaction reads back")
+        } else {
+            check(false, "A compaction reads back")
         }
-        if case .tool(let bash) = turns[1].items.last?.content {
+        if case .tool(let bash) = turns[2].items.last?.content {
             check(bash.name == "Bash" && bash.status == .cancelled && ChatToolSummary.of(bash)?.text == "Stopped",
                   "A call the person stopped did not finish, and reads Stopped, not Failed (QA round 4, N8)")
         }
         check(history.model == "demo-model" && history.usage?.context == nil && history.usage?.input == 30 && history.usage?.cachedInput == 1000,
               "The newest reply's model and tokens come with it; what the context held before the compaction after it does not")
+        func read(_ records: [String]) -> [ChatTurn] {
+            ChatHistory.of(ClaudeHistory.events(records.map { Substring($0) }, folder: "/p"), harness: "claude", folder: "/p").turns
+        }
+        let hello = #"{"type":"user","uuid":"p-1","message":{"role":"user","content":"Say hello"}}"#
+        let hi = #"{"type":"assistant","uuid":"a-1","message":{"id":"m-1","role":"assistant","content":[{"type":"text","text":"Hello."}]}}"#
+        let command = #"{"type":"user","uuid":"k-1","message":{"role":"user","content":"<command-message>compact</command-message>\n<command-name>/compact</command-name>\n<command-args>keep the tests</command-args>"}}"#
+        func boundary(_ trigger: String) -> String { #"{"type":"system","subtype":"compact_boundary","uuid":"b-1","compactMetadata":{"trigger":""# + trigger + #"","preTokens":900}}"# }
+        let turned = read([hello, hi, command, boundary("manual")])
+        check(turned.map(\.id) == ["p-1", "k-1"] && turned[1].items.map(\.id) == ["k-1", "b-1"] && turned.map(\.stop) == [.endTurn, .endTurn]
+              && turned[1].items.first?.content == .user(ChatUserMessage(text: "/compact keep the tests")),
+              "Written down the other way round, the /compact has its words and its compaction too")
+        let automatic = read([hello, hi, boundary("auto")]), alone = read([hello, hi, boundary("manual")])
+        check(automatic.map(\.id) == ["p-1"] && automatic[0].items.last?.id == "b-1" && alone.map(\.id) == ["p-1"] && alone[0].items.last?.id == "b-1",
+              "One Claude Code made on its own, or one with no /compact written down, stays where it came")
+        check(ClaudeHistory.compact("<command-name>/compacts</command-name>") == nil && ClaudeHistory.compact("Run <command-name>/compact</command-name>") == nil,
+              "Another command, or a message that names one, is no /compact")
         // Where Claude Code wrote down what the compact left, that is the context's count until the next reply.
         let full: Substring = #"{"type":"assistant","uuid":"a-1","message":{"id":"m-1","role":"assistant","model":"demo-model","content":[{"type":"text","text":"Full."}],"usage":{"input_tokens":143000,"output_tokens":10}}}"#
         let left = ClaudeHistory.events([full, #"{"type":"system","subtype":"compact_boundary","uuid":"c-1","compactMetadata":{"trigger":"manual","preTokens":143010,"postTokens":16000}}"#],
@@ -735,10 +756,15 @@ extension Tests {
                                                                   usage: ["input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 20, "output_tokens": 30])],
             ["type": "assistant", "uuid": "side-1", "isSidechain": true, "effort": "low", "message": reply("msg_side", [["type": "text", "text": "A helper's own words"]])],
             ["type": "permission-mode", "permissionMode": "auto", "sessionId": id],
-            ["type": "user", "uuid": "meta-1", "isMeta": true, "message": ["role": "user", "content": "Caveat: the messages below were made by local commands."]],
-            ["type": "user", "uuid": "cmd-1", "message": ["role": "user", "content": "<command-name>/compact</command-name>"]],
+            // A /compact, in the order Claude Code 2.1.353 writes it down: the boundary, the summary, its caveat, the
+            // command and what it said.
             ["type": "system", "subtype": "compact_boundary", "uuid": "c-1", "compactMetadata": ["trigger": "manual", "preTokens": 1060]],
-            ["type": "user", "uuid": "sum-1", "isCompactSummary": true, "message": ["role": "user", "content": "This session is being continued."]],
+            ["type": "user", "uuid": "sum-1", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+             "message": ["role": "user", "content": "This session is being continued."]],
+            ["type": "user", "uuid": "meta-1", "isMeta": true, "message": ["role": "user", "content": "Caveat: the messages below were made by local commands."]],
+            ["type": "user", "uuid": "cmd-1", "message": ["role": "user", "content":
+                "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"]],
+            ["type": "user", "uuid": "out-1", "message": ["role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>"]],
             // Sent from the Chat view, which runs Claude Code as its SDK does, in the mode it ran in: Claude Code 2.1.353
             // wrote its permission-mode record above as auto all the same.
             ["type": "user", "uuid": "u-2", "promptSource": "sdk", "permissionMode": "default", "message": ["role": "user", "content": [["type": "text", "text": "Run the tests"]]]],
@@ -1006,7 +1032,7 @@ extension Tests {
                        KeptChat(folder: project, harness: "claude", model: "demo-model", session: id)])
         guard let chat = chats.chats.first, let conversation = chat.conversation else { check(false, "A chat in Chat mode comes back in it"); return }
         check(chats.chats.last?.surface == .terminal, "A chat that was in its terminal comes back in it")
-        check(await until { conversation.loaded } && conversation.turns.map(\.id) == ["u-1", "u-2", "u-3"] && conversation.phase == .resting
+        check(await until { conversation.loaded } && conversation.turns.map(\.id) == ["u-1", "cmd-1", "u-2", "u-3"] && conversation.phase == .resting
               && conversation.status == .idle && log.starts.isEmpty && chat.dormant && SidebarMood.of(chat) == .dormant && notices().isEmpty,
               "Its turns show from the transcript, and nothing runs")
         check(conversation.usage?.context == nil && conversation.changes.map(\.turn) == ["u-1"] && conversation.turnDiff.isEmpty
@@ -1015,7 +1041,7 @@ extension Tests {
         try await conversation.send("Add a test")
         check(await until { chat.activity == .working }
               && log.starts == [ChatStart(folder: project, model: "demo-model", permission: .ask, resume: id, effort: "xhigh")]
-              && !chat.dormant && chat.running && conversation.turns.map(\.id) == ["u-1", "u-2", "u-3", "turn-1"],
+              && !chat.dormant && chat.running && conversation.turns.map(\.id) == ["u-1", "cmd-1", "u-2", "u-3", "turn-1"],
               "The harness starts when a message is sent, on the same conversation, after the turns from before, in the mode and at the effort the transcript says")
         chats.close(chat)
         check(await until { await engine.asked.last == "stop" } && chats.chats.count == 1, "Closing it ends its program")

@@ -124,8 +124,9 @@ struct ChatRecordTimes {
 /// Claude Code's transcript of a conversation, `~/.claude/projects/<folder>/<id>.jsonl`, as the events the stream gives
 /// (see `ClaudeStreamEngine`). A record is one block of a reply, a prompt, a tool's result, or one of Claude Code's own: a
 /// title, a snapshot of files, a note. Of these only the conversation's own messages count, as for the list of earlier
-/// chats (`Sessions.prompt`): helpers' turns, Claude Code's own notes and slash commands are left out. The transcript
-/// names its records in camelCase where the stream uses snake_case.
+/// chats (`Sessions.prompt`): helpers' turns, Claude Code's own notes and slash commands are left out, but for /compact,
+/// which reads as the Chat view showed it live: the person's /compact begins a turn, with the compaction in it. The
+/// transcript names its records in camelCase where the stream uses snake_case.
 enum ClaudeHistory {
     /// `pictures`: where the pictures of the person's messages are kept to be shown. Without it a message shows none.
     static func events(_ lines: [Substring], folder: String, cut: Bool = false, pictures: URL? = nil) -> [ChatEvent] {
@@ -165,6 +166,19 @@ enum ClaudeHistory {
         return (asked ?? recorded, effort)
     }
 
+    /// What the person typed or sent for a /compact, from Claude Code's record of the command
+    /// (`<command-name>/compact</command-name>`, with its `<command-args>`); nil for another record.
+    static func compact(_ text: String) -> String? {
+        let record = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard record.hasPrefix("<command-"), record.contains("<command-name>/compact</command-name>") else { return nil }
+        var words = ""
+        if let start = record.range(of: "<command-args>"),
+           let end = record.range(of: "</command-args>", range: start.upperBound ..< record.endIndex) {
+            words = record[start.upperBound ..< end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return words.isEmpty ? "/compact" : "/compact " + words
+    }
+
     private struct Reader {
         let folders: [String]
         /// Of a file that was cut, nothing counts before the first prompt.
@@ -185,6 +199,12 @@ enum ClaudeHistory {
         var tasks = ClaudeStreamTasks()
         var turn = ""
         var times = ChatRecordTimes()
+        /// The open turn is a /compact's: the compaction goes in it.
+        var compacting = false
+        /// A compaction the person asked for, which Claude Code writes down before the /compact's own record (Claude
+        /// Code 2.1.353: the boundary, the summary, its caveat, the command, what the command said). It goes in the
+        /// command's turn, else where it was.
+        var compacted: [ChatEvent] = []
 
         init(folders: [String], waiting: Bool, pictures: URL?) {
             self.folders = folders
@@ -211,6 +231,7 @@ enum ClaudeHistory {
             let results = user.toolResults
             if !results.isEmpty {
                 guard !waiting else { return }
+                placed()
                 // What the tool did is in the record beside its result, when the record has one result alone.
                 for result in results { finish(result, made: results.count == 1 ? record["toolUseResult"] : nil) }
                 replied = false
@@ -218,7 +239,23 @@ enum ClaudeHistory {
             }
             let text = user.text
             if text.hasPrefix("[Request interrupted by user") {
+                placed()
                 close(.cancelled)
+                return
+            }
+            if !waiting, record["isMeta"]?.bool != true, record["isCompactSummary"]?.bool != true, record["toolUseResult"] == nil,
+               let asked = ClaudeHistory.compact(text) {
+                close(replied ? .endTurn : .cancelled)
+                let id = user.uuid ?? "compact-\(events.count)"
+                turn = id
+                events.append(.turnStarted(id: id))
+                events.append(.user(id: id, ChatUserMessage(text: asked)))
+                open = true
+                compacting = true
+                events += compacted
+                compacted = []
+                // It ends as a turn does, whether the compaction came or Claude Code said why not.
+                replied = true
                 return
             }
             guard record["isMeta"]?.bool != true, record["isCompactSummary"]?.bool != true, record["toolUseResult"] == nil,
@@ -228,6 +265,7 @@ enum ClaudeHistory {
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return }
             let images = user.content.compactMap { if case .image(let image) = $0 { image } else { nil } }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return }
+            placed()
             close(replied ? .endTurn : .cancelled)
             waiting = false
             let id = user.uuid ?? "prompt-\(events.count)"
@@ -241,6 +279,7 @@ enum ClaudeHistory {
 
         mutating func assistant(_ record: ClaudeStreamJSON, _ line: Substring) {
             guard !waiting, case .assistant(let message)? = ClaudeStreamMessage.decode(line: line) else { return }
+            placed()
             if message.synthetic {
                 // Claude Code's own record in place of a reply: the model's server refused, or could not be reached.
                 let object = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
@@ -283,11 +322,21 @@ enum ClaudeHistory {
         mutating func system(_ record: ClaudeStreamJSON) {
             guard !waiting, record["subtype"]?.string == "compact_boundary" else { return }
             let meta = record["compactMetadata"]
-            events.append(.compaction(id: record["uuid"]?.string ?? "compaction-\(events.count)",
-                                      ChatCompaction(automatic: meta?["trigger"]?.string == "auto", before: meta?["preTokens"]?.int, done: true)))
+            placed()
+            var said: [ChatEvent] = [.compaction(id: record["uuid"]?.string ?? "compaction-\(events.count)",
+                                                 ChatCompaction(automatic: meta?["trigger"]?.string == "auto", before: meta?["preTokens"]?.int, done: true))]
             // What the compact left, where Claude Code wrote it down; else the count waits for the next reply's.
-            if let after = meta?["postTokens"]?.int, after > 0 { events.append(.usage(ChatUsage(context: after))) }
+            if let after = meta?["postTokens"]?.int, after > 0 { said.append(.usage(ChatUsage(context: after))) }
+            // One the person asked for waits for the /compact's record, unless that came first.
+            if meta?["trigger"]?.string == "manual", !compacting { compacted = said } else { events += said }
         }
+
+        /// A compaction that waited for its /compact, where no /compact came: where it was.
+        mutating func placed() {
+            events += compacted
+            compacted = []
+        }
+
 
         /// A tool call, shown as the stream shows it: the plan for TodoWrite and the task tools, a question for AskUserQuestion, else a call
         /// with its title, its input and what an edit changes.
@@ -367,11 +416,13 @@ enum ClaudeHistory {
             events.append(.turnEnded(stop, usage: nil))
             open = false
             replied = false
+            compacting = false
         }
 
         /// The events, with what the conversation is first. A turn the file leaves open ended there: as a turn does when
         /// its reply came, and else as one that was stopped.
         mutating func end() -> [ChatEvent] {
+            placed()
             close(replied ? .endTurn : .cancelled)
             return [.session(id: session, model: model, permission: nil)] + events
         }

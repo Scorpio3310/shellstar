@@ -173,12 +173,14 @@ enum ChatAttachments {
         return !type.conforms(to: .svg)
     }
 
-    /// A picture that goes as it is: a kind every model reads, no longer than `longestEdge`, no larger than `mostBytes`.
-    /// A GIF of several frames is made one picture.
+    /// A picture that goes as it is: a kind every model reads, no longer than `longestEdge`, no larger than `mostBytes`,
+    /// and the right way up without the camera's note of how it was held, which not every model's server reads. A GIF
+    /// of several frames is made one picture.
     private static func fits(_ source: CGImageSource, bytes: Int) -> Bool {
         guard let type = CGImageSourceGetType(source) as String?, ChatPicture.sent[type] != nil, bytes <= mostBytes,
               CGImageSourceGetCount(source) == 1, let (width, height) = pixels(source) else { return false }
-        return max(width, height) <= longestEdge
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        return max(width, height) <= longestEdge && (properties?[kCGImagePropertyOrientation] as? Int ?? 1) == 1
     }
 
     static func pixels(_ source: CGImageSource) -> (Int, Int)? {
@@ -197,6 +199,10 @@ enum ChatAttachments {
         let type = CGImageSourceGetType(source) as String? ?? ""
         let photo = ["public.jpeg", "public.heic", "public.heif", "com.canon.cr2-raw-image", "public.camera-raw-image"].contains(type)
             || UTType(type)?.conforms(to: .rawImage) == true
+        // Whether it is see-through, as the file says. A HEIC photo says nothing of it and decodes with an alpha channel
+        // all the same: a photo is taken to be opaque.
+        let declared = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])?[kCGImagePropertyHasAlpha] as? Bool
+            ?? (photo ? false : nil)
         var edge = min(longest, longestEdge)
         for attempt in 0 ..< 6 {
             let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
@@ -204,7 +210,7 @@ enum ChatAttachments {
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
                 throw ChatAttachmentRefusal(words: "\(name) can't be read as a picture.")
             }
-            let clear = ![CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+            let clear = declared ?? ![CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
             // The first try keeps the picture's own kind of copy; later ones go smaller, as JPEGs unless it is see-through.
             let jpeg = clear ? false : photo || attempt > 0
             if let data = encode(image, jpeg: jpeg), data.count <= mostBytes {
@@ -319,6 +325,15 @@ extension ChatSessionController {
     func detach(_ id: String) {
         attachments.removeAll { $0.id == id }
         attachmentNote = nil
+    }
+
+    /// Whether the pictures go as pictures: the harness takes them (`ChatCapabilities.images`) and the model sees.
+    var sight: ChatVision { capabilities.images ? vision : .blind }
+
+    /// What the composer says of pictures that go as their paths, nil while they go as pictures.
+    var blindness: String? {
+        if !capabilities.images { return ChatAttachmentWords.unpictured(Harness.named(harness).name) }
+        return vision == .blind ? ChatAttachmentWords.blind(model) : nil
     }
 
     /// The attachments as they go to the model: pictures it can't see as their paths.

@@ -18,7 +18,7 @@ struct ChatAttachmentTray: View {
     var body: some View {
         let attachments = conversation.attachments
         let pictured = attachments.contains { $0.kind == .image || ($0.kind == .element && !$0.path.isEmpty) }
-        let blind = conversation.vision == .blind && pictured
+        let blindness = pictured ? conversation.blindness : nil, blind = blindness != nil
         if !attachments.isEmpty || conversation.attachmentNote != nil {
             VStack(alignment: .leading, spacing: 6) {
                 if !attachments.isEmpty {
@@ -36,8 +36,8 @@ struct ChatAttachmentTray: View {
                     .scrollClipDisabled()
                     .animation(.snappy(duration: 0.2), value: attachments.map(\.id))
                 }
-                if blind {
-                    ChatAttachmentNote(symbol: "eye.slash", text: ChatAttachmentWords.blind(conversation.model), warning: true)
+                if let blindness {
+                    ChatAttachmentNote(symbol: "eye.slash", text: blindness, warning: true)
                 }
                 if let note = conversation.attachmentNote {
                     ChatAttachmentNote(symbol: "exclamationmark.triangle", text: note, warning: false) { conversation.attachmentNote = nil }
@@ -54,6 +54,8 @@ enum ChatAttachmentWords {
     static func blind(_ model: String) -> String {
         (model.isEmpty ? "This model" : model) + " can't see pictures. They go as their file paths."
     }
+    /// For a harness that takes no pictures with a message.
+    static func unpictured(_ harness: String) -> String { harness + " takes no pictures. They go as their file paths." }
     /// What a chip says to VoiceOver.
     static func spoken(_ attachment: ChatAttachment) -> String {
         switch attachment.kind {
@@ -441,7 +443,8 @@ extension ChatAttachments {
             && event.charactersIgnoringModifiers?.lowercased() == "v"
     }
 
-    /// The sight of the chat's model, by its id or alias in the engine's list.
+    /// The sight of the chat's model, by its id or alias in the engine's list. The one place it is decided: a profile of
+    /// each model's abilities can take the place of the list's word here.
     static func vision(of model: String, in models: [Model]) -> ChatVision {
         ChatVision(models.first { $0.id == model || (!$0.alias.isEmpty && $0.alias == model) }?.vision)
     }

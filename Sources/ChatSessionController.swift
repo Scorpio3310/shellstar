@@ -248,7 +248,7 @@ final class ChatSessionController {
         // says from then on is this run's own.
         if replaying { await settled() }
         replaying = false
-        try await engine.send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: vision)))
+        try await engine.send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: sight)))
     }
     /// Stops the turn that runs. The program stays, for the next message.
     func stop() async { await engine?.interrupt() }

@@ -18,10 +18,12 @@ struct BenchPreset: Equatable {
 @MainActor @Observable
 final class BenchWindowModel {
     enum Selection: Hashable { case new, result(String) }
-    /// The tasks a run takes: a tier of the suite of work, or the suite of before.
+    /// The tasks a run takes: a tier of the suite of work, or another suite whole.
     enum SuiteChoice: String, CaseIterable, Identifiable {
         /// The tiers are nested: Standard holds Quick's tasks, Full holds Standard's.
         case quick, standard, full
+        /// The suite of tasks that a local model often fails, to tell harnesses apart by what they solve.
+        case hard
         /// The suite of before, kept for one release as Classic. Without a suite of tiers, Quick is three of its tasks.
         case core
         var id: String { rawValue }
@@ -30,7 +32,7 @@ final class BenchWindowModel {
             case .quick: .quick
             case .standard: .standard
             case .full: .full
-            case .core: nil
+            case .hard, .core: nil
             }
         }
         init(_ tier: BenchTask.Tier) {
@@ -53,6 +55,8 @@ final class BenchWindowModel {
     let archive: BenchArchive
     let suites: [BenchSuite]
     private(set) var history: [BenchResult] = []
+    /// How many results in the folder can't be read, as after going back to an older version of the app.
+    private(set) var unread = 0
     var selection = Selection.new
     /// The model, the first of a run on several.
     var model = ""
@@ -80,6 +84,8 @@ final class BenchWindowModel {
     @ObservationIgnored var exporter: @MainActor (_ text: String, _ name: String, _ type: UTType) -> Void = BenchWindowModel.savePanel
     /// Puts files in a folder the person chooses, by their paths in it, for Harbor's job folder. The checks replace it too.
     @ObservationIgnored var folderExporter: @MainActor (_ files: [String: Data], _ name: String) -> Void = BenchWindowModel.saveFolder
+    /// Whether this Mac has a lid. The checks replace it.
+    @ObservationIgnored var lid = BenchMac.lid
     /// The hashes of the suites in this app, once read: `sha256:<suite>` and `sha256:<suite>/<task>`.
     private(set) var hashes: [String: String] = [:]
 
@@ -88,12 +94,15 @@ final class BenchWindowModel {
         self.archive = archive
         self.suites = suites
         self.state = state
-        history = archive.all()
+        reload()
         suiteChoice = defaultChoice
         coordinator.saved = { [weak self] result in self?.saved(result) }
     }
 
-    func reload() { history = archive.all() }
+    func reload() {
+        history = archive.all()
+        unread = max(0, archive.count - history.count)
+    }
     private func saved(_ result: BenchResult) {
         if let index = history.firstIndex(where: { $0.id == result.id }) { history[index] = result } else { history.insert(result, at: 0) }
         state?.noteBenchmark(history)
@@ -126,7 +135,11 @@ final class BenchWindowModel {
     var engine: String { state?.engine.name ?? EngineKind.standard.name }
     /// Whether the engine loads and unloads models when asked.
     var loadable: Bool { state?.loadable ?? true }
-    var models: [Model] { (state?.catalog.models ?? []).filter { !$0.id.isEmpty } }
+    /// The models a benchmark can run on: those of this Mac. One that the engine only passes requests on to, as Ollama
+    /// does with its cloud models, would send every task out and measure somebody else's computer.
+    var models: [Model] { (state?.catalog.models ?? []).filter { !$0.id.isEmpty && !$0.cloud } }
+    /// Whether a result, made before cloud models were left out, ran on one: it is shown, and does not go on.
+    private func away(_ result: BenchResult) -> Bool { state?.catalog.models.contains { $0.cloud && result.models.contains($0.id) } ?? false }
     var chosenModel: Model? { models.first { $0.id == model } ?? models.first { $0.loaded } ?? models.first }
     /// The models a run takes, in their order: the one chosen, then those added, as the engine lists them.
     var lineup: [Model] {
@@ -144,11 +157,13 @@ final class BenchWindowModel {
     var work: BenchSuite? { suites.first { $0.default && !$0.tiers.isEmpty } ?? suites.first { !$0.tiers.isEmpty } }
     /// The suite of before. Without a suite of work, whatever suite there is.
     var core: BenchSuite? { suites.first { $0.id == BenchResult.Suite.classic } ?? (work == nil ? suites.first : nil) }
-    /// The choices of tasks the window offers: the suite of work's tiers, then Classic.
+    /// The suite of hard tasks, where the app has it.
+    var hard: BenchSuite? { suites.first { $0.id == BenchResult.Suite.hard } }
+    /// The choices of tasks the window offers: the suite of work's tiers, Hard, then Classic.
     var choices: [SuiteChoice] {
-        let tiers = work?.tiers.map(SuiteChoice.init) ?? []
-        guard core != nil else { return tiers }
-        return tiers + (tiers.isEmpty ? [.quick, .core] : [.core])
+        let tiers = work?.tiers.map(SuiteChoice.init) ?? [], hard: [SuiteChoice] = hard == nil ? [] : [.hard]
+        guard core != nil else { return tiers + hard }
+        return (tiers.isEmpty ? [.quick] : tiers) + hard + [.core]
     }
     /// Quick, where there is a suite of work. The suite of before alone, as a Mac without the new tasks has it, is run whole.
     var defaultChoice: SuiteChoice {
@@ -162,12 +177,14 @@ final class BenchWindowModel {
             picked.title = work.title
             return picked
         }
+        if choice == .hard { return hard }
         guard let core else { return nil }
         return choice == .quick ? core.quick() : core
     }
     var suite: BenchSuite? { suite(suiteChoice) }
-    /// A choice's name: "Quick", "Classic".
+    /// A choice's name: "Quick", "Hard", "Classic".
     func name(_ choice: SuiteChoice) -> String {
+        if choice == .hard { return hard?.title ?? "Hard" }
         if choice == .core { return work == nil ? "Core" : "Classic" }
         return choice.tier?.title ?? "Quick"
     }
@@ -183,12 +200,19 @@ final class BenchWindowModel {
         if let plan = plan(for: choice) {
             text += " · about " + BenchWindowModel.rounded(plan.estimate(history: history, skipping: skipped(plan.suite), speeds: speeds))
         }
-        if choice.tier != nil, work?.preview == true { text += " · Preview" }
+        if previewed(choice) { text += " · Preview" }
         return text
     }
+    /// Whether a choice's tasks are still being checked against real models.
+    private func previewed(_ choice: SuiteChoice) -> Bool { (choice == .hard ? hard : choice.tier == nil ? nil : work)?.preview == true }
     /// What the window says of a suite whose tasks are still being checked against real models.
     var preview: String {
-        guard suiteChoice.tier != nil, let work, work.preview else { return "" }
+        guard previewed(suiteChoice) else { return "" }
+        if suiteChoice == .hard {
+            return "Preview: tasks a local model is meant to fail about half the time, to tell harnesses apart by what they solve and not only "
+                + "by their time. How hard they are is still being checked against real models, so read its results as a first look."
+        }
+        guard let work else { return "" }
         return "Preview: the \(work.title) suite is new, and how hard its tasks are is still being checked against real models. "
             + "Read its results as a first look. Classic is the suite of before."
     }
@@ -266,6 +290,9 @@ final class BenchWindowModel {
         if coordinator.phase.busy { return "A benchmark is running." }
         if state?.engine.local == false { return BenchCoordinator.remote(engine) }
         if suites.isEmpty { return "The benchmark's tasks are missing from the app." }
+        if models.isEmpty, state?.catalog.models.contains(where: \.cloud) == true {
+            return "\(engine) has only cloud models, and a benchmark runs on this Mac. Download a model in it."
+        }
         if models.isEmpty { return "\(engine) lists no model. Start \(engine), or download a model in it." }
         if harnesses.isEmpty { return "Choose at least one harness that can run." }
         if chatsWorking { return "A chat is working. Start when it is done: both would share \(engine)." }
@@ -297,7 +324,8 @@ final class BenchWindowModel {
             + (plan.repeats > 1 ? ", \(plan.repeats) times each" : "") + each + ": \(cells) runs, one at a time, after a warm-up of each" + each + ".")
         let folder = (BenchSandbox.root.path as NSString).abbreviatingWithTildeInPath
         parts.append("Each agent works with every permission, but inside a copy in \(folder), with no network beyond \(engine).")
-        parts.append("The Mac stays awake. \(estimate)" + (lineup.count > 1 ? ", the models' times added up." : "."))
+        parts.append("The Mac stays awake" + (lid ? ". If it sleeps with its lid closed, the benchmark waits until it wakes, and that time is not counted" : "")
+                     + ". \(estimate)" + (lineup.count > 1 ? ", the models' times added up." : "."))
         return parts.joined(separator: " ")
     }
     /// Where a run would have too few tasks to call a gap in success, the plain words for it. Empty otherwise. The test
@@ -350,7 +378,7 @@ final class BenchWindowModel {
     }
     /// Whether a result can go on: paused, stopped, or left when the app quit, and its tasks are still the same.
     func resumable(_ result: BenchResult) -> Bool {
-        guard result.state != .finished, result.state != .failed || !result.runs.isEmpty, !running(result) else { return false }
+        guard result.state != .finished, result.state != .failed || !result.runs.isEmpty, !running(result), !away(result) else { return false }
         // A task whose hash is not the one it ran with changed since: the runs to come would not compare.
         if let tasks = result.provenance?.tasks, !hashes.isEmpty,
            tasks.contains(where: { task in hashes["sha256:\(result.suite.id)/\(task.id)"].map { $0 != task.sha256 } ?? false }) { return false }
@@ -362,6 +390,12 @@ final class BenchWindowModel {
         refresh()
         coordinator.resume(result, plan: plan)
         selection = .result(result.id)
+    }
+    /// The answer that a result goes on although a harness or the engine is another version now.
+    func goOn(_ change: BenchChange) {
+        refresh()
+        coordinator.resume(change.result, plan: change.plan, mixing: true)
+        selection = .result(change.result.id)
     }
     func runAgain(_ result: BenchResult) {
         let listed = result.models.filter { id in models.contains { $0.id == id } }
@@ -376,6 +410,7 @@ final class BenchWindowModel {
     /// The choice of tasks a result ran: its tier, or the suite of before, whose Quick is offered only without a suite of tiers.
     func choice(for result: BenchResult) -> SuiteChoice {
         if let tier = result.suite.tier, work?.id == result.suite.id, work?.tiers.contains(tier) == true { return SuiteChoice(tier) }
+        if result.suite.id == hard?.id { return .hard }
         if result.suite.id == core?.id {
             return work == nil && result.suite.tasks.count < (core?.tasks.count ?? 8) ? .quick : .core
         }
@@ -415,7 +450,7 @@ final class BenchWindowModel {
     }
 
     /// Whether a finished result can run its close calls again: it has some, and has not run them again yet.
-    func closable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && BenchPlan.closing(result, suites: suites) != nil }
+    func closable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.closing(result, suites: suites) != nil }
     /// Runs the close calls of a finished result twice more, into the same result.
     func repeatCloseCalls(_ result: BenchResult) {
         guard closable(result), let plan = BenchPlan.closing(result, suites: suites) else { return }
@@ -424,7 +459,7 @@ final class BenchWindowModel {
         selection = .result(result.id)
     }
     /// Whether a finished result can run each of its tasks once more: fewer than five runs of each so far.
-    func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && BenchPlan.everyTask(result, suites: suites) != nil }
+    func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.everyTask(result, suites: suites) != nil }
     /// Runs every task of a finished result once more with every harness on every model, into the same result.
     func repeatEveryTask(_ result: BenchResult) {
         guard repeatable(result), let plan = BenchPlan.everyTask(result, suites: suites) else { return }
@@ -547,6 +582,14 @@ struct BenchmarkView: View {
         .navigationTitle(BenchWindow.title)
         .navigationSubtitle(model.shown.map { BenchFormat.models($0.models) } ?? "")
         .toolbar { toolbar }
+        .alert(model.coordinator.changed?.title ?? "", isPresented: Binding(get: { model.coordinator.changed != nil }, set: { if !$0 { model.coordinator.changed = nil } }),
+               presenting: model.coordinator.changed) { change in
+            Button("Run Again…") { model.runAgain(change.result) }.keyboardShortcut(.defaultAction)
+            if change.engine == nil { Button("Go On") { model.goOn(change) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { change in
+            Text(change.text)
+        }
         .sheet(isPresented: $model.confirming) { BenchStartSheet(model: model) }
         .sheet(item: $model.detail) { run in BenchRunDetail(run: run, result: model.shown, close: { model.detail = nil }) }
         .task { await model.look() }
@@ -615,6 +658,10 @@ struct BenchHistoryList: View {
             Section("History") {
                 if model.history.isEmpty {
                     Text("Results are listed here.").foregroundStyle(.secondary)
+                }
+                if model.unread > 0 {
+                    Text(model.unread == 1 ? "1 result can't be read." : "\(model.unread) results can't be read.").foregroundStyle(.secondary)
+                        .help("This version of Shellstar can't read them. They stay in " + (model.archive.folder.path as NSString).abbreviatingWithTildeInPath + ".")
                 }
                 ForEach(model.history) { result in
                     let changed = model.changed(result)
@@ -773,7 +820,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Classic is the suite of before, for comparing with its results.")
+                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks a local model often fails. Classic is the suite of before, for comparing with its results.")
                 if !model.preview.isEmpty {
                     Label(model.preview, systemImage: "flask")
                         .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1686,6 +1733,7 @@ struct BenchAdviceCard: View {
         case .limits: "timer"
         case .stale: "arrow.triangle.2.circlepath"
         case .conditions: "thermometer.medium"
+        case .mixed: "arrow.triangle.branch"
         }
     }
 }
@@ -1766,9 +1814,12 @@ struct BenchRunDetail: View {
     }
     static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 
-    /// "js-ttl-cache · Pi · Run 2 · Qwen3-8B": the model where the result ran on several, the run where a task ran more than once.
-    private var headline: String {
+    /// "js-ttl-cache · Pi · Run 2 · Qwen3-8B": the model where the result ran on several, the run where a task ran more
+    /// than once, and the harness's version where its runs are of more than one.
+    private var headline: String { Self.headline(run, in: result) }
+    static func headline(_ run: BenchRun, in result: BenchResult?) -> String {
         var text = "\(run.task) · \(result?.name(of: run.harness) ?? run.harness)"
+        if let result, result.versions(of: run.harness).count > 1, let version = result.version(of: run) { text += " \(version)" }
         if (result?.repeats(of: run.task) ?? 1) > 1 { text += " · Run \(run.repeat)" }
         if let result, result.matrix { text += " · " + result.model(of: run) }
         return text

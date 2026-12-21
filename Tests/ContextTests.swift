@@ -1167,9 +1167,9 @@ extension Tests {
         (rollout.harnessWindow, rollout.usable) = (false, 124_518)
         try picture(codex, rollout, "Codex", open: ["memoryFiles"])
         let panel = state.contextPanel(codex)
-        check(panel.memory.title == "Open AGENTS.md" && panel.footer.first == "Window 131,072 tokens from oMLX; Codex uses 124,518."
+        check(panel.memory.title == "Instructions…" && panel.footer.first == "Window 131,072 tokens from oMLX; Codex uses 124,518."
               && (!madeUp || panel.mcp.enabled && panel.memory.enabled),
-              "Over a Codex chat: the model's window, the part of it Codex fills, and Open AGENTS.md · " + suffix)
+              "Over a Codex chat: the model's window, the part of it Codex fills, and Instructions… · " + suffix)
 
         for chat in [working, claude, codex] { terminals.close(chat) }
         (state.catalog, state.recent) = kept

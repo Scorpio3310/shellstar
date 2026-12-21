@@ -1,0 +1,177 @@
+import Foundation
+import SQLite3
+
+// The conversations of the ACP harnesses as their own records keep them (`AcpHistory`), read from sessions of the live
+// check in the VM against the canned model (Tests/Fixtures/acp-history), each cut to what the readers read and with its
+// folder made neutral. A database's rows are kept as the SQL that makes them. Each session has the same four turns: a
+// greeting, a command, a long answer the person stopped, and a greeting after the chat was resumed.
+
+private let historyFolder = "/Users/someone/shellstar-check/acp-live/proj"
+private let historyAsked = ["Say hello", "[cmd echo made-by-the-harness > made.txt && echo made] Run it", "[slow] Write a long story",
+                            "After resuming, say hello"]
+
+extension Tests {
+    static func acpHistories() throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-history-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        scratch.append(temp)
+        let fixtures = URL(fileURLWithPath: "Tests/Fixtures/acp-history", isDirectory: true)
+        func made(_ name: String) -> URL {
+            let url = temp.appendingPathComponent(name + ".db")
+            let statements = (try? String(contentsOf: fixtures.appendingPathComponent(name + ".sql"), encoding: .utf8)) ?? ""
+            sqlite3_close(database(url, [statements]))
+            return url
+        }
+        var places = AcpHistory.Places()
+        places.copilot = fixtures.appendingPathComponent("copilot")
+        places.qwen = fixtures.appendingPathComponent("qwen")
+        places.vibe = fixtures.appendingPathComponent("vibe")
+        places.omp = fixtures.appendingPathComponent("omp")
+        places.hermes = made("hermes")
+        places.goose = made("goose")
+        places.opencode = made("opencode")
+        let sessions = [
+            ("copilot", "5c64551e-270e-4b2d-b02b-597ce3b2c9a0"), ("qwen", "1fb09b38-2046-4d6e-95a3-d452d8a0ab4b"),
+            ("vibe", "7e6f1860-f0fe-d9f8-11ea-1822725548e6"), ("omp", "01a29678-2d72-74e3-b3d9-809c27c176fc"),
+            ("hermes", "local-aaec15c25e6f129fcc4cc2a34867395396c20122f3fcab14f10ca4af85d3ea63"), ("goose", "20261221_3"),
+            ("opencode", "ses_d6987b209ffeDUZzDde9y4uy3r"),
+        ]
+        for (harness, session) in sessions {
+            for folder in [historyFolder, nil] {
+                let history = AcpHistory.read(harness: harness, session: session, folder: folder, places: places)
+                let turns = history?.turns ?? []
+                let items = turns.flatMap(\.items)
+                let users = items.compactMap { if case .user(let message) = $0.content { message.text } else { nil } }
+                let texts = items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }
+                let calls = items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+                let label = "\(harness)\(folder == nil ? " (found in any folder)" : "")"
+                check(users == historyAsked && turns.count == 4, "acp history: \(label): its turns, prompts as typed: \(users)")
+                // The canned model answers a greeting so, and what came after the long answer as its history leads it.
+                check(texts.first == "Hello from the canned model." && texts.count >= 3 && turns.last?.items.count ?? 0 >= 2,
+                      "acp history: \(label): the answers: \(texts)")
+                let call = calls.first
+                check(calls.count == 1 && call?.kind == .execute && call?.status == .done
+                      && call?.title.hasPrefix("echo made-by-the-harness") == true && call?.output.contains("made") == true
+                      && call?.input.contains("echo made-by-the-harness") == true,
+                      "acp history: \(label): the command, with its input and output: \(calls)")
+                check(calls.first.map { !$0.output.contains("<shellId:") && !$0.output.contains("exit_code") } ?? false,
+                      "acp history: \(label): the output as the command said it")
+                // Goose keeps no word that a reply was stopped.
+                let stops = turns.map(\.stop)
+                let stopped: [ChatTurn.Stop?] = [.endTurn, .endTurn, harness == "goose" ? .endTurn : .cancelled, .endTurn]
+                check(stops == stopped, "acp history: \(label): the stopped turn: \(stops)")
+                check(history.flatMap(AcpHistory.title) == "Say hello", "acp history: \(label): what a list calls it")
+            }
+        }
+        // What is not there, or not a conversation of the harness's.
+        check(AcpHistory.read(harness: "qwen", session: "2fb09b38-2046-4d6e-95a3-d452d8a0ab4b", folder: historyFolder, places: places) == nil,
+              "acp history: a conversation that is not there")
+        check(AcpHistory.read(harness: "goose", session: "../20261221_3", places: places) == nil
+              && AcpHistory.read(harness: "copilot", session: "../../etc", places: places) == nil,
+              "acp history: an id that names no conversation")
+        check(AcpHistory.read(harness: "pi", session: "01a29678-2d72-74e3-b3d9-809c27c176fc", places: places) == nil,
+              "acp history: a harness without a reader")
+        // What the harnesses add to a prompt is left out.
+        check(AcpHistory.gooseTyped("<turn-context>\n<current-time>now</current-time>\n</turn-context>").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              && AcpHistory.gooseTyped("Say hello") == "Say hello", "acp history: Goose's turn context")
+        check(AcpHistory.copilotOutput("made\n<shellId: 0 completed with exit code 0>") == "made", "acp history: Copilot's line for the model")
+        check(AcpHistory.title(name: "bash", ["command": "ls -la\nrm x"]) == "ls -la" && AcpHistory.title(name: "read", nil) == "read",
+              "acp history: a call's title")
+    }
+
+    /// The folder's instructions reach Goose's agent on pipes through its Top Of Mind extension, after the person's own.
+    static func acpGooseInstructions() throws {
+        let script = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)
+        guard let start = script.range(of: "acp_folder_words() {"),
+              let end = script.range(of: "\n}\n", range: start.upperBound ..< script.endIndex) else {
+            check(false, "acp: the launcher's acp_folder_words")
+            return
+        }
+        let function = String(script[start.lowerBound ..< end.upperBound])
+        func run(_ tool: String, piped: Bool, own: String?) -> String {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            let body = function + """
+                PIPED=\(piped ? 1 : 0); POST_WORDS=(); INSTRUCTION_WORDS=(--system=$'First\\nline' --system=Second --other)
+                acp_folder_words \(tool)
+                printf '%s|' "${#INSTRUCTION_WORDS[@]}" "${GOOSE_MOIM_MESSAGE_TEXT-unset}"
+                """
+            process.arguments = ["-c", body]
+            var environment = ["PATH": "/usr/bin:/bin"]
+            if let own { environment["GOOSE_MOIM_MESSAGE_TEXT"] = own }
+            process.environment = environment
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return "" }
+            process.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        check(run("goose", piped: true, own: nil) == "0|First\nline\n\nSecond|", "acp: Goose's agent gets the instructions as its top of mind")
+        check(run("goose", piped: true, own: "Mine") == "0|Mine\n\nFirst\nline\n\nSecond|", "acp: after the person's own")
+        check(run("goose", piped: false, own: nil) == "3|unset|", "acp: Goose's terminal keeps its --system")
+        check(run("qwen", piped: true, own: nil) == "3|unset|", "acp: another harness's instructions stay as they were")
+    }
+
+    /// Hermes Agent says once, as a new chat begins, that it runs commands without asking; OpenCode is sent the cancel
+    /// once more before its program is ended.
+    static func acpCaveatsAndCancel() async throws {
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        for resume in [nil, "ses_1"] as [String?] {
+            let opened = resume == nil ? #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"# : #"{"jsonrpc":"2.0","id":2,"result":{}}"#
+            let script = AcpScript([
+                .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+                .app(resume == nil ? #"{"jsonrpc":"2.0","id":2,"method":"session/new"}"# : #"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
+                .agent(opened),
+            ])
+            let engine = AcpEngine(harness: "hermes") { _, _ in script.connection }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: resume))
+            await watch.quiet()
+            let notes = watch.events.compactMap { if case .notice(_, let note) = $0 { note } else { nil } }
+            let said = notes.filter { $0.text.contains("Runs commands without asking") }
+            check(resume == nil ? said.count == 1 && said[0].level == .info : said.isEmpty,
+                  "acp: Hermes says it runs commands without asking \(resume == nil ? "once, in a new chat" : "not again, in a loaded one"): \(notes)")
+            await engine.stop()
+        }
+        for (harness, again) in [("opencode", true), ("goose", false)] {
+            let cancel = #"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#
+            var steps: [AcpScript.Step] = [
+                .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+                .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Go"}]}}"#),
+                .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}}}"#),
+                .app(cancel),
+            ]
+            if again { steps.append(.app(cancel)) }
+            let script = AcpScript(steps)
+            let engine = AcpEngine(harness: harness, grace: .milliseconds(150)) { _, _ in script.connection }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            await watch.quiet()
+            await engine.interrupt()
+            let chat = await watch.wait(.seconds(3))
+            let cancels = script.log.filter { $0.contains("session/cancel") }.count
+            check(cancels == (again ? 2 : 1) && script.mismatches.isEmpty && script.stops == 1 && chat.turns.last?.stop == .cancelled,
+                  "acp: \(harness) is sent the cancel \(again ? "twice" : "once") before its program is ended: \(script.log.suffix(3)) \(script.mismatches)")
+        }
+        // A turn that ends after the first cancel is not cancelled again.
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Go"}]}}"#),
+            .app(#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#),
+        ])
+        let engine = AcpEngine(harness: "opencode", grace: .milliseconds(150)) { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await engine.interrupt()
+        try await Task.sleep(for: .milliseconds(300))
+        check(script.mismatches.isEmpty && script.stops == 0 && watch.chat.turns.last?.stop == .cancelled,
+              "acp: OpenCode's turn that stopped is left alone: \(script.mismatches)")
+        await engine.stop()
+    }
+}

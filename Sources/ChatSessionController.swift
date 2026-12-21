@@ -74,6 +74,11 @@ final class ChatSessionController {
     var vision = ChatVision.unknown
     /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
     var queued: [ChatQueuedMessage] = []
+    /// The message sent last, until the model has answered it or its turn has ended. A program that goes before then
+    /// gives it back to the composer (see `giveBack`).
+    @ObservationIgnored var unanswered: ChatUserMessage?
+    /// The parts of the chat's changes the person took back, by `ChatRevert.key`: they are left out of its changes.
+    var reverted: Set<String> = []
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
@@ -105,6 +110,20 @@ final class ChatSessionController {
     let meter = ChatTurnMeter()
     /// The checks on what a local model gets wrong (see ChatChecks.swift).
     @ObservationIgnored private var checks = ChatChecks()
+    /// When the person's messages and the model's words of this app's runs came, by their ids, and when each turn
+    /// ended, by the turn's: for the time beside them. What was read from the records has none.
+    var seen: [String: Date] = [:]
+    /// How long each turn of this app's runs took, by its id.
+    var took: [String: TimeInterval] = [:]
+    /// The person's earlier message that is being written again in the composer: sending goes back to before it (see
+    /// ChatRewind.swift).
+    var editing: ChatEdit?
+    /// The find bar over the conversation, and what it looks for.
+    var find = ChatFind()
+    /// What the person wrote beside an answer, by the approval's id: what to change in a plan.
+    var feedback: [String: String] = [:]
+    /// What the last engine could take back of the conversation, and before any ran, what the harness can.
+    private(set) var rewinding: ChatRewinding
 
     /// The chat that this controller is for listens here.
     @ObservationIgnored var heard: (Update) -> Void = { _ in }
@@ -141,6 +160,7 @@ final class ChatSessionController {
         self.make = make
         capabilities = .standard(harness)
         modes = AcpHarness.modes(harness)
+        rewinding = ChatRewinding.standard(harness)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
     }
 
@@ -261,6 +281,8 @@ final class ChatSessionController {
         // A harness that says its past turns again as it goes on with a conversation has them take the place of these.
         replaying = made.capabilities.replays && start.resume != nil
         offered(by: made, said: false)
+        efforts = made.efforts
+        rewinding = made.rewinding
         let events = made.events, hold = hold
         listening = Task { [weak self] in
             for await event in events { self?.take(event, run: run) }
@@ -284,6 +306,7 @@ final class ChatSessionController {
     /// Sends the person's message. A chat with nothing running starts its harness first.
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
         try await ready().send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: sight)))
+        unanswered = ChatUserMessage(text: text, attachments: attachments)
     }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
     /// (see `ChatEngine.run`). A chat with nothing running starts its harness first.
@@ -332,6 +355,28 @@ final class ChatSessionController {
     /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
     func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }
     func deny(_ id: String) async throws { try await live().respond(to: id, with: .deny) }
+    /// An answer with the person's words beside it, such as a plan's Keep Planning with what to change.
+    /// Returns whether the harness heard the words.
+    @discardableResult
+    func respond(_ id: String, _ option: ChatApproval.Option, saying words: String) async throws -> Bool {
+        try await live().respond(to: id, with: option, saying: words)
+    }
+    /// Forgets the item `id` and everything after it, from this run's turns and the ones before, as the harness did
+    /// when it went back to before the person's message.
+    func forget(from id: String) {
+        if transcript.item(id) != nil {
+            transcript.forget(from: id)
+            return
+        }
+        guard let turn = earlier.firstIndex(where: { $0.items.contains { $0.id == id } }) else { return }
+        var kept = Array(earlier[..<turn]), cut = earlier[turn]
+        if let item = cut.items.firstIndex(where: { $0.id == id }), item > 0 {
+            cut.items.removeSubrange(item...)
+            kept.append(cut)
+        }
+        earlier = kept
+        transcript.forget(from: nil)
+    }
     func answer(_ id: String, with answers: [[String]]) async throws { try await live().answer(id, with: answers) }
     /// The model, for the program that runs and for the next one.
     func setModel(_ next: String) async throws {
@@ -431,9 +476,11 @@ final class ChatSessionController {
         transcript.apply(event)
         time(event)
         if !replaying {
+            stamp(event)
             meter.take(event, turn: transcript.openTurn?.id)
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
+        if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
         // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
         switch event {
@@ -496,6 +543,9 @@ final class ChatSessionController {
         }
     }
 
+    /// Whether the event ends a turn.
+    static func ends(_ event: ChatEvent) -> Bool { if case .turnEnded = event { true } else { false } }
+
     /// Notes when a turn began and how long the model thought, as the events come.
     private func time(_ event: ChatEvent) {
         let now = Date()
@@ -540,6 +590,7 @@ final class ChatSessionController {
         turnBegan = nil
         phase = .ended(error: error)
         unqueue()
+        if error != nil { giveBack() } else { unanswered = nil }
         heard(.ended(error: error))
     }
 
@@ -556,6 +607,7 @@ final class ChatSessionController {
         listening = nil
         transcript.apply(.ended(error: words))
         phase = .ended(error: words)
+        giveBack()
         heard(.ended(error: words))
         if let dropped { Task { await dropped.stop() } }
     }

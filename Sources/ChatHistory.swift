@@ -25,8 +25,9 @@ struct ChatHistory: Equatable, Sendable {
         !word.isEmpty && word.count <= 32 && word.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
     }
 
-    /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, or Codex's rollout
-    /// where `CodexStore` does. Nil for another harness, or when there is no such conversation.
+    /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, Codex's rollout
+    /// where `CodexStore` does, or an ACP harness's records (`AcpHistory`). Nil for another harness, or when there is no
+    /// such conversation.
     static func read(harness: String, folder: String, session: String, claude: URL = Sessions.root,
                      codex: URL = CodexStore.root) -> ChatHistory? {
         guard KeptChat.named(session) else { return nil }
@@ -44,7 +45,7 @@ struct ChatHistory: Equatable, Sendable {
             (history.permission, history.effort) = CodexHistory.settings(read.lines)
             return history
         default:
-            return nil
+            return AcpHistory.read(harness: harness, session: session, folder: folder.isEmpty ? nil : folder)
         }
     }
 
@@ -82,7 +83,8 @@ struct ChatHistory: Equatable, Sendable {
 enum ClaudeHistory {
     static func events(_ lines: [Substring], folder: String, cut: Bool = false) -> [ChatEvent] {
         var reader = Reader(folders: [folder], waiting: cut)
-        for line in lines { reader.take(line) }
+        // A conversation that went back to an earlier message is read as it is now.
+        for line in current(lines) { reader.take(line) }
         return reader.end()
     }
 

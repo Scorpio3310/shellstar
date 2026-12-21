@@ -35,6 +35,8 @@ actor AcpEngine: ChatEngine {
     static let client = "shellstar"
     /// How many of the last lines of standard error the notice of a program that ended in an error shows.
     static let errorLines = 20
+    /// What the launcher writes to standard error before the words it left out (see `acp_folder_words` there).
+    static let leftOutMark = "shellstar-left-out:"
     /// The largest picture sent with a message.
     static let imageLimit = 20 << 20
 
@@ -73,6 +75,8 @@ actor AcpEngine: ChatEngine {
     /// The prompts whose answer has not come, by their ids, with the turn each went into.
     private var prompts: [Int: String] = [:]
     private var begun: ChatStart?
+    /// The chat has heard of the session: a change of what the engine can do is then said with another `.session`.
+    private var introduced = false
     private var session: String?
     private var agent = Acp.Agent()
     private var offer = Acp.Offer()
@@ -208,6 +212,8 @@ actor AcpEngine: ChatEngine {
         if let option = localModel(start.model), option.id != model { try? await choose(model: option.id) }
         if let effort = start.effort, efforts.contains(effort), effort != self.effort { try? await choose(effort: effort) }
         emit(.session(id: session, model: start.model, permission: mode.map(ChatPermission.init(rawValue:)) ?? start.permission))
+        introduced = true
+        if start.resume == nil, let caveat = AcpHarness.caveat(harness) { emit(.notice(id: nil, ChatNote(level: .info, text: caveat))) }
     }
 
     func send(_ message: ChatUserMessage) async throws {
@@ -230,11 +236,23 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
-        let grace = grace
+        let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
-            try? await Task.sleep(for: grace)
+            if let again {
+                try? await Task.sleep(for: again)
+                cancelAgain(turn)
+                try? await Task.sleep(for: grace - again)
+            } else {
+                try? await Task.sleep(for: grace)
+            }
             await overdue(turn)
         }
+    }
+
+    /// The cancel once more, for an agent whose first one may not take (`AcpHarness.cancelsAgain`), while the turn runs.
+    private func cancelAgain(_ stopped: String) {
+        guard turn == stopped, !ended, !stopping, let session else { return }
+        write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
@@ -402,6 +420,7 @@ actor AcpEngine: ChatEngine {
             can.images = agent.images
             can.effort = !efforts.isEmpty
             can.modes = !offered.modes.isEmpty
+            can.compacts = Self.compactCommand(offered.commands) != nil
             offered.capabilities = can
         }
     }
@@ -505,6 +524,19 @@ actor AcpEngine: ChatEngine {
         questions = [:]
     }
 
+    /// The agent's command that compacts the conversation, as its terminal's does: /compact, or Qwen Code's and Hermes
+    /// Agent's /compress. OpenCode offers none over ACP.
+    static func compactCommand(_ commands: [ChatCommand]) -> ChatCommand? {
+        commands.first { $0.name == "compact" } ?? commands.first { $0.name == "compress" }
+    }
+
+    func compact() async throws {
+        guard let command = Self.compactCommand(commands) else {
+            throw ChatEngineError.unsupported("compact the conversation in the Chat view")
+        }
+        try await run(command, arguments: "")
+    }
+
     // MARK: What the program says
 
     private func take(_ piece: ChatPipe.Output, of program: Int) {
@@ -512,6 +544,15 @@ actor AcpEngine: ChatEngine {
         switch piece {
         case .line(let data): read(Acp.read(data))
         case .errorLine(let text):
+            // The launcher's word that it left out the folder's own words for the harness's terminal.
+            if text.hasPrefix(Self.leftOutMark) {
+                let words = text.dropFirst(Self.leftOutMark.count).trimmingCharacters(in: .whitespaces)
+                if !words.isEmpty, !quiet {
+                    emit(.notice(id: nil, ChatNote(level: .info, text: "\(Harness.named(harness).name) started without this folder's "
+                        + "words for its terminal, which its agent in the Chat view does not take: \(words)")))
+                }
+                return
+            }
             errors.append(text)
             if errors.count > Self.errorLines { errors.removeFirst() }
         case .overlong: break
@@ -576,8 +617,15 @@ actor AcpEngine: ChatEngine {
             if !loading { emit(.usage(usage)) }
         case "available_commands_update":
             let list = Acp.commands(update["availableCommands"])
-            offered.withLock { $0.commands = list }
+            let changed = offered.withLock { offered -> Bool in
+                offered.commands = list
+                let compacts = Self.compactCommand(list) != nil
+                defer { offered.capabilities.compacts = compacts }
+                return offered.capabilities.compacts != compacts
+            }
             emit(.commands(list))
+            // The chat reads what the engine can do again as the session says something of itself.
+            if changed, introduced, !loading { emit(.session(id: nil, model: nil, permission: nil)) }
         case "session_info_update":
             if let title = update["title"]?.string, !title.isEmpty { emit(.title(title)) }
         default:
@@ -589,10 +637,11 @@ actor AcpEngine: ChatEngine {
     /// A piece of the agent's text or thinking. Qwen Code says each request's tokens in the `_meta` of an empty one.
     private func chunk(_ update: AcpJSON, thought: Bool) {
         if let tokens = update["_meta"]?["usage"], !loading {
-            let input = tokens["inputTokens"]?.int, output = tokens["outputTokens"]?.int
-            usage.input = input
+            let input = tokens["inputTokens"]?.int, output = tokens["outputTokens"]?.int, cached = tokens["cachedReadTokens"]?.int
+            // Its input counts the cached tokens too, as OpenAI's prompt_tokens does: `input` is those read anew.
+            usage.input = input.map { max(0, $0 - (cached ?? 0)) }
             usage.output = output
-            usage.cachedInput = tokens["cachedReadTokens"]?.int
+            usage.cachedInput = cached
             if let input { usage.context = input + (output ?? 0) }
             emit(.usage(usage))
         }

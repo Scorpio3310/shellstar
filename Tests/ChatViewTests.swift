@@ -124,6 +124,7 @@ extension Tests {
         chatViewScroll()
         chatViewDiffWidth()
         try await chatViewMove(root)
+        try await chatConversation()
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -149,6 +150,9 @@ extension Tests {
             case .notice: "notice"
             case .compaction: "compaction"
             case .changes(_, let files): "changes \(files.count)"
+            case .proposal: "proposal"
+            case .footer: "footer"
+            case .problem: "problem"
             }
         }
         check(kinds == ["user", "thinking", "tools 2", "text", "tools 2", "approval"],
@@ -181,7 +185,8 @@ extension Tests {
 
         let codex = cartTranscript(CartScript().codex, harness: "codex")
         let ends = ChatBlock.of(codex.turns)
-        guard case .changes(_, let files)? = ends.last else { return check(false, "A Codex turn ends with what it changed") }
+        // The reply's actions come under its changes.
+        guard case .footer? = ends.last, case .changes(_, let files)? = ends.dropLast().last else { return check(false, "A Codex turn ends with what it changed") }
         check(files.map(\.path) == [CartScript().folder + "/src/lib/cart.ts", CartScript().folder + "/src/lib/cart.test.ts"]
               && files.map(\.added) == [2, 4] && files.map(\.removed) == [1, 0],
               "A finished Codex turn ends with its changes, file by file")
@@ -1062,7 +1067,48 @@ extension Tests {
               "A local model that runs one command three times and writes its edit as text gets two quiet notes · " + suffix)
         try render(window, "ChatView-LocalChecks-" + suffix, Self.chatViewSize)
         terminals.close(localChat)
+
+        // Qwen Code over the Agent Client Protocol, as its engine says a turn: timed by the same meter, its tokens Qwen
+        // Code's own count of them.
+        let thought = "The code is applied before the shipping, so an order just over 50 € never counts it."
+        let answer = "The cart applies the code before it adds the shipping, so a code for orders over 50 € leaves the shipping out. "
+            + "`total()` in src/lib/cart.ts should add the shipping first."
+        let (qwenChat, qwen, _) = chat("qwen", permission: .ask, message: "Why does the cart drop the discount?", events: [
+            .thinkingDelta(id: "qwen-thought-1", thought), .thinking(id: "qwen-thought-1", text: thought, summary: nil),
+            .usage(ChatUsage(input: 1_810, cachedInput: 4_200, output: 96, context: 6_106)),
+            .textDelta(id: "qwen-text-2", answer), .text(id: "qwen-text-2", answer),
+            .usage(ChatUsage(input: 1_840, cachedInput: 4_200, output: 312, context: 6_352)),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 1_840, cachedInput: 4_200, output: 312, context: 6_352, window: 32 * 1024))])
+        spin { qwen.status == .idle && qwen.transcript.openTurn == nil }
+        let qwenFigures = qwen.turns.last.flatMap { qwen.meter.figures[$0.id] }
+        check(qwenFigures?.output == 312 && qwenFigures?.line.hasSuffix("312 tokens · cache 70 %") == true,
+              "A Qwen Code turn in the Chat view has its figures under it, from Qwen Code's own counts · " + suffix)
+        state.show(qwenChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "ChatView-LocalAcp-" + suffix, Self.chatViewSize)
+        terminals.close(qwenChat)
+
+        // A model with 8K of context for Codex, which needs about 16K to start: said over the composer before the first
+        // message, and the chat starts all the same.
+        let listed = state.catalog
+        state.catalog.models.append(Model(id: "Qwen3-4B-8K", alias: "", loaded: true, loading: false, favorite: false, limit: 8192,
+                                          reason: "", blocked: false, estimated: false))
+        let smallChat = OpenChat.still(folder: folder, model: "Qwen3-4B-8K", tool: "codex", mode: .new, phase: .running, title: "New chat",
+                                       engine: state.engine)
+        terminals.add(smallChat)
+        let smallEngine = FakeChatEngine(harness: "codex")
+        let small = ChatSessionController(harness: "codex", folder: folder, model: "Qwen3-4B-8K", permission: .ask) { _ in smallEngine }
+        smallChat.enterChat(small, resting: false)
+        small.load(nil)
+        state.show(smallChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(state.contextShortfall(of: smallChat)?.text.hasPrefix("Qwen3-4B-8K has 8K of context; Codex needs about 16K to start") == true
+              && small.turns.isEmpty, "A chat whose model has less context than Codex needs to start says so over the composer · " + suffix)
+        try render(window, "ChatView-SmallContext-" + suffix, Self.chatViewSize)
+        terminals.close(smallChat)
+        state.catalog = listed
         state.recent = [:]
         state.select(state.projects[0])
+        try renderChatConversation(state, suffix, render: render)
     }
 }

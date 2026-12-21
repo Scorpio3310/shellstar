@@ -109,5 +109,70 @@ extension Tests {
               && loopNote?.text.contains("4 times in a row (src/a.ts)") == true
               && transcript.turns.last?.items.filter { $0.id.hasPrefix("shellstar-check-") }.count == 2,
               "Each finding is said once a turn, as a note in the conversation: the loop from its third call on, counting, the call as text at the turn's end")
+
+        // MARK: A model with less context than its harness needs to start
+        check(HarnessStart.needs("codex") == 16 * 1024 && HarnessStart.needs("claude") == 18 * 1024 && HarnessStart.needs("qwen") == 13 * 1024
+              && HarnessStart.needs("opencode") == 13 * 1024 && HarnessStart.needs("pi") == 6 * 1024 && HarnessStart.needs("copilot") == nil,
+              "What each harness needs to start: its measured prompt and room for a first exchange, in whole K")
+        let omlx = OMLXEngine(cli: "/nowhere/omlx-cli")
+        let ollama = OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/nowhere", folder: URL(fileURLWithPath: "/nowhere"))
+        func endpoint(_ preset: EndpointPreset) -> EndpointEngine {
+            EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080", preset: preset), key: "", helper: "/nowhere", live: EndpointLive())
+        }
+        check(ContextShortfall.of(model: "Qwen3-8B", context: 8192, harness: "codex", engine: omlx)?.text
+              == "Qwen3-8B has 8K of context; Codex needs about 16K to start — pick a larger context in oMLX (the model's context window in its settings) or another model.",
+              "An 8K model for Codex on oMLX: what it has, what Codex needs, and where oMLX sets it")
+        check(ContextShortfall.of(model: "llama3:8b", context: 8192, estimated: true, harness: "qwen", engine: ollama)?.text
+              == "llama3:8b most likely has 8K of context; Qwen Code needs about 13K to start — pick a larger context in Ollama (its Context length setting, or the model's num_ctx) or another model."
+              && ContextShortfall.of(model: "m", context: 4096, harness: "opencode", engine: endpoint(.lmstudio))?.place == "in LM Studio (the Context Length the model is loaded with)"
+              && ContextShortfall.of(model: "m", context: 4096, harness: "goose", engine: endpoint(.llama))?.place == "in llama-server (its --ctx-size)"
+              && ContextShortfall.of(model: "m", context: 4096, harness: "pi", engine: endpoint(.generic))?.place == "on the server",
+              "Each engine's own setting is named, and a window not yet known is said as likely")
+        check(ContextShortfall.of(model: "m", context: 32 * 1024, harness: "codex", engine: omlx) == nil
+              && ContextShortfall.of(model: "m", context: nil, harness: "codex", engine: omlx) == nil
+              && ContextShortfall.of(model: "m", context: 8192, harness: "copilot", engine: omlx) == nil
+              && ContextShortfall.of(model: "m", context: 16 * 1024, harness: "claude", engine: omlx) == nil,
+              "Nothing is said of a model with room, one whose window is not known, a harness not measured, or one under Claude Code's own floor, which says why already")
+    }
+
+    /// The ACP harnesses' Chat view: the events their engine makes of a recording, taken as the Chat view takes them,
+    /// time each turn and pass the checks without a word.
+    @MainActor static func chatLocalAcp() async throws {
+        for harness in ["qwen", "opencode"] {
+            let run = try await acpReplayed(harness, harness)
+            let events = run.watch.events
+            await run.engine.stop()
+            var transcript = ChatTranscript(session: ChatSession(harness: harness, folder: acpProject, model: "demo-model", permission: .ask))
+            let meter = ChatTurnMeter()
+            var checks = ChatChecks(), noted: [String] = []
+            var counted: [String: Int] = [:], said: Int?
+            let start = Date()
+            for (index, event) in events.enumerated() {
+                transcript.apply(event)
+                // A fifth of a second from one event to the next.
+                meter.take(event, turn: transcript.openTurn?.id, at: start.addingTimeInterval(Double(index) / 5))
+                for (id, note) in checks.notes(after: event, in: transcript) {
+                    noted.append(id)
+                    transcript.apply(.notice(id: id, note))
+                }
+                if case .usage(let usage) = event { said = usage.output }
+                if case .turnEnded = event, let last = transcript.turns.last?.id {
+                    counted[last] = said
+                    said = nil
+                }
+            }
+            let written = transcript.turns.filter { turn in
+                turn.stop != nil && turn.items.contains { if case .assistant = $0.content { true } else { false } }
+            }
+            let figures = written.compactMap { meter.figures[$0.id] }
+            check(written.count >= 5 && figures.count == written.count
+                  && figures.allSatisfy { ($0.firstToken ?? 0) >= 0.1 && ($0.output ?? 0) > 0 && !$0.line.isEmpty }
+                  && noted.isEmpty, "\(harness): every turn it wrote in has its figures under it, and the checks say nothing of a sound run")
+            if harness == "qwen" {
+                check(counted.values.contains { $0 > 0 }
+                      && written.allSatisfy { turn in counted[turn.id].map { $0 == meter.figures[turn.id]?.output } ?? true },
+                      "qwen: a turn's tokens are Qwen Code's own count of them")
+            }
+        }
     }
 }

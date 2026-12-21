@@ -68,7 +68,7 @@ Pinned projects come first, then the others by when you last started a chat in t
 - **New Chat** (Return) starts an empty conversation; it sits under the recent chats, with **Continue**, or at the window's foot when the window is too short for the page. **Continue** (C) reopens the folder's most recent one of the project's harness, with its full history. **Recent Chats** in a project's details lists the earlier ones of every harness, newest first, and R shows them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
 - The chats that were open when you quit are listed again at the next start, each one click away from going on.
 - **Worktree…** (⌥⌘N) starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
-- **The toolbar** names the chat's folder, with its harness and its path under it, such as `Claude Code · ~/Sites/shop`. At its end are **Chat | Terminal**, for a Claude Code or Codex chat, and the chat's switches in one group: **Keep Mac Awake** (the cup, filled and blue while it is on), **Network** and the browser's globe. While the engine is stopped, not installed or not answering, a capsule in the middle of the toolbar says so with an orange dot, and offers **Start** or **Reload**, which says **Checking…** while the engine is asked again; while it runs the toolbar has no capsule. In a narrow window Chat | Terminal shows symbols, and gives way altogether while the capsule needs the room; **View › Show in Chat View** (⌘J) moves the chat at any width. **Open Terminal Menu** is in the File menu.
+- **The toolbar** names the chat's folder, with its harness and its path under it, such as `Claude Code · ~/Sites/shop`. At its end are **Chat | Terminal**, for every harness but Pi and OpenClaw (which stay in their terminal), and the chat's switches in one group: **Keep Mac Awake** (the cup, filled and blue while it is on), **Network** and the browser's globe. While the engine is stopped, not installed or not answering, a capsule in the middle of the toolbar says so with an orange dot, and offers **Start** or **Reload**, which says **Checking…** while the engine is asked again; while it runs the toolbar has no capsule. In a narrow window Chat | Terminal shows symbols, and gives way altogether while the capsule needs the room; **View › Show in Chat View** (⌘J) moves the chat at any width. **Open Terminal Menu** is in the File menu.
 - Terminal.app is still there if you prefer it, and so is a keyboard-driven Terminal menu with the same launcher.
 
 ### New Chat, Continue and Resume
@@ -81,11 +81,11 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 - The list covers chats started from a terminal in the selected folder. **Claude Code Picker**, and the picker of the other harnesses that have one, opens the harness's own list, which can also reach other folders.
 - A chat keeps its history when you resume it with a different model.
 - Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
-- One conversation is open in one program at a time: two would each write their own turns into it and lose the other's. A chat that another chat here runs, or that Claude Code or Codex has open outside the app, in Terminal.app say, does not open a second time, in its terminal or the Chat view: the app says where it runs, and it goes on once that one has closed.
+- One conversation is open in one program at a time: two would each write their own turns into it and lose the other's. A chat that another chat here runs, or that its harness has open outside the app, in Terminal.app say, does not open a second time, in its terminal or the Chat view: the app says where it runs, and it goes on once that one has closed.
 
 ### Waiting chats and notifications
 
-When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for, or a blue check when it has finished. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode, Pi, Qwen Code, Oh My Pi and Goose say so. A chat that asked while you were looking at it, and still waits when you turn to another chat or another app, gets the bell and the number then too, without a sound or a notification.
+When a chat's harness asks for permission, has a question or has finished while you are looking at something else, the chat gets a bell in the sidebar and says what it waits for, or a blue check when it has finished. The Dock icon bounces once and shows how many chats are waiting, and macOS shows a notification that takes you to the chat when you click it. Claude Code, Codex, Copilot CLI, OpenCode, Pi, Qwen Code, Oh My Pi and Goose say so. A chat that asked while you were looking at it, and still waits when you turn to another chat or another app, gets the bell and the number then too, without a sound or a notification. **Window › Next Chat Needing You** (⌥⌘A) shows the next chat with a bell, a blue check, a red mark or the arrows of one that may be stuck, after the one shown and round again; its mark goes once you see it.
 
 The item in the menu bar counts the waiting chats too. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. **Settings › Chats › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
 
@@ -166,10 +166,11 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 | Close the chat that is shown | ⌘W | |
 | Close the browser's tab, while the keyboard is in the browser and it has two tabs or more | ⌘W | |
 | Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
+| Show the next chat that finished or needs you | ⌥⌘A | |
 | Fold or open the selected project's chats in the sidebar, or every project's with ⌥ | ← or → | |
 | Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
 | Show or hide the status bar under a chat | ⌘/ | |
-| Show a Claude Code or Codex chat in the Chat view, or in its terminal again | ⌘J | |
+| Show a chat in the Chat view, or in its terminal again | ⌘J | |
 | Show or hide the browser beside a chat | ⌥⌘B | |
 | Point at an element in the browser, for the agent | ⇧⌘C | |
 | New tab in the chat's browser | ⌘T | |
@@ -206,6 +207,8 @@ Under **Model** in a project's details, one line says whether the model is loade
 Unloading stops any reply that is in progress. When the engine is answering a request, or does not say whether it is, the launcher asks before it unloads, and names the harnesses of the running chats on that model: "which can cut off a reply in your Codex chat". The speed shows once oMLX has measured the model for at least ten seconds over the last seven days. The model list (M) shows the size and speed of every model and the memory in use.
 
 The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
+
+A harness sends its own instructions and its tools before your first word: about 6K for Pi, 9K for Goose, 13K for OpenCode and Qwen Code, 15K for Oh My Pi and Mistral Vibe, 16K for Codex and 18K for Claude Code, with room for a first answer. A model with a smaller context says so under **Model**, and over the composer of a new chat in the Chat view, with where the engine sets it: "Qwen3-8B has 8K of context; Codex needs about 16K to start — pick a larger context in oMLX (the model's context window in its settings) or another model." The chat starts all the same.
 
 ## Engines
 

@@ -85,6 +85,22 @@ protocol ChatEngine: AnyObject, Sendable {
     /// Has the harness compact the conversation now, as its /compact does in the terminal: a summary of the turns so far
     /// takes their place in the model's context. It shows as a compaction the person asked for.
     func compact() async throws
+
+    /// Answers an approval with the person's words beside it, such as what to change in a plan that is to be planned
+    /// further. An engine with no room for words answers as `respond(to:with:)` does. Returns whether the harness heard
+    /// the words.
+    @discardableResult
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool
+    /// What the harness can take back of the conversation (see `rewind(before:turn:files:)`). It is the same for the
+    /// whole run.
+    var rewinding: ChatRewinding { get }
+    /// What going back to before the person's message `message` would put back in the project's files, without doing
+    /// it. One that cannot put them back says so (`ChatRewindPreview.possible`).
+    func rewindPreview(before message: String) async throws -> ChatRewindPreview
+    /// Goes back to before the person's message `message`, which began or is in `turn`: the harness forgets it and all
+    /// that came after, and the next message goes on from there. With `files`, where `rewinding` has `.files`, the
+    /// project's files are put back as they were before it too. Only while no turn runs.
+    func rewind(before message: String, turn: String, files: Bool) async throws
     /// Puts the person's message into the turn that runs, without stopping it: Send Now on a queued message. True when
     /// it went (the engine shows it as it shows a message sent); false when the harness can't take one mid-turn, or no
     /// turn runs, and the caller sends it its own way.
@@ -120,6 +136,40 @@ extension ChatEngine {
         guard capabilities.compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
         try await run(ChatCommand(name: "compact", description: "Compact the conversation", kind: .engine), arguments: "")
     }
+
+    @discardableResult
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool {
+        try await respond(to: approval, with: option)
+        return false
+    }
+    /// An engine that cannot go back offers no Edit on the person's messages.
+    nonisolated var rewinding: ChatRewinding { [] }
+    func rewindPreview(before message: String) async throws -> ChatRewindPreview { ChatRewindPreview() }
+    func rewind(before message: String, turn: String, files: Bool) async throws {
+        throw ChatEngineError.unsupported("go back to an earlier message")
+    }
     /// An engine that says nothing of it takes no message mid-turn: Send Now stops the turn and sends it after.
     func steer(_ message: ChatUserMessage) async throws -> Bool { false }
+}
+
+/// What a harness can take back of a conversation: the person's messages and what came after them, and the changes
+/// its tools made to the project's files.
+struct ChatRewinding: OptionSet, Equatable, Sendable {
+    let rawValue: Int
+    init(rawValue: Int) { self.rawValue = rawValue }
+    static let conversation = ChatRewinding(rawValue: 1)
+    static let files = ChatRewinding(rawValue: 2)
+    /// It goes back by whole turns, as Codex does: only a message that begins its turn can be written again.
+    static let turns = ChatRewinding(rawValue: 4)
+}
+
+/// What going back to before a message would put back in the project's files, as the harness counts it.
+struct ChatRewindPreview: Equatable, Sendable {
+    /// The files it would change, by their paths.
+    var files: [String] = []
+    /// The lines it would add and take away.
+    var added = 0
+    var removed = 0
+    /// Whether the harness can put the files back: it kept them as they were (Claude Code's file checkpoints).
+    var possible = false
 }

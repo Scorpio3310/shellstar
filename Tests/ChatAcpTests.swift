@@ -199,7 +199,7 @@ final class AcpWatch: Sendable {
 let acpProject = "/Users/someone/shellstar-check/chat-spike/harnesses/proj"
 
 /// A program of a recording played to an engine, and what came of it.
-private struct AcpReplay {
+struct AcpReplay {
     var script: AcpScript
     var watch: AcpWatch
     var engine: AcpEngine
@@ -227,7 +227,7 @@ private func acpOpened(_ steps: [AcpScript.Step]) -> AcpJSON? {
 /// research's driver asked that the Chat view has no call for is left out with its answer: the list of sessions, a
 /// model that is the one the session runs, options the composer does not show, a mode by its option where the
 /// session has modes of its own. `resume` loads the session the recording loads.
-private func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [[String]] = [["Violet"]]) async throws -> AcpReplay {
+func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [[String]] = [["Violet"]]) async throws -> AcpReplay {
     var steps = try AcpScript.programs(name)[program]
     let opened = acpOpened(steps)
     let offer = opened.map(Acp.Offer.init) ?? Acp.Offer()
@@ -347,6 +347,11 @@ extension Tests {
         try await acpEnds()
         try await acpModelRelaunch()
         try await acpModeKept()
+        try await acpCompactAndWords()
+        acpWriters()
+        try acpHistories()
+        try acpGooseInstructions()
+        try await acpCaveatsAndCancel()
     }
 
     /// Reading and writing the protocol's lines.
@@ -654,7 +659,7 @@ extension Tests {
             .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}}}"#),
             .app(#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#),
         ])
-        let engine = AcpEngine(harness: "opencode", grace: .milliseconds(100)) { _, _ in script.connection }
+        let engine = AcpEngine(harness: "qwen", grace: .milliseconds(100)) { _, _ in script.connection }
         let watch = AcpWatch(engine)
         try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
         try await engine.send(ChatUserMessage(text: "Go"))
@@ -746,10 +751,74 @@ extension Tests {
     }
 }
 
+extension Tests {
+    /// Qwen Code compacts with its /compress, which the chat then offers; the launcher's word that it left out the
+    /// folder's own words is a notice, not an error.
+    static func acpCompactAndWords() async throws {
+        let script = AcpScript([
+            .error("shellstar-left-out: --name x"),
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"0b0e2c1a-0000-4000-8000-000000000001"}}"#),
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"0b0e2c1a-0000-4000-8000-000000000001","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compress","description":"Compresses the context"},{"name":"compress-fast","description":"Fast"}]}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"0b0e2c1a-0000-4000-8000-000000000001","prompt":[{"type":"text","text":"/compress"}]}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
+        ])
+        let engine = AcpEngine(harness: "qwen") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        check(!engine.capabilities.compacts, "acp: Qwen Code compacts once its agent offers the command")
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        await watch.quiet()
+        let listed = watch.events.firstIndex { if case .commands = $0 { true } else { false } } ?? .max
+        let told = watch.events.lastIndex { if case .session = $0 { true } else { false } } ?? -1
+        check(engine.capabilities.compacts && told > listed,
+              "acp: Qwen Code's /compress compacts, and the chat hears that it can: \(engine.capabilities.compacts) \(listed) \(told)")
+        try await engine.compact()
+        await watch.wait { $0.turns.last?.stop != nil }
+        check(script.mismatches.isEmpty && script.done, "acp: Compact sends the agent's own command: \(script.mismatches)")
+        let notes = watch.chat.acpNotices
+        check(notes.count == 1 && notes[0].level == .info && notes[0].text.hasSuffix("does not take: --name x"),
+              "acp: the folder's words left out are said once, as a notice: \(notes.map(\.text))")
+        await engine.stop()
+        check(ChatSurface.begins("copilot") && AcpHarness.harnesses.allSatisfy(ChatSurface.begins)
+              && !ChatSurface.begins("openclaw") && !ChatSurface.begins("pi"),
+              "acp: a new chat of every ACP harness can begin in the Chat view")
+        check(AcpEngine.compactCommand(Acp.commands(AcpJSON.parse(#"[{"name":"review"},{"name":"init"}]"#)))  == nil
+              && AcpEngine.compactCommand(Acp.commands(AcpJSON.parse(#"[{"name":"compress"},{"name":"compact"}]"#)))?.name == "compact",
+              "acp: OpenCode offers no compact command over ACP; /compact comes before /compress")
+    }
+
+    /// A conversation of an ACP harness that a terminal program outside the app went on with by its id is not opened
+    /// again in the Chat view.
+    static func acpWriters() {
+        let table = [ProcessEntry(pid: 501, parent: 1, group: 501), ProcessEntry(pid: 502, parent: 1, group: 502),
+                     ProcessEntry(pid: 503, parent: 1, group: 503)]
+        let programs: [pid_t: String] = [501: "/opt/homebrew/bin/node", 502: "/usr/bin/vim", 503: "/Users/someone/.local/bin/goose"]
+        let words: [pid_t: [String]] = [
+            501: ["node", "/Users/someone/.npm-global/lib/node_modules/@qwen-code/qwen-code/cli.js", "--resume", "0b0e2c1a-0000-4000-8000-000000000001"],
+            502: ["vim", "0b0e2c1a-0000-4000-8000-000000000001", "qwen-notes.txt"],
+            503: ["goose", "session", "--resume", "--session-id", "20261221_1"],
+        ]
+        func outside(_ harness: String, _ session: String, own: Set<pid_t> = []) -> pid_t? {
+            ChatWriters.outside(harness, session: session, own: own, table: table, executable: { programs[$0] }, files: { _ in [] },
+                                arguments: { words[$0] ?? [] })
+        }
+        check(outside("qwen", "0b0e2c1a-0000-4000-8000-000000000001") == 501 && outside("goose", "20261221_1") == 503
+              && outside("qwen", "0b0e2c1a-0000-4000-8000-000000000001", own: [501]) == nil
+              && outside("copilot", "0b0e2c1a-0000-4000-8000-000000000001") == nil && outside("goose", "20261221_2") == nil
+              && outside("qwen", "--resume") == nil,
+              "acp: a terminal program that went on with the conversation by its id has it open; an editor naming it does not")
+    }
+}
+
 // MARK: A real agent (in the VM only)
 
 /// How many of the chat's turns have ended.
-private func acpEnded(_ chat: ChatTranscript) -> Int { chat.turns.filter { $0.stop != nil }.count }
+/// The turns of the person's that ended. A note before the first, such as Hermes Agent's, is a turn of its own.
+private func acpEnded(_ chat: ChatTranscript) -> Int {
+    chat.turns.filter { turn in turn.stop != nil && turn.items.contains { if case .user = $0.content { true } else { false } } }.count
+}
 
 private extension ChatTurn {
     var acpText: String { items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined() }

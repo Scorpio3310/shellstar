@@ -1,0 +1,723 @@
+import Foundation
+import AppKit
+import SwiftUI
+
+// The conversation column's own workings: copying, plans, the to-do list over the composer, writing an earlier message
+// again, and find.
+
+extension Tests {
+    static func chatConversation() async throws {
+        chatConversationForget()
+        chatConversationBlocks()
+        chatConversationCopy()
+        chatConversationFind()
+        chatConversationProse()
+        chatConversationPlanWords()
+        chatConversationCodexRevert()
+        chatConversationHistory()
+        try await chatConversationEdit()
+        try await chatConversationEditCodex()
+        try await chatConversationPlans()
+        chatConversationProblems()
+        try await chatConversationGiveBack()
+        chatConversationAnswers()
+        try await chatConversationRefusals()
+        chatConversationFiles()
+        chatConversationRevert()
+        chatConversationToolTabs()
+    }
+
+    private static func waitFor(_ limit: Duration = .seconds(5), _ done: () async -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while await !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    private static func threeTurns(harness: String = "claude") -> ChatTranscript {
+        var chat = ChatTranscript(session: ChatSession(id: "s", harness: harness, folder: "/Users/person/project", model: large, permission: .ask))
+        for number in 1 ... 3 {
+            chat.apply(.turnStarted(id: "t\(number)"))
+            chat.apply(.user(id: "u\(number)", ChatUserMessage(text: "Message \(number)")))
+            chat.apply(.text(id: "a\(number)", "Reply \(number)"))
+            chat.apply(.turnEnded(.endTurn, usage: nil))
+        }
+        return chat
+    }
+
+    static func chatConversationForget() {
+        var chat = threeTurns()
+        chat.forget(from: "u2")
+        check(chat.turns.map(\.id) == ["t1"] && chat.item("u2") == nil && chat.item("a3") == nil && chat.item("a1") != nil,
+              "Going back to before a message forgets it, its turn and every turn after")
+        chat.apply(.turnStarted(id: "t4"))
+        chat.apply(.user(id: "u4", ChatUserMessage(text: "Again")))
+        check(chat.turns.map(\.id) == ["t1", "t4"] && chat.item("u4") != nil, "The conversation goes on after it")
+
+        var within = threeTurns()
+        within.apply(.turnStarted(id: "t4"))
+        within.apply(.user(id: "u4", ChatUserMessage(text: "First")))
+        within.apply(.text(id: "a4", "Working"))
+        within.apply(.user(id: "u5", ChatUserMessage(text: "Steered")))
+        within.apply(.text(id: "a5", "Done"))
+        within.apply(.turnEnded(.endTurn, usage: nil))
+        within.forget(from: "u5")
+        check(within.turns.last?.items.map(\.id) == ["u4", "a4"], "A message inside a turn keeps what came before it in the turn")
+        within.forget(from: nil)
+        check(within.turns.isEmpty, "Forgetting from nothing forgets all")
+    }
+
+    static func chatConversationBlocks() {
+        var chat = threeTurns()
+        chat.apply(.turnStarted(id: "t4"))
+        chat.apply(.user(id: "u4", ChatUserMessage(text: "Plan it")))
+        chat.apply(.toolStarted(id: "plan-call", name: "ExitPlanMode", kind: .other, title: "Plan"))
+        chat.apply(.toolInput(id: "plan-call", #"{"plan":"1. Test"}"#))
+        var approval = ChatApproval(tool: "plan-call", kind: .other, summary: "Start on the plan", options: [.session, .once, .deny])
+        approval.plan = "1. Test"
+        chat.apply(.approval(id: "ask", approval))
+        let blocks = ChatBlock.of(chat.turns)
+        check(blocks.filter { if case .footer = $0 { true } else { false } }.map(\.id) == ["footer:t1", "footer:t2", "footer:t3"],
+              "Each finished reply ends with its actions, and the turn that runs has none yet")
+        check(blocks.contains { if case .approval(_, let found) = $0 { found.plan == "1. Test" } else { false } }
+              && !blocks.contains { if case .tools(let items) = $0 { items.contains { $0.id == "plan-call" } } else { false } },
+              "A plan's call is shown by its card alone")
+        var records = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
+        records.apply(.turnStarted(id: "r1"))
+        records.apply(.toolStarted(id: "old-plan", name: "ExitPlanMode", kind: .other, title: "Plan"))
+        records.apply(.toolInput(id: "old-plan", ##"{"plan":"# Ship it"}"##))
+        records.apply(.toolFinished(id: "old-plan", output: "Accepted", failed: false))
+        records.apply(.turnEnded(.endTurn, usage: nil))
+        let kept = ChatBlock.of(records.turns)
+        check(kept.contains { if case .proposal(_, let plan, let call) = $0 { plan == "# Ship it" && call.status == .done } else { false } },
+              "A plan from the records is a line that opens to the plan")
+        let placed = ChatBlock.placed(chat.turns)
+        check(placed.first { $0.id == "footer:t2" }?.turn == "t2" && placed.first { $0.id == "u3" }?.turn == "t3",
+              "Each block knows its turn, for the reply's actions under the pointer")
+    }
+
+    static func chatConversationCopy() {
+        var chat = threeTurns()
+        chat.apply(.turnStarted(id: "t4"))
+        chat.apply(.user(id: "u4", ChatUserMessage(text: "Two lines\nhere")))
+        chat.apply(.text(id: "a4a", "First part."))
+        chat.apply(.toolStarted(id: "c", name: "Bash", kind: .execute, title: "ls"))
+        chat.apply(.text(id: "a4b", "Second **part**."))
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        check(ChatCopy.reply(chat.turns[3]) == "First part.\n\nSecond **part**.", "Copy Reply takes all the reply said, in Markdown, without its tools")
+        let whole = ChatCopy.conversation(Array(chat.turns.suffix(2)))
+        check(whole == "**You:**\n\n> Message 3\n\nReply 3\n\n**You:**\n\n> Two lines\n> here\n\nFirst part.\n\nSecond **part**.",
+              "Copy Conversation writes the person's messages as quotes and the replies as they came")
+    }
+
+    static func chatConversationFind() {
+        check(ChatFinding.ranges(of: "cafe", in: "Café, CAFE and cafeteria").count == 3, "Find ignores case and accents")
+        check(ChatFinding.ranges(of: "aa", in: "aaaa").count == 2, "Matches do not overlap")
+        let blocks: [ChatBlock] = [
+            .user(ChatItem(id: "u", content: .user(ChatUserMessage(text: "Fix the total"))), ChatUserMessage(text: "Fix the total")),
+            .text(ChatItem(id: "m", content: .assistant(ChatText(text: "The total:\n\n```\ntotal = 2\n```\n\n- total again", streaming: false))), ChatText(text: "The total:\n\n```\ntotal = 2\n```\n\n- total again", streaming: false)),
+            .notice(ChatItem(id: "n", content: .notice(ChatNote(level: .info, text: "total"))), ChatNote(level: .info, text: "total")),
+        ]
+        let matches = ChatFinding.matches(blocks, "total")
+        check(matches == [ChatFindMatch(block: "u", index: 0), ChatFindMatch(block: "m", index: 0), ChatFindMatch(block: "m", index: 1), ChatFindMatch(block: "m", index: 2)],
+              "Find looks through the person's messages and the replies with their code, not through notes")
+        let marked = ChatFinding.marked("a total and a total", ChatFindMark(query: "total", current: 1))
+        let grounds = marked.runs.compactMap(\.backgroundColor).count
+        check(grounds == 2, "Each match has a ground, the chosen one its own")
+        var find = ChatFind()
+        find.query = "x"
+        check(find.looking == nil, "A closed bar marks nothing")
+        find.open()
+        check(find.looking == "x" && find.asked == 1, "Opening the bar marks what it looks for, and asks for the field")
+    }
+
+    static func chatConversationProse() {
+        let segments = ChatMarkdown.segments("# Title\n\nA paragraph.\n\n- one\n- two\n\n```\ncode\n```\n\n1. first\n\n---\n\n> quoted")
+        let kinds = segments.map { segment -> String in
+            switch segment {
+            case .prose(let blocks): "prose \(blocks.count)"
+            case .code: "code"
+            case .table: "table"
+            case .rule: "rule"
+            }
+        }
+        check(kinds == ["prose 4", "code", "prose 1", "rule", "prose 1"], "Running text is one part between code, tables and rules")
+        if case .prose(let blocks) = segments[0] {
+            let text = ChatProse.attributed(blocks, style: ChatProse.Style()).string
+            check(text == "Title\nA paragraph.\n•\tone\n•\ttwo", "Running text is one text, lists with their marks, for a selection across it")
+        }
+        if case .prose(let blocks) = segments[2] {
+            check(ChatProse.attributed(blocks, style: ChatProse.Style(), caret: true).string == "1.\tfirst\u{2060}▏", "Numbers keep their own, and words that still come a caret")
+        }
+        let styled = ChatProse.inline("Use `npm test` **now**", font: .systemFont(ofSize: 13), colour: .labelColor)
+        let code = styled.attribute(.font, at: 5, effectiveRange: nil) as? NSFont
+        let bold = styled.attribute(.font, at: styled.length - 1, effectiveRange: nil) as? NSFont
+        check(code?.isFixedPitch == true && bold?.fontDescriptor.symbolicTraits.contains(.bold) == true,
+              "Inline code is monospaced and bold words bold")
+        let found = ChatProse.attributed([.paragraph("Total and total")], style: ChatProse.Style(), mark: ChatFindMark(query: "total", current: 2), first: 1)
+        check(found.attribute(.foregroundColor, at: 10, effectiveRange: nil) as? NSColor == .black
+              && found.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor != .black,
+              "The chosen match is counted on from the matches before the text")
+    }
+
+    static func chatConversationPlanWords() {
+        let approval = ChatApproval(tool: nil, kind: .other, summary: "Plan", options: [.session, .once, .deny])
+        check(ChatApprovalWords.planning(approval) == [.deny, .once, .session]
+              && ChatApprovalWords.planning(approval).map(ChatApprovalWords.plan) == ["Keep Planning", "Ask Before Edits", "Accept Edits"],
+              "A plan's card offers Keep Planning, Ask Before Edits and Accept Edits")
+        var kept = approval
+        kept.resolution = .chosen(.deny)
+        check(ChatApprovalWords.planned(kept, feedback: " Add docs ") == "Kept planning: Add docs"
+              && ChatApprovalWords.planned(kept) == "Kept planning", "A plan planned on says what the person asked for")
+        var started = approval
+        started.resolution = .chosen(.session)
+        check(ChatApprovalWords.planned(started) == "Started on the plan, accepting edits", "A plan started on says how")
+        check(ChatTimes.length(41) == "41 s" && ChatTimes.length(125) == "2 min 5 s" && ChatTimes.length(3_720) == "1 h 2 min",
+              "How long a turn took, in a few words")
+    }
+
+    static func chatConversationCodexRevert() {
+        let request = CodexAppServer.ClientRequest.threadRevert(.init(threadId: "th", beforeTurnId: "t2"))
+        let params = (try? JSONEncoder().encode(request.params)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
+        check(request.method == "thread/revert" && params == ["threadId": "th", "beforeTurnId": "t2"],
+              "Codex goes back with thread/revert, before a turn")
+        if case .threadRevert = CodexAppServer.Reply(.threadRevert, result: .object([:])) {} else { check(false, "Its response is read") }
+    }
+
+    /// Claude Code's records of a conversation that went back keep the messages that went: the chat reads its chain.
+    static func chatConversationHistory() {
+        func record(_ type: String, _ id: String, _ parent: String?, _ text: String = "") -> Substring {
+            Substring(#"{"type":"\#(type)","uuid":"\#(id)","parentUuid":\#(parent.map { "\"\($0)\"" } ?? "null"),"message":{"content":"\#(text)"}}"#)
+        }
+        let straight = [record("user", "u1", nil, "One"), record("assistant", "a1", "u1"), #"{"type":"file-history-snapshot"}"#,
+                        record("user", "u2", "a1", "Two"), record("assistant", "a2", "u2")]
+        check(ClaudeHistory.current(straight) == straight, "A conversation that never went back is read as it was written")
+        let rewound = straight + [#"{"type":"last-prompt","leafUuid":"a1","rewound":true,"cutUuid":"u2"}"#]
+        check(ClaudeHistory.current(rewound).count == 4 && !ClaudeHistory.current(rewound).contains { $0.contains("u2") && $0.contains("Two") },
+              "A conversation that went back and has nothing after is read up to where it went back to")
+        let again = rewound + [record("user", "u3", "a1", "Three"), record("assistant", "a3", "u3")]
+        let read = ClaudeHistory.current(again)
+        check(read.compactMap { ClaudeStreamJSON.parse($0)?["uuid"]?.string } == ["u1", "a1", "u3", "a3"],
+              "The messages after it follow the earlier one, and what went is left out")
+        let compacted = [record("user", "u1", nil, "One"), record("assistant", "a1", "u1"),
+                         #"{"type":"system","subtype":"compact_boundary","uuid":"c1","parentUuid":null,"logicalParentUuid":"a1"}"#,
+                         record("user", "u2", "c1", "Two"), record("assistant", "a2", "u2")]
+        check(ClaudeHistory.current(compacted) == compacted, "A compaction does not cut the conversation")
+    }
+
+    /// Writing an earlier message again, on an engine that goes back and puts files back as Claude Code does.
+    static func chatConversationEdit() async throws {
+        let engine = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: "/Users/person/project", model: large, session: nil) { _ in engine }
+        check(conversation.rewinding == [.conversation, .files], "Claude Code can go back before it has started")
+        for text in ["First", "Second"] {
+            conversation.draft = text
+            try await conversation.submit()
+            _ = await waitFor { conversation.status == .working }
+            await engine.say(.text(id: "reply-" + text, "Done: " + text), .turnEnded(.endTurn, usage: nil))
+            _ = await waitFor { conversation.status == .idle }
+        }
+        let ids = conversation.messages.map(\.item.id)
+        check(ids == ["user-1", "user-2"] && conversation.seen["user-1"] != nil && conversation.took["turn-1"] != nil,
+              "The person's messages are known in order, with when they came and how long their turns took")
+        conversation.draft = "kept words"
+        conversation.edit("user-1")
+        check(conversation.draft == "First" && conversation.editing?.messages == 2 && conversation.editing?.turns == 2
+              && conversation.editing?.consequence == "Sending goes back to before this message: it and 1 later message go, with the replies.",
+              "Edit puts the message in the composer, and says what sending it takes back")
+        let previewed = await waitFor { conversation.editing?.preview != nil }
+        let askedPreview = await engine.asked.contains("preview user-1")
+        check(previewed && conversation.editing?.restores == true && askedPreview,
+              "The harness is asked what putting the files back would do")
+        conversation.cancelEdit()
+        check(conversation.editing == nil && conversation.draft == "kept words" && conversation.turns.count == 2,
+              "Cancel gives the composer back what it held, and the conversation stays")
+        conversation.edit("user-2")
+        _ = await waitFor { conversation.editing?.preview != nil }
+        conversation.editing?.files = true
+        conversation.draft = "Second, better"
+        try await conversation.submit()
+        let resent = await waitFor { await engine.asked.last == "send Second, better" }
+        let rewound = await engine.asked.contains("rewind user-2 turn-2 files")
+        check(resent && rewound,
+              "Sending goes back to before the message, with the files as chosen, and sends the new words")
+        check(await waitFor { conversation.turns.count == 2 && conversation.messages.map(\.item.id) == ["user-1", "user-3"] }
+              && conversation.editing == nil && conversation.draft.isEmpty,
+              "The message and what came after it are gone, and the new one takes their place")
+        check(!conversation.editable("user-3"), "A message cannot be written again while its turn runs")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await waitFor { conversation.editable("user-3") }, "Once the turn is over it can")
+        await conversation.end()
+
+        let plain = FakeChatEngine(harness: "pi")
+        let other = ChatSessionController(harness: "pi", folder: "/p", model: large, session: nil) { _ in plain }
+        other.draft = "Hello"
+        try await other.submit()
+        _ = await waitFor { other.status == .working }
+        await plain.say(.turnEnded(.endTurn, usage: nil))
+        _ = await waitFor { other.status == .idle }
+        check(other.rewinding.isEmpty && !other.editable("user-1"), "A harness that cannot go back offers no Edit")
+        await other.end()
+    }
+
+    /// Codex goes back by whole turns: only a message that begins its turn can be written again.
+    static func chatConversationEditCodex() async throws {
+        let engine = FakeChatEngine(harness: "codex")
+        let conversation = ChatSessionController(harness: "codex", folder: "/p", model: large, session: nil) { _ in engine }
+        conversation.draft = "Begin"
+        try await conversation.submit()
+        _ = await waitFor { conversation.status == .working }
+        await engine.say(.user(id: "steer", ChatUserMessage(text: "And this")), .turnEnded(.endTurn, usage: nil))
+        _ = await waitFor { conversation.status == .idle }
+        check(conversation.editable("user-1") && !conversation.editable("steer"), "A message sent into a turn that ran cannot be written again in Codex")
+        await conversation.end()
+    }
+
+    /// A plan's card answers through the engine, with what the person wrote when they keep planning; the to-do list
+    /// over the composer is the newest plan while it matters.
+    static func chatConversationPlans() async throws {
+        let engine = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+        conversation.draft = "Plan the cart"
+        try await conversation.submit()
+        _ = await waitFor { conversation.status == .working }
+        var approval = ChatApproval(tool: nil, kind: .other, summary: "Start on the plan", options: [.session, .once, .deny])
+        approval.plan = "1. Total\n2. Tests"
+        await engine.say(.approval(id: "plan", approval))
+        _ = await waitFor { conversation.pendingApproval != nil }
+        try await conversation.decide("plan", .deny, feedback: "  Add docs ")
+        check(await waitFor { await engine.asked.last == "respond plan deny: Add docs" } && conversation.feedback["plan"] == "Add docs",
+              "Keep Planning sends what the person wrote, and the card keeps it")
+        let todos = [ChatTodo(text: "Total", status: .done), ChatTodo(text: "Tests", status: .active)]
+        await engine.say(.plan(id: "todo", todos))
+        check(await waitFor { conversation.pinnedPlan?.id == "todo" }, "The newest plan of steps is over the composer while the turn runs")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await waitFor { conversation.status == .idle }
+        check(conversation.pinnedPlan?.id == "todo", "and while steps are left")
+        await engine.say(.plan(id: "todo", todos.map { ChatTodo(text: $0.text, status: .done) }))
+        check(await waitFor { conversation.pinnedPlan == nil }, "A plan that is done and whose turn is over goes back into the column")
+        await conversation.end()
+    }
+}
+
+extension Tests {
+    /// What went wrong at a turn's end is a card, which takes the place of the note of the same error; the program's
+    /// end is the card of the turn it ended, or one of its own.
+    static func chatConversationProblems() {
+        check(ChatProblem.of(.maxTokens) == .cut && ChatProblem.of(.refusal) == .refused && ChatProblem.of(.endTurn) == nil
+              && ChatProblem.of(.cancelled) == nil && ChatProblem.of(.error(nil)) == .failed(nil),
+              "A turn's end says its problem")
+        for words in ["Prompt is too long", "Codex ran out of room in the model's context window.",
+                      "This model's maximum context length is 32768 tokens", "the request exceeds the available context size"] {
+            check(ChatProblem.of(.error(words)) == .tooLarge(words), "Too large for the context: " + words)
+        }
+        check(ChatProblem.of(.error("Overloaded")) == .failed("Overloaded"), "Another error is a failure")
+
+        var chat = ChatTranscript(session: ChatSession(id: "s", harness: "codex", folder: "/p", model: large, permission: .ask))
+        chat.apply(.turnStarted(id: "t1"))
+        chat.apply(.user(id: "u1", ChatUserMessage(text: "Go")))
+        chat.apply(.notice(id: "n1", ChatNote(level: .error, text: "stream disconnected\nretry later")))
+        chat.apply(.turnEnded(.error("stream disconnected"), usage: nil))
+        let blocks = ChatBlock.of(chat.turns)
+        check(!blocks.contains { if case .notice = $0 { true } else { false } }
+              && blocks.last == .problem(turn: "t1", .failed("stream disconnected\nretry later")),
+              "The card takes the place of the note of the same error, with its longer words")
+
+        chat.apply(.turnStarted(id: "t2"))
+        chat.apply(.user(id: "u2", ChatUserMessage(text: "Again")))
+        chat.apply(.notice(id: "n2", ChatNote(level: .error, text: "a hook failed")))
+        chat.apply(.turnEnded(.maxTokens, usage: nil))
+        let second = ChatBlock.placed(chat.turns).filter { $0.turn == "t2" }.map(\.block)
+        check(second.contains { if case .notice = $0 { true } else { false } } && second.last == .problem(turn: "t2", .cut),
+              "A reply cut at its longest keeps the notes of other things")
+
+        let placed = ChatBlock.placed(chat.turns)
+        check(ChatBlock.ending(placed, phase: .running) == placed && ChatBlock.ending(placed, phase: .ended(error: nil)) == placed,
+              "A program that runs, or that was ended, has no card")
+        let gone = ChatBlock.ending(placed, phase: .ended(error: "Codex exited with status 1"))
+        check(gone.count == placed.count + 1 && gone.last?.block == .problem(turn: ChatProblem.program, .exited("Codex exited with status 1")),
+              "A program that went with no turn open has a card of its own at the end")
+        chat.apply(.turnStarted(id: "t3"))
+        chat.apply(.user(id: "u3", ChatUserMessage(text: "Once more")))
+        chat.apply(.ended(error: "Codex exited with status 1"))
+        let cut = ChatBlock.placed(chat.turns), ended = ChatBlock.ending(cut, phase: .ended(error: "Codex exited with status 1"))
+        check(ended.count == cut.count && ended.last?.block == .problem(turn: "t3", .exited("Codex exited with status 1")),
+              "The turn the program's end cut short says that the harness stopped")
+    }
+
+    /// A message the harness never answered, because its program went, goes back into the composer.
+    static func chatConversationGiveBack() async throws {
+        let engine = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+        conversation.draft = "Fix the total"
+        try await conversation.submit()
+        _ = await waitFor { conversation.status == .working }
+        check(conversation.draft.isEmpty && conversation.unanswered?.text == "Fix the total", "A sent message waits for its answer")
+        await engine.say(.ended(error: "Claude Code exited with status 1"))
+        check(await waitFor { conversation.draft == "Fix the total" } && conversation.unanswered == nil,
+              "The program went before it answered: the message is back in the composer")
+        guard case .ended(let error)? = Optional(conversation.phase), error != nil else { return check(false, "The program's end is known") }
+
+        let next = FakeChatEngine()
+        let answered = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in next }
+        answered.draft = "Hello"
+        try await answered.submit()
+        _ = await waitFor { answered.status == .working }
+        await next.say(.textDelta(id: "r", "Hi"))
+        _ = await waitFor { answered.unanswered == nil }
+        await next.say(.ended(error: "Claude Code exited with status 1"))
+        _ = await waitFor { if case .ended = answered.phase { true } else { false } }
+        check(answered.draft.isEmpty, "A message that was answered stays in the conversation")
+        await conversation.end()
+        await answered.end()
+    }
+
+    /// The approval card's answers: the app's for Claude Code and Codex, the harness's own by their labels for ACP's,
+    /// none of them folded into another.
+    static func chatConversationAnswers() {
+        let claude = ChatApproval(tool: nil, kind: .execute, summary: "Run ls", options: [.once, .session, .always, .deny])
+        let made = ChatApprovalWords.answers(claude, harness: "claude")
+        check(made.deny?.title == "Deny" && made.buttons.map(\.title) == ["Allow in This Project", "Allow Once"]
+              && made.more.map(\.title) == ["Allow for This Chat"] && made.once?.option == .once && made.remembered?.option == .always,
+              "Claude Code's card: Deny, its rule and Allow Once, this chat in the menu")
+        let codex = ChatApprovalWords.answers(claude, harness: "codex")
+        check(codex.buttons.map(\.option) == [.session, .once] && codex.more.map(\.option) == [.always] && codex.remembered?.option == .session,
+              "Codex's card remembers for this chat")
+        var pi = ChatApproval(tool: nil, kind: .execute, summary: "Run rm", options: [])
+        pi.choices = [ChatApprovalChoice(id: "allow", label: "Allow", kind: .allowOnce, option: .once),
+                      ChatApprovalChoice(id: "always", label: "Always allow", kind: .allowAlways, option: .session),
+                      ChatApprovalChoice(id: "reject", label: "Reject", kind: .rejectOnce, option: .deny),
+                      ChatApprovalChoice(id: "never", label: "Always reject", kind: .rejectAlways, option: .deny)]
+        pi.options = ChatApprovalChoice.options(pi.choices)
+        let own = ChatApprovalWords.answers(pi, harness: "omp")
+        check(own.deny?.id == "reject" && own.deny?.title == "Reject" && own.buttons.map(\.title) == ["Always allow", "Allow"]
+              && own.more.map(\.title) == ["Always reject"] && own.once?.id == "allow",
+              "An ACP agent's choices are its own words, and its second refusal is in the menu, not folded")
+        var plain = ChatApproval(tool: nil, kind: .execute, summary: "Run", options: [])
+        plain.choices = [ChatApprovalChoice(id: "a", label: nil, kind: .allowOnce, option: .once),
+                         ChatApprovalChoice(id: "r", label: nil, kind: .rejectOnce, option: .deny)]
+        plain.options = ChatApprovalChoice.options(plain.choices)
+        let goose = ChatApprovalWords.answers(plain, harness: "goose")
+        check(goose.buttons.map(\.title) == ["Allow Once"] && goose.deny?.title == "Deny", "A choice without words has the app's")
+    }
+
+    /// Deny with a note: Claude Code hears it as the reason; Codex as the next message once its turn is over. A
+    /// subagent's approval is in the column, and names the agent.
+    static func chatConversationRefusals() async throws {
+        let engine = FakeChatEngine(harness: "codex")
+        let conversation = ChatSessionController(harness: "codex", folder: "/p", model: large, session: nil) { _ in engine }
+        conversation.draft = "Install it"
+        try await conversation.submit()
+        _ = await waitFor { conversation.status == .working }
+        await engine.say(.approval(id: "a1", ChatApproval(tool: nil, kind: .execute, summary: "Run npm i", options: [.once, .deny])))
+        _ = await waitFor { conversation.pendingApproval != nil }
+        try await conversation.answer("a1", choosing: "deny", option: .deny, saying: " Use pnpm ", own: false)
+        let refused = await engine.asked.contains("respond a1 deny")
+        check(refused && conversation.queued.map(\.text) == ["Use pnpm"] && conversation.feedback["a1"] == "Use pnpm",
+              "Codex is denied, and the note waits to go as the next message")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await waitFor { await engine.asked.last == "send Use pnpm" }, "The note goes once the turn is over")
+        await conversation.end()
+
+        let claude = FakeChatEngine()
+        let chat = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in claude }
+        chat.draft = "Look"
+        try await chat.submit()
+        _ = await waitFor { chat.status == .working }
+        await claude.say(.toolStarted(id: "agent-1", name: "Task", kind: .other, title: "Find the cart bug"),
+                         .toolInput(id: "agent-1", #"{"description":"Find the cart bug","subagent_type":"Explore","prompt":"…"}"#),
+                         .child(of: "agent-1", .approval(id: "a2", ChatApproval(tool: nil, kind: .read, summary: "Read .env", options: [.once, .deny]))))
+        _ = await waitFor { chat.transcript.item("a2") != nil }
+        check(ChatBlock.of(chat.turns).contains { $0.id == "a2" } && chat.asker(of: "a2") == "Explore agent: Find the cart bug",
+              "A subagent's approval is in the column, and names the agent")
+        try await chat.answer("a2", choosing: "deny", option: .deny, saying: "Not the secrets", own: false)
+        check(await waitFor { await claude.asked.last == "respond a2 deny: Not the secrets" } && chat.queued.isEmpty,
+              "Claude Code hears the note as the reason")
+        await chat.end()
+    }
+
+    /// Files the conversation names open, with their lines; addresses of this Mac open beside the chat.
+    static func chatConversationFiles() {
+        check(ChatFiles.located("src/a.ts:42") == ("src/a.ts", 42) && ChatFiles.located("src/a.ts:42:7") == ("src/a.ts", 42)
+              && ChatFiles.located("a:b").line == nil && ChatFiles.located("src/a.ts").line == nil, "A path's line is read off its end")
+        check(["src/lib/cart.ts", "cart.ts", "README.md", "~/notes/x", "src/a.ts:3"].allSatisfy(ChatFiles.looksLikePath)
+              && !["npm test", "total()", "https://example.com", "a=b", "v1.2", "--force", "x"].contains(where: ChatFiles.looksLikePath),
+              "Inline code reads as a path only when it looks like one")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-files-\(UUID().uuidString)").path
+        try? FileManager.default.createDirectory(atPath: folder + "/src", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        FileManager.default.createFile(atPath: folder + "/src/x.ts", contents: Data("one\ntwo\nthree\n".utf8))
+        let url = ChatFiles.resolve("src/x.ts", folder: folder)
+        check(url?.path.hasSuffix("/src/x.ts") == true && ChatFiles.resolve("src/none.ts", folder: folder) == nil
+              && ChatFiles.resolve(folder + "/src/x.ts", folder: "/elsewhere") != nil, "A path is a file of the project's, or an absolute one")
+        if let url {
+            let link = ChatFiles.link(url, line: 3)
+            check(link.scheme == ChatFiles.scheme && ChatFiles.target(link)?.url.path == url.path && ChatFiles.target(link)?.line == 3,
+                  "A file's link says its path and line")
+            check(ChatFiles.file(URL(string: "src/x.ts:2")!, folder: folder)?.line == 2 && ChatFiles.file(URL(string: "src/no.ts")!, folder: folder) == nil
+                  && ChatFiles.file(URL(string: "https://example.com")!, folder: folder) == nil,
+                  "A Markdown link to a path in the project opens the file")
+        }
+        let linked = ChatProse.attributed([.paragraph("See `src/x.ts:2` and `npm test`.")], style: ChatProse.Style(), folder: folder)
+        var links: [URL] = []
+        linked.enumerateAttribute(.link, in: NSRange(location: 0, length: linked.length)) { value, _, _ in if let url = value as? URL { links.append(url) } }
+        check(links.count == 1 && ChatFiles.target(links[0])?.line == 2, "Code that names a file is a link to it, at its line")
+        let unlinked = ChatProse.attributed([.paragraph("See `src/x.ts`.")], style: ChatProse.Style())
+        var none = 0
+        unlinked.enumerateAttribute(.link, in: NSRange(location: 0, length: unlinked.length)) { value, _, _ in if value != nil { none += 1 } }
+        check(none == 0, "Without the project's folder nothing is linked")
+        let addresses = ChatProse.attributed([.paragraph("Open http://localhost:5173/cart or `http://127.0.0.1:8080`, or write to person@example.com.")],
+                                             style: ChatProse.Style())
+        var found: [String] = []
+        addresses.enumerateAttribute(.link, in: NSRange(location: 0, length: addresses.length)) { value, _, _ in
+            if let url = value as? URL { found.append(url.absoluteString) }
+        }
+        check(found == ["http://localhost:5173/cart", "http://127.0.0.1:8080", "mailto:person@example.com"],
+              "Web addresses in the words and in code are links, and so are e-mail addresses")
+        check(ChatFiles.local(URL(string: "http://localhost:5173/cart")!) && ChatFiles.local(URL(string: "http://127.0.0.1:8080")!)
+              && ChatFiles.local(URL(string: "http://shop.localhost:3000")!) && !ChatFiles.local(URL(string: "https://example.com")!),
+              "Addresses of this Mac open in the browser beside the chat")
+        check(ChatFiles.lineLink("Cursor", path: "/a b/c.ts", line: 4)?.absoluteString == "cursor://file/a%20b/c.ts:4"
+              && ChatFiles.lineLink("/Applications/Zed.app", path: "/c.ts", line: 9)?.absoluteString == "zed://file/c.ts:9"
+              && ChatFiles.lineLink("TextEdit", path: "/c.ts", line: 1) == nil, "Editors that take a line are opened at it")
+    }
+
+    /// Taking a change back: the lines it made are found where it says or nearest, and put back as they were.
+    static func chatConversationRevert() {
+        let hunk = DiffModel.Hunk(oldStart: 2, newStart: 2, lines: [
+            .init(kind: .context, text: "b"), .init(kind: .removed, text: "c"), .init(kind: .added, text: "NEW"), .init(kind: .context, text: "d")])
+        check(ChatRevert.reverted("a\nb\nNEW\nd\n", hunk) == "a\nb\nc\nd\n", "A part is put back where it was")
+        check(ChatRevert.reverted("x\ny\na\nb\nNEW\nd", hunk) == "x\ny\na\nb\nc\nd", "where it is now, when lines came before it")
+        check(ChatRevert.reverted("a\nb\nchanged\nd\n", hunk) == nil, "A part that has changed since is left as it is")
+        let added = DiffModel.Hunk(oldStart: 1, newStart: 2, lines: [.init(kind: .context, text: "a"), .init(kind: .added, text: "z")])
+        check(ChatRevert.reverted("a\nz\n", added) == "a\n", "Lines that were added go")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-revert-\(UUID().uuidString)").path
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        FileManager.default.createFile(atPath: folder + "/cart.ts", contents: Data("a\nb\nNEW\nd\nz\n".utf8))
+        let second = DiffModel.Hunk(oldStart: 4, newStart: 4, lines: [.init(kind: .context, text: "d"), .init(kind: .added, text: "z")])
+        let file = DiffModel(path: "cart.ts", hunks: [hunk, second])
+        let keys = (try? ChatRevert.revert([second], of: file, folder: folder)) ?? []
+        check((try? String(contentsOfFile: folder + "/cart.ts", encoding: .utf8)) == "a\nb\nNEW\nd\n" && keys == [ChatRevert.key("cart.ts", second)],
+              "One part of a file is taken back")
+        check(ChatRevert.remaining([file], reverted: Set(keys)).first?.hunks == [hunk], "and is left out of the changes")
+        _ = try? ChatRevert.revert([hunk], of: file, folder: folder)
+        check(ChatRevert.remaining([file], reverted: Set([hunk, second].map { ChatRevert.key("cart.ts", $0) })).isEmpty,
+              "A file with no part left goes")
+        do {
+            try ChatRevert.revert([hunk], of: file, folder: folder)
+            check(false, "A part taken back already cannot be taken back again")
+        } catch {
+            check((error as? ChatRevert.Failure) == .changed("cart.ts"), "A part taken back already cannot be taken back again")
+        }
+        let gone = DiffModel(path: "old.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 0, lines: [.init(kind: .removed, text: "kept")])], deleted: true)
+        _ = try? ChatRevert.revert(gone.hunks, of: gone, folder: folder, whole: true)
+        check((try? String(contentsOfFile: folder + "/old.ts", encoding: .utf8)) == "kept\n", "A file the chat deleted is written again")
+    }
+
+    /// Every tool call opens to its input and output as the harness gave them.
+    static func chatConversationToolTabs() {
+        var bash = ChatToolCall(name: "Bash", kind: .execute, title: "ls", input: #"{"description":"List","command":"ls"}"#, inputState: .whole, status: .done)
+        check(ChatToolTab.tabs(bash) == [.input] && ChatToolWords.opens(bash), "A call with nothing but its input opens to it")
+        bash.output = "a\nb"
+        check(ChatToolTab.tabs(bash) == [.shown, .input] && ChatToolTab.shown.title(bash) == "Output", "A command shows its output, and its input")
+        check(ChatToolTab.input(bash) == "{\n  \"command\" : \"ls\",\n  \"description\" : \"List\"\n}", "The input is set out over lines")
+        var edit = ChatToolCall(name: "Edit", kind: .edit, title: "a.ts", input: "{}", inputState: .whole, status: .done)
+        edit.diffs = [DiffModel(path: "a.ts", hunks: [])]
+        check(ChatToolTab.tabs(edit) == [.shown, .input] && ChatToolTab.shown.title(edit) == "Changes", "An edit shows its changes, and its input")
+        edit.output = "The file was edited."
+        check(ChatToolTab.tabs(edit) == [.shown, .input, .output], "and its output where it has one")
+        let writing = ChatToolCall(name: "Bash", kind: .execute, title: "", input: "{\"comm", inputState: .streaming)
+        check(ChatToolTab.tabs(writing).isEmpty && !ChatToolWords.opens(writing), "A call still being written does not open")
+        check(ChatToolTab.input(ChatToolCall(name: "x", kind: .other, title: "", input: "not json", inputState: .incomplete)) == "not json",
+              "Input that is not JSON shows as it came")
+    }
+
+    static let cartPlan = """
+    # Fix the cart total with discount codes
+
+    The total takes the discount off **after** the shipping, so WELCOME20 also takes 20% off the delivery.
+
+    ## Steps
+
+    1. Take the discount off the items' sum in `total()`, before the shipping.
+    2. Round each line to the cent, as the receipt does.
+    3. Add tests for WELCOME20 with and without free shipping.
+    4. Run the cart tests, then check the cart page in the browser.
+
+    ## Files
+
+    - `src/lib/cart.ts`
+    - `src/lib/cart.test.ts`
+    """
+    static let cartTodos = [
+        ChatTodo(text: "Read how the total is worked out", status: .done),
+        ChatTodo(text: "Take the discount off before the shipping", status: .done),
+        ChatTodo(text: "Round each line to the cent", status: .active),
+        ChatTodo(text: "Add tests for WELCOME20", status: .pending),
+        ChatTodo(text: "Run the cart tests", status: .pending),
+        ChatTodo(text: "Check the cart page in the browser", status: .pending),
+        ChatTodo(text: "Write a line for the changelog", status: .pending),
+    ]
+
+    /// The conversation's own parts, in pictures: a plan to start on, the to-do list over the composer with find open,
+    /// and an earlier message written again.
+    static func renderChatConversation(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let folder = state.projects.first { $0.path.hasSuffix("/coffee-store") }?.path ?? state.projects[0].path
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        state.recent = [large: Speed(generation: 47, prompt: 1180)]
+        let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+            .environment(\.appearsActive, true))
+        func spin(_ done: () -> Bool) {
+            let end = Date().addingTimeInterval(5)
+            while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        func chat(_ harness: String, permission: ChatPermission, turns: [(String, [ChatEvent])]) -> (OpenChat, ChatSessionController, FakeChatEngine) {
+            let engine = FakeChatEngine(harness: harness)
+            let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: turns[0].0)
+            chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+            terminals.add(chat)
+            let conversation = ChatSessionController(harness: harness, folder: folder, model: large, permission: permission,
+                                                     session: chat.session) { _ in engine }
+            chat.enterChat(conversation, resting: false)
+            conversation.load(nil)
+            for (message, events) in turns {
+                spin { conversation.transcript.openTurn == nil }
+                Task { try? await conversation.send(message) }
+                spin { conversation.status == .working }
+                Task { for event in events { await engine.say(event) } }
+                spin { conversation.items.count >= 2 }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            }
+            return (chat, conversation, engine)
+        }
+        let ended = ChatEvent.turnEnded(.endTurn, usage: ChatUsage(input: 900, cachedInput: 30_000, output: 400, context: 31 * 1024, window: 128 * 1024))
+
+        // Claude Code has a plan, in plan mode, and asks to start on it.
+        var approval = ChatApproval(tool: "plan-1", kind: .other, summary: "Start on the plan", options: [.session, .once, .deny])
+        approval.plan = Self.cartPlan
+        let (planning, plan, _) = chat("claude", permission: .plan, turns: [("Plan how to fix the cart total with discount codes.", [
+            .text(id: "plan-text", "I read the cart code and its tests. Here is what I would change."),
+            .toolStarted(id: "plan-1", name: "ExitPlanMode", kind: .other, title: "Plan"),
+            .toolInput(id: "plan-1", #"{"plan":"…"}"#),
+            .usage(ChatUsage(input: 800, cachedInput: 26_000, output: 300, context: 27 * 1024, window: 128 * 1024)),
+            .approval(id: "plan-ask", approval)])])
+        spin { plan.pendingApproval != nil }
+        plan.turnBegan = Date().addingTimeInterval(-63)
+        state.show(planning)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(planning.surface == .chat && plan.pendingApproval?.approval.plan != nil, "A plan waits on its card · " + suffix)
+        try render(window, "ChatView-Plan-" + suffix, Self.chatViewSize)
+        terminals.close(planning)
+
+        // Work on the plan: the list over the composer, code with its Copy, a finished reply's actions, and find.
+        let todos = Self.cartTodos
+        let (working, work, _) = chat("claude", permission: .acceptEdits, turns: [
+            ("Where is the cart total worked out?", [
+                .text(id: "where", "In `src/lib/cart.ts`. The total is the items' sum less the discount:\n\n```ts\nexport function total(items: Item[], code?: string) {\n  const sum = items.reduce((all, item) => all + item.price * item.count, 0)\n  return sum - discount(sum, code)\n}\n```\n\nThe discount comes from `codes.ts`, which knows **WELCOME20**."),
+                ended]),
+            ("Fix the total, then run the cart tests.", [
+                .plan(id: "todo-1", todos),
+                .text(id: "doing", "Working through the plan: the discount is taken off before the shipping now."),
+                .toolStarted(id: "edit-1", name: "Edit", kind: .edit, title: "src/lib/cart.ts"),
+                .toolFinished(id: "edit-1", output: "", failed: false)]),
+        ])
+        spin { work.pinnedPlan != nil }
+        work.turnBegan = Date().addingTimeInterval(-28)
+        work.find.query = "total"
+        work.find.open()
+        work.find.current = 2
+        state.show(working)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        check(work.pinnedPlan?.todos.count == todos.count, "The plan of steps is over the composer while the turn runs · " + suffix)
+        try render(window, "ChatView-Todos-" + suffix, Self.chatViewSize)
+        terminals.close(working)
+
+        // An earlier message written again: what sending it takes back, and the files to put back.
+        let (editing, edit, _) = chat("claude", permission: .acceptEdits, turns: [
+            ("Add a WELCOME20 code that takes 20% off.", [.text(id: "e1", "Added it to `codes.ts`, with a test."), ended]),
+            ("Show the discount as its own line in the cart.", [.text(id: "e2", "The cart shows **Discount −€3.15** above the total now."), ended]),
+        ])
+        spin { edit.status == .idle }
+        edit.edit(edit.messages[0].item.id)
+        spin { edit.editing?.preview != nil }
+        edit.editing?.files = true
+        edit.draft = "Add a WELCOME20 code that takes 20% off, but not on gift cards."
+        state.show(editing)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        check(edit.editing?.restores == true, "Editing an earlier message offers to put the files back · " + suffix)
+        try render(window, "ChatView-Edit-" + suffix, Self.chatViewSize)
+        terminals.close(editing)
+
+        // An Explore agent asks to run a command; the chat has changed files, as the strip over the composer says.
+        let cartDiff = DiffModel(path: folder + "/src/lib/cart.ts", hunks: [DiffModel.Hunk(oldStart: 41, newStart: 41, lines: [
+            .init(kind: .context, text: "  const discount = applyCode(subtotal, cart.code);"),
+            .init(kind: .removed, text: "  return subtotal + shipping(cart);"),
+            .init(kind: .added, text: "  const total = subtotal - discount + shipping(cart);"),
+            .init(kind: .added, text: "  return Math.round(total * 100) / 100;")])])
+        let testDiff = DiffModel(path: folder + "/src/lib/cart.test.ts", hunks: [DiffModel.Hunk(oldStart: 12, newStart: 12, lines: [
+            .init(kind: .context, text: "describe('cart', () => {"),
+            .init(kind: .added, text: "  it('takes WELCOME20 off the total', () => expect(total(withCode)).toBe(12.6));")])])
+        var asking = ChatApproval(tool: "agent-bash", kind: .execute, summary: "Run npm test -- cart", options: [.once, .session, .always, .deny])
+        asking.detail = "Runs the cart's tests."
+        let (agent, ask, _) = chat("claude", permission: .ask, turns: [
+            ("Fix the discount in the cart total.", [
+                .toolStarted(id: "edit-c", name: "Edit", kind: .edit, title: "src/lib/cart.ts"),
+                .toolInput(id: "edit-c", #"{"file_path":"src/lib/cart.ts"}"#),
+                .toolUpdated(id: "edit-c", ChatToolUpdate(diffs: [cartDiff])),
+                .toolFinished(id: "edit-c", output: "", failed: false),
+                .toolStarted(id: "edit-t", name: "Edit", kind: .edit, title: "src/lib/cart.test.ts"),
+                .toolUpdated(id: "edit-t", ChatToolUpdate(diffs: [testDiff])),
+                .toolFinished(id: "edit-t", output: "", failed: false),
+                .text(id: "fixed", "The discount comes off before the shipping now, with a test for it."), ended]),
+            ("Check it with the tests.", [
+                .toolStarted(id: "agent-1", name: "Task", kind: .other, title: "Run the cart tests and report"),
+                .toolInput(id: "agent-1", #"{"description":"Run the cart tests and report","subagent_type":"Explore","prompt":"…"}"#),
+                .child(of: "agent-1", .toolStarted(id: "agent-bash", name: "Bash", kind: .execute, title: "npm test -- cart")),
+                .child(of: "agent-1", .toolInput(id: "agent-bash", #"{"command":"npm test -- cart","description":"Runs the cart's tests."}"#)),
+                .child(of: "agent-1", .approval(id: "agent-ask", asking))]),
+        ])
+        spin { ask.pendingApproval != nil }
+        ask.turnBegan = Date().addingTimeInterval(-12)
+        state.show(agent)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        check(ask.asker(of: "agent-ask") == "Explore agent: Run the cart tests and report" && ask.standing.count == 2,
+              "A subagent's approval names it, and the strip counts the chat's files · " + suffix)
+        try render(window, "ChatView-Approval-" + suffix, Self.chatViewSize)
+        let review = AnyView(ChatReviewSheet(state: state, conversation: ask).frame(width: 760, height: 560))
+        try render(review, "ChatPart-Review-" + suffix, CGSize(width: 760, height: 560))
+        let call = ChatToolCall(name: "Bash", kind: .execute, title: "npm test -- cart",
+                                input: #"{"command":"npm test -- cart","description":"Runs the cart's tests.","timeout":120000}"#,
+                                inputState: .whole, status: .done)
+        var ran = call
+        ran.output = "✓ src/lib/cart.test.ts (12 tests) 41ms\n\nTests  12 passed (12)"
+        let row = AnyView(VStack(spacing: 0) {
+            ChatToolRow(conversation: ask, id: "row", call: ran, open: true, toggle: {}, start: .input)
+        }
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ChatColumn.line))
+        .padding(20).frame(width: 720, height: 260, alignment: .top).background(ChatColumn.page))
+        try render(row, "ChatPart-Input-" + suffix, CGSize(width: 720, height: 260))
+        terminals.close(agent)
+
+        // What went wrong: a reply cut at its longest, a conversation too large for the context, the program's end.
+        let (failing, fail, failEngine) = chat("claude", permission: .acceptEdits, turns: [
+            ("Write the release notes for 2.4.", [.text(id: "notes", "## 2.4\n\n- The cart takes discount codes.\n- Totals round to the cent."),
+                                                  .turnEnded(.maxTokens, usage: nil)]),
+            ("Now add every commit since 2.0.", [.turnEnded(.error("Prompt is too long: 212480 tokens > 200000 maximum"), usage: nil)]),
+        ])
+        spin { fail.status == .idle }
+        Task { await failEngine.say(.ended(error: "Claude Code exited with status 1")) }
+        spin { if case .ended = fail.phase { true } else { false } }
+        state.show(failing)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        try render(window, "ChatView-Problems-" + suffix, Self.chatViewSize)
+        terminals.close(failing)
+        state.recent = [:]
+        state.select(state.projects[0])
+    }
+}

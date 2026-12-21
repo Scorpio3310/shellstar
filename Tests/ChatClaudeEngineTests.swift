@@ -195,6 +195,7 @@ extension Tests {
         try await chatClaudeControls()
         try await chatClaudeOdd()
         try await chatClaudeLaunch()
+        try await chatClaudePlansAndRewinds()
     }
 
     // MARK: Tools in the app's words
@@ -847,5 +848,76 @@ extension Tests {
               "What Claude Code says on the pipe becomes the chat, and standard error is not shown while all is well")
         await engine.stop()
         check(await log.finished().session.status == .ended(error: nil) && log.done, "Stopping the chat ends the program on the pipe")
+    }
+}
+
+extension Tests {
+    // MARK: Plans and going back
+
+    static func chatClaudePlansAndRewinds() async throws {
+        let plan = "# Plan\\n\\n1. Test\\n2. Ship"
+        func planned(_ option: ChatApproval.Option, saying words: String = "") async throws -> (ClaudeScript, ClaudeEngineLog) {
+            let (engine, script, log) = try await scripted(.plan)
+            script.play([asking("p1", tool: "ExitPlanMode", input: #"{"plan":"\#(plan)","planFilePath":"/tmp/plan.md"}"#, call: "toolu_plan")])
+            check(await log.wait { $0.pendingApproval != nil }, "A plan waits for its answer")
+            try await engine.respond(to: "p1", with: option, saying: words)
+            return (script, log)
+        }
+        let (accepting, acceptingLog) = try await planned(.session)
+        let asked = acceptingLog.events.compactMap { if case .approval(_, let approval) = $0 { approval } else { nil } }.first
+        check(asked?.plan == "# Plan\n\n1. Test\n2. Ship" && asked?.options == [.session, .once, .deny] && asked?.detail == nil,
+              "A plan's approval has the plan in Markdown, and starts on it accepting edits, asking before them, or plans on")
+        check(accepting.answer(to: "p1")?["response"]?["updatedPermissions"] == .array([.object([
+                  "type": .string("setMode"), "mode": .string("acceptEdits"), "destination": .string("session")])]),
+              "Accepting edits puts the session in acceptEdits, as Claude Code's own answer does")
+        let (cautious, _) = try await planned(.once)
+        check(cautious.answer(to: "p1")?["response"]?["updatedPermissions"]?.array?.first?["mode"] == .string("default"),
+              "Asking before edits puts the session in the mode that asks")
+        let (keeping, _) = try await planned(.deny, saying: "Add a step for the docs")
+        check(keeping.answer(to: "p1")?["response"] == .object(["behavior": .string("deny"), "message": .string(
+                  "The person did not accept the plan and wants to keep planning. They said: Add a step for the docs")]),
+              "Keep planning refuses the plan with what the person wrote, and does not stop the turn")
+        let (silent, _) = try await planned(.deny)
+        check(silent.answer(to: "p1")?["response"]?["message"]?.string?.hasPrefix("The person did not accept the plan yet") == true
+              && silent.answer(to: "p1")?["response"]?["interrupt"] == nil,
+              "Keep planning without words asks the model to ask what to change")
+
+        // Going back to before a message: the files first, then the conversation.
+        let (engine, script, _) = try await scripted(patience: .milliseconds(800))
+        check(engine.rewinding == [.conversation, .files], "Claude Code goes back to a message, and puts the files back")
+        let previewing = Task { try await engine.rewindPreview(before: "u-1") }
+        check(await script.wait { _ in script.request("rewind_files") != nil }
+              && script.request("rewind_files")?.request == .object(["subtype": .string("rewind_files"), "user_message_id": .string("u-1"), "dry_run": .bool(true)]),
+              "What putting the files back would do is asked with dry_run")
+        let previewID = script.request("rewind_files")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(previewID)","response":{"canRewind":true,"filesChanged":["/Users/person/project/a.swift"],"insertions":4,"deletions":2}}}"#])
+        check(try await previewing.value == ChatRewindPreview(files: ["/Users/person/project/a.swift"], added: 4, removed: 2, possible: true),
+              "The preview names the files and counts the lines")
+        let refused = Task { try await engine.rewindPreview(before: "u-0") }
+        check(await script.wait { _ in script.request("rewind_files")?.request["user_message_id"]?.string == "u-0" }, "Another preview is asked")
+        script.respond(script.request("rewind_files")?.id ?? "", error: "No file checkpoint found for this message.")
+        check(try await refused.value == ChatRewindPreview(), "A message without a copy of the files cannot put them back")
+
+        let rewinding = Task { try await engine.rewind(before: "u-1", turn: "t-1", files: true) }
+        check(await script.wait { written in written.contains { $0["request"]?["subtype"]?.string == "rewind_files" && $0["request"]?["dry_run"] == .bool(false) } },
+              "Going back with the files puts them back first")
+        let filesID = script.request("rewind_files")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(filesID)","response":{"canRewind":true}}}"#])
+        check(await script.wait { _ in script.request("rewind_conversation") != nil }
+              && script.request("rewind_conversation")?.request == .object(["subtype": .string("rewind_conversation"), "target_message_uuid": .string("u-1")]),
+              "Then the conversation goes back to before the message")
+        let conversationID = script.request("rewind_conversation")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(conversationID)","response":{"rewound":true,"prefillText":"Fix it"}}}"#])
+        try await rewinding.value
+        let failing = Task { try await engine.rewind(before: "u-2", turn: "t-2", files: false) }
+        check(await script.wait { _ in script.request("rewind_conversation")?.request["target_message_uuid"]?.string == "u-2" }, "A conversation alone goes back")
+        let failingID = script.request("rewind_conversation")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(failingID)","response":{"rewound":false}}}"#])
+        do { try await failing.value; check(false, "A conversation that did not go back is an error") }
+        catch { check(error as? ChatEngineError == .refused("Claude Code did not go back to that message."), "A conversation that did not go back is an error") }
+        await engine.stop()
+
+        check(ClaudeStreamEngine.environment["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] == "true",
+              "A chat on pipes has Claude Code keep copies of the files it changes")
     }
 }

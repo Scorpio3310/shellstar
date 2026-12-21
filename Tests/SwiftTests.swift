@@ -655,6 +655,10 @@ struct Tests {
                 try renderChatAttachments(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "syntax" {
+                try renderChatSyntax(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "context" {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -890,6 +894,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcommands" { try await chatCommands(temp); return }
         // SHELLSTAR_TEST_ONLY=attach runs the checks of what goes with a message in the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "attach" { try await chatAttachments(temp); return }
+        // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1672,6 +1678,7 @@ struct Tests {
         try await chatCodex()
         try await chatCommands(temp)
         try await chatAttachments(temp)
+        chatSyntax()
     }
 
     // MARK: Which version a harness is, and its update

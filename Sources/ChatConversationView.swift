@@ -523,7 +523,7 @@ struct ChatMarkdownView: View {
                 .overlay(alignment: .leading) { Capsule().fill(ChatColumn.line).frame(width: 3) }
         case .code(let code):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code).font(.system(size: 12, design: .monospaced)).fixedSize().padding(10)
+                Text(ChatSyntax.code(code, in: text)).font(.system(size: 12, design: .monospaced)).fixedSize().padding(10)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))

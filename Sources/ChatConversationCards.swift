@@ -191,7 +191,7 @@ struct ChatDiffView: View {
                             .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
                             .frame(width: 14, alignment: .leading)
                         // An empty line is as tall as the others.
-                        Text(line.text.isEmpty ? " " : line.text).lineLimit(1).fixedSize()
+                        Text(ChatSyntax.line(line.text.isEmpty ? " " : line.text, path: diff.path)).lineLimit(1).fixedSize()
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 1.5)

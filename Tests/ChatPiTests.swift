@@ -665,10 +665,10 @@ extension Tests {
               && PiChat.approval("Which colour?") == nil && PiChat.approval(#"shellstar-approval {"tool":"bash"}"#) == nil,
               "pi: the extension's own dialog is known by its title, which names the call and the call that made it")
         // The extension asks about calls that other tools make as it does about the model's, and in Accept Edits lets
-        // through only changes in the chat's folder, out of its .git and .pi folders (see `piPaths`).
+        // through only changes in the chat's folder, and none of what runs later there (see `piPaths`).
         check(!PiChat.source.contains("parentToolCallId) return") && PiChat.source.contains("asked.parent = event.parentToolCallId")
               && PiChat.source.contains(#"mode === "acceptEdits" && inside(event.input, ctx.cwd)"#)
-              && PiChat.source.contains(#"[".git", ".pi"].includes(part.toLowerCase())"#)
+              && PiChat.source.contains(#"const kept = [".git", ".husky", ".pi","#)
               && PiChat.source.contains(#"if (!ctx.hasUI || ctx.mode !== "rpc") return { block: true"#),
               "pi: the extension's rules cover nested calls, Accept Edits only in the folder, and nothing runs unasked when it cannot ask")
         check(PiChat.modes.map(\.id) == ["ask", "acceptEdits", "plan", "bypass"] && PiChat.mode(.auto) == "acceptEdits" && PiChat.mode(.plan) == "plan"

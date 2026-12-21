@@ -1,0 +1,8 @@
+[
+  {"ask": "GET /v1/models", "code": 200, "answer": "", "note": "started on a folder: it lists nothing"},
+  {"ask": "POST /v1/messages", "body": [], "code": 404, "answer": "Not Found"},
+  {"ask": "POST /v1/responses", "body": [], "code": 404, "answer": "Not Found"},
+  {"ask": "POST /v1/chat/completions", "body": [], "code": 400, "answer": "{\"error\":\"Request should be a JSON dictionary\"}"},
+  {"ask": "POST /v1/nothing-here", "body": [], "code": 404, "answer": "Not Found"},
+  {"ask": "POST /v1/chat/completions", "body": {"model": "", "max_tokens": 1, "messages": [], "input": []}, "code": 404, "answer": "{\"error\":\"[Errno 2] No such file or directory: 'config.json'\"}", "note": "a request without a model or messages"}
+]

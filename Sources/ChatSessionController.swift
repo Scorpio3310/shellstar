@@ -75,6 +75,12 @@ final class ChatSessionController {
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?
+    /// The modes the harness offers in its own words, and its models on the chat's engine, as the engine said them last
+    /// (see ChatOptions.swift). No modes for a harness the app has its own words for.
+    private(set) var modes: [ChatModeOption] = []
+    private(set) var models: [ChatModelOption] = []
+    /// What the harness can do here: as the app knows it until the program has said.
+    private(set) var capabilities: ChatCapabilities
     /// What the Chat view has open: the tool call looked at, thinking, a turn's changes.
     var folds = ChatFolds()
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
@@ -117,6 +123,8 @@ final class ChatSessionController {
         self.permission = permission
         self.session = session
         self.make = make
+        capabilities = .standard(harness)
+        modes = AcpHarness.modes(harness)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
     }
 
@@ -199,7 +207,6 @@ final class ChatSessionController {
         state = ChatRunState()
         turnBegan = nil
         thinkingSince = [:]
-        replaying = harness == "codex" && start.resume != nil
         stopping = false
         heardAt = ContinuousClock.now
         key = SymmetricKey(size: .bits256)
@@ -208,7 +215,9 @@ final class ChatSessionController {
         let made: any ChatEngine
         do { made = try make(start) } catch { failed(error, run: run); return }
         engine = made
-        efforts = made.efforts
+        // A harness that says its past turns again as it goes on with a conversation has them take the place of these.
+        replaying = made.capabilities.replays && start.resume != nil
+        offered(by: made, said: false)
         let events = made.events, hold = hold
         listening = Task { [weak self] in
             for await event in events { self?.take(event, run: run) }
@@ -244,14 +253,15 @@ final class ChatSessionController {
     /// Stops the turn that runs. The program stays, for the next message.
     func stop() async { await engine?.interrupt() }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
+    /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
+    func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }
     func deny(_ id: String) async throws { try await live().respond(to: id, with: .deny) }
     func answer(_ id: String, with answers: [[String]]) async throws { try await live().answer(id, with: answers) }
     /// The model, for the program that runs and for the next one.
     func setModel(_ next: String) async throws {
         if let engine {
             try await engine.setModel(next)
-            efforts = engine.efforts
-            if let effort, !efforts.contains(effort) { self.effort = nil }
+            offered(by: engine)
         }
         model = next
     }
@@ -264,6 +274,20 @@ final class ChatSessionController {
     func setPermission(_ next: ChatPermission) async throws {
         if let engine { try await engine.setPermission(next) }
         permission = next
+    }
+    /// One of the modes the harness offers in its own words (`modes`), by its id: the chat's permission from then on.
+    func setMode(_ id: String) async throws {
+        if let engine { try await engine.setMode(id) }
+        permission = ChatPermission(rawValue: id)
+    }
+    /// The modes for the composer's menu: the harness's own, or the app's words for its modes.
+    var permissionModes: [ChatPermissionMode] {
+        modes.isEmpty ? ChatPermissionMode.modes(harness) : modes.map(ChatPermissionMode.init)
+    }
+    /// The mode the chat is in, for the menu's label.
+    var permissionMode: ChatPermissionMode {
+        modes.first { $0.id == permission.rawValue }.map(ChatPermissionMode.init)
+            ?? ChatPermissionMode.named(permission, harness: harness)
     }
     /// Ends the program and everything it started, and returns once it has gone. The turns stay.
     func end() async {
@@ -305,6 +329,17 @@ final class ChatSessionController {
         while clock.now < limit, clock.now - max(heardAt, now) < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
+    /// What the engine offers now: efforts, modes, models and what it can do. Once the program has `said` what it has,
+    /// an effort it does not offer is forgotten. A harness that says no modes of its own keeps the ones the app knew
+    /// it by.
+    private func offered(by engine: any ChatEngine, said: Bool = true) {
+        efforts = engine.efforts
+        if said, let effort, !efforts.contains(effort) { self.effort = nil }
+        if !engine.modes.isEmpty { modes = engine.modes }
+        models = engine.models
+        capabilities = engine.capabilities
+    }
+
     private func live() throws -> any ChatEngine {
         guard let engine, phase == .running else { throw ChatEngineError.notRunning }
         return engine
@@ -329,11 +364,8 @@ final class ChatSessionController {
             }
             if let named, !named.isEmpty { model = named }
             if let mode { permission = mode }
-            // The engine knows the model's efforts once the program has said what it has.
-            if let engine {
-                efforts = engine.efforts
-                if let effort, !efforts.contains(effort) { self.effort = nil }
-            }
+            // The engine knows the model's efforts, its modes and its models once the program has said what it has.
+            if let engine { offered(by: engine) }
             started(run)
         case .usage(let usage):
             report(usage, request: true)

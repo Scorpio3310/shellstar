@@ -17,7 +17,7 @@ demo=$!
 files=()
 while IFS= read -r file; do files+=("$file"); done < <(ls -S Sources/*.swift Tests/SwiftTests.swift Tests/SettingsTests.swift \
     Tests/HeaderTests.swift Tests/Network*.swift Tests/UpdaterTests.swift Tests/Engine*.swift Tests/Bench*.swift Tests/Browser*.swift \
-    Tests/Hook*.swift Tests/CheckSetup*.swift Tests/Chat*.swift Tests/ContextTests.swift)
+    Tests/Hook*.swift Tests/CheckSetup*.swift Tests/Chat*.swift Tests/ContextTests.swift Tests/HarnessTableTests.swift)
 status=0
 swiftc -D TESTING -swift-version 6 -parse-as-library -target "$target" -module-cache-path "$CLANG_MODULE_CACHE_PATH" -j "$(sysctl -n hw.ncpu)" \
     "${TERMINAL_KIT[@]}" "${files[@]}" -o build/SwiftTests || status=$?

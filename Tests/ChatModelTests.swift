@@ -117,6 +117,7 @@ extension Tests {
         chatDiffs()
         chatLines()
         chatLocal()
+        try await chatLocalAcp()
         try await chatEngine()
         try await chatPipes(root)
         try await chatLaunch(root)

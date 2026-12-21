@@ -1526,12 +1526,12 @@ struct Tests {
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Two commands move between open chats, two are about the chat that is shown and four about its browser's
+        // Three commands move between open chats, two are about the chat that is shown and four about its browser's
         // tabs, and none is open here. A worktree is of a repository, and this folder is in none.
-        let needChat: [Command] = [.nextChat, .previousChat, .keepAwake, .chatView, .newTab, .reopenTab, .previousTab, .nextTab]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .chatView, .newTab, .reopenTab, .previousTab, .nextTab]
         check(Command.allCases.filter { !(needChat + [.worktreeChat]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat),
-              "With a project, a model and oMLX, every command is enabled except the eight that need an open chat and the one that needs a repository")
+              "With a project, a model and oMLX, every command is enabled except the nine that need an open chat and the one that needs a repository")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -7921,6 +7921,19 @@ extension Tests {
         let quiet = OpenChat.still(folder: at("alpha"), model: large, phase: .running, title: "Quiet")
         for chat in [waiting, stopped, done, kept, quiet] { terminals.add(chat) }
         check(group("alpha")?.folded == false && group("alpha")?.shown.count == 6, "Projects are open until the person folds them")
+        // Window › Next Chat Needing You (⌥⌘A): from the chat shown to each chat whose mark asks for the person, in the order
+        // of Show Next Chat and round again, past one that runs quietly, one that ended well and one kept from the last run.
+        state.show(quiet)
+        let open = terminals.chats, from = open.firstIndex { $0 === quiet } ?? 0
+        let needing = (1 ... open.count).map { open[(from + $0) % open.count] }.filter { SidebarMood.needsYou($0) }.map(\.id)
+        var visited: [OpenChat.ID?] = []
+        for _ in needing.indices {
+            state.perform(.nextNeeding)
+            visited.append(terminals.shownID)
+        }
+        check(needing.contains(waiting.id) && needing.contains(stopped.id) && !needing.contains(quiet.id) && !needing.contains(done.id)
+              && !needing.contains(kept.id) && visited == needing.map(Optional.some) && terminals.takeFocusRequest() && state.title(.nextNeeding) == "Next Chat Needing You",
+              "Next Chat Needing You shows each chat that waits or stopped in turn, gives it the keyboard, and passes over the others")
         state.show(quiet)
         state.fold(at("alpha"), true)
         check(group("alpha")?.shown.map(\.id) == [quiet.id, stopped.id, waiting.id] && group("alpha")?.hidden == 3,

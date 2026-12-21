@@ -58,6 +58,7 @@ struct ChatComposer: View {
                     }
                 }
             }
+            ChatContextNote(state: state, chat: chat, conversation: conversation)
             ChatAttachmentTray(conversation: conversation)
             // The files the text mentions with `@`.
             if !mentioned.isEmpty {

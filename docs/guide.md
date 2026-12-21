@@ -476,11 +476,12 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
   - **Quick**, the default, has four tasks.
   - **Standard** has eleven: Quick's and seven more.
   - **Full** has twenty: Standard's and nine more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
+  - **Hard** is a suite of its own: six tasks that a local model often fails, to tell harnesses apart by what they solve.
   - **Classic** is the eight tasks of before, for comparing with older results. It stays for one release.
 
   A task this Mac lacks a program for, or has it only in an older version than the task needs, is left out, and the window says so before the start: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.
 - **Models.**
-  - Choose the model.
+  - Choose the model. Only the models on this Mac are offered: a cloud model that Ollama lists would send every task out and measure another computer.
   - Add others under **Compare With** to run the same harnesses and tasks on each.
   - Each model is loaded in its turn, with the one before unloaded, and every harness is warmed up on it.
   - The time adds up over the models.
@@ -493,7 +494,7 @@ Before the start, a sheet says what will happen:
 - about how long it takes;
 - how small a gap in success the run can tell from chance, as "With 11 tasks run 3 times, only gaps in success of about 35 points can be told from chance." It is reckoned from earlier results of the suite on this Mac, where there are some.
 
-Each task's time is reckoned from what it takes at a known speed, scaled by how fast the model has been on this Mac. Earlier runs of the same task count instead, once there are some. The Mac stays awake meanwhile, and chats should wait, since they would share the engine.
+Each task's time is reckoned from what it takes at a known speed, scaled by how fast the model has been on this Mac. Earlier runs of the same task count instead, once there are some. The Mac stays awake meanwhile, and chats should wait, since they would share the engine. If it sleeps all the same, with its lid closed, the benchmark waits until it wakes, and the time it slept is not counted.
 
 **Quick cannot tell success apart, however often it runs.** With four tasks, no gap in success can be called: the test is over tasks, and it needs at least six that one harness solved more often than the other. Repeats of four tasks are still four tasks. The window says so before the start, and the result says it again. Quick still tells time, tokens, broken tests and how well a harness's tools suit the model. To tell success apart, run **Standard** or **Full**: more tasks help more than more runs.
 
@@ -511,6 +512,7 @@ The window shows each run's mark and the steps of the one under way, on the mode
 
 - **Pause After This Run** stops after the run in progress is scored.
 - **Resume** goes on later.
+- **An engine that stops answering** is waited for, two minutes at most, as it comes back by itself after an update. Then the benchmark goes on, and makes the run that was cut off again. If the engine stays away, or two runs in a row can't start, the benchmark pauses and says why, and **Resume** makes the runs that were lost.
 - **Stop** ends it now.
 
 Quitting asks first while a run is under way. So does closing the main window when the app has no item in the menu bar.
@@ -549,6 +551,8 @@ On a finished result, two buttons run more:
 
 - **Repeat the Close Calls** runs twice more only the tasks where the harnesses disagreed, or a run solved part. It runs them on every model, into the same result. A task every harness solved, or none did, adds nothing to a comparison, so this costs a fraction of the time of full repeats. Each task still counts once in the rates, however often it ran.
 - **Repeat Every Task** runs every task once more, with every harness on every model, up to 5 runs of each.
+
+Harnesses update themselves. Where one, or the engine, is another version than the result's runs were made with, the window asks before **Resume** or either **Repeat** adds runs: **Run Again…** measures the new version alone, and **Go On** adds the runs, and the advice then says that the figures are of both versions.
 
 With k runs of every task, the summary and the advice also say **pass^k**, how likely a harness is to solve a task all k times, and **pass@k**, at least once.
 
@@ -649,7 +653,7 @@ A reviewer who did not write the tasks then checked each test against its ticket
 #### How much can I trust it?
 
 - The Work suite is marked **Preview** in the window and in its results: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
-- **Hard**, a second suite in preview, has six tasks a local model is meant to fail about half the time. Choose it to see which harness solves more: on Work, most runs pass, and harnesses differ mostly in time.
+- **Hard**, in preview too, has six tasks that a local model often fails. Choose it to see which harness solves more: on Work, most runs pass, and harnesses differ mostly in time.
 - **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: every gap in success is a tie, however often it runs.
 - For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 11 tasks run 3 times, a gap of about 35 points can be told from chance; with 20, about 25. The window says this for your choice before the start.
 - More tasks help more than more runs. Repeats tell most where the harnesses disagreed: **Repeat the Close Calls** runs only those, in a fraction of the time of full repeats.

@@ -30,7 +30,7 @@ This is the short version. [Every change, in full](https://github.com/Scorpio331
 - **A quieter toolbar.** The engine and the model lead the status bar as one menu. The toolbar keeps **Chat | Terminal**, **Keep Mac Awake**, **Network** and the browser.
 - **Next Chat Needing You** (⌥⌘A) goes round the chats that wait, finished or stopped.
 - **The first start goes by what is on your Mac.** With Ollama and no oMLX, projects run on Ollama at once. Where a model is missing or too small, the window says why and what to do.
-- **The benchmark** has a **Hard** suite in preview, no longer reports its regression-test task as "done while red", and moves a deleted result to the Trash.
+- **The benchmark** has a **Hard** suite in preview: six tasks that a local model often fails. It offers only models on this Mac and asks before it mixes versions of a harness. When the engine is gone it waits, then pauses, and the time the Mac sleeps doesn't count.
 
 ### New since 0.6.1
 

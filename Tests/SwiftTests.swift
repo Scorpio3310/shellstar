@@ -3158,6 +3158,30 @@ struct Tests {
               "Hermes Agent's chats begun in a terminal in a folder. One that went on after it was compacted is listed once, with the time of its newest part")
         check(HermesStore.list(for: shop.path, at: root.appendingPathComponent("gone.db")).isEmpty && !fm.fileExists(atPath: root.path + "/gone.db"),
               "Not a chat app's, a put-away one, an empty one, a branch or a scheduled job's. Without the database there are none, and none is made")
+        // What a compacted conversation's subagent, branch, reset and tool wrote is not its own: not its time, and not a
+        // reason to list one in which nothing was said.
+        let forked = root.appendingPathComponent("hermes/forked.db")
+        func session(_ digit: Int) -> String { "20261216_10150\(digit)_a1b2c3" }
+        sqlite3_close(database(forked, [
+            """
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT, started_at REAL NOT NULL, end_reason TEXT,
+              message_count INTEGER DEFAULT 0, cwd TEXT, title TEXT, last_activity_at REAL, model_config TEXT)
+            """,
+            """
+            INSERT INTO sessions VALUES
+              ('\(session(1))', 'cli', NULL, 1797400000, 'compression', 12, '\(shop.path)', 'Compacted', 1797401000, NULL),
+              ('\(session(2))', 'cli', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797402000, '{"model":"demo-model"}'),
+              ('\(session(3))', 'subagent', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797403000, '{"_delegate_from":"\(session(1))"}'),
+              ('\(session(4))', 'cli', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797404000, '{"_branched_from":"\(session(1))"}'),
+              ('\(session(5))', 'cli', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797405000, '{"_reset_from":"\(session(1))"}'),
+              ('\(session(6))', 'tool', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797406000, 'not json'),
+              ('\(session(7))', 'cli', NULL, 1797400000, 'compression', 0, '\(shop.path)', 'Nothing said', 1797400000, NULL),
+              ('\(session(8))', 'cli', '\(session(7))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797407000, '{"_branched_from":"\(session(7))"}')
+            """,
+        ]))
+        let whole = HermesStore.list(for: shop.path, at: forked)
+        check(whole.map(\.title) == ["Compacted"] && whole.first?.time == Date(timeIntervalSince1970: 1_797_402_000),
+              "A compacted Hermes chat's time is its own newest part's, not a subagent's, a branch's, a reset's or a tool's: \(whole.map { "\($0.title) \($0.time.timeIntervalSince1970)" })")
         // The list reads the database of the home the browser's skill goes to: HERMES_HOME, else ~/.hermes, or there the
         // profile active_profile names.
         let person = root.appendingPathComponent("person"), standard = person.appendingPathComponent(".hermes")

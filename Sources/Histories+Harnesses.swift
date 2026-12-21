@@ -457,11 +457,16 @@ enum HermesStore {
             }
             if has.contains("parent_session_id") { wanted.append("parent_session_id IS NULL") }
             for flag in ["archived", "hidden"] where has.contains(flag) { wanted.append("\(flag) = 0") }
-            // A conversation's continuations after it was compacted. Without the columns that tell them, the first alone.
+            // A conversation's continuations after it was compacted, and not the sessions its subagents, its branches, a
+            // reset or a tool began, as `AcpHistory.hermes` reads it. Without the columns that tell them, the first alone.
+            let forks = has.contains("model_config") ? ["_delegate_from", "_branched_from", "_reset_from"].map {
+                " AND COALESCE(json_extract(CASE WHEN json_valid(child.model_config) THEN child.model_config ELSE '{}' END, '$.\($0)'), '') != parent.id"
+            }.joined() : ""
+            let tools = has.contains("source") ? " AND COALESCE(child.source, '') != 'tool'" : ""
             let lineage = has.isSuperset(of: ["parent_session_id", "end_reason"]) ? """
                 UNION SELECT lineage.root, child.id FROM lineage
                 JOIN sessions parent ON parent.id = lineage.id JOIN sessions child ON child.parent_session_id = parent.id
-                WHERE parent.end_reason = 'compression'
+                WHERE parent.end_reason = 'compression'\(forks)\(tools)
                 """ : ""
             let query = """
                 WITH RECURSIVE lineage(root, id) AS (SELECT id, id FROM sessions WHERE \(wanted.joined(separator: " AND ")) \(lineage))

@@ -877,6 +877,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
+        // SHELLSTAR_TEST_ONLY=chatcommands runs the checks of the composer's / menu alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcommands" { try await chatCommands(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1657,6 +1659,7 @@ struct Tests {
         try await contextReports(temp)
         try await chatModel(temp)
         try await chatCodex()
+        try await chatCommands(temp)
     }
 
     // MARK: Which version a harness is, and its update

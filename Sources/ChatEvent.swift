@@ -222,6 +222,11 @@ struct ChatApproval: Equatable, Sendable {
     /// What the person can answer, in the order they are offered. Each program allows its own.
     var options: [Option] = [.once, .session, .deny]
     var resolution: Resolution?
+    /// The harness's own ways of answering, with its words for them, where it has them (see `ChatApprovalChoice`).
+    /// `options` are then the app's options they stand for.
+    var choices: [ChatApprovalChoice] = []
+    /// The one of `choices` the person took, by its id.
+    var picked: String?
 
     var pending: Bool { resolution == nil }
 }
@@ -377,4 +382,8 @@ enum ChatEvent: Equatable, Sendable {
     case compaction(id: String, ChatCompaction)
     /// An event of a subagent's, which belongs to the tool call `parent` that started it.
     indirect case child(of: String, ChatEvent)
+    /// The commands the harness offers now, all of them: the list replaces the one said before.
+    case commands([ChatCommand])
+    /// The conversation's name, as the harness gave it or the person changed it.
+    case title(String)
 }

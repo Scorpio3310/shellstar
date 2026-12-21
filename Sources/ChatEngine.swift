@@ -64,10 +64,45 @@ protocol ChatEngine: AnyObject, Sendable {
     func setEffort(_ effort: String) async throws
     /// Ends the program and everything it started, as closing a chat in the window does.
     func stop() async
+    /// The commands the harness offers in the composer's `/` menu, as far as the engine knows them now. The list can
+    /// change once the program has started; the engine says each new one with `ChatEvent.commands`.
+    var commands: [ChatCommand] { get }
+    /// Runs one of `commands` (or a command the person typed) with what followed its name.
+    func run(_ command: ChatCommand, arguments: String) async throws
+
+    // What the harness offers beyond its messages (see ChatOptions.swift).
+    /// The modes the harness offers in its own words, in its order. Empty for a harness the app has its own words for
+    /// (`ChatPermissionMode`). It can change when the program has started (`ChatEvent.session`).
+    var modes: [ChatModeOption] { get }
+    /// Puts the harness in one of `modes`, by its id. The chat's permission is then that id.
+    func setMode(_ id: String) async throws
+    /// The models the harness offers that run on the chat's engine. Empty when it says none.
+    var models: [ChatModelOption] { get }
+    /// What the harness can do here. It can change when the program has started.
+    var capabilities: ChatCapabilities { get }
+    /// Answers an approval with one of its `ChatApproval.offered` choices, by the choice's id.
+    func respond(to approval: String, choosing choice: String) async throws
 }
 
 extension ChatEngine {
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     func setEffort(_ effort: String) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
+    /// An engine that says nothing of its harness's commands offers none: the `/` menu has the app's own then.
+    nonisolated var commands: [ChatCommand] { [] }
+    /// The harness takes the command as a message that begins with it, as its terminal does.
+    func run(_ command: ChatCommand, arguments: String) async throws {
+        try await send(ChatUserMessage(text: command.line(arguments)))
+    }
+
+    nonisolated var modes: [ChatModeOption] { [] }
+    /// A mode is a permission the engine knows by that name.
+    func setMode(_ id: String) async throws { try await setPermission(ChatPermission(rawValue: id)) }
+    nonisolated var models: [ChatModelOption] { [] }
+    nonisolated var capabilities: ChatCapabilities { .standard(harness) }
+    /// The app's own choices are its options, by their names.
+    func respond(to approval: String, choosing choice: String) async throws {
+        guard let option = ChatApproval.Option(rawValue: choice) else { throw ChatEngineError.unknown(choice) }
+        try await respond(to: approval, with: option)
+    }
 }

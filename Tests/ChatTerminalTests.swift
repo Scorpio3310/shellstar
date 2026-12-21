@@ -165,12 +165,14 @@ extension Tests {
             _ = await until { chat.running }
             return chat
         }
-        /// A key as the window's monitor hands it on: the chat first, then the terminal.
-        func press(_ chat: OpenChat, _ typed: String, _ plain: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+        /// A key as the window's monitor hands it on: the chat first, then the window. Whether the chat took it.
+        @discardableResult func press(_ chat: OpenChat, _ typed: String, _ plain: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> Bool {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                          windowNumber: chat.view.window?.windowNumber ?? 0, context: nil, characters: typed,
                                          charactersIgnoringModifiers: plain, isARepeat: false, keyCode: code)!
-            if !terminals.intercept(event, responder: chat.view) { chat.view.window?.sendEvent(event) }
+            let taken = terminals.intercept(event, responder: chat.view)
+            if !taken { chat.view.window?.sendEvent(event) }
+            return taken
         }
     }
     /// Hands one engine to every run a check starts, and keeps how each was started.
@@ -621,12 +623,13 @@ extension Tests {
         for (name, flags, wanted) in [("legacy", 0, "\t"), ("kitty protocol", 1, "\u{1B}[9;5u")] {
             let (chat, folder) = try await bench.chat("tab\(flags)", raw), file = folder.appendingPathComponent("typed")
             if flags > 0 { chat.view.feed(text: "\u{1B}[>\(flags)u") }
-            bench.press(chat, "\t", "\t", 48, .control)
+            // An active window takes the key for itself, which one that is never shown does not.
+            let taken = bench.press(chat, "\t", "\t", 48, .control)
             // The colours of the 256 are xterm's, as programs expect them.
             chat.view.feed(text: "\u{1B}]4;226;?\u{07}")
             _ = await until(.seconds(3)) { ((try? String(contentsOf: file, encoding: .utf8)) ?? "").contains("rgb:") }
             let got = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-            check(got.hasPrefix(wanted), "Ctrl+Tab reaches the program (\(name)): \(got.debugDescription)")
+            check(taken && got.hasPrefix(wanted), "Ctrl+Tab reaches the program (\(name)): \(got.debugDescription)")
             check(got.contains("4;226;rgb:ffff/ffff/0000"), "Colour 226 is yellow (\(name)): \(got.debugDescription)")
             bench.terminals.close(chat)
         }

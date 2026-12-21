@@ -463,7 +463,8 @@ struct Tests {
             }
             return { undo.forEach { $0() } }
         }
-        func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?) throws {
+        /// `ready`: what the window has to say before it is drawn and closed, waited for 3 seconds at most.
+        func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?, ready: () -> Bool = { true }) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
                 || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") {
@@ -485,6 +486,8 @@ struct Tests {
                 window.displayIfNeeded()
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
             }
+            let end = Date(timeIntervalSinceNow: 3)
+            while !ready() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
             window.displayIfNeeded()
             view.layoutSubtreeIfNeeded()
             let output = view.superview ?? view
@@ -730,7 +733,7 @@ struct Tests {
                 continue
             }
             if only == "sidebar" {
-                try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
+                try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance, ready: $3) }
                 continue
             }
             if only == "stuck" {
@@ -861,7 +864,7 @@ struct Tests {
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try renderStuck(state, suffix) { try render($0, $1, $2, appearance) }
             try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
-            try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance) }
+            try renderSidebar(store.dir.appendingPathComponent("sidebar-" + suffix), suffix) { try render($0, $1, $2, appearance, ready: $3) }
             try renderHeader(state, suffix) { try render($0, $1, $2, appearance) }
             try render(statusBars(result), "StatusBar-" + suffix, CGSize(width: 1100, height: 530), appearance)
             try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
@@ -941,6 +944,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
+        // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
@@ -1771,6 +1776,7 @@ struct Tests {
         try await terminal(temp)
         try await terminalUse(temp)
         try await sidebarList(temp)
+        try await statusBarChecks(temp)
         try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)
@@ -3174,6 +3180,30 @@ struct Tests {
               "Hermes Agent's chats begun in a terminal in a folder. One that went on after it was compacted is listed once, with the time of its newest part")
         check(HermesStore.list(for: shop.path, at: root.appendingPathComponent("gone.db")).isEmpty && !fm.fileExists(atPath: root.path + "/gone.db"),
               "Not a chat app's, a put-away one, an empty one, a branch or a scheduled job's. Without the database there are none, and none is made")
+        // What a compacted conversation's subagent, branch, reset and tool wrote is not its own: not its time, and not a
+        // reason to list one in which nothing was said.
+        let forked = root.appendingPathComponent("hermes/forked.db")
+        func session(_ digit: Int) -> String { "20261216_10150\(digit)_a1b2c3" }
+        sqlite3_close(database(forked, [
+            """
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT, started_at REAL NOT NULL, end_reason TEXT,
+              message_count INTEGER DEFAULT 0, cwd TEXT, title TEXT, last_activity_at REAL, model_config TEXT)
+            """,
+            """
+            INSERT INTO sessions VALUES
+              ('\(session(1))', 'cli', NULL, 1797400000, 'compression', 12, '\(shop.path)', 'Compacted', 1797401000, NULL),
+              ('\(session(2))', 'cli', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797402000, '{"model":"demo-model"}'),
+              ('\(session(3))', 'subagent', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797403000, '{"_delegate_from":"\(session(1))"}'),
+              ('\(session(4))', 'cli', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797404000, '{"_branched_from":"\(session(1))"}'),
+              ('\(session(5))', 'cli', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797405000, '{"_reset_from":"\(session(1))"}'),
+              ('\(session(6))', 'tool', '\(session(1))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797406000, 'not json'),
+              ('\(session(7))', 'cli', NULL, 1797400000, 'compression', 0, '\(shop.path)', 'Nothing said', 1797400000, NULL),
+              ('\(session(8))', 'cli', '\(session(7))', 1797401000, NULL, 4, '\(shop.path)', NULL, 1797407000, '{"_branched_from":"\(session(7))"}')
+            """,
+        ]))
+        let whole = HermesStore.list(for: shop.path, at: forked)
+        check(whole.map(\.title) == ["Compacted"] && whole.first?.time == Date(timeIntervalSince1970: 1_797_402_000),
+              "A compacted Hermes chat's time is its own newest part's, not a subagent's, a branch's, a reset's or a tool's: \(whole.map { "\($0.title) \($0.time.timeIntervalSince1970)" })")
         // The list reads the database of the home the browser's skill goes to: HERMES_HOME, else ~/.hermes, or there the
         // profile active_profile names.
         let person = root.appendingPathComponent("person"), standard = person.appendingPathComponent(".hermes")
@@ -7837,9 +7867,18 @@ extension Tests {
         }
     }
 
+    /// Held by a picture's views alone, so that it is gone when they are.
+    @MainActor final class PictureViews {
+        struct Holder: ViewModifier {
+            let views: PictureViews
+            func body(content: Content) -> some View { content }
+        }
+        var holder: Holder { Holder(views: self) }
+    }
+
     /// The sidebar with many projects and chats, as the mock S1e-many has it: eight projects, nineteen chats. Folded, with
     /// the pointer over a project; and open, with what needs the person below the fold and the capsule that says so.
-    static func renderSidebar(_ dir: URL, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+    static func renderSidebar(_ dir: URL, _ suffix: String, render: (AnyView, String, CGSize, () -> Bool) throws -> Void) throws {
         let sites = dir.appendingPathComponent("Sites")
         let names = ["shellstar", "coffee-store", "api-gateway", "docs-site", "mobile-app", "studio-site", "design-system", "brand-assets"]
         for name in names { try fm.createDirectory(at: sites.appendingPathComponent(name), withIntermediateDirectories: true) }
@@ -7881,9 +7920,24 @@ extension Tests {
               && SidebarWords.line(chats[17]) == "Stopped (exit code 1)" && SidebarWords.line(chats[18]) == "Approve Bash: npm run test:contrast",
               "Many chats under their projects, the worktree's under its repository, newest first · " + suffix)
         let size = CGSize(width: LauncherLayout.chat.width, height: 760)
-        func window(pointer: String?) -> AnyView {
-            AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
-                .environment(\.sidebarPointer, pointer).environment(\.browserPaintsGlass, true))
+        /// Draws the window once `ready` holds in it, and says whether it did. The app has one window, with one list that
+        /// says which rows are in view. A closed picture's list is there a moment longer and said it too: the next one
+        /// then took the row it had to scroll to for one in view, and stayed where it was. So each is gone before the next.
+        func draw(_ pointer: String?, _ name: String, _ size: CGSize, ready: @escaping () -> Bool = { true }) throws -> Bool {
+            weak var views: PictureViews?
+            var held = false
+            state.sidebarSpan = nil
+            try autoreleasepool {
+                let kept = PictureViews()
+                views = kept
+                let root = PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+                    .environment(\.sidebarPointer, pointer).environment(\.browserPaintsGlass, true).modifier(kept.holder)
+                try render(AnyView(root), name + "-" + suffix, size) { held = held || ready(); return held }
+            }
+            let end = Date(timeIntervalSinceNow: 3)
+            while views != nil && Date() < end { autoreleasepool { _ = RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) } }
+            check(views == nil, "A picture's window is gone with its list before the next is drawn · " + name + "-" + suffix)
+            return held
         }
         // Folded: shellstar keeps its waiting chat and the one shown, coffee-store and docs-site keep nothing; each says how
         // many it leaves out. The pointer is over coffee-store.
@@ -7892,28 +7946,23 @@ extension Tests {
         check(folded[0].shown.map(SidebarWords.title) == ["Add sidebar folding", "Fix the login redirect loop"] && folded[0].hidden == 6
               && folded[1].shown.isEmpty && folded[1].hidden == 3 && folded[3].hidden == 2 && folded[6].shown.count == 2,
               "Folded projects keep what waits or stopped and the chat shown, and count the rest · " + suffix)
-        try render(window(pointer: at("coffee-store")), "Sidebar-Folded-" + suffix, size)
+        _ = try draw(at("coffee-store"), "Sidebar-Folded", size)
         state.fold("", false, every: true)
         // Open: design-system's chats are below the fold, and the capsule at the bottom says so. The pointer is over api-gateway.
-        state.sidebarSpan = nil
-        try render(window(pointer: at("api-gateway")), "Sidebar-Many-" + suffix, LauncherLayout.chat)
-        /// The list measures the rows in view a few times over the moments after it is drawn, as its rows settle: what
-        /// it says is waited for, a while at most.
-        func settled(_ done: () -> Bool) -> Bool {
-            let end = Date(timeIntervalSinceNow: 3)
-            while !done() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
-            return done()
-        }
+        // The list measures the rows in view a few times over the moments after it is drawn, as its rows settle, so what
+        // it says is waited for while the window is there.
         func below() -> PickerState.OutOfView { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below }
-        check(settled { state.sidebarInView?.lowerBound == 0 && below().waiting == 1 && below().stopped == 1 && below().nearest == chats[18].id },
-              "The list says which rows are in view, and the capsule counts what waits and stopped below them · " + suffix)
+        let many = try draw(at("api-gateway"), "Sidebar-Many", LauncherLayout.chat) {
+            state.sidebarInView?.lowerBound == 0 && below().waiting == 1 && below().stopped == 1 && below().nearest == chats[18].id
+        }
+        check(many, "The list says which rows are in view, and the capsule counts what waits and stopped below them · " + suffix)
         // The last chat shown: the list scrolls down to it, and a capsule with an arrow up counts shellstar's chat that waits.
         state.show(chats[17])
-        state.sidebarSpan = nil
-        try render(window(pointer: nil), "Sidebar-Top-" + suffix, LauncherLayout.chat)
         func above() -> PickerState.OutOfView { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above }
-        check(settled { above().waiting == 1 && above().stopped == 0 && above().nearest == chats[7].id },
-              "Scrolled to a chat further down, a capsule counts the chat that waits above · " + suffix)
+        let top = try draw(nil, "Sidebar-Top", LauncherLayout.chat) {
+            above().waiting == 1 && above().stopped == 0 && above().nearest == chats[7].id
+        }
+        check(top, "Scrolled to a chat further down, a capsule counts the chat that waits above · " + suffix)
         for chat in terminals.chats { terminals.close(chat) }
     }
 }

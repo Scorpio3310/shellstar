@@ -202,9 +202,11 @@ enum CodexStore {
         let inside = Histories.spellings(sessions).contains { url.path.hasPrefix($0 + "/") }
         return inside ? url : nil
     }
-    /// The conversation a file is of: Codex ends the file's name with the conversation's id.
+    /// The conversation a file is of: Codex ends the file's name with the conversation's id. A conversation that went back
+    /// to an earlier message goes on in a new file, whose name has an id of its own after the conversation's:
+    /// `rollout-<time>-<conversation>_<file>.jsonl` (`thread/revert`, Codex 0.179).
     static func id(of rollout: URL) -> String? {
-        let name = rollout.deletingPathExtension().lastPathComponent
+        let name = rollout.deletingPathExtension().lastPathComponent.prefix { $0 != "_" }
         guard name.hasPrefix("rollout-"), name.count > 36 else { return nil }
         let id = String(name.suffix(36))
         return UUID(uuidString: id) != nil ? id : nil

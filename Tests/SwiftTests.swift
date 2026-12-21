@@ -2488,6 +2488,24 @@ struct Tests {
         check(sibling?.folder == root.path + "/depot-worktrees/depot-next" && sibling?.project == root.path + "/depot-worktrees/depot-next/docs"
               && (try? Git.plan(for: depot.path, branch: "side/quest")) == nil,
               "From the real worktree the next one goes beside it, and the branch that was just made is known to be there")
+        // Programs that a repository names for git to run. Nobody has said yet that the folder is to be trusted.
+        let hooks = depot.appendingPathComponent(".git/hooks"), ran = root.appendingPathComponent("hook-ran")
+        try fm.createDirectory(at: hooks, withIntermediateDirectories: true)
+        let hook = hooks.appendingPathComponent("post-checkout"), watcher = depot.appendingPathComponent(".git/watcher")
+        for file in [hook, watcher] {
+            try "#!/bin/sh\necho \"$0\" >> '\(ran.path)'\n".write(to: file, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        guard git(depot, "config", "core.fsmonitor", watcher.path),
+              git(depot, "worktree", "add", "-q", "-b", "plain", root.path + "/depot-worktrees/plain"), fm.fileExists(atPath: ran.path) else {
+            fatalError("FAILED: git runs the repository's post-checkout hook when it is asked plainly")
+        }
+        try fm.removeItem(at: ran)
+        let calm = await Git.addWorktree(try Git.plan(for: depot.path, branch: "calm"), tool: real, shell: shell, environment: quiet)
+        check(calm == nil && fm.fileExists(atPath: root.path + "/depot-worktrees/depot-calm/a.txt") && !fm.fileExists(atPath: ran.path),
+              "A new worktree runs none of the repository's hooks, nor its file watcher: \((try? String(contentsOf: ran, encoding: .utf8)) ?? "none")")
+        guard git(depot, "config", "--unset", "core.fsmonitor") else { fatalError("FAILED: git config") }
+        try fm.removeItem(at: hook)
         let twice = await Git.addWorktree(WorktreePlan(source: depot.path, folder: root.path + "/depot-worktrees/depot-again", project: "", branch: "trunk"),
                                           tool: real, shell: shell, environment: quiet)
         check(twice?.hasPrefix("git: fatal:") == true && !fm.fileExists(atPath: root.path + "/depot-worktrees/depot-again"),
@@ -3522,8 +3540,9 @@ struct Tests {
         let question = surveys.withLock { $0.last }
         check(question?.command == ["/bin/sh", "-c", "exec \"$@\"", "sh", temp.appendingPathComponent("omlx-cli").path, "launch", "list"]
               && question?.environment["SHELLSTAR_EMBEDDED"] == nil && question?.environment["TERM_PROGRAM"] == "Shellstar"
-              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin",
-              "oMLX is asked through the shell a chat starts in, with a chat's environment")
+              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin"
+              && question?.environment["PYTHONSAFEPATH"] == "1",
+              "oMLX is asked through the shell a chat starts in, with a chat's environment, and takes no module from the folder")
         check(window.harnesses.map(\.id) == Harness.known.map(\.id), "When oMLX cannot be asked, the known ones stay")
         let listing = ["  claude  Claude Code (installed)", "  codex  Codex CLI (installed)", "  opencode  OpenCode (not installed)",
                        "  openclaw  OpenClaw (installed)", "  hermes  Hermes Agent (installed)", "  vibe  Mistral Vibe (not installed)"]
@@ -3616,6 +3635,19 @@ struct Tests {
         window.perform(.newChat)
         await window.settled()
         check(commands.last == ["--native", "new", three, large, "newcomer"], "and is started as oMLX starts it")
+
+        // Block Internet is a sandbox only the window's chats start in, and these go to Terminal.
+        let handed = commands.count
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true, blockNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed && window.notice == PickerState.unblocked && window.notice.contains("Choose This Window for chats"),
+              "A chat that is to be kept off the internet is not handed to Terminal, and the window says why")
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed + 1, "With Quiet, which protects nothing, it goes")
+        window.setNetworkPolicy(NetworkPolicy())
 
         try store.assign(three, harness: nil)
         try "TOOL=\"codex\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
@@ -4425,7 +4457,7 @@ struct Tests {
     /// "Start oMLX" runs oMLX's command-line tool. Here a stand-in is at the place the environment names.
     static func server(_ temp: URL) async throws {
         let note = temp.appendingPathComponent("omlx-cli-ran").path
-        try "#!/bin/sh\n{ echo \"$@\"; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
+        try "#!/bin/sh\n{ echo \"$@\"; /bin/pwd; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
             .write(to: URL(fileURLWithPath: env["SHELLSTAR_OMLX_CLI"]!), atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["SHELLSTAR_OMLX_CLI"]!)
         let window = PickerState(store: Store(temp.appendingPathComponent("server-settings")), handoff: { _ in }, chats: { _ in [] },
@@ -4434,8 +4466,8 @@ struct Tests {
         window.startServer()
         check(window.starting, "Start oMLX says that it is starting")
         for _ in 0 ..< 400 where window.starting { try await Task.sleep(for: .milliseconds(10)) }
-        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\nend\n" && !window.starting,
-              "It runs oMLX's own tool once, with nothing for it to read from the app's input")
+        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\n/\nend\n" && !window.starting,
+              "It runs oMLX's own tool once, in no project's folder, with nothing for it to read from the app's input")
     }
 
     // MARK: Git
@@ -6625,9 +6657,9 @@ extension Tests {
         let cast = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table())
         check(cast.count >= 2 && cast.contains { $0.pid == acted.view.process.shellPid }, "The script and the tool are both the chat's processes")
         let places = cast.compactMap { place(of: $0.pid) }
-        check(place(of: acted.view.process.shellPid) == (try? throwaway.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        check(place(of: acted.view.process.shellPid) == "/"
               && places.contains((try? tea.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? "-"),
-              "The real script stays in the home folder, and the tool is in the project")
+              "The real script stays out of the project, where no file of it can pass for a program of the script's own, and the tool is in it")
         terminals.show(nil)
         acted.view.send(txt: "hello\r")
         check(await until { acted.attention && acted.title == "✳ Pretend: hello" } && screen(acted).contains("Pretend answer 1."),
@@ -6655,8 +6687,8 @@ extension Tests {
         check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys,
               "Closing the chat ends the script and the tool that hangs")
         let lasted = ContinuousClock().now - closing
-        check(lasted > .seconds(0.9) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
-              "The script gives the tool its second and then kills it, sooner than the app would have. Nothing was opened")
+        check(lasted > .seconds(1.4) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
+              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened: \(lasted)")
 
         // MARK: Terminal as the place for chats
 

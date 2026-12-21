@@ -61,10 +61,16 @@ struct ClaudeOverride: Identifiable, Equatable, Sendable {
 /// project and starts a Claude Code chat: never in a loop.
 enum ClaudeSettings {
     static let baseURL = "ANTHROPIC_BASE_URL"
-    /// Another provider or another server altogether.
-    static let elsewhere: Set<String> = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-                                         "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL",
-                                         "ANTHROPIC_FOUNDRY_RESOURCE", "AWS_BEARER_TOKEN_BEDROCK"]
+    /// The switches that send Claude Code to a cloud provider, whatever address it has been given (Claude Code 2.1.353).
+    /// Set in the environment, as a shell's startup file for work may do, they are taken away from every chat the app
+    /// starts on an engine: by the launcher script, which has the same list (`CLAUDE_PROVIDERS`), and by the recipes. In a
+    /// settings file they can't be, and the app warns.
+    static let providers = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE",
+                            "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_GATEWAY"]
+    /// Another provider or another server altogether: the switches, and what counts beside them. Those stay in a chat's
+    /// environment, where they do nothing without a switch and the person's own programs may need them.
+    static let elsewhere = Set(providers).union(["ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL",
+                                                 "ANTHROPIC_FOUNDRY_RESOURCE", "AWS_BEARER_TOKEN_BEDROCK"])
     /// The key oMLX is sent, which it checks when it has one of its own.
     static let credentials: Set<String> = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY"]
     /// The models oMLX's launch names, and the context window it works out from them.

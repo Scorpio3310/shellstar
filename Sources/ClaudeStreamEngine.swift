@@ -32,11 +32,14 @@ struct ClaudeStreamLink: Sendable {
     var interrupt: @Sendable () -> Bool
     /// Ends the program and what it started, as closing a chat does.
     var stop: @Sendable () async -> Void
+    /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+    var ready: @Sendable () async throws -> Void = {}
 }
 
 extension ClaudeStreamLink {
     init(_ pipe: ChatPipe) {
-        self.init(output: pipe.output, send: { pipe.send($0) }, interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() })
+        self.init(output: pipe.output, send: { pipe.send($0) }, interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() },
+                  ready: { try await pipe.ready() })
     }
 }
 
@@ -213,6 +216,11 @@ actor ClaudeStreamEngine: ChatEngine {
         let made = try connect(start, Self.words(start))
         begun = start
         link = made
+        do { try await made.ready() } catch {
+            finish(error: stopping ? nil : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            await made.stop()
+            throw error
+        }
         reader = Task {
             for await output in made.output { take(output) }
             if !over { end(stopping ? 0 : -1) }
@@ -473,6 +481,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private func request(_ control: ClaudeStreamControl, patience: Duration? = nil,
                          silence: String = "Claude Code did not answer.") async throws -> ClaudeStreamJSON? {
         guard running else { throw ChatEngineError.notRunning }
+        // Asked while the shell is still at its files: the wait for Claude Code's answer begins after them.
+        try await link?.ready()
         let id = requestIDs.next(), patience = patience ?? self.patience
         return try await withCheckedThrowingContinuation { waiter in
             controls[id] = .reply(waiter)
@@ -564,6 +574,7 @@ actor ClaudeStreamEngine: ChatEngine {
         case .overlong(let length):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code sent a line of \(length / (1 << 20)) MB, too long to read. It was passed over.")))
         case .errorLine(let text):
+            if let note = ChatLaunch.leftOut(text, harness: "claude") { say(.notice(id: nil, note)); return }
             let line = ClaudeStreamTools.plain(text)
             guard !line.isEmpty else { return }
             complaints.append(line)
@@ -1039,7 +1050,11 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         let failed = status != 0 && !stopping && !(signalled && status == 128 + SIGINT)
         if failed, !complaints.isEmpty { say(.notice(id: nil, ChatNote(level: .error, text: complaints.joined(separator: "\n")))) }
-        say(.ended(error: failed ? ClaudeStreamTools.ending(status) : nil))
+        finish(error: failed ? ClaudeStreamTools.ending(status) : nil)
+    }
+    private func finish(error: String?) {
+        over = true
+        say(.ended(error: error))
         for case .reply(let waiter) in controls.values { waiter.resume(throwing: ChatEngineError.notRunning) }
         controls = [:]
         asked = [:]

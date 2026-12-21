@@ -373,7 +373,7 @@ After the folder's path, the project's header shows the current branch and the n
 - The new folder is a project of its own from then on, with the model, the harness and the launch options of the project it came from. Its chats are listed under the repository, each with the branch on its second line, and the folder itself is found by the search and in **File › Open Recent**.
 - Changes you have not committed stay in the project. The worktree starts from the last commit.
 - A project that is a folder inside its repository is the same folder inside the worktree. A project that is a worktree itself gets its sibling beside it.
-- This is `git worktree add -b <branch> <folder> HEAD`, run through your login shell as a chat is, so that git finds what its hooks and filters need, such as Git LFS. Like any checkout it runs the repository's own `post-checkout` hook.
+- This is `git worktree add -b <branch> <folder> HEAD`, run through your login shell as a chat is, so that git finds what its filters need, such as Git LFS. None of the repository's hooks run for it, since nobody has said yet that the folder is to be trusted. What a `post-checkout` hook would do, run yourself in the new folder.
 - The launcher never removes a worktree or a branch. When you are done: `git worktree remove <folder>`, and **Remove from History** for its folder, which the search finds.
 
 **Open in Editor** (E) opens the folder in the app named by `EDITOR_APP` in the config file, else in the first of Cursor, Visual Studio Code, Zed, Nova, Sublime Text and Windsurf that is installed.

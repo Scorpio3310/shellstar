@@ -1519,6 +1519,8 @@ final class PickerState {
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
+        // omlx-cli ends in python -m, which would take modules from the folder it is asked in: the home folder here.
+        if asked.kind == .omlx { values["PYTHONSAFEPATH"] = "1" }
         var found = await services.harnesses(command, values)
         // On oMLX the app's helper lists the harnesses that oMLX has no integration for, which it starts itself. Only
         // once oMLX has answered: a list says that oMLX is there.
@@ -2545,6 +2547,9 @@ final class PickerState {
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
+                    // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
+                    // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
+                    guard !self.switches(replacing: replacing).blocked else { notice = Self.unblocked; return }
                     try await handoff(args)
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
@@ -2553,6 +2558,9 @@ final class PickerState {
             } catch { notice = error.localizedDescription }
         }
     }
+    /// Why a chat that is to start with Block Internet is not handed to Terminal.
+    static let unblocked = "Block Internet in New Chats is on, and it can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats, or turn it off in Settings › Chats."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
     private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {
@@ -2624,6 +2632,9 @@ final class PickerState {
             : [setup.shell.path] + setup.shell.arguments(target.runner + ["start"])
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
+        // Not in the folder the app was started from, which can be a project: omlx-cli ends in python -m, which takes
+        // modules from there.
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
         if target.kind != .omlx {
             var values = ChatEnvironment.make(setup.environment, version: setup.release)
             values["SHELLSTAR_EMBEDDED"] = nil

@@ -24,9 +24,11 @@ actor CodexAppServerEngine: ChatEngine {
         var send: @Sendable (Data) -> Bool
         /// Ends the program and what it started, once what was sent before has gone out.
         var stop: @Sendable () async -> Void
+        /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+        var ready: @Sendable () async throws -> Void = {}
 
         static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() })
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
         }
     }
 
@@ -231,9 +233,10 @@ actor CodexAppServerEngine: ChatEngine {
             throw error
         }
         self.connection = connection
-        let output = connection.output
-        reader = Task { for await piece in output { take(piece) } }
         do {
+            try await connection.ready()
+            let output = connection.output
+            reader = Task { for await piece in output { take(piece) } }
             let hello = try await request(.initialize(.init(clientInfo: .init(name: Self.client, title: appName, version: version),
                                                             capabilities: .init(experimentalApi: false))), silence: .unread(.silent))
             switch hello {
@@ -685,6 +688,7 @@ actor CodexAppServerEngine: ChatEngine {
         case .line(let data): read(CodexAppServer.read(data))
         // Only a person reads these, and only when the program ends in an error.
         case .errorLine(let text):
+            if let note = ChatLaunch.leftOut(text, harness: "codex") { emit(.notice(id: nil, note)); return }
             errors.append(text)
             if errors.count > Self.errorLines { errors.removeFirst() }
         case .overlong(let length):

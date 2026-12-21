@@ -10,10 +10,7 @@ import Foundation
 extension Tests {
     /// Gaps that were found and are not mended yet. Each is printed as KNOWN and fails nothing, but a mark whose gap is
     /// gone fails, so that it is taken out with the fix.
-    nonisolated static let harnessGaps: [HarnessGap] = [
-        HarnessGap("codex", "The folder's own words in the Chat view",
-                   "They follow `codex app-server`, a command of its own. Read, not tried on a real Codex."),
-    ]
+    nonisolated static let harnessGaps: [HarnessGap] = []
 
     static func harnessTables(_ temp: URL) throws {
         let root = temp.appendingPathComponent("harness-tables")

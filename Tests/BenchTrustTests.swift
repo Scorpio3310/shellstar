@@ -13,6 +13,7 @@ extension Tests {
         try await benchClocks(root)
         try await benchStubborn(root)
         try await benchEveryTaskReachable(root)
+        try await benchOnThisMac(root)
         try await benchEngineGone(root)
         try await benchTwoVersions(root)
         try benchUnread(root)
@@ -130,6 +131,53 @@ extension Tests {
         model.lid = false
         check(lidded.contains("If it sleeps with its lid closed, the benchmark waits until it wakes") && !model.summary.contains("lid"),
               "A Mac with a lid is told what closing it does to a benchmark, and one without is not")
+    }
+
+    // MARK: Only this Mac's models
+
+    private static func benchOnThisMac(_ root: URL) async throws {
+        var services = inert
+        services.harnesses = { _, _ in Harness.parse("  pi  Pi (installed)") }
+        let picker = PickerState(store: Store(root.appendingPathComponent("cloud-store")), handoff: { _ in }, chats: { _ in [] },
+                                 fetch: { _, _ in Catalog(state: .offline) }, services: services)
+        picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        await picker.survey()
+        var cloud = picker.catalog.models.first { $0.id == large }!
+        cloud.id = "gpt-oss:120b-cloud"
+        cloud.remote = "ollama.com"
+        let own = picker.catalog.models
+        picker.catalog.models = [cloud] + own
+        let shipped = BenchSuite.available(in: URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Benchmark/Suites"))
+        let archive = BenchArchive(folder: root.appendingPathComponent("cloud-results"))
+        let coordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: archive)
+        coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": "/usr/local/bin/node"]) }
+        let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: shipped, state: picker)
+        await model.look()
+        model.chosen = ["pi"]
+        model.model = cloud.id
+        model.include(cloud.id, true)
+        check(own.contains { $0.id == large } && model.models.map(\.id) == own.map(\.id).filter { !$0.isEmpty } && model.chosenModel?.cloud == false
+              && !model.lineup.contains(where: \.cloud) && model.plan?.lineup.contains { $0.id == cloud.id } == false,
+              "A cloud model, which the engine only passes requests on to, is not offered, and not run on when it was chosen before")
+
+        // A result an older version made on one: shown, and it does not go on there.
+        let core = shipped.first { $0.id == "core" }!
+        var finished = benchShippedSample(core, model: large)
+        finished.state = .finished
+        var paused = finished
+        paused.state = .paused
+        paused.runs.removeLast(2)
+        let goes = model.repeatable(finished) && model.resumable(paused)
+        finished.setup.model = cloud.id
+        paused.setup.model = cloud.id
+        check(goes && !model.repeatable(finished) && !model.closable(finished) && !model.resumable(paused), "A result made on a cloud model does not go on")
+        model.runAgain(finished)
+        check(model.chosenModel?.cloud == false, "and runs again on a model of this Mac's")
+
+        picker.catalog.models = [cloud]
+        check(model.blocker.contains("has only cloud models") && model.plan == nil, "With cloud models only, the window says why there is nothing to start: \(model.blocker)")
+        picker.catalog.models = []
+        check(model.blocker.contains("lists no model"), "and without any, that the engine lists none")
     }
 
     // MARK: Stand-ins for a coordinator

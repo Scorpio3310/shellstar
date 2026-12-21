@@ -135,7 +135,11 @@ final class BenchWindowModel {
     var engine: String { state?.engine.name ?? EngineKind.standard.name }
     /// Whether the engine loads and unloads models when asked.
     var loadable: Bool { state?.loadable ?? true }
-    var models: [Model] { (state?.catalog.models ?? []).filter { !$0.id.isEmpty } }
+    /// The models a benchmark can run on: those of this Mac. One that the engine only passes requests on to, as Ollama
+    /// does with its cloud models, would send every task out and measure somebody else's computer.
+    var models: [Model] { (state?.catalog.models ?? []).filter { !$0.id.isEmpty && !$0.cloud } }
+    /// Whether a result, made before cloud models were left out, ran on one: it is shown, and does not go on.
+    private func away(_ result: BenchResult) -> Bool { state?.catalog.models.contains { $0.cloud && result.models.contains($0.id) } ?? false }
     var chosenModel: Model? { models.first { $0.id == model } ?? models.first { $0.loaded } ?? models.first }
     /// The models a run takes, in their order: the one chosen, then those added, as the engine lists them.
     var lineup: [Model] {
@@ -286,6 +290,9 @@ final class BenchWindowModel {
         if coordinator.phase.busy { return "A benchmark is running." }
         if state?.engine.local == false { return BenchCoordinator.remote(engine) }
         if suites.isEmpty { return "The benchmark's tasks are missing from the app." }
+        if models.isEmpty, state?.catalog.models.contains(where: \.cloud) == true {
+            return "\(engine) has only cloud models, and a benchmark runs on this Mac. Download a model in it."
+        }
         if models.isEmpty { return "\(engine) lists no model. Start \(engine), or download a model in it." }
         if harnesses.isEmpty { return "Choose at least one harness that can run." }
         if chatsWorking { return "A chat is working. Start when it is done: both would share \(engine)." }
@@ -371,7 +378,7 @@ final class BenchWindowModel {
     }
     /// Whether a result can go on: paused, stopped, or left when the app quit, and its tasks are still the same.
     func resumable(_ result: BenchResult) -> Bool {
-        guard result.state != .finished, result.state != .failed || !result.runs.isEmpty, !running(result) else { return false }
+        guard result.state != .finished, result.state != .failed || !result.runs.isEmpty, !running(result), !away(result) else { return false }
         // A task whose hash is not the one it ran with changed since: the runs to come would not compare.
         if let tasks = result.provenance?.tasks, !hashes.isEmpty,
            tasks.contains(where: { task in hashes["sha256:\(result.suite.id)/\(task.id)"].map { $0 != task.sha256 } ?? false }) { return false }
@@ -443,7 +450,7 @@ final class BenchWindowModel {
     }
 
     /// Whether a finished result can run its close calls again: it has some, and has not run them again yet.
-    func closable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && BenchPlan.closing(result, suites: suites) != nil }
+    func closable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.closing(result, suites: suites) != nil }
     /// Runs the close calls of a finished result twice more, into the same result.
     func repeatCloseCalls(_ result: BenchResult) {
         guard closable(result), let plan = BenchPlan.closing(result, suites: suites) else { return }
@@ -452,7 +459,7 @@ final class BenchWindowModel {
         selection = .result(result.id)
     }
     /// Whether a finished result can run each of its tasks once more: fewer than five runs of each so far.
-    func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && BenchPlan.everyTask(result, suites: suites) != nil }
+    func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.everyTask(result, suites: suites) != nil }
     /// Runs every task of a finished result once more with every harness on every model, into the same result.
     func repeatEveryTask(_ result: BenchResult) {
         guard repeatable(result), let plan = BenchPlan.everyTask(result, suites: suites) else { return }

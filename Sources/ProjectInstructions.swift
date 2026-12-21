@@ -107,19 +107,54 @@ enum ProjectInstructions {
         return n == 1 ? "1 line" : "\(n) lines"
     }
 
-    /// What a CLAUDE.md says after its text moved to AGENTS.md: the import that has Claude Code read it there.
-    static let importLine = "@AGENTS.md\n"
-    /// Whether a CLAUDE.md imports AGENTS.md, on a line of its own.
-    static func imports(_ text: String) -> Bool {
-        text.split(whereSeparator: \.isNewline).contains { $0.trimmingCharacters(in: .whitespaces) == "@AGENTS.md" }
+    /// What the CLAUDE.md at `claude` says after its text moved to AGENTS.md in `folder`: the import that has Claude
+    /// Code read it there. Claude Code takes the path from the importing file's folder: "@../AGENTS.md" in
+    /// `.claude/CLAUDE.md`.
+    static func importLine(_ claude: String, folder: String) -> String {
+        let from = URL(fileURLWithPath: claude).deletingLastPathComponent().standardizedFileURL.pathComponents
+        let to = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL.pathComponents
+        var same = 0
+        while same < min(from.count, to.count), from[same] == to[same] { same += 1 }
+        let path = Array(repeating: "..", count: from.count - same) + to[same...] + ["AGENTS.md"]
+        return "@" + path.joined(separator: "/") + "\n"
+    }
+    /// Whether the CLAUDE.md at `claude` imports the AGENTS.md of `folder` on a line of its own, its path taken as
+    /// Claude Code takes it (`ClaudeMemory.imports`).
+    static func imports(_ text: String, from claude: String, folder: String) -> Bool {
+        let agents = URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent("AGENTS.md").standardizedFileURL.path
+        let here = URL(fileURLWithPath: claude).deletingLastPathComponent()
+        return text.components(separatedBy: .newlines).contains { (line: String) -> Bool in
+            let words = line.trimmingCharacters(in: .whitespaces)
+            return words.hasPrefix("@") && !words.contains(" ")
+                && ClaudeMemory.imports(in: words, from: here).contains { $0.standardizedFileURL.path == agents }
+        }
     }
 
     /// Writes one of the folder's files, whole or not at all, keeping its permissions. Only the sheet's Save calls it.
+    /// A link is written through: the file it leads to gets the text, and the link stays. A link that leads nowhere is
+    /// not written.
     static func write(_ text: String, to path: String) throws {
-        let url = URL(fileURLWithPath: path)
-        let mode = (try? fm.attributesOfItem(atPath: path))?[.posixPermissions] as? NSNumber
-        try Data(text.utf8).write(to: url, options: .atomic)
-        if let mode { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+        let target = try written(path)
+        let mode = (try? fm.attributesOfItem(atPath: target))?[.posixPermissions] as? NSNumber
+        try Data(text.utf8).write(to: URL(fileURLWithPath: target), options: .atomic)
+        if let mode { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target) }
+    }
+    /// The file a write of `path` goes to: the path, or the file a link there leads to.
+    static func written(_ path: String) throws -> String {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK else { return path }
+        guard let resolved = realpath(path, nil) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey:
+                "\(URL(fileURLWithPath: path).lastPathComponent) is a link to a file that is not there."])
+        }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+    /// Whether a file is there, by a link too: a regular file, and its size.
+    static func regular(_ path: String) -> Int? {
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return Int(info.st_size)
     }
 }
 
@@ -185,9 +220,10 @@ struct InstructionFiles: Sendable, Equatable {
             }
         }
         for dir in way {
+            // A file by a link counts as the file: `CLAUDE.md -> AGENTS.md` is a common way to share one.
             func file(_ name: String) -> String? {
                 let path = dir.appendingPathComponent(name).path
-                return (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeRegular ? path : nil
+                return ProjectInstructions.regular(path) != nil ? path : nil
             }
             if file("AGENTS.md") != nil { result.anyAgents = true }
             if let path = file("AGENTS.override.md") { result.override = path }
@@ -201,14 +237,14 @@ struct InstructionFiles: Sendable, Equatable {
         }
         let base = way.last!
         let agents = base.appendingPathComponent("AGENTS.md").path
-        if (try? fm.attributesOfItem(atPath: agents))?[.type] as? FileAttributeType == .typeRegular {
+        if let size = ProjectInstructions.regular(agents) {
             result.agents = agents
             result.agentsText = text(agents)
-            result.agentsBytes = ((try? fm.attributesOfItem(atPath: agents))?[.size] as? NSNumber)?.intValue ?? 0
+            result.agentsBytes = size
         }
         for name in ["CLAUDE.md", ".claude/CLAUDE.md"] {
             let path = base.appendingPathComponent(name).path
-            guard (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeRegular else { continue }
+            guard ProjectInstructions.regular(path) != nil else { continue }
             if name == "CLAUDE.md" { result.claudeHere = true }
             if result.claude == nil { result.claude = path; result.claudeText = text(path) }
         }

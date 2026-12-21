@@ -98,8 +98,9 @@ extension PickerState {
         editor.personalDraft = summary.personal
         editor.readsClaude = summary.readsClaude
         editor.conflict = nil
-        editor.draft = editor.loaded
+        // The choice first: taking back the last sheet's Move would clear a draft that reads like this CLAUDE.md.
         editor.claudeChoice = summary.files.claudeOnly && summary.readsClaude ? .everywhere : .leave
+        editor.draft = editor.loaded
         editor.scope = scope
         // A chat's project need not be the one the page shows.
         if selected == nil { touched &+= 1; screen = .instructions } else { show(.instructions) }
@@ -116,6 +117,11 @@ extension PickerState {
         let moving = editor.claudeChoice == .move && editor.files.claudeOnly
         var said: [String] = []
         if moving, let claude = editor.files.claude {
+            // A CLAUDE.md that links to another file may be shared with other folders, which the import would break.
+            if (try? fm.destinationOfSymbolicLink(atPath: claude)) != nil {
+                notice = "\(ContextPanel.name(claude, in: editor.path)) is a link to another file, which other folders may share. Move its text to AGENTS.md by hand."
+                return
+            }
             // Both files are as the sheet read them, or nothing is written.
             guard replacing || (now.agents == nil && now.claudeText == editor.files.claudeText) else {
                 editor.conflict = now.agents != nil ? "AGENTS.md" : URL(fileURLWithPath: claude).lastPathComponent
@@ -123,7 +129,7 @@ extension PickerState {
             }
             do {
                 try ProjectInstructions.write(editor.draft, to: agents)
-                try ProjectInstructions.write(ProjectInstructions.importLine, to: claude)
+                try ProjectInstructions.write(ProjectInstructions.importLine(claude, folder: editor.path), to: claude)
                 said.append("Moved \(ContextPanel.name(claude, in: editor.path)) to AGENTS.md")
             } catch { notice = "Could not write AGENTS.md: \(error.localizedDescription)"; return }
         } else if editor.draft != editor.loaded {

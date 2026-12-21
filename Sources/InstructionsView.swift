@@ -275,6 +275,7 @@ struct InstructionsSheet: View {
     /// The two ways out of a folder that has CLAUDE.md and no AGENTS.md, and the one that leaves it.
     private func claudeChoice(_ editor: InstructionsEditor) -> some View {
         let name = editor.files.claude.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "CLAUDE.md"
+        let moved = editor.files.claude.map { ProjectInstructions.importLine($0, folder: editor.path).trimmingCharacters(in: .newlines) } ?? "@AGENTS.md"
         let missing = ProjectInstructions.missing(editor.files, readsClaude: false)
         return VStack(alignment: .leading, spacing: 6) {
             Label("This folder has \(name), not AGENTS.md", systemImage: "exclamationmark.triangle.fill")
@@ -285,7 +286,7 @@ struct InstructionsSheet: View {
             }
             Picker("CLAUDE.md", selection: Binding(get: { editor.claudeChoice }, set: { editor.claudeChoice = $0 })) {
                 Text("Read it in every harness that can. No file changes.").tag(InstructionsEditor.ClaudeChoice.everywhere)
-                Text("Move it to AGENTS.md. \(name) keeps one line, @AGENTS.md.").tag(InstructionsEditor.ClaudeChoice.move)
+                Text("Move it to AGENTS.md. \(name) keeps one line, \(moved).").tag(InstructionsEditor.ClaudeChoice.move)
                 Text("Leave it to the harnesses that read it.").tag(InstructionsEditor.ClaudeChoice.leave)
             }
             .pickerStyle(.radioGroup).labelsHidden().font(.callout)

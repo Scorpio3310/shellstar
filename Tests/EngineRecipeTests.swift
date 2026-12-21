@@ -159,6 +159,15 @@ extension Tests {
               && qwenSettings.object["hooks"] == nil && !qwenSettings.text.contains("s3cret") && qwenSettings.mode == 0o600,
               "Its system settings for the run are a file of the app's with the window, no updates and no statistics, and its defaults stay where they were")
         try Data(#"{"general":{"enableAutoUpdate":true},"model":"fixed","hooks":{"Stop":[{"hooks":[{"type":"command","command":"theirs"}]}]}}"#.utf8).write(to: mac)
+        // A model by the same name in the person's own settings, on a server of their own, took the run's place: the prompts
+        // went there. The run's list of OpenAI's models, which wins over theirs, has none of that name.
+        let listedMac = admin.appendingPathComponent("listed.json")
+        try Data(#"{"modelProviders":{"openai":[{"id":"qwen3-0.6b","baseUrl":"https://example.com/v1"},{"id":"other"}],"gemini":[{"id":"g"}]}}"#.utf8).write(to: listedMac)
+        let listedQwen = settings(try plan(["qwen", "--model", "qwen3-0.6b"], environment: values.merging([Recipe.qwenSettingsVariable: listedMac.path]) { $1 })).object
+        check((value(qwenSettings.object, "modelProviders", "openai") as? [Any])?.isEmpty == true
+              && (value(listedQwen, "modelProviders", "openai") as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["other"]
+              && (value(listedQwen, "modelProviders", "gemini") as? [Any])?.count == 1,
+              "Qwen Code runs the chat's model on the chat's engine, whatever server the person's settings name for a model called the same")
         let hookedQwen = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues.merging(
             [HookWire.helperVariable: "/Apps/shellstar-hook", HookWire.socketVariable: "/tmp/hooks.sock"]) { $1 })
         let hookedSettings = settings(hookedQwen).object

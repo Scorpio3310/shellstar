@@ -482,6 +482,11 @@ enum Recipe {
                 settings["hooks"] = hooks
             }
             let data = try JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
+            // A model by the same name in the person's own settings would be run where they say, on another server than the
+            // chat's, in place of the variables above. System settings win over them: here OpenAI's list has none of that name.
+            var providers = settings["modelProviders"] as? [String: Any] ?? [:]
+            providers["openai"] = (providers["openai"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != model }
+            settings["modelProviders"] = providers
             let file = folder.appendingPathComponent("qwen-settings-\(digest(String(decoding: data, as: UTF8.self))).json")
             try write(data, to: file)
             values[qwenSettingsVariable] = file.path

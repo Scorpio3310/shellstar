@@ -15,14 +15,29 @@ extension PickerState {
             : chat.conversation == nil ? chat.limit : nil
     }
 
+    /// The context window of a chat in the Chat view of a harness other than Claude Code and Codex, which has no report
+    /// of its own: the one the harness says its model has (Pi's model's, an ACP agent's `usage_update` size), else the
+    /// one the app gives the harness for the model (its profile's). The engine's list may name a larger one, the most
+    /// the model takes, which the harness does not use. `said`: the harness said it. Nil for Claude Code, Codex and a
+    /// chat in its terminal.
+    func harnessWindow(_ chat: OpenChat) -> (size: Int, said: Bool)? {
+        guard let conversation = chat.conversation, !measures(chat) else { return nil }
+        if let said = conversation.usage?.window, said > 0 { return (said, true) }
+        return profile(of: chat).context.map { ($0, false) }
+    }
+
     /// What the context popover shows for a chat: its report, else the status bar's tokens alone.
     func contextPanel(_ chat: OpenChat) -> ContextPanel {
         let facts = chat.conversation?.facts ?? chatFacts[chat.id]
         let known = StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)
-        let said = facts?.model ?? ""
-        return ContextPanel.make(chatContext[chat.id], ContextPanel.Facts(
+        let said = facts?.model ?? "", tokens = StatusItem.tokens(facts: facts, usage: chat.usage)
+        // Another harness's total in the Chat view counts against the window it has (see `harnessWindow`).
+        let report = chatContext[chat.id] ?? harnessWindow(chat).flatMap { window in
+            ContextReport.total(tokens, window: window.size, harnessWindow: window.said, at: .distantPast)
+        }
+        return ContextPanel.make(report, ContextPanel.Facts(
             tool: chat.tool, model: known?.id ?? (said.isEmpty ? chat.model : said), engine: (chat.engine ?? engine).name,
-            engineWindow: listedWindow(chat), tokens: StatusItem.tokens(facts: facts, usage: chat.usage),
+            engineWindow: listedWindow(chat), tokens: tokens,
             folder: chat.folder, running: chat.running, chatMode: chat.conversation != nil,
             compacts: chat.conversation?.compacts ?? false,
             busy: ContextPanel.busy(chat.activity) || chat.conversation?.busy == true,

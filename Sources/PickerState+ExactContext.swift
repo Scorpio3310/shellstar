@@ -65,7 +65,7 @@ extension PickerState {
     /// is the newest, else the engine's or the hooks'.
     func markCrowded(_ chat: OpenChat) {
         let tokens = newestExact(chat)?.total ?? StatusItem.tokens(facts: chat.conversation?.facts, usage: chat.usage)
-        let full = StatusItem.crowded(tokens: tokens, limit: chatContext[chat.id]?.window ?? chat.limit)
+        let full = StatusItem.crowded(tokens: tokens, limit: chatContext[chat.id]?.window ?? harnessWindow(chat)?.size ?? chat.limit)
         if chat.crowded != full { chat.crowded = full }
     }
 

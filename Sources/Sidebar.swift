@@ -85,6 +85,8 @@ enum SidebarMood: Int, Comparable {
             return chat.call == ChatCall.done.said(of: chat.harness.name) ? .done : .waiting
         }
         if chat.running, case .waiting = chat.activity { return .waiting }
+        // The Chat view asks whether to trust the folder before its harness starts.
+        if chat.conversation?.folderTrust != nil { return .waiting }
         if chat.stuck != nil { return .stuck }
         if chat.dormant { return .dormant }
         if chat.over { return .ended }

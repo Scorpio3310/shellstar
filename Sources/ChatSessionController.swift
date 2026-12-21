@@ -140,6 +140,12 @@ final class ChatSessionController {
     /// The run's hooks that wait for the person's trust before the harness runs them (`ChatEngine.hooksToReview`): the
     /// card over the composer asks. Nil while none wait, once the person has answered, and while no program runs.
     private(set) var hookTrust: ChatHookTrust?
+    /// The folder waits for the person's trust before the harness starts in it here (see ChatFolderTrust.swift): the
+    /// card over the composer asks, and nothing runs until Trust and Continue. Nil while nothing waits.
+    private(set) var folderTrust: ChatFolderTrust?
+    /// Says whether to ask about the folder before the harness starts, and keeps a yes: the app's (`ChatFolderGate`).
+    /// Nil asks nothing, as for the checks' chats, and once the folder is trusted.
+    @ObservationIgnored var gate: ChatFolderGate?
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
     /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
@@ -470,6 +476,15 @@ final class ChatSessionController {
     /// Starts the harness on the conversation, resumed by its id when it has one. Nothing happens while a run is on.
     func begin() {
         guard engine == nil else { return }
+        // A folder the person has not trusted yet: the card asks first, and nothing of it runs before the answer.
+        if let gate {
+            if let asked = gate.ask(harness, folder) {
+                folderTrust = asked
+                return
+            }
+            self.gate = nil
+        }
+        folderTrust = nil
         runs += 1
         opening = false
         // A message the last run had has the conversation written down.
@@ -541,6 +556,7 @@ final class ChatSessionController {
     func ready() async throws -> any ChatEngine {
         if let restarting { await restarting.value }
         if engine == nil { begin() }
+        if engine == nil, let folderTrust { throw ChatEngineError.refused(folderTrust.waiting) }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
         guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
         try unshared()
@@ -596,6 +612,18 @@ final class ChatSessionController {
     func putOffHooks() {
         hooksPutOff = true
         hookTrust = nil
+    }
+    /// Trust and Continue on the folder's card: the yes is kept, and the harness starts.
+    func trustFolder() {
+        guard let folderTrust else { return }
+        gate?.keep(folderTrust)
+        gate = nil
+        self.folderTrust = nil
+        begin()
+    }
+    /// Not Now: nothing starts, and the card goes until the chat starts its harness again, as the next message does.
+    func putOffFolder() {
+        folderTrust = nil
     }
     /// Asks the engine, once its program runs, which hooks wait for trust.
     private func reviewHooks(_ engine: any ChatEngine, run: Int) {

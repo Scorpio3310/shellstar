@@ -1605,6 +1605,26 @@ extension Tests {
                    "HookTrustCard-" + suffix, CGSize(width: ChatColumn.width + 40, height: 260))
         terminals.close(hooked)
 
+        // A folder Claude Code does not trust yet: the Chat view asks before anything of it runs, as its terminal does.
+        let untrusted = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .starting, title: "")
+        terminals.add(untrusted)
+        let askingTrust = ChatSessionController(harness: "claude", folder: folder, model: large) { _ in FakeChatEngine() }
+        askingTrust.gate = ChatFolderGate(ask: { harness, place in
+            ChatFolderTrust(harness: harness, folder: place, found: [".claude/settings.json", ".mcp.json"])
+        }, keep: { _ in })
+        untrusted.enterChat(askingTrust, resting: false)
+        askingTrust.load(nil)
+        askingTrust.begin()
+        state.show(untrusted)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(askingTrust.folderTrust?.found == [".claude/settings.json", ".mcp.json"] && !askingTrust.active && untrusted.status == "Waiting for you",
+              "A chat in a folder Claude Code does not trust asks before it starts, and its row waits for the person · " + suffix)
+        try render(window, "ChatView-FolderTrust-" + suffix, Self.chatViewSize)
+        try render(AnyView(ChatFolderTrustCard(conversation: askingTrust).frame(width: ChatColumn.width).padding(20)
+                    .background(ChatColumn.page)),
+                   "FolderTrustCard-" + suffix, CGSize(width: ChatColumn.width + 40, height: 200))
+        terminals.close(untrusted)
+
         // What fills the context, as Claude Code answers /context.
         let (report, reportChat, _) = chat("claude", permission: .acceptEdits, message: "/context", events: [
             .notice(id: "context-1", ChatNote(level: .info, text: CartScript.context)),

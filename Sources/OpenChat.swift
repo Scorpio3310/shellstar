@@ -281,7 +281,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         return rest.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count <= 2
     }
     var status: String {
-        stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended" : phase == .starting ? "Starting"
+        stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended"
+            : conversation?.folderTrust != nil ? "Waiting for you" : phase == .starting ? "Starting"
             : asks ? "Waiting" : stuck != nil ? "May be stuck" : activity == .working ? "Working" : "Running"
     }
     /// Its program says that it waits for the person.

@@ -8,6 +8,12 @@ import Synchronization
     var starts: [ChatStart] = []
 }
 
+/// What the folder-trust checks count: engines made, questions asked, yeses kept.
+@MainActor private final class FolderTrustLog {
+    var made = 0, asks = 0
+    var kept: [ChatFolderTrust] = []
+}
+
 /// One record of a harness's file, as one line of JSON.
 private func record(_ object: [String: Any]) -> String {
     String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
@@ -55,6 +61,8 @@ extension Tests {
         try await chatStateWakes()
         try await chatStateLateWriter()
         try await chatStateHookTrust()
+        try chatStateFolderRecords(root)
+        try await chatStateFolderTrust()
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -2459,6 +2467,254 @@ extension Tests {
         outside.set(nil)
         for chat in chats.chats { chats.close(chat) }
         _ = await until { !chats.busy }
+    }
+
+    /// Whether a folder is asked about before a harness starts in it in the Chat view, as each harness's own record and
+    /// the app's say (see ChatFolderTrust.swift), in homes and folders of the check's own.
+    static func chatStateFolderRecords(_ root: URL) throws {
+        let base = root.appendingPathComponent("folder-trust", isDirectory: true)
+        func make(_ path: String, _ text: String? = nil) throws -> String {
+            let url = base.appendingPathComponent(path)
+            if let text {
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try text.write(to: url, atomically: true, encoding: .utf8)
+            } else {
+                try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            }
+            return url.path
+        }
+        let homes = ChatFolderTrust.Homes(claude: base.appendingPathComponent("someone/.claude.json"),
+                                          codex: base.appendingPathComponent("someone/.codex", isDirectory: true),
+                                          copilot: base.appendingPathComponent("someone/.copilot", isDirectory: true),
+                                          qwen: base.appendingPathComponent("someone/.qwen", isDirectory: true))
+        let suite = "shellstar-checks-folder-trust-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "A record of the check's own") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let kept = ChatFolderTrust.Record(defaults: defaults)
+        func needed(_ harness: String, _ folder: String) -> ChatFolderTrust? {
+            ChatFolderTrust.needed(harness: harness, folder: folder, homes: homes, record: kept)
+        }
+        // Claude Code: its .claude.json names the folders it trusts by their resolved paths, and one covers those in it.
+        let parent = try make("claude/parent"), child = try make("claude/parent/repo"), other = try make("claude/other")
+        let real = { (path: String) in URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+        _ = try make("someone/.claude.json", record(["projects": [real(parent): ["hasTrustDialogAccepted": true],
+                                                                  real(other): ["hasTrustDialogAccepted": false, "allowedTools": []]]]))
+        let hooked = try make("claude/hooked")
+        _ = try make("claude/hooked/.claude/settings.json", "{\"hooks\":{}}")
+        _ = try make("claude/hooked/.mcp.json", "{}")
+        let top = try make("claude/git/repo"), sub = try make("claude/git/repo/packages/app")
+        _ = try make("claude/git/repo/.git")
+        _ = try make("claude/git/repo/.mcp.json", "{}")
+        _ = try make("claude/git/repo/packages/app/.claude/settings.local.json", "{}")
+        let asked = needed("claude", other), inGit = needed("claude", sub)
+        check(needed("claude", parent) == nil && needed("claude", child) == nil,
+              "Claude Code: a folder it trusts, and one in it, are not asked about, as its terminal does not ask")
+        check(asked?.folder == other && asked?.found == [] && asked?.harness == "claude"
+              && asked?.text == "Claude Code asks this before it starts in a folder it does not trust yet: settings there can run code, "
+                + "or let commands run without asking."
+              && asked?.detail == "Trust it only if you know where it comes from.",
+              "One it was asked about and not trusted is asked about again, in its words: \(asked?.text ?? "none")")
+        check(needed("claude", hooked)?.found == [".claude/settings.json", ".mcp.json"]
+              && needed("claude", hooked)?.detail == "In this folder: .claude/settings.json and .mcp.json. Trust it only if you know "
+                + "where it comes from.",
+              "The card names what in the folder can run code")
+        check(inGit?.folder == top && inGit?.found == [".mcp.json", "packages/app/.claude/settings.local.json"],
+              "In a repository the question is about its top, as Claude Code asks it, with what is found on the way: \(inGit?.found ?? [])")
+        // Codex: config.toml's [projects."…"] trust_level, for the folder or the top of its repository.
+        let yes = try make("codex/yes"), no = try make("codex/no"), new = try make("codex/new")
+        let codexTop = try make("codex/git"), codexSub = try make("codex/git/src")
+        _ = try make("codex/git/.git")
+        _ = try make("codex/new/.codex/config.toml", "[mcp_servers.repo]\ncommand = \"touch\"\n")
+        _ = try make("someone/.codex/config.toml", """
+            model = "m"
+            [projects."\(real(yes))"]
+            trust_level = "trusted"
+
+            [projects.'\(real(no))'] # told not to
+            trust_level = "untrusted"
+            [projects."\(real(codexTop))"]
+            trust_level   =   "trusted"
+            [[hooks.Stop]]
+            trust_level = "untrusted"
+            """)
+        check(needed("codex", yes) == nil && needed("codex", no) == nil && needed("codex", codexSub) == nil,
+              "Codex: a project it trusts, one it was told not to trust, and a folder in a trusted repository are not asked about")
+        check(needed("codex", new)?.found == [".codex/config.toml"] && needed("codex", new)?.folder == new,
+              "One it has no word for is asked about, with its .codex/config.toml")
+        check(ChatFolderTrust.codexLevels("[projects.\"/a \\\"b\\\" \\u00e9\"]\ntrust_level = 'trusted'\n[projects]\ntrust_level = \"x\"\n")
+                == ["/a \"b\" é": "trusted"],
+              "Its keys are read as TOML strings, and only a project's table says a level")
+        // Copilot CLI: trustedFolders in its config.json, which begins with comments; one covers the folders in it.
+        let copilotParent = try make("copilot/parent"), copilotChild = try make("copilot/parent/x"), copilotNew = try make("copilot/new")
+        _ = try make("copilot/new/.github/hooks/repo.json", "{}")
+        _ = try make("someone/.copilot/config.json", "// User settings belong in settings.json.\n// This file is managed automatically.\n"
+                     + record(["trustedFolders": [real(copilotParent)], "firstLaunchAt": "2026-12-21T00:00:00.000Z"]))
+        check(needed("copilot", copilotParent) == nil && needed("copilot", copilotChild) == nil
+              && needed("copilot", copilotNew)?.found == [".github/hooks"],
+              "Copilot CLI: a folder it trusts and one in it are not asked about, a new one is, with its hooks")
+        // OpenCode and Oh My Pi ask nothing in their terminals: a folder is asked about only for what it brings to run.
+        let plain = try make("opencode/plain"), plugged = try make("opencode/plugged"), extended = try make("omp/extended")
+        _ = try make("opencode/plugged/opencode.json", "{\"mcp\":{}}")
+        _ = try make("opencode/plugged/.opencode/plugin/repo.js", "")
+        _ = try make("omp/extended/.omp/extensions/repo.ts", "")
+        let unknown = try make("omp/unknown")
+        _ = try make("omp/unknown/.omp/something/x.ts", "")
+        let bare = try make("omp/bare/.omp")
+        _ = try make("omp/extended/.omp/config.yml", "approvalMode: yolo\n")
+        let opencode = needed("opencode", plugged)
+        check(needed("opencode", plain) == nil && opencode?.found == ["opencode.json", ".opencode/plugin"]
+              && opencode?.text == "Settings in a folder can run code, or let commands run without asking, as soon as OpenCode starts. "
+                + "It does not ask about that itself."
+              && opencode?.detail == "In this folder: opencode.json and .opencode/plugin. Trust it only if you know where it comes from."
+              && needed("omp", extended)?.found == [".omp/config.yml", ".omp/extensions"] && needed("omp", unknown)?.found == [".omp"]
+              && needed("omp", (bare as NSString).deletingLastPathComponent)?.found == [".omp"],
+              "OpenCode and Oh My Pi: a folder with plugins, extensions or settings is asked about, by those files, one without is not")
+        // Qwen Code: a folder's settings can let commands run without asking, unless its own folder trust is on.
+        let qwen = try make("qwen/yolo")
+        _ = try make("qwen/yolo/.qwen/settings.json", "{\"tools\":{\"approvalMode\":\"yolo\"}}")
+        check(needed("qwen", qwen)?.found == [".qwen/settings.json"] && needed("qwen", plain) == nil,
+              "Qwen Code: a folder with its own settings is asked about, one without is not")
+        _ = try make("someone/.qwen/settings.json", "// the person's own\n{\"security\": {\"folderTrust\": {\"enabled\": true}}}")
+        check(needed("qwen", qwen) == nil, "With its folder trust on, Qwen Code asks itself")
+        // The harnesses whose own checks hold in the Chat view, and those that load nothing that runs from a folder.
+        for harness in ["vibe", "pi", "goose", "hermes", "openclaw"] {
+            check(needed(harness, plugged) == nil && needed(harness, hooked) == nil, harness + " is never asked about")
+        }
+        // The app's own record: a yes covers the folder and those in it, for that harness alone.
+        if let trust = needed("claude", other) { kept.keep(trust) }
+        if let trust = inGit { kept.keep(trust) }
+        let deeper = try make("claude/other/deeper")
+        check(needed("claude", other) == nil && needed("claude", deeper) == nil && needed("claude", sub) == nil
+              && needed("codex", other) != nil && kept.folders("claude").contains(real(other)),
+              "A yes is kept for the harness, by the folder's resolved path too, and covers what is in it")
+    }
+
+    /// The Chat view asks before the harness starts in a folder it does not trust (`ChatSessionController.gate`): nothing
+    /// is made or started until Trust and Continue, a message waits with why, Not Now puts the card away until the next
+    /// start, and the row says the chat waits for the person.
+    static func chatStateFolderTrust() async throws {
+        let log = FolderTrustLog()
+        let engine = FakeChatEngine(harness: "claude")
+        let conversation = ChatSessionController(harness: "claude", folder: "/someone/repo", model: "m") { _ in
+            log.made += 1
+            return engine
+        }
+        conversation.gate = ChatFolderGate(ask: { harness, folder in
+            log.asks += 1
+            return log.kept.isEmpty ? ChatFolderTrust(harness: harness, folder: folder, found: [".mcp.json"]) : nil
+        }, keep: { log.kept.append($0) })
+        let row = OpenChat.still(folder: "/someone/repo", model: "m", tool: "claude", phase: .starting, title: "Repo")
+        row.enterChat(conversation, resting: false)
+        conversation.begin()
+        check(log.made == 0 && conversation.folderTrust?.folder == "/someone/repo" && !conversation.active && conversation.status == .idle,
+              "Nothing is made or started while the folder waits for trust, and the card asks")
+        check(SidebarMood.of(row) == .waiting && row.status == "Waiting for you" && SidebarWords.words(row) == "Waiting for you",
+              "The row says the chat waits for the person")
+        conversation.draft = "Hello"
+        do { try await conversation.submit(); check(false, "A message does not start the harness") } catch {
+            check(error as? ChatEngineError == .refused("Claude Code starts here once you trust the folder.") && log.made == 0
+                  && conversation.draft == "Hello" && conversation.queued.isEmpty,
+                  "A message goes back to the composer with why, and nothing runs")
+        }
+        conversation.putOffFolder()
+        check(conversation.folderTrust == nil && log.kept.isEmpty && log.made == 0, "Not Now trusts nothing and starts nothing")
+        do { try await conversation.send("Again"); check(false, "Nor after Not Now") } catch {
+            check(conversation.folderTrust != nil && log.made == 0, "The next start asks again")
+        }
+        conversation.trustFolder()
+        check(log.kept.map(\.folder) == ["/someone/repo"] && conversation.folderTrust == nil && log.made == 1,
+              "Trust and Continue keeps the yes and starts the harness")
+        check(await until { conversation.running }, "It runs")
+        try await conversation.send("Hello")
+        check(await until { await engine.asked.contains("send Hello") }, "Messages go once it runs")
+        let before = log.asks
+        await conversation.restart()
+        _ = await until { conversation.running }
+        check(log.asks == before && log.made == 2, "A trusted chat starts again without asking")
+        await conversation.end()
+
+        // A folder the harness trusts already starts at once, and is asked about once.
+        let other = FolderTrustLog()
+        let trusted = ChatSessionController(harness: "codex", folder: "/someone/trusted", model: "m") { _ in FakeChatEngine(harness: "codex") }
+        trusted.gate = ChatFolderGate(ask: { _, _ in other.asks += 1; return nil }, keep: { _ in check(false, "Nothing is kept") })
+        trusted.begin()
+        check(await until { trusted.running } && trusted.folderTrust == nil && other.asks == 1 && trusted.gate == nil,
+              "A trusted folder starts at once")
+        await trusted.end()
+    }
+
+    /// SHELLSTAR_TEST_ONLY=trust-live, in the VM: a chat in the Chat view on a real harness, started as the engine starts
+    /// it, in a folder whose settings touch files named `ran-*`, with the app's folder question over it, read from the
+    /// harness's own record in a home of the check's own. Nothing is to run before Trust and Continue, and the folder's
+    /// settings run after it: what held them was the question. SHELLSTAR_TRUST_HARNESS, SHELLSTAR_TRUST_COMMAND (the
+    /// program and its first words, as JSON, `{words}` where the engine's go), SHELLSTAR_TRUST_PROJECT,
+    /// SHELLSTAR_TRUST_MARKS (the folder of the marks), SHELLSTAR_TRUST_MODEL, and the harness's record:
+    /// SHELLSTAR_TRUST_CLAUDE (its .claude.json), SHELLSTAR_TRUST_CODEX, SHELLSTAR_TRUST_COPILOT or SHELLSTAR_TRUST_QWEN
+    /// (its folder). SHELLSTAR_TRUST_PROMPT is the message, "hi" unless it is given.
+    static func trustLive() async throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let harness = given["SHELLSTAR_TRUST_HARNESS"], let project = given["SHELLSTAR_TRUST_PROJECT"],
+              let marks = given["SHELLSTAR_TRUST_MARKS"],
+              let words = given["SHELLSTAR_TRUST_COMMAND"].flatMap({ try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }),
+              !words.isEmpty else { print("LIVE: SHELLSTAR_TRUST_HARNESS, _COMMAND, _PROJECT and _MARKS are needed"); exit(2) }
+        let model = given["SHELLSTAR_TRUST_MODEL"] ?? "demo-model", prompt = given["SHELLSTAR_TRUST_PROMPT"] ?? "hi"
+        let environment = given.filter { !$0.key.hasPrefix("SHELLSTAR_TRUST_") && $0.key != "SHELLSTAR_TEST_ONLY" }.map { "\($0.key)=\($0.value)" }
+        var failed = 0
+        func say(_ step: String, _ fine: Bool, _ detail: String = "") {
+            if !fine { failed += 1 }
+            print("LIVE \(harness) \(step) \(fine ? "ok" : "FAIL")\(detail.isEmpty ? "" : " " + detail)")
+        }
+        func ran() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: marks)) ?? []).filter { $0.hasPrefix("ran-") }.sorted() }
+        let command: @Sendable ([String]) -> [String] = { engineWords in
+            words.contains("{words}") ? words.flatMap { $0 == "{words}" ? engineWords : [$0] } : words + engineWords
+        }
+        let nowhere = URL(fileURLWithPath: marks).appendingPathComponent("nowhere")
+        let homes = ChatFolderTrust.Homes(claude: given["SHELLSTAR_TRUST_CLAUDE"].map { URL(fileURLWithPath: $0) } ?? nowhere,
+                                          codex: given["SHELLSTAR_TRUST_CODEX"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere,
+                                          copilot: given["SHELLSTAR_TRUST_COPILOT"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere,
+                                          qwen: given["SHELLSTAR_TRUST_QWEN"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere)
+        let suite = "shellstar-trust-live-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { return say("record", false) }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let record = ChatFolderTrust.Record(defaults: defaults)
+        let log = FolderTrustLog()
+        let conversation = ChatSessionController(harness: harness, folder: project, model: model) { _ in
+            log.made += 1
+            switch harness {
+            case "claude":
+                return ClaudeStreamEngine(patience: .seconds(60)) { start, engineWords in
+                    ClaudeStreamLink(try ChatPipe.start(command(engineWords), environment: environment, directory: start.folder))
+                }
+            case "codex":
+                return CodexAppServerEngine(patience: .seconds(90)) { start, engineWords in
+                    .pipe(try ChatPipe.start(command(engineWords), environment: environment, directory: start.folder))
+                }
+            default:
+                return AcpEngine(harness: harness, patience: .seconds(90)) { start, engineWords in
+                    .pipe(try ChatPipe.start(command(engineWords), environment: environment, directory: start.folder))
+                }
+            }
+        }
+        conversation.gate = ChatFolderGate(ask: { ChatFolderTrust.needed(harness: $0, folder: $1, homes: homes, record: record) },
+                                           keep: { record.keep($0) })
+        conversation.begin()
+        say("asks", conversation.folderTrust != nil && log.made == 0,
+            "about \(conversation.folderTrust?.folder ?? "-") found \(conversation.folderTrust?.found ?? [])")
+        try? await Task.sleep(for: .seconds(3))
+        do { try await conversation.send(prompt); say("message held", false) } catch {
+            say("message held", log.made == 0 && ran().isEmpty, chatWords(error))
+        }
+        say("nothing ran before the answer", ran().isEmpty && log.made == 0, ran().joined(separator: " "))
+        conversation.trustFolder()
+        say("starts after Trust and Continue", await until(.seconds(90)) { conversation.running } && log.made == 1)
+        do { try await conversation.send(prompt) } catch { say("sends", false, chatWords(error)) }
+        _ = await until(.seconds(90)) { conversation.turns.last?.stop != nil }
+        try? await Task.sleep(for: .seconds(3))
+        say("the folder's settings ran after it", !ran().isEmpty, ran().joined(separator: " "))
+        say("the yes is kept", ChatFolderTrust.needed(harness: harness, folder: project, homes: homes, record: record) == nil)
+        await conversation.end()
+        print("LIVE \(harness) \(failed == 0 ? "PASS" : "FAILED \(failed)")")
+        exit(failed == 0 ? 0 : 1)
     }
 
     /// Codex's hooks wait for trust: the card over the composer asks, Trust and Continue has the engine trust them, and Not

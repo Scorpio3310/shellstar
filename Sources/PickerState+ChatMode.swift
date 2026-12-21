@@ -12,6 +12,8 @@ extension PickerState {
             guard let self else { throw ChatEngineError.notRunning }
             return try self.chatEngine(for: chat)
         }
+        // A folder the person has not trusted yet is asked about before the harness runs anything of it.
+        host.trust = .standard
         host.resume = { [weak self] chat, id, words in
             // A chat closed while its program ended is not opened again.
             guard let self, self.terminals.chats.contains(where: { $0 === chat }), self.adopt(chat) else { return }

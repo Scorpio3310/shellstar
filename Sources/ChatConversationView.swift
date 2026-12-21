@@ -182,6 +182,7 @@ struct ChatConversationView: View {
                     // On a ground of its own: the column's last lines pass under it.
                     ChatBanner(symbol: "info.circle", text: notice, close: { conversation.note(nil) })
                 }
+                ChatFolderTrustCard(conversation: conversation)
                 ChatHookTrustCard(conversation: conversation)
                 ChatContextStrip(state: state, chat: chat, conversation: conversation)
                 ChatComposer(state: state, chat: chat, conversation: conversation)

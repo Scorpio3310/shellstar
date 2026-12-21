@@ -655,30 +655,66 @@ enum ClaudeMemory {
     /// Of the auto memory's index Claude Code loads this many lines.
     static let autoMemoryLines = 200
 
+    /// Rule folders are looked into this many levels deep, links to folders included.
+    static let ruleDepth = 8
+    /// Of the entries in rule folders this many are looked at, so that a link to a large folder costs little.
+    static let ruleEntries = 4000
+
     /// `config` is Claude Code's own folder, `managed` the administrator's, and `projects` where Claude Code keeps its
     /// conversations and the projects' auto memory. The folders above `folder` are looked at up to `top`, which is not.
+    /// A file reached through a link, a rule folder that is a link, and a file a memory file imports count like any
+    /// other, by where they really are, once each and through no loop. They count only inside `home`, `folder` and
+    /// `managed`, so that neither a link nor an `@path` makes the app read the rest of the disk.
     static func files(for folder: String, config: URL = Sessions.root.deletingLastPathComponent(),
                       managed: URL = ClaudeSettings.managed.deletingLastPathComponent(), projects: URL = Sessions.root,
-                      top: String = "/") -> [File] {
+                      top: String = "/", home: URL = homeURL) -> [File] {
         var found: [File] = [], seen = Set<String>()
-        func add(_ url: URL, depth: Int = 0, lines: Int? = nil) {
-            let path = url.standardizedFileURL.resolvingSymlinksInPath().path
-            guard depth <= Self.depth, seen.insert(path).inserted, let values = try? fm.attributesOfItem(atPath: path),
-                  values[.type] as? FileAttributeType == .typeRegular, let size = (values[.size] as? NSNumber)?.intValue, size > 0 else { return }
+        func real(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+        let roots = ([home, managed] + (folder.hasPrefix("/") ? [URL(fileURLWithPath: folder, isDirectory: true)] : []))
+            .map { real($0) }.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        func inside(_ path: String) -> Bool { roots.contains { (path + "/").hasPrefix($0) } }
+        /// Whether a file named at `url` and really at `path` is one the count may read: where it is named, or through a
+        /// link or an import only inside the roots. Resolving drops `/private` from `/private/var` and `/private/tmp`,
+        /// which are no links of the person's.
+        func allowed(_ url: URL, at path: String, imported: Bool = false) -> Bool {
+            var named = url.standardizedFileURL.path
+            if named.hasPrefix("/private/") { named.removeFirst("/private".count) }
+            return (!imported && named == path) || inside(path)
+        }
+        func add(_ url: URL, depth: Int = 0, lines: Int? = nil, imported: Bool = false) {
+            let path = real(url)
+            guard depth <= Self.depth, allowed(url, at: path, imported: imported), seen.insert(path).inserted,
+                  let values = try? fm.attributesOfItem(atPath: path), values[.type] as? FileAttributeType == .typeRegular,
+                  let size = (values[.size] as? NSNumber)?.intValue, size > 0 else { return }
             // Only markdown is read, for its imports: another file is counted by its size.
-            guard size <= Self.largest, url.pathExtension.lowercased() == "md",
-                  var text = try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8) else {
+            let markdown = [url, URL(fileURLWithPath: path)].contains { $0.pathExtension.lowercased() == "md" }
+            guard size <= Self.largest, markdown, var text = try? String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8) else {
                 found.append(File(path: path, characters: size))
                 return
             }
             if let lines { text = text.split(separator: "\n", maxSplits: lines, omittingEmptySubsequences: false).prefix(lines).joined(separator: "\n") }
             found.append(File(path: path, characters: text.utf16.count))
-            for file in imports(in: text, from: URL(fileURLWithPath: path).deletingLastPathComponent()) { add(file, depth: depth + 1) }
+            for file in imports(in: text, from: URL(fileURLWithPath: path).deletingLastPathComponent(), home: home) {
+                add(file, depth: depth + 1, imported: true)
+            }
         }
+        // Claude Code follows links in a rules folder, to files and to folders, and the rules folder can be one itself.
         func rules(in folder: URL) {
-            let all = (fm.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
-                .filter { $0.pathExtension.lowercased() == "md" }.sorted { $0.path < $1.path }
-            for rule in all.prefix(200) where !scoped(rule) { add(rule) }
+            var all: [URL] = [], walked = Set<String>(), left = Self.ruleEntries
+            func walk(_ place: URL, depth: Int) {
+                let path = real(place)
+                guard depth <= Self.ruleDepth, allowed(place, at: path), walked.insert(path).inserted,
+                      let names = try? fm.contentsOfDirectory(atPath: path) else { return }
+                for name in names.sorted() where left > 0 {
+                    left -= 1
+                    let item = place.appendingPathComponent(name)
+                    var folder: ObjCBool = false
+                    guard fm.fileExists(atPath: item.path, isDirectory: &folder) else { continue }
+                    if folder.boolValue { walk(item, depth: depth + 1) } else if item.pathExtension.lowercased() == "md" { all.append(item) }
+                }
+            }
+            walk(folder, depth: 0)
+            for rule in all.sorted(by: { $0.path < $1.path }).prefix(200) where allowed(rule, at: real(rule)) && !scoped(rule) { add(rule) }
         }
         add(managed.appendingPathComponent("CLAUDE.md"))
         add(config.appendingPathComponent("CLAUDE.md"))
@@ -706,7 +742,7 @@ enum ClaudeMemory {
 
     /// The files a memory file imports: `@path` with a space or the line's start before it, relative to the file's
     /// folder unless it starts with `/` or `~/`. Not in code: a fenced block or a span in backticks.
-    static func imports(in text: String, from folder: URL) -> [URL] {
+    static func imports(in text: String, from folder: URL, home: URL = homeURL) -> [URL] {
         var found: [URL] = [], fenced = false
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fenced.toggle(); continue }
@@ -718,7 +754,7 @@ enum ClaudeMemory {
                     var path = String(word.dropFirst())
                     while let last = path.last, ".,;:!?)]}\"'".contains(last) { path.removeLast() }
                     guard !path.isEmpty else { continue }
-                    let url = path.hasPrefix("~/") ? homeURL.appendingPathComponent(String(path.dropFirst(2)))
+                    let url = path.hasPrefix("~/") ? home.appendingPathComponent(String(path.dropFirst(2)))
                         : path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)
                     found.append(url)
                 }

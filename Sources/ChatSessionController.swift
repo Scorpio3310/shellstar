@@ -87,6 +87,9 @@ final class ChatSessionController {
     var draft = ""
     /// The files to send with it.
     var attachments: [ChatAttachment] = []
+    /// A panel over the composer asked for from outside it, such as the model's from the small-context note: the
+    /// composer opens it and puts the request away (`ChatComposer`).
+    var requestedPanel: ChatPanel?
     /// Why something the person added could not be, under the attachments until the next is added (ChatAttachment.swift).
     var attachmentNote: String?
     /// Whether the model takes pictures, as the engine's model list says. Pictures go to one that does not as their paths.

@@ -33,6 +33,7 @@ extension Tests {
         try await chatQueue(root)
         try await chatSteer()
         await chatModelBadges()
+        await chatContextNoteChoice(root)
     }
 
     /// The line a command makes for the harness, with what follows its name, trimmed.
@@ -729,4 +730,92 @@ func makeMentionProject(_ folder: String) {
     run(["add", "."])
     run(["commit", "-q", "-m", "start"])
     for file in ["src/cart.js", "src/discounts.js"] { fm.createFile(atPath: folder + "/" + file, contents: Data("// changed\n".utf8)) }
+}
+
+extension Tests {
+    /// The small-context note over the composer has Choose Model…: it asks for the model's panel through the
+    /// controller (`requestedPanel`), and the composer opens it as `/model` does.
+    static func chatContextNoteChoice(_ root: URL) async {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("context-note-choice")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = root.appendingPathComponent("context-note-project").path
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        try? await Task.sleep(for: .milliseconds(100))
+        state.catalog.models = [
+            Model(id: "Qwen3-4B-8K", alias: "", loaded: true, loading: false, favorite: false, limit: 8192, reason: "", blocked: false, estimated: false),
+            Model(id: "Qwen3-32B", alias: "", loaded: false, loading: false, favorite: false, limit: 128 * 1024, reason: "", blocked: false,
+                  estimated: false),
+        ]
+        let chat = OpenChat.still(folder: folder, model: "Qwen3-4B-8K", tool: "codex", mode: .new, phase: .running, title: "New chat",
+                                  engine: state.engine)
+        state.terminals.add(chat)
+        let fake = FakeChatEngine(harness: "codex")
+        let conversation = ChatSessionController(harness: "codex", folder: folder, model: "Qwen3-4B-8K", permission: .ask) { _ in fake }
+        chat.enterChat(conversation, resting: false)
+        conversation.load(nil)
+        state.show(chat)
+        defer { state.terminals.close(chat) }
+        guard state.contextShortfall(of: chat) != nil else { return check(false, "An 8K model is too small for Codex to start") }
+
+        // SwiftUI builds its tree of elements once something asks for it, as VoiceOver does.
+        let enhanced = "AXEnhancedUserInterface"
+        _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: true), with: enhanced)
+        defer { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: false), with: enhanced) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+            Spacer()
+            ChatComposer(state: state, chat: chat, conversation: conversation)
+        }.frame(width: 720, height: 560))
+        window.contentView?.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(250))
+        func elements(_ item: Any, depth: Int = 0) -> [NSObject] {
+            guard depth < 60, let object = item as? NSObject else { return [] }
+            let node = unsafeBitCast(object, to: CommandAccessibility.self)
+            let children = object.responds(to: #selector(CommandAccessibility.accessibilityChildren)) ? node.accessibilityChildren?() ?? [] : []
+            return [object] + children.flatMap { elements($0, depth: depth + 1) }
+        }
+        func labels() -> [String] {
+            elements(window).map { object in
+                let node = unsafeBitCast(object, to: CommandAccessibility.self)
+                let label = object.responds(to: #selector(CommandAccessibility.accessibilityLabel)) ? node.accessibilityLabel?() ?? nil : nil
+                let value = object.responds(to: #selector(CommandAccessibility.accessibilityValue)) ? node.accessibilityValue?() ?? nil : nil
+                return [label, value as? String].compactMap { $0 }.joined(separator: " ")
+            }.filter { !$0.isEmpty }
+        }
+        let actions = elements(window).flatMap { object in
+            object.responds(to: #selector(CommandAccessibility.accessibilityCustomActions))
+                ? unsafeBitCast(object, to: CommandAccessibility.self).accessibilityCustomActions?() ?? [] : []
+        }
+        let choose = actions.first { $0.name == "Choose Model…" }
+        check(choose != nil && actions.contains { $0.name == "Dismiss" } && !labels().contains { $0.contains("For the next message") },
+              "The small-context note has Choose Model… beside Dismiss, and no panel shows yet: \(actions.map(\.name))")
+        _ = choose?.handler?()
+        let opened = await commandSoon {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return conversation.requestedPanel == nil && labels().contains { $0.contains("For the next message") }
+        }
+        let shown = labels()
+        check(opened && shown.contains { $0.contains("Qwen3-32B") },
+              "Choose Model… opens the model's panel over the composer, with the engine's models: \(shown.filter { $0.contains("Qwen") })")
+        // The request is for any panel and from anywhere: one made while the composer shows opens it too.
+        conversation.requestedPanel = .status
+        let status = await commandSoon {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return conversation.requestedPanel == nil && !labels().contains { $0.contains("For the next message") }
+        }
+        check(status, "A panel asked for through the controller replaces the one that shows")
+    }
+}
+
+/// What the checks ask of an element of the accessibility tree that SwiftUI builds.
+@objc private protocol CommandAccessibility {
+    @objc optional func accessibilityChildren() -> [Any]?
+    @objc optional func accessibilityLabel() -> String?
+    @objc optional func accessibilityValue() -> Any?
+    @objc optional func accessibilityCustomActions() -> [NSAccessibilityCustomAction]?
 }

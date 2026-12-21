@@ -103,21 +103,30 @@ struct ChatAttachmentNote: View {
     let symbol: String
     let text: String
     let warning: Bool
+    /// A way out after the words, such as the small-context note's Choose Model….
+    var choice: (title: String, act: () -> Void)? = nil
     var dismiss: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: symbol).foregroundStyle(warning ? AnyShapeStyle(ChatColumn.asking) : AnyShapeStyle(.secondary))
             Text(text).fixedSize(horizontal: false, vertical: true)
+            if choice != nil || dismiss != nil { Spacer(minLength: 4) }
+            if let choice {
+                // In the accent colour, as a link is: the line around it is grey.
+                Button(choice.title, action: choice.act).buttonStyle(.link).foregroundStyle(.tint).fixedSize()
+            }
             if let dismiss {
-                Spacer(minLength: 4)
                 Button("Dismiss", systemImage: "xmark", action: dismiss)
                     .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.small)
             }
         }
         .font(.caption).foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
-        .accessibilityActions { if let dismiss { Button("Dismiss", action: dismiss) } }
+        .accessibilityActions {
+            if let choice { Button(choice.title, action: choice.act) }
+            if let dismiss { Button("Dismiss", action: dismiss) }
+        }
     }
 }
 

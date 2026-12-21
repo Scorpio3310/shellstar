@@ -99,7 +99,8 @@ struct ContextShortNote: View {
     }
 }
 
-/// Over the composer of a chat in the Chat view that has had no turn yet: the same, with a way to put it away.
+/// Over the composer of a chat in the Chat view that has had no turn yet: the same, with Choose Model…, which opens
+/// the model's panel over the composer as `/model` does, and a way to put it away.
 struct ChatContextNote: View {
     let state: PickerState
     let chat: OpenChat
@@ -108,7 +109,8 @@ struct ChatContextNote: View {
 
     var body: some View {
         if !dismissed, conversation.turns.isEmpty, let short = state.contextShortfall(of: chat) {
-            ChatAttachmentNote(symbol: "exclamationmark.triangle.fill", text: short.text, warning: true) { dismissed = true }
+            ChatAttachmentNote(symbol: "exclamationmark.triangle.fill", text: short.text, warning: true,
+                               choice: ("Choose Model…", { conversation.requestedPanel = .model })) { dismissed = true }
         }
     }
 }

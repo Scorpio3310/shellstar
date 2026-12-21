@@ -208,7 +208,7 @@ Unloading stops any reply that is in progress. When the engine is answering a re
 
 The context window is the smallest one among the selected model and the Opus, Sonnet and Haiku models configured in oMLX, because Claude Code applies one limit to the whole session. An unloaded model may get a smaller window once it loads, so the number is an estimate until then.
 
-A harness sends its own instructions and its tools before your first word: about 6K for Pi, 9K for Goose, 13K for OpenCode and Qwen Code, 15K for Oh My Pi and Mistral Vibe, 16K for Codex and 18K for Claude Code, with room for a first answer. A model with a smaller context says so under **Model**, and over the composer of a new chat in the Chat view, with where the engine sets it: "Qwen3-8B has 8K of context; Codex needs about 16K to start — pick a larger context in oMLX (the model's context window in its settings) or another model." The chat starts all the same.
+A harness sends its own instructions and its tools before your first word: about 6K for Pi, 9K for Goose, 13K for OpenCode and Qwen Code, 15K for Oh My Pi and Mistral Vibe, 16K for Codex and 18K for Claude Code, with room for a first answer. A model with a smaller context says so under **Model**, and over the composer of a new chat in the Chat view, with where the engine sets it: "Qwen3-8B has 8K of context; Codex needs about 16K to start — pick a larger context in oMLX (the model's context window in its settings) or another model." Over the composer the note has **Choose Model…**, which opens the list of models as `/model` does. The chat starts all the same.
 
 ## Engines
 

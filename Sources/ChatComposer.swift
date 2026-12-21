@@ -203,6 +203,12 @@ struct ChatComposer: View {
             chosen = 0
             if before == nil, now != nil { readFiles() }
         }
+        // A panel asked for from outside the composer, such as the model's from the small-context note, opens here.
+        .onChange(of: conversation.requestedPanel, initial: true) { _, now in
+            guard let now else { return }
+            panel = now
+            conversation.requestedPanel = nil
+        }
         // Edit on a message of the person's puts it here: the field takes the keys.
         .onChange(of: conversation.editing?.message) { _, now in
             if now != nil { focused = true }

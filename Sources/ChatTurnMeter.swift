@@ -340,7 +340,7 @@ struct ChatPhaseLine: View {
             let speed = state.status(of: chat).first { $0.kind == .speed }?.text
             let elapsed = conversation.turnBegan.map { context.date.timeIntervalSince($0) }
             HStack(spacing: 6) {
-                Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating).foregroundStyle(.tint)
+                Image(systemName: "sparkle").foregroundStyle(.tint).breathing()
                 Text(([phase.words, phase.writes ? speed : nil] + [elapsed.map(ChatProgress.clock)]).compactMap { $0 }.joined(separator: " · "))
                     .monospacedDigit()
                 // How far the prompt is read, where the engine says.

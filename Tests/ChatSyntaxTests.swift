@@ -9,8 +9,8 @@ extension Tests {
     private static func painted(_ code: String, _ language: String) -> [String: ChatSyntax.Kind] {
         guard let rules = ChatSyntax.Rules.named(language) else { return [:] }
         let bytes = Array(code.utf8)
-        var kinds: [String: ChatSyntax.Kind] = [:]
-        for token in ChatSyntax.tokens(bytes, rules) {
+        var kinds: [String: ChatSyntax.Kind] = [:], settled = 0
+        for token in ChatSyntax.tokens(bytes, rules, settled: &settled) {
             let text = String(decoding: bytes[token.start ..< token.end], as: UTF8.self)
             if kinds[text] == nil { kinds[text] = token.kind }
         }
@@ -84,7 +84,9 @@ extension Tests {
               && color("// ü") == ChatSyntax.colors[.comment] && color("go") == ChatSyntax.colors[.call] && color("café") == nil,
               "The coloured text is the code, each word in its colour, letters that are not ASCII too")
         let plain = ChatSyntax.highlighted("x = 1", language: "cobol")
-        check(plain.runs.allSatisfy { $0.foregroundColor == nil } && ChatSyntax.code("x = 1", in: "```\nx = 1\n```").runs.count == 1,
+        var ink = ChatSyntax.Ink()
+        let bare = ink.take("let x = 1", language: nil).text
+        check(plain.runs.allSatisfy { $0.foregroundColor == nil } && bare.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .labelColor,
               "A language without rules, or none, is plain")
         check(ChatSyntax.highlighted(code, language: "swift") == text, "The same code is coloured once")
 
@@ -102,6 +104,51 @@ extension Tests {
         let last = cut.runs.reversed().first { $0.foregroundColor != nil }.map { cut.utf8.distance(from: cut.startIndex, to: $0.range.upperBound) } ?? 0
         check(hugeTook < 1 && last <= ChatSyntax.most && String(cut.characters).count == huge.count,
               "Of a longer one the first \(ChatSyntax.most) bytes are coloured, and the rest shows plain: \(hugeTook) s")
+        chatSyntaxStreams()
+    }
+
+    /// A block that is written word by word is read on from its last line, and comes to what it is read as a whole.
+    @MainActor private static func chatSyntaxStreams() {
+        let samples = [
+            ("swift", "let a = \"naïve 😀\" // ü 👩‍👩‍👧\n/* over\n lines \"with\" quotes\n*/ func go() -> Item {\n  \"\"\"\n  text // no\n  \"\"\"\n}\n\n@MainActor var b = 2"),
+            ("ts", "const name = `Hello\n${who} // not\n` // greet\nexport function go(a: number) {\r\n  return 'it\\'s' }\n"),
+            ("py", "@cache\ndef area(r):\n    \"\"\"The area.\n    Of r.\"\"\"\n    return 3.14 * r ** 2  # pi\n"),
+            ("sh", "echo \"$HOME\" a#b 'c\\' # note\nexport PATH=$PATH:${HOME}/bin \\\n  && npm test"),
+            ("json", "{\n  \"name\"  : \"cart\",\n  \"total\": 12.5, /* over\n lines */ \"paid\": true\n}"),
+            ("html", "<!-- top\n two --><a\n href=\"/x\n\" class='y'>Go\n</a>\n<br/>\n"),
+            ("diff", "diff --git a/x b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n"),
+            ("toml", "[package]\nname = \"\"\"\nshop\n\"\"\"\n; note\n"),
+        ]
+        var wrong: [String] = []
+        for (language, code) in samples + samples.map({ ("", $0.1) }) {
+            let language = language.isEmpty ? nil : language
+            var ink = ChatSyntax.Ink(), shown = NSMutableAttributedString(), written = ""
+            for letter in code.unicodeScalars {
+                written.unicodeScalars.append(letter)
+                let (place, end) = ink.take(written, language: language)
+                shown.replaceCharacters(in: NSRange(location: place, length: shown.length - place), with: end)
+                var whole = ChatSyntax.Ink()
+                if !shown.isEqual(to: whole.take(written, language: language).text) { wrong.append("\(language ?? "plain"): \(written.suffix(20))"); break }
+            }
+            shown = NSMutableAttributedString()
+        }
+        check(wrong.isEmpty, "Written letter by letter, a block has at every one the colours it has read whole: \(wrong)")
+
+        // Something else in its place, or another language, is read from the top.
+        var ink = ChatSyntax.Ink()
+        _ = ink.take("let a = 1\nlet b = 2\n", language: "swift")
+        check(ink.take("let a = 1\nlet b = 2\nlet c", language: "swift").place == 20 && ink.take("let a = 1\nlet b = 2\nlet c", language: "ts").place == 0
+              && ink.take("let c = 1\nlet b = 2\nlet c", language: "ts").place == 0, "Only a block that goes on is read on")
+
+        // A long block: how much is read, whatever the Mac is doing.
+        let words = String(repeating: "    let total = items.filter { $0.isPaid }.map(\\.price).reduce(0, +) // \"sum\" 42\n", count: 600)
+            .split(separator: " ", omittingEmptySubsequences: false)
+        var long = ChatSyntax.Ink(), code = "", read = 0
+        for word in words {
+            code += (code.isEmpty ? "" : " ") + word
+            read += long.take(code, language: "swift").text.length
+        }
+        check(read < code.utf16.count * 20, "A block of 600 lines that comes word by word is not coloured again from the top: \(read) letters gone through for \(code.utf16.count)")
     }
 
     /// Code blocks of the model's words and a diff, in colour.

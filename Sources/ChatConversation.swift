@@ -54,14 +54,42 @@ enum ChatBlock: Identifiable, Equatable {
 
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = []) -> [Placed] {
+    /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
+    /// is not as it was is gone through again.
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil) -> [Placed] {
+        kept?.match(folder, reverted, turns)
         var placed: [Placed] = []
         for turn in turns {
+            // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
+            if let known = kept?.turns[turn.id], known.turn == turn { placed += known.placed; continue }
             var blocks: [ChatBlock] = []
             of(turn, folder: folder, reverted: reverted, into: &blocks)
-            placed += blocks.map { Placed(block: $0, turn: turn.id) }
+            let own = blocks.map { Placed(block: $0, turn: turn.id) }
+            kept?.made += 1
+            // The turn that runs is another one at every word.
+            if !turn.open || turn.id != turns.last?.id { kept?.turns[turn.id] = (turn, own) }
+            placed += own
         }
         return placed
+    }
+    /// The blocks of a conversation's finished turns, as `placed` last made them.
+    final class Kept {
+        fileprivate var turns: [String: (turn: ChatTurn, placed: [Placed])] = [:]
+        private var folder: String?, reverted: Set<String> = []
+        /// How many times a turn was gone through, for the checks.
+        fileprivate(set) var made = 0
+
+        /// Drops what was made for another folder, with other parts taken back, or of turns that are gone.
+        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ now: [ChatTurn]) {
+            if folder != self.folder || reverted != self.reverted {
+                turns = [:]
+                self.folder = folder
+                self.reverted = reverted
+            } else if turns.count > now.count {
+                let ids = Set(now.map(\.id))
+                turns = turns.filter { ids.contains($0.key) }
+            }
+        }
     }
 
     /// Claude Code's call that puts a plan to the person, whose input holds the plan.

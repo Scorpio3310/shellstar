@@ -347,6 +347,36 @@ enum MainMenu {
         windows.addItem(.separator())
         standard("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), to: windows)
 
-        return (bar, services, windows, menu("Help"))
+        // The project's pages on GitHub, which the app delegate opens in the browser. macOS puts its search over them.
+        let help = menu("Help")
+        for link in HelpLink.allCases {
+            if link == .releaseNotes { help.addItem(.separator()) }
+            help.addItem(withTitle: link.title, action: #selector(AppDelegate.openHelp(_:)), keyEquivalent: "").tag = link.rawValue
+        }
+        return (bar, services, windows, help)
+    }
+}
+
+/// Help's items: the guide, the notes of the version that runs, and a new issue, on the app's repository on GitHub.
+enum HelpLink: Int, CaseIterable {
+    case guide, releaseNotes, issue
+
+    var title: String {
+        switch self {
+        case .guide: "\(appName) Guide"
+        case .releaseNotes: "Release Notes"
+        case .issue: "Report an Issue…"
+        }
+    }
+    /// The notes of `version`'s release, and the releases page for a build that is no release, as a "dev" one.
+    func url(version: String) -> URL {
+        let repository = "https://github.com/" + UpdateFeed.repository
+        switch self {
+        case .guide: return URL(string: repository + "/blob/main/docs/guide.md")!
+        case .releaseNotes:
+            guard AppVersion(version) != nil else { return UpdateFeed.page }
+            return URL(string: repository + "/releases/tag/v" + version) ?? UpdateFeed.page
+        case .issue: return URL(string: repository + "/issues/new")!
+        }
     }
 }

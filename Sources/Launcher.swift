@@ -650,6 +650,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func showAbout(_ sender: Any?) {
         NSApp.orderFrontStandardAboutPanel(options: AppVersion.aboutPanel(state.updates.running))
     }
+    /// Help › Shellstar Guide, Release Notes and Report an Issue…: the project's pages on GitHub, in the browser.
+    @objc func openHelp(_ sender: NSMenuItem) {
+        guard let link = HelpLink(rawValue: sender.tag) else { return }
+        NSWorkspace.shared.open(link.url(version: state.updates.running))
+    }
     /// App menu › Check for Updates…: the window comes at once and says what GitHub answers.
     @objc func checkForUpdates(_ sender: Any?) {
         showUpdate(quietly: false)

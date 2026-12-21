@@ -67,7 +67,7 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Nik Klemenc. MIT License.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>A program running in Shellstar wants to find and reach devices on your local network.</string>
+	<string>Shellstar connects to a model server on your local network when you set one up, and programs running in its chats may reach devices there too.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>A program running in Shellstar wants to use the location of this Mac.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

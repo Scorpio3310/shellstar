@@ -1530,6 +1530,14 @@ struct Tests {
         }
         check(menus.bar.items.map(\.title) == ["Shellstar", "File", "Edit", "View", "Project", "Window", "Help"],
               "Menus in the standard order")
+        let helpItems = menus.help.items.filter { !$0.isSeparatorItem }, repository = "https://github.com/Scorpio3310/shellstar"
+        check(helpItems.map(\.title) == ["Shellstar Guide", "Release Notes", "Report an Issue…"]
+              && helpItems.allSatisfy { $0.action == #selector(AppDelegate.openHelp(_:)) && $0.target == nil && HelpLink(rawValue: $0.tag) != nil }
+              && HelpLink.guide.url(version: "1.0.0").absoluteString == repository + "/blob/main/docs/guide.md"
+              && HelpLink.releaseNotes.url(version: "1.0.0").absoluteString == repository + "/releases/tag/v1.0.0"
+              && HelpLink.releaseNotes.url(version: "dev") == UpdateFeed.page
+              && HelpLink.issue.url(version: "1.0.0").absoluteString == repository + "/issues/new",
+              "Help has the guide, the notes of the version that runs and a new issue, on GitHub")
         check(ours.map(\.tag).sorted() == Command.allCases.map(\.rawValue).sorted() && ours.allSatisfy { $0.target === target },
               "Every command is in the menu bar exactly once")
         let keyed = items.filter { !$0.keyEquivalent.isEmpty }.map { "\($0.keyEquivalentModifierMask.rawValue) \($0.keyEquivalent)" }
@@ -6779,9 +6787,13 @@ extension Tests {
         let needed = ["NSAppleEvents", "NSCamera", "NSMicrophone", "NSDesktopFolder", "NSDocumentsFolder", "NSDownloadsFolder",
                       "NSRemovableVolumes", "NSNetworkVolumes", "NSLocalNetwork", "NSContacts", "NSCalendarsFullAccess",
                       "NSRemindersFullAccess", "NSPhotoLibrary", "NSBluetoothAlways", "NSLocation"]
+        // The local network is the app's own as well: it reaches a model server on another Mac there.
+        let local = reasons["NSLocalNetworkUsageDescription"] ?? ""
         check(needed.allSatisfy { reasons[$0 + "UsageDescription"] != nil }
-              && reasons.values.allSatisfy { $0.hasPrefix("A program running in Shellstar wants to ") && $0.hasSuffix(".") },
-              "Info.plist says for each protected thing that a program in a chat asks, not the app itself")
+              && reasons.filter { $0.key != "NSLocalNetworkUsageDescription" }.values
+                  .allSatisfy { $0.hasPrefix("A program running in Shellstar wants to ") && $0.hasSuffix(".") }
+              && local.hasPrefix("Shellstar connects to a model server") && local.contains("programs running in its chats") && local.hasSuffix("."),
+              "Info.plist says for each protected thing that a program in a chat asks, not the app itself, and for the local network both")
         // 1.0.0 or a prerelease of it, such as 1.0.0-beta.1, as the updater reads a version. Shellstar.command repeats it.
         let short = plist["CFBundleShortVersionString"] as? String ?? ""
         let menuScript = (try? String(contentsOfFile: "Shellstar.command", encoding: .utf8)) ?? ""

@@ -59,6 +59,12 @@ extension BrowserHub {
             }
             return true
         }
+        // The page shows a dialog of its own, which is the person's to answer: Return is OK, Escape is Cancel. The page
+        // would get every other press only once it is answered, so they stop here, and take nothing over.
+        if policy.enabled, let dialog = dialogs[chat]?.first(where: { $0.tab == record.name }) {
+            if case .key(let code, repeated: false) = press { pressDialog(chat, dialog, code) }
+            return true
+        }
         // The question shows over the pane: without the pane, or with the browser off, there is none to ask.
         // Only while the agent is at work: a page it opened long ago, or none at all, is the person's to use at once.
         guard policy.enabled, policy.askBeforeTakeOver, owner(of: chat) == .agent, shown.contains(chat), atWork(chat) else { return false }

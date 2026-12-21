@@ -79,11 +79,11 @@ private final class ClaudeScript: Sendable {
         written.last { $0["type"]?.string == "control_response" && $0["response"]?["request_id"]?.string == id }?["response"]
     }
     /// Answers a request of the engine's as Claude Code does.
-    func respond(_ id: String, error: String? = nil) {
+    func respond(_ id: String, error: String? = nil, with answer: String = "{}") {
         if let error {
             play([#"{"type":"control_response","response":{"subtype":"error","request_id":"\#(id)","error":"\#(error)"}}"#])
         } else {
-            play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{}}}"#])
+            play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":\#(answer)}}"#])
         }
     }
     /// Waits until the engine has written what `enough` asks for, or `limit` has passed.
@@ -456,7 +456,7 @@ extension Tests {
         check(first?["type"]?.string == "control_request" && first?["request"]?["subtype"]?.string == "initialize" && script.raw.count == 1
               && log.chat.session.status == .starting,
               "The engine's first line is initialize, and the chat is starting until Claude Code answers")
-        script.respond(first?["request_id"]?.string ?? "")
+        script.respond(first?["request_id"]?.string ?? "", with: #"{"commands":[]}"#)
         check(await log.wait { $0.session.status == .idle && $0.session.id == "5d0c2b8e-3f4a-4c1e-9a7b-2e6f1d8c4a90" },
               "Claude Code's answer to initialize makes the chat ready, with the id of the conversation it resumes")
         do { try await engine.start(ChatStart(folder: project, model: small, permission: .ask)); check(false, "A chat that runs is not started again") }
@@ -963,6 +963,7 @@ extension Tests {
             #!/bin/sh
             { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n-- tasks\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED" "$CLAUDE_CODE_ENABLE_TODO_TOOLS"; } > '\(told.path)'
             echo 'the script says this' >&2
+            printf '\\nshellstar-ready %s\\n' "$SHELLSTAR_PIPE_READY"
             cat '\(fixture)'
             exec cat > /dev/null
             """.write(to: script, atomically: true, encoding: .utf8)

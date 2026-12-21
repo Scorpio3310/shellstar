@@ -32,11 +32,14 @@ struct ClaudeStreamLink: Sendable {
     var interrupt: @Sendable () -> Bool
     /// Ends the program and what it started, as closing a chat does.
     var stop: @Sendable () async -> Void
+    /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+    var ready: @Sendable () async throws -> Void = {}
 }
 
 extension ClaudeStreamLink {
     init(_ pipe: ChatPipe) {
-        self.init(output: pipe.output, send: { pipe.send($0) }, interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() })
+        self.init(output: pipe.output, send: { pipe.send($0) }, interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() },
+                  ready: { try await pipe.ready() })
     }
 }
 
@@ -213,6 +216,11 @@ actor ClaudeStreamEngine: ChatEngine {
         let made = try connect(start, Self.words(start))
         begun = start
         link = made
+        do { try await made.ready() } catch {
+            finish(error: stopping ? nil : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            await made.stop()
+            throw error
+        }
         reader = Task {
             for await output in made.output { take(output) }
             if !over { end(stopping ? 0 : -1) }
@@ -221,6 +229,17 @@ actor ClaudeStreamEngine: ChatEngine {
         let id = requestIDs.next()
         controls[id] = .initialize
         if !write(.control(requestID: id, .initialize)) { controls[id] = nil }
+        let patience = patience * 8
+        Task {
+            try? await Task.sleep(for: patience)
+            silent(id)
+        }
+    }
+
+    /// The first request has had no answer, while the program runs. One that has begun its session all the same is there.
+    private func silent(_ id: String) {
+        guard case .initialize? = controls[id], running, !stopping, session == nil else { return }
+        say(.unfollowed(.silent))
     }
 
     func send(_ message: ChatUserMessage) async throws {
@@ -462,6 +481,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private func request(_ control: ClaudeStreamControl, patience: Duration? = nil,
                          silence: String = "Claude Code did not answer.") async throws -> ClaudeStreamJSON? {
         guard running else { throw ChatEngineError.notRunning }
+        // Asked while the shell is still at its files: the wait for Claude Code's answer begins after them.
+        try await link?.ready()
         let id = requestIDs.next(), patience = patience ?? self.patience
         return try await withCheckedThrowingContinuation { waiter in
             controls[id] = .reply(waiter)
@@ -553,6 +574,7 @@ actor ClaudeStreamEngine: ChatEngine {
         case .overlong(let length):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code sent a line of \(length / (1 << 20)) MB, too long to read. It was passed over.")))
         case .errorLine(let text):
+            if let note = ChatLaunch.leftOut(text, harness: "claude") { say(.notice(id: nil, note)); return }
             let line = ClaudeStreamTools.plain(text)
             guard !line.isEmpty else { return }
             complaints.append(line)
@@ -563,6 +585,7 @@ actor ClaudeStreamEngine: ChatEngine {
     }
 
     private func take(_ message: ClaudeStreamMessage) {
+        for name in message.unread { say(.unread(name)) }
         for change in assembler.take(message) { take(change) }
         switch message {
         case .initialized(let start):
@@ -926,6 +949,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private func take(_ response: ClaudeStreamControlResponse) {
         guard let control = controls.removeValue(forKey: response.requestID) else { return }
         switch (control, response.outcome) {
+        case (.initialize, .success(let answer)) where answer?["commands"]?.array == nil && answer?["models"]?.array == nil:
+            say(.unfollowed(.shape))
         case (.initialize, .success(let answer)):
             // The first thing the program says: it is there, and waits for a message.
             models = answer?["models"]?.array?.compactMap(ClaudeStreamModel.init) ?? []
@@ -933,9 +958,12 @@ actor ClaudeStreamEngine: ChatEngine {
             listed = answer?["commands"]?.array ?? []
             offerCommands()
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
-        case (.initialize, .error(let words)):
+        // A Claude Code that is not signed in says so again as the turn's error, which has a card of its own.
+        case (.initialize, .error(let words)) where ChatProblem.signsIn(words):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
+        case (.initialize, .error):
+            say(.unfollowed(.refused))
         case (.interrupt, .success(let answer)):
             takenBack(answer)
         case (.interrupt, .error):
@@ -1022,7 +1050,11 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         let failed = status != 0 && !stopping && !(signalled && status == 128 + SIGINT)
         if failed, !complaints.isEmpty { say(.notice(id: nil, ChatNote(level: .error, text: complaints.joined(separator: "\n")))) }
-        say(.ended(error: failed ? ClaudeStreamTools.ending(status) : nil))
+        finish(error: failed ? ClaudeStreamTools.ending(status) : nil)
+    }
+    private func finish(error: String?) {
+        over = true
+        say(.ended(error: error))
         for case .reply(let waiter) in controls.values { waiter.resume(throwing: ChatEngineError.notRunning) }
         controls = [:]
         asked = [:]

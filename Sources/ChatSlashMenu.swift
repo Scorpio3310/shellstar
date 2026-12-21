@@ -204,7 +204,7 @@ struct ChatSlashMenuView: View {
             Divider().opacity(0.6)
             ChatKeyHints(hints: [("↑↓", "Choose"), ("⇥", "Insert"), ("↩", "Run"), ("esc", "Close")])
         }
-        .frame(width: Self.width)
+        .frame(maxWidth: Self.width)
         .chatPopoverCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")

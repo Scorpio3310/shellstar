@@ -90,12 +90,12 @@ enum NetFilter: String, CaseIterable, Identifiable {
     }
     var help: String {
         switch self {
-        case .all: "Every connection, the local model's too"
+        case .all: "Every connection, the model's too"
         case .online: "What left the Mac, or tried to"
         case .harness: "The harness's own: telemetry, update checks, model lists"
         case .tools: "The harness's web tools and MCP servers"
         case .commands: "Commands the agent ran, such as npm install"
-        case .model: "The chat's model, on this Mac"
+        case .model: "The chat's model"
         }
     }
 
@@ -146,23 +146,19 @@ struct NetFilterPicker: View {
 
 // MARK: The tab
 
-/// Colours for words in the Network views. The system's green and orange read well on a dark surface; on a light one
-/// they are too pale for text, and deeper shades say the same.
+/// Colours for words in the Network views: the window's inks for a warning and a failure, and a green that reads as text
+/// too, which the system's does not on a light surface.
 enum NetTone {
     static let green = Color(nsColor: NSColor(name: "NetGreen") {
         $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemGreen : NSColor(srgbRed: 0.1, green: 0.52, blue: 0.2, alpha: 1)
     })
-    static let orange = Color(nsColor: NSColor(name: "NetOrange") {
-        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemOrange : NSColor(srgbRed: 0.76, green: 0.36, blue: 0, alpha: 1)
-    })
-    static let red = Color(nsColor: NSColor(name: "NetRed") {
-        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemRed : NSColor(srgbRed: 0.8, green: 0.13, blue: 0.1, alpha: 1)
-    })
+    static let orange = ChatInk.warning
+    static let red = ChatInk.critical
 }
 
 /// Each of the chat's connections, the newest first: when, where to and by which program, why, how much each way, and
 /// whether it is still open. A row opens to show the programs that led to it and the command or tool call that made
-/// it. Under the list, what went online in all, and apart, what went to the local model.
+/// it. Under the list, what went online in all, and apart, what went to the model.
 struct NetworkTab: View {
     let state: PickerState
     let chat: OpenChat
@@ -332,7 +328,7 @@ struct NetFlowRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            NetCauseChip(cause: flow.cause).frame(maxWidth: Column.why, alignment: .leading).frame(width: Column.why, alignment: .leading)
+            chip.frame(maxWidth: Column.why, alignment: .leading).frame(width: Column.why, alignment: .leading)
             Text(NetBytes.text(flow.sent)).frame(width: Column.out, alignment: .trailing)
             Text(NetBytes.text(flow.received)).frame(width: Column.into, alignment: .trailing)
             end.frame(width: Column.end, alignment: .trailing)
@@ -351,7 +347,7 @@ struct NetFlowRow: View {
                         .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 }
                 HStack(spacing: 6) {
-                    NetCauseChip(cause: flow.cause).layoutPriority(1)
+                    chip.layoutPriority(1)
                     processAndTime
                     Spacer(minLength: 0)
                     end.font(.system(size: 11.5))
@@ -359,6 +355,8 @@ struct NetFlowRow: View {
             }
         }
     }
+
+    private var chip: NetCauseChip { NetCauseChip(cause: flow.cause, words: flow.why, elsewhere: flow.modelElsewhere) }
 
     /// The program, shortened if it must be, and when it connected, always whole.
     private var processAndTime: some View {
@@ -372,7 +370,7 @@ struct NetFlowRow: View {
     private var host: some View {
         HStack(spacing: 5) {
             Text(flow.name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
-            if flow.seenBy == .socket {
+            if flow.direct {
                 Text("direct")
                     .font(.system(size: 10, weight: .semibold)).foregroundStyle(NetTone.red)
                     .padding(.horizontal, 5).frame(height: 15)
@@ -419,7 +417,7 @@ struct NetFlowRow: View {
 
     /// The row in words, for VoiceOver.
     static func spoken(_ flow: NetFlow) -> String {
-        var parts = [flow.name + (flow.seenBy == .socket ? ", direct" : ""), flow.process, flow.cause.label]
+        var parts = [flow.name + (flow.direct ? ", direct" : ""), flow.process, flow.why]
         if flow.outcome == .blocked { parts.append("blocked") } else {
             parts.append(NetBytes.spoken(sent: flow.sent, received: flow.received))
             parts.append(endHelp(flow.outcome).lowercased())
@@ -488,7 +486,7 @@ struct NetFlowDetails: View {
     }
 }
 
-/// Under the list: what went online, and apart from it, what went to the local model.
+/// Under the list: what went online, and apart from it, what went to the model, which may be on another computer.
 struct NetworkFooter: View {
     let summary: NetSummary
     let status: NetworkStatus
@@ -497,18 +495,20 @@ struct NetworkFooter: View {
         let online = status.mode == .online
             ? "Online: \(summary.hosts) \(summary.hosts == 1 ? "host" : "hosts") · " + NetBytes.both(sent: summary.sent, received: summary.received)
             : status.words
+        // Green is for what stays on this Mac.
+        let tone = !summary.modelLeft ? AnyShapeStyle(NetTone.green) : AnyShapeStyle(.secondary)
         let model = summary.modelSent + summary.modelReceived > 0
-            ? "Model (local): " + NetBytes.both(sent: summary.modelSent, received: summary.modelReceived) : nil
+            ? "Model\((summary.modelHost ?? (summary.modelLeft ? nil : "local")).map { " (\($0))" } ?? ""): " + NetBytes.both(sent: summary.modelSent, received: summary.modelReceived) : nil
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 Text(online).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if let model { Text(model).foregroundStyle(NetTone.green) }
+                if let model { Text(model).foregroundStyle(tone) }
             }
             .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(online).foregroundStyle(.secondary)
-                if let model { Text(model).foregroundStyle(NetTone.green) }
+                if let model { Text(model).foregroundStyle(tone) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

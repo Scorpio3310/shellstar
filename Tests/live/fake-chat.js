@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// A canned OpenAI chat-completions server, for driving the harnesses that use /v1/chat/completions (OpenCode, Pi,
+// Oh My Pi, Qwen Code, Goose, Mistral Vibe, Copilot CLI, Hermes) without a model.
+// Tests/live/run.sh starts it: node fake-chat.js <port> <folder for its log and the requests' bodies> <project>, the folder
+// the [write] and [edit] paths are in.
+// What it answers depends on a word in brackets in the last user message:
+//   [cmd <command>]  a call of the harness's shell tool, then text with the result
+//   [write <file>]   a call of its write tool (the file in the project), then text
+//   [edit <file>]    a read of the file when the harness has a read tool, then an edit of "canned line", then text
+//   [ask]            a call of its question tool, if it has one, then text that repeats the answer
+//   [todo]           a call of its plan/todo tool, if it has one, then text
+//   [think]          reasoning_content, then text
+//   [slow]           text that streams for about 15 seconds (for interrupts)
+//   anything else    one line of text. A request without tools (a title, a summary) gets a short line.
+// Tool arguments are made from each tool's JSON schema, so any harness's own tool names and shapes work.
+// Every request's body goes to bodies/ in its folder, one line each to requests.log.
+const http = require('http'), fs = require('fs'), path = require('path');
+const PORT = +process.argv[2], DIR = process.argv[3], PROJECT = process.argv[4];
+const LOG = path.join(DIR, 'requests.log'), BODIES = path.join(DIR, 'bodies');
+fs.mkdirSync(BODIES, { recursive: true });
+let count = 0;
+const log = (s) => fs.appendFileSync(LOG, new Date().toISOString() + ' ' + s + '\n');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const textOf = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p && (p.text || p.content)) || '').join(' ') : '';
+
+function scene(body) {
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  let results = 0, prompt = '', last = '';
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'tool') { if (!last) last = textOf(m.content); results++; continue; }
+    if (m.role === 'user') {
+      const t = textOf(m.content);
+      // Harness-made user messages (reminders, environment) are passed over unless they carry a keyword.
+      if (!/\[(cmd|write|edit|ask|todo|think|slow)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
+      prompt = t; break;
+    }
+    if (m.role === 'assistant' && results === 0 && i === messages.length - 1) break;
+  }
+  return { prompt, results, last, count: messages.length };
+}
+const tools = (body) => (body.tools || []).map((t) => t.function || t).filter((t) => t && t.name);
+const find = (list, names) => {
+  for (const n of names) { const t = list.find((t) => t.name.toLowerCase() === n); if (t) return t; }
+  return null;
+};
+const findLike = (list, re) => list.find((t) => re.test(t.name));
+const SHELL = ['bash', 'shell', 'run_shell_command', 'shell_command', 'execute_command', 'exec', 'execute', 'terminal', 'developer__shell', 'run_command', 'command', 'process'];
+const WRITE = ['write', 'write_file', 'writefile', 'create_file', 'file_write', 'developer__write', 'create'];
+const EDIT = ['edit', 'edit_file', 'replace', 'str_replace', 'search_replace', 'str_replace_editor', 'developer__edit', 'apply_patch', 'patch', 'multiedit'];
+const READ = ['read', 'read_file', 'readfile', 'view', 'file_read', 'developer__read', 'cat'];
+const ASK = ['question', 'ask_user_question', 'ask_user', 'askuserquestion', 'ask', 'request_user_input', 'ask_followup_question', 'clarify'];
+const TODO = ['todowrite', 'todo_write', 'todo', 'todos', 'update_plan', 'plan', 'write_todos', 'todo_list', 'manage_todo_list', 'task_list'];
+const EDITOR = ['developer__text_editor', 'text_editor', 'str_replace_based_edit_tool'];
+
+// A value for one property, by its name and schema, for the scene at hand.
+function value(name, schema, ctx, depth = 0) {
+  schema = schema || {};
+  const n = (name || '').toLowerCase();
+  if (schema.enum && schema.enum.length) {
+    const want = ctx.enumPick && ctx.enumPick.find((w) => schema.enum.includes(w));
+    return want !== undefined ? want : schema.enum[0];
+  }
+  if (schema.const !== undefined) return schema.const;
+  const type = Array.isArray(schema.type) ? schema.type.find((t) => t !== 'null') : schema.type;
+  if (!type && (schema.anyOf || schema.oneOf)) return value(name, (schema.anyOf || schema.oneOf).find((s) => s.type !== 'null') || {}, ctx, depth);
+  if (ctx.over && n in ctx.over) return ctx.over[n];
+  if (type === 'array') {
+    const items = schema.items || { type: 'string' };
+    if (n === 'command' || n === 'argv') return ['bash', '-lc', ctx.command || 'true'];
+    if (n.includes('option') || n.includes('choice')) return ['Violet', 'Coral'].map((label, i) => value('option', items, { ...ctx, label, description: i ? 'The fallback' : 'The agent colour' }, depth + 1));
+    if (n.includes('todo') || n.includes('task') || n.includes('plan') || n.includes('step') || n.includes('item')) {
+      return ['Write the tests', 'Make them pass'].map((t, i) => value('todo', items, { ...ctx, todoText: t, enumPick: i ? ['pending'] : ['in_progress', 'pending'] }, depth + 1));
+    }
+    return [value(n.replace(/s$/, ''), items, ctx, depth + 1)];
+  }
+  if (type === 'object' || schema.properties) {
+    if (depth > 5) return {};
+    const out = {}, props = schema.properties || {}, required = schema.required || Object.keys(props);
+    for (const key of Object.keys(props)) {
+      if (!required.includes(key) && !(ctx.fill || []).includes(key.toLowerCase())) continue;
+      out[key] = value(key, props[key], ctx, depth + 1);
+    }
+    return out;
+  }
+  if (type === 'number' || type === 'integer') return n.includes('timeout') ? 20000 : n.includes('line') || n.includes('offset') ? 1 : 1;
+  if (type === 'boolean') return n.includes('multi') ? false : false;
+  // Strings.
+  if (/^(command|cmd|commandline|script|shell_command|code)$/.test(n)) return ctx.command || 'true';
+  if (/(path|file|filename|target)/.test(n) && !/content/.test(n)) return ctx.file || path.join(PROJECT, 'notes.txt');
+  if (/^(content|contents|text|file_text|body|data|new_content)$/.test(n) && ctx.content !== undefined) return ctx.content;
+  if (/^(old_string|oldstring|old_str|old_text|oldtext|search|old|find|original|before)$/.test(n)) return 'canned line';
+  if (/^(new_string|newstring|new_str|new_text|newtext|replace|replacement|new|updated|after)$/.test(n)) return 'edited line';
+  if (n === 'question' || n === 'prompt' || n === 'query' && ctx.asking) return 'Which colour should the button be?';
+  if (n === 'header' || n === 'title' && ctx.asking) return 'Colour';
+  if (n === 'label' || n === 'name' && ctx.label) return ctx.label || 'Violet';
+  if (n === 'description' && ctx.description) return ctx.description;
+  if (/(content|text|title|task|step|subject|activeform|summary)/.test(n) && ctx.todoText) return ctx.todoText;
+  if (n === 'id') return ctx.todoText ? (ctx.todoText.startsWith('Write') ? '1' : '2') : 'one';
+  if (n.includes('desc') || n.includes('reason') || n.includes('explanation') || n.includes('purpose')) return 'A canned call';
+  if (n.includes('status')) return 'in_progress';
+  if (n.includes('cwd') || n.includes('dir') || n.includes('workdir')) return PROJECT;
+  return ctx.default || 'canned';
+}
+const args = (tool, ctx) => value('', tool.parameters || tool.input_schema || { type: 'object', properties: {} }, ctx);
+
+const EDIT_FILL = ['old_str', 'new_str', 'old_string', 'new_string', 'old_text', 'new_text', 'oldtext', 'newtext', 'before', 'after'];
+function plan(body) {
+  const list = tools(body), { prompt, results, last } = scene(body);
+  const m = prompt.match(/\[(cmd|write|edit|ask|todo|think|slow)(?:\s+([^\]]+))?\]/) || [];
+  const arg = (m[2] || '').trim(), call = 'call_fake' + String(count).padStart(4, '0');
+  if (!list.length) return [{ kind: 'text', text: m[1] ? 'Canned title' : 'Hello from the canned model.' }];
+  const done = (what) => [{ kind: 'text', text: what + (last ? ': ' + short(last).slice(0, 160) : '.') }];
+  switch (m[1]) {
+    case 'cmd': {
+      if (results) return done('The command said');
+      const t = find(list, SHELL) || findLike(list, /shell|bash|exec|command|terminal/i);
+      if (!t) return [{ kind: 'text', text: 'There is no shell tool among: ' + list.map((t) => t.name).join(', ') }];
+      return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: arg || 'echo made-by-the-harness > made.txt && echo made', fill: ['description'] })) }];
+    }
+    case 'write': {
+      if (results) return done('The write said');
+      const file = path.join(PROJECT, arg || 'written.txt');
+      const editor = find(list, EDITOR);
+      const t = find(list, WRITE) || findLike(list, /write|create/i);
+      if (t) return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { file, content: 'written by the canned model\n' })) }];
+      if (editor) return [{ kind: 'call', name: editor.name, call, arguments: JSON.stringify(args(editor, { file, content: 'written by the canned model\n', enumPick: ['write', 'create'], fill: ['file_text', 'content', 'text'] })) }];
+      return [{ kind: 'text', text: 'There is no write tool among: ' + list.map((t) => t.name).join(', ') }];
+    }
+    case 'edit': {
+      const file = path.join(PROJECT, arg || 'edit-me.txt');
+      const read = find(list, READ) || findLike(list, /^read/i);
+      const t = find(list, EDIT) || findLike(list, /edit|replace/i);
+      const editor = find(list, EDITOR);
+      if (read && results === 0 && t) return [{ kind: 'call', name: read.name, call, arguments: JSON.stringify(args(read, { file })) }];
+      if (results >= (read && t ? 2 : 1)) return done('The edit said');
+      if (t && t.name.toLowerCase().includes('patch')) {
+        const patch = '*** Begin Patch\n*** Update File: ' + file + '\n@@\n-canned line\n+edited line\n*** End Patch\n';
+        return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { file, enumPick: ['replace', 'patch'], fill: EDIT_FILL, over: { input: patch, patch, patch_text: patch, patchtext: patch, diff: patch } })) }];
+      }
+      if (t) return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { file, fill: EDIT_FILL })) }];
+      if (editor) return [{ kind: 'call', name: editor.name, call, arguments: JSON.stringify(args(editor, { file, enumPick: ['str_replace', 'edit'], fill: ['old_str', 'new_str', 'old_string', 'new_string'] })) }];
+      return [{ kind: 'text', text: 'There is no edit tool among: ' + list.map((t) => t.name).join(', ') }];
+    }
+    case 'ask': {
+      if (results) return [{ kind: 'text', text: 'You answered: ' + short(last).slice(0, 300) }];
+      const t = find(list, ASK) || findLike(list, /question|ask_user|clarif/i);
+      if (!t) return [{ kind: 'text', text: 'There is no question tool among: ' + list.map((t) => t.name).join(', ') }];
+      return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { asking: true, label: 'Violet', description: 'The agent colour', fill: ['options', 'choices', 'header'] })) }];
+    }
+    case 'todo': {
+      if (results) return [{ kind: 'text', text: 'The plan is written.' }];
+      const t = find(list, TODO) || findLike(list, /todo|plan/i);
+      if (!t) return [{ kind: 'text', text: 'There is no plan tool among: ' + list.map((t) => t.name).join(', ') }];
+      return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { todoText: 'Write the tests', enumPick: ['in_progress', 'pending'] })) }];
+    }
+    case 'think': return [{ kind: 'reasoning', text: 'The person wants a short greeting.' }, { kind: 'text', text: 'Hi! I thought about it first.' }];
+    case 'slow': return [{ kind: 'text', text: Array.from({ length: 50 }, (_, i) => 'word' + i).join(' ') + '.', slow: true }];
+    default: return [{ kind: 'text', text: 'Hello from the canned model.' }];
+  }
+}
+const short = (t) => String(t).replace(/\/(?:Users|private|var|tmp)\/[^\s"'`)]*\/([^\s"'`)/]+)/g, '$1').replace(/\s+/g, ' ');
+const chunks = (s, n) => { const o = []; for (let i = 0; i < s.length; i += n) o.push(s.slice(i, i + n)); return o; };
+
+async function completions(body, res, k) {
+  const parts = plan(body), id = 'chatcmpl-fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
+  const prompt_tokens = Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
+  const completion_tokens = Math.max(1, Math.round(JSON.stringify(parts).length / 4));
+  const usage = { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens };
+  const calls = parts.filter((p) => p.kind === 'call');
+  const finish = calls.length ? 'tool_calls' : 'stop';
+  if (!body.stream) {
+    const message = { role: 'assistant', content: parts.filter((p) => p.kind === 'text').map((p) => p.text).join('') || null };
+    const reasoning = parts.find((p) => p.kind === 'reasoning');
+    if (reasoning) message.reasoning_content = reasoning.text;
+    if (calls.length) message.tool_calls = calls.map((c) => ({ id: c.call, type: 'function', function: { name: c.name, arguments: c.arguments } }));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id, object: 'chat.completion', created, model: body.model, choices: [{ index: 0, message, finish_reason: finish }], usage }));
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  let gone = false; res.on('close', () => { gone = true; });
+  const chunk = (delta, finish_reason = null, extra = {}) => res.write('data: ' + JSON.stringify({ id, object: 'chat.completion.chunk', created, model: body.model, choices: [{ index: 0, delta, finish_reason }], ...extra }) + '\n\n');
+  chunk({ role: 'assistant', content: '' });
+  let index = 0;
+  for (const p of parts) {
+    if (p.kind === 'reasoning') for (const c of chunks(p.text, 12)) { chunk({ reasoning_content: c }); await sleep(10); }
+    if (p.kind === 'text') {
+      for (const c of chunks(p.text, p.slow ? 6 : 24)) {
+        if (gone) { log('#' + k + ' client went away'); return; }
+        chunk({ content: c }); await sleep(p.slow ? 300 : 10);
+      }
+    }
+    if (p.kind === 'call') {
+      chunk({ tool_calls: [{ index, id: p.call, type: 'function', function: { name: p.name, arguments: '' } }] });
+      for (const c of chunks(p.arguments, 24)) chunk({ tool_calls: [{ index, function: { arguments: c } }] });
+      index++;
+    }
+  }
+  chunk({}, finish);
+  if (body.stream_options && body.stream_options.include_usage) res.write('data: ' + JSON.stringify({ id, object: 'chat.completion.chunk', created, model: body.model, choices: [], usage }) + '\n\n');
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (d) => (raw += d));
+  req.on('end', async () => {
+    const k = ++count, url = (req.url || '').split('?')[0];
+    let body = {}; try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
+    const s = scene(body);
+    log('#' + k + ' ' + req.method + ' ' + req.url + ' model=' + (body.model || '-') + ' stream=' + !!body.stream + ' messages=' + s.count + ' results=' + s.results + ' tools=' + tools(body).map((t) => t.name).join(',') + ' prompt=' + JSON.stringify(s.prompt.slice(0, 80)));
+    try { fs.writeFileSync(path.join(BODIES, String(k).padStart(4, '0') + url.replace(/[^a-zA-Z0-9]+/g, '_') + '.json'), JSON.stringify({ url: req.url, body }, null, 1)); } catch {}
+    try {
+      if (req.method === 'POST' && /\/chat\/completions$/.test(url)) await completions(body, res, k);
+      else if (req.method === 'GET' && /\/models$/.test(url)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'demo-model', object: 'model', owned_by: 'fake', created: 1 }] })); }
+      else { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'fake-chat: no route for ' + req.method + ' ' + url } })); }
+    } catch (e) { log('#' + k + ' failed ' + e.stack); try { res.end(); } catch {} }
+  });
+}).listen(PORT, '127.0.0.1', () => log('listening on 127.0.0.1:' + PORT + ' for ' + PROJECT));

@@ -64,6 +64,39 @@ enum NetSockets {
         // An IPv4 address in IPv6 form is the IPv4 address.
         return name.hasPrefix("::ffff:") && name.contains(".") ? String(name.dropFirst(7)) : name
     }
+    /// The port in a `sockaddr`.
+    static func port(_ data: Data) -> Int { data.count >= 4 ? data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int in Int(raw[2]) << 8 | Int(raw[3]) } : 0 }
+
+    private static let own = Mutex<(time: ContinuousClock.Instant, addresses: Set<String>)?>(nil)
+    /// The addresses this Mac's interfaces have now, read again after ten seconds.
+    static func ownAddresses() -> Set<String> {
+        own.withLock { known in
+            let now = ContinuousClock.now
+            if let known, now - known.time < .seconds(10) { return known.addresses }
+            var found = Set<String>(), first: UnsafeMutablePointer<ifaddrs>?
+            if getifaddrs(&first) == 0 {
+                var next = first
+                while let item = next?.pointee {
+                    next = item.ifa_next
+                    guard let address = item.ifa_addr, [AF_INET, AF_INET6].contains(Int32(address.pointee.sa_family)) else { continue }
+                    var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+                    // A link-local address names its interface after a "%".
+                    found.insert(String(NetSockets.text(text).prefix { $0 != "%" }))
+                }
+                freeifaddrs(first)
+            }
+            known = (now, found)
+            return found
+        }
+    }
+    /// This Mac's own name on the local network, in small letters: `someones-mac.local`.
+    static let ownName: String = {
+        var text = [CChar](repeating: 0, count: Int(MAXHOSTNAMELEN) + 1)
+        guard gethostname(&text, text.count - 1) == 0 else { return "" }
+        return NetSockets.text(text).lowercased()
+    }()
+
     /// The address in a `sockaddr` as NetworkStatistics hands it over, and its port.
     static func address(_ data: Data) -> (String, Int)? {
         guard data.count >= 4 else { return nil }
@@ -86,7 +119,7 @@ enum NetSockets {
 
 // MARK: Watching the sockets
 
-/// Sees the connections the chats' programs make without their proxy: to the local model, which they reach
+/// Sees the connections the chats' programs make without their proxy: to the chat's model, which they reach
 /// directly, and around the proxy, as some programs do. It listens to NetworkStatistics, which tells of every
 /// connection of this account's programs with its bytes, as `nettop` shows them; where that framework cannot be
 /// loaded, it looks at the chats' processes' sockets once a second instead, which finds connections without their
@@ -108,6 +141,9 @@ final class NetworkSockets: @unchecked Sendable {
     private var statistics: NetStatistics?
     /// Connections seen, by NetworkStatistics's source or by the socket.
     private var seen: [AnyHashable: Seen] = [:]
+    /// Visits to the chats' own servers, which are told of nowhere, with the look they were last seen at. Kept as long
+    /// as the connection is: it may be described again when the server that listened has gone.
+    private var visits: [AnyHashable: Int] = [:]
     /// Counts of sources that are not described yet.
     private var uncounted: [AnyHashable: (received: Int64, sent: Int64)] = [:]
     /// Set by the checks: look at sockets, as if NetworkStatistics could not be loaded.
@@ -176,6 +212,7 @@ final class NetworkSockets: @unchecked Sendable {
         timer = nil
         statistics = nil
         seen = [:]
+        visits = [:]
         uncounted = [:]
         owners = [:]
         strangers = []
@@ -229,25 +266,40 @@ final class NetworkSockets: @unchecked Sendable {
         return nil
     }
 
-    /// A new connection of a chat's program, unless it goes to the chat's own proxy, which tells of it itself.
-    private func begin(pid: pid_t, remote: String, port: Int) -> (NetFlow, ChatNetwork)? {
+    /// A new connection of a chat's program, unless it goes to the chat's own proxy, which tells of it itself, or came
+    /// in from this Mac to a server of the chat's, as each page of its dev server in a browser does: `mine` is the port
+    /// at this end. One that came in from another computer is told of, since what it gets leaves the Mac.
+    private func begin(_ key: AnyHashable, pid: pid_t, remote: String, port: Int, mine: Int) -> (NetFlow, ChatNetwork)? {
         guard !remote.isEmpty, port > 0, let network = owner(pid), let chat = network.chat else { return nil }
-        if NetFlow.local(remote) && port == network.port { return nil }
+        let here = ChatNetwork.here(remote)
+        if here && port == network.port { return nil }
+        let visit = serves(network, on: mine)
+        if visit && here {
+            visits[key] = look
+            return nil
+        }
         let table = ProcessTree.table()
         let origin = network.leader.map { NetChain.origin(pid, leader: $0.pid, table: table, tool: network.setup.tool) }
         let host = network.name(for: remote)
         let cause = NetCauses.cause(tool: network.setup.tool, host: host ?? remote, port: port, origin: origin, engine: network.setup.engine)
-        let flow = NetFlow(id: NetworkWatch.newID(), chat: chat, started: Date(), host: host, address: ChatNetwork.joined(remote, port),
-                           port: port, seenBy: .socket, chain: origin?.chain ?? [network.setup.tool], cause: cause)
+        let flow = NetFlow(id: NetworkWatch.newID(), chat: chat, run: network.run, started: Date(), host: host,
+                           address: ChatNetwork.joined(remote, port), port: port, seenBy: .socket, chain: origin?.chain ?? [network.setup.tool],
+                           cause: cause, detail: visit ? "A visit to this chat's own server on port \(mine)" : nil)
         return (flow, network)
+    }
+    /// Whether one of the chat's programs listens on a port. A server's workers need not hold the listening socket.
+    private func serves(_ network: ChatNetwork, on port: Int) -> Bool {
+        port > 0 && owners.contains { pid, owner in
+            owner === network && NetSockets.tcp(of: pid).contains { $0.tcp && $0.localPort == port && $0.remotePort == 0 }
+        }
     }
 
     private func handle(_ event: NetStatistics.Event) {
         switch event {
-        case .described(let source, let pid, let remote, let port):
-            guard seen[source] == nil else { return }
+        case .described(let source, let pid, let remote, let port, let mine):
+            guard seen[source] == nil, visits[source] == nil else { return }
             let early = uncounted.removeValue(forKey: source)
-            guard let (found, network) = begin(pid: pid, remote: remote, port: port) else { return }
+            guard let (found, network) = begin(source, pid: pid, remote: remote, port: port, mine: mine) else { return }
             var flow = found
             // The counts that came before the description, and the latest at once: a short connection may end before
             // the next second's.
@@ -256,6 +308,7 @@ final class NetworkSockets: @unchecked Sendable {
             statistics?.count(source)
         case .counted(let source, let received, let sent):
             guard var item = seen[source] else {
+                if visits[source] != nil { return }
                 // Not described yet. Kept for a moment, for the description to find.
                 if uncounted.count < 4_096 { uncounted[source] = (received, sent) }
                 return
@@ -268,6 +321,7 @@ final class NetworkSockets: @unchecked Sendable {
             }
         case .removed(let source):
             uncounted[source] = nil
+            visits[source] = nil
             guard var item = seen.removeValue(forKey: source) else { return }
             item.flow.ended = Date()
             item.flow.outcome = .closed
@@ -283,10 +337,12 @@ final class NetworkSockets: @unchecked Sendable {
             for socket in NetSockets.tcp(of: pid) where socket.tcp && !socket.remote.isEmpty && socket.remotePort > 0 {
                 let key = AnyHashable(NetSocketKey(pid: pid, socket: socket))
                 if seen[key] != nil { seen[key]?.look = look; continue }
-                guard let (flow, network) = begin(pid: pid, remote: socket.remote, port: socket.remotePort) else { continue }
+                if visits[key] != nil { visits[key] = look; continue }
+                guard let (flow, network) = begin(key, pid: pid, remote: socket.remote, port: socket.remotePort, mine: socket.localPort) else { continue }
                 seen[key] = Seen(flow: flow, network: network, changed: true, look: look)
             }
         }
+        visits = visits.filter { $0.value == look }
         let now = Date()
         for (key, item) in seen where key.base is NetSocketKey && item.look != look {
             var flow = item.flow
@@ -308,7 +364,8 @@ final class NetworkSockets: @unchecked Sendable {
 /// connections only, which is what the app needs. Every block runs on the queue it was made with.
 final class NetStatistics {
     enum Event {
-        case described(AnyHashable, pid: pid_t, remote: String, port: Int)
+        /// `mine` is the port at this end, 0 when it is not told.
+        case described(AnyHashable, pid: pid_t, remote: String, port: Int, mine: Int)
         case counted(AnyHashable, received: Int64, sent: Int64)
         case removed(AnyHashable)
     }
@@ -322,7 +379,7 @@ final class NetStatistics {
     private struct Library {
         let create: Create, addTCP: Manager, destroy: Manager, queryAll: ManagerBlock
         let setDescription: SourceBlock, setCounts: SourceBlock, setRemoved: SourceBlock, describe: Source, counts: Source?
-        let pid: String, received: String, sent: String, remote: String
+        let pid: String, received: String, sent: String, remote: String, local: String?
     }
     private static let library: Library? = {
         guard let handle = dlopen("/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics", RTLD_NOW) else { return nil }
@@ -340,7 +397,7 @@ final class NetStatistics {
         return Library(create: create, addTCP: addTCP, destroy: destroy, queryAll: queryAll, setDescription: setDescription,
                        setCounts: setCounts, setRemoved: setRemoved, describe: describe, counts: function("NStatSourceQueryCounts", Source.self),
                        pid: pid, received: received, sent: sent,
-                       remote: remote)
+                       remote: remote, local: key("kNStatSrcKeyLocal"))
     }()
     static var available: Bool { library != nil }
 
@@ -359,7 +416,8 @@ final class NetStatistics {
             let described: @convention(block) (CFDictionary?) -> Void = { values in
                 guard let values = values as? [String: Any], let pid = (values[library.pid] as? NSNumber)?.int32Value,
                       let data = values[library.remote] as? Data, let (remote, port) = NetSockets.address(data) else { return }
-                handle(.described(key, pid: pid, remote: remote, port: port))
+                let mine = library.local.flatMap { values[$0] as? Data }.map(NetSockets.port) ?? 0
+                handle(.described(key, pid: pid, remote: remote, port: port, mine: mine))
             }
             let counted: @convention(block) (CFDictionary?) -> Void = { values in
                 guard let values = values as? [String: Any] else { return }

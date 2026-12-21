@@ -54,14 +54,42 @@ enum ChatBlock: Identifiable, Equatable {
 
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = []) -> [Placed] {
+    /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
+    /// is not as it was is gone through again.
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil) -> [Placed] {
+        kept?.match(folder, reverted, turns)
         var placed: [Placed] = []
         for turn in turns {
+            // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
+            if let known = kept?.turns[turn.id], known.turn == turn { placed += known.placed; continue }
             var blocks: [ChatBlock] = []
             of(turn, folder: folder, reverted: reverted, into: &blocks)
-            placed += blocks.map { Placed(block: $0, turn: turn.id) }
+            let own = blocks.map { Placed(block: $0, turn: turn.id) }
+            kept?.made += 1
+            // The turn that runs is another one at every word.
+            if !turn.open || turn.id != turns.last?.id { kept?.turns[turn.id] = (turn, own) }
+            placed += own
         }
         return placed
+    }
+    /// The blocks of a conversation's finished turns, as `placed` last made them.
+    final class Kept {
+        fileprivate var turns: [String: (turn: ChatTurn, placed: [Placed])] = [:]
+        private var folder: String?, reverted: Set<String> = []
+        /// How many times a turn was gone through, for the checks.
+        fileprivate(set) var made = 0
+
+        /// Drops what was made for another folder, with other parts taken back, or of turns that are gone.
+        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ now: [ChatTurn]) {
+            if folder != self.folder || reverted != self.reverted {
+                turns = [:]
+                self.folder = folder
+                self.reverted = reverted
+            } else if turns.count > now.count {
+                let ids = Set(now.map(\.id))
+                turns = turns.filter { ids.contains($0.key) }
+            }
+        }
     }
 
     /// Claude Code's call that puts a plan to the person, whose input holds the plan.
@@ -286,6 +314,8 @@ struct ChatToolSummary: Equatable, Sendable {
 enum ChatToolWords {
     /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.
     static func verb(_ call: ChatToolCall) -> String {
+        // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
+        if let words = ChatMCPTool.words(call) { return words.verb }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         // Nor did one the person denied: it says what it would have done, as a card asks it.
@@ -335,7 +365,7 @@ enum ChatToolWords {
     }
 
     /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
+    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name) != nil }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -346,7 +376,8 @@ enum ChatToolWords {
 
     /// What it was about, with the project's folder left off a path in it, and characters that do not show marked.
     static func title(_ call: ChatToolCall, folder: String) -> String {
-        ChatMarks.shown(short(call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title, folder: folder))
+        let title = ChatMCPTool.words(call)?.title ?? (call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title)
+        return ChatMarks.shown(short(title, folder: folder))
     }
 
     /// The text with the project's folder left off the paths in it. Only where a path begins: in `/backup/Users/me/app/x`
@@ -463,6 +494,7 @@ enum ChatApprovalWords {
         case (.once, _), (.deny, _): nil
         case _ where !own(harness): "\(name(harness)) remembers this answer from now on."
         case (.session, _): "Until this chat ends."
+        case (.always, "codex") where kind == .other: "Saves the tool in ~/.codex/config.toml, which every project follows."
         case (.always, "codex"): "Saves a rule in ~/.codex/rules/default.rules, which every project follows."
         case (.always, "claude"): "Saves a rule in .claude/settings.local.json."
         default: "\(name(harness)) remembers this answer from now on."

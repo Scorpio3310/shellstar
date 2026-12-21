@@ -321,7 +321,7 @@ extension Tests {
               "help, --help and -h print every command with its words and summary, the options, and --browser with its fallback")
         check(["  fill <ref> <text> [--tab <tab>]\n", "  snapshot [scope] [--all] [--amount n] [--tab <tab>]\n",
                "  wait [text] [--ref <ref>] [--url <url>] [--timeout n] [--tab <tab>]\n",
-               "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>] [--tab <tab>]\n", "  resize [device] [--width n] [--height n] [--tab <tab>]\n",
+               "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>] [--dialog <dialog>] [--tab <tab>]\n", "  resize [device] [--width n] [--height n] [--tab <tab>]\n",
                "  tabs [list | new [<url>] | select <tab> | close [<tab>]]\n",
                "  clear_data [site] [--kinds <kinds>] [--all] [--tab <tab>]\n"].allSatisfy(help.out.contains),
               "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
@@ -345,7 +345,7 @@ extension Tests {
             (["frobnicate"], "There is no command \"frobnicate\""),
             (["open"], "open needs <url>: http(s) URL."),
             (["snapshot", "--amount", "many"], "--amount must be a whole number."),
-            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y, --wait_for, --tab."),
+            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y, --wait_for, --dialog, --tab."),
             (["tabs", "--ref", "e3"], "tabs has no option --ref."),
             (["status", "--tab", "t2"], "status takes no options."),
             (["status", "--ref", "e3"], "status takes no options."),
@@ -782,7 +782,7 @@ extension Tests {
         let mistyped = await call(9, "browser_text", #"{"amount":"many"}"#)
         let flagged = await call(10, "browser_snapshot", #"{"all":3}"#)
         let noArguments = await call(11, "browser_status", #"{"verbose":true}"#)
-        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y, wait_for, tab."#
+        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y, wait_for, dialog, tab."#
               && absent.isError == true && absent.text == #"browser_open needs "url": http(s) URL."#
               && mistyped.isError == true && mistyped.text == #""amount" of browser_text must be a whole number."#
               && flagged.isError == true && flagged.text.contains("true or false")

@@ -866,25 +866,3 @@ struct ChatModelBadges: View {
         return Text("\(Text(verbatim: name))  \(marks)")
     }
 }
-
-/// Under a turn at work: what it does, the model's speed, and how long the turn has run.
-struct ChatProgressLine: View {
-    let state: PickerState
-    let chat: OpenChat
-    let conversation: ChatSessionController
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let speed = state.status(of: chat).first { $0.kind == .speed }?.text
-            let elapsed = conversation.turnBegan.map { context.date.timeIntervalSince($0) }
-            HStack(spacing: 6) {
-                Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion).foregroundStyle(.tint)
-                Text(ChatProgress.line(ChatProgress.doing(conversation.transcript.openTurn), speed: speed, elapsed: elapsed))
-                    .monospacedDigit()
-            }
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}

@@ -575,12 +575,12 @@ extension Tests {
         // Dialogs, file choosers, downloads and new windows.
         try await tab.open(server.url("/dialogs"))
         await tab.click(at: try await enginePoint(tab, "#ask"))
-        check(await engineValue(tab, "JSON.stringify(window.answers)") == "[true,true,\"Ada\"]",
-              "An alert is answered OK, a confirm OK and a prompt with its default")
+        check(await engineValue(tab, "JSON.stringify(window.answers)") == "[true,false,null]",
+              "With nobody to ask, an alert is closed, and a confirm and a prompt are answered Cancel")
         await tab.click(at: try await enginePoint(tab, "#file"))
         await tab.settle()
         let dialogs = tab.takeConsole().filter { $0.level == "dialog" }.map(\.text)
-        check(Array(dialogs.prefix(3)) == ["alert \"Hello\" answered OK", "confirm \"Sure?\" answered OK", "prompt \"Name?\" answered \"Ada\""]
+        check(Array(dialogs.prefix(3)) == ["alert \"Hello\" not shown", "confirm \"Sure?\" answered Cancel", "prompt \"Name?\" answered Cancel"]
               && dialogs.last?.hasPrefix("File chooser cancelled") == true,
               "Each dialog and the file chooser are recorded in the console: \(dialogs)")
         await tab.click(at: try await enginePoint(tab, "#zip"))

@@ -201,6 +201,12 @@ extension ChatSessionController {
 
     /// A review by Codex's own reviewer of the changes `target` names (see `CodexAppServerEngine.review`).
     func review(_ target: CodexAppServer.JSON) async throws {
+        // A mode chosen since the last turn: Codex takes it with a message or as it starts, never with a review.
+        if let codex = try await ready() as? CodexAppServerEngine, await codex.waitsForTurn, !busy {
+            let chosen = await codex.chosenModel
+            await restart()
+            if let chosen { try await ready().setModel(chosen) }
+        }
         guard let codex = try await ready() as? CodexAppServerEngine else { throw ChatEngineError.unsupported("review changes") }
         try await codex.review(target)
     }

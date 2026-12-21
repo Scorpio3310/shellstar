@@ -113,23 +113,26 @@ struct BrowserArguments: Codable, Sendable, Equatable {
     var site: String?
     /// `clear_data`: cookies, storage, cache or all, separated by commas or blanks. Nil: all.
     var kinds: String?
+    /// `click`, `press`, `select`: what a confirm or prompt they open is answered: `accept`, `dismiss` or the text for a
+    /// prompt. Nil: dismiss. A question the agent has not read yet is dismissed either way.
+    var dialog: String?
 
     enum CodingKeys: String, CodingKey {
         case url, ref, x, y, text, key, value, direction, amount, timeout, role, name, scope, all, expression, device, width, height, failed
         case waitFor = "wait_for"
-        case tab, action, site, kinds
+        case tab, action, site, kinds, dialog
     }
 
     init(url: String? = nil, ref: String? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, key: String? = nil,
          value: String? = nil, direction: String? = nil, amount: Int? = nil, timeout: Double? = nil, role: String? = nil,
          name: String? = nil, scope: String? = nil, all: Bool? = nil, expression: String? = nil, device: String? = nil,
          width: Int? = nil, height: Int? = nil, failed: Bool? = nil, waitFor: String? = nil, tab: String? = nil, action: String? = nil,
-         site: String? = nil, kinds: String? = nil) {
+         site: String? = nil, kinds: String? = nil, dialog: String? = nil) {
         self.url = url; self.ref = ref; self.x = x; self.y = y; self.text = text; self.key = key; self.value = value
         self.direction = direction; self.amount = amount; self.timeout = timeout; self.role = role; self.name = name
         self.scope = scope; self.all = all; self.expression = expression; self.device = device; self.width = width
         self.height = height; self.failed = failed; self.waitFor = waitFor; self.tab = tab; self.action = action
-        self.site = site; self.kinds = kinds
+        self.site = site; self.kinds = kinds; self.dialog = dialog
     }
     /// The ref without a leading `@`, or nil.
     var element: String? {
@@ -213,6 +216,10 @@ struct BrowserTool: Sendable {
     /// The parameters an MCP client is shown. One for the command line alone is left out.
     var listed: [Parameter] { parameters.filter { !$0.commandLine } }
 
+    /// The tools whose step may open a dialog of the page's take the answer to one the agent has read.
+    static let dialogParameter = Parameter(name: "dialog", type: "string", required: false,
+                                           summary: "accept, or a prompt's text: answers OK to a page dialog you were told of; else it gets Cancel")
+
     /// Every page tool takes `tab`, apart from `status`, which lists the tabs, and `tabs`, which has its own.
     static let tabParameter = Parameter(name: "tab", type: "string", required: false, summary: "tab, such as t2; default: yours")
 
@@ -238,7 +245,8 @@ struct BrowserTool: Sendable {
                     parameters: [.init(name: "ref", type: "string", required: false, summary: "element ref"),
                                  .init(name: "x", type: "number", required: false, summary: "viewport x, without a ref"),
                                  .init(name: "y", type: "number", required: false, summary: "viewport y, without a ref"),
-                                 .init(name: "wait_for", type: "string", required: false, summary: "text to wait for after the click")],
+                                 .init(name: "wait_for", type: "string", required: false, summary: "text to wait for after the click"),
+                                 dialogParameter],
                     positional: ["ref"]),
         BrowserTool(command: .fill, summary: "Replace a field's text.",
                     parameters: [.init(name: "ref", type: "string", required: true, summary: "field ref"),
@@ -250,11 +258,13 @@ struct BrowserTool: Sendable {
                     positional: ["text"]),
         BrowserTool(command: .press, summary: "Press a key or combination: Enter, Tab, Escape, ArrowDown, Meta+a.",
                     parameters: [.init(name: "key", type: "string", required: true, summary: "key"),
-                                 .init(name: "wait_for", type: "string", required: false, summary: "text to wait for after the key")],
+                                 .init(name: "wait_for", type: "string", required: false, summary: "text to wait for after the key"),
+                                 dialogParameter],
                     positional: ["key"]),
         BrowserTool(command: .select, summary: "Choose an option in a select element.",
                     parameters: [.init(name: "ref", type: "string", required: true, summary: "select ref"),
-                                 .init(name: "value", type: "string", required: true, summary: "option value or label")],
+                                 .init(name: "value", type: "string", required: true, summary: "option value or label"),
+                                 dialogParameter],
                     positional: ["ref", "value"]),
         BrowserTool(command: .scroll, summary: "Scroll the page, or an element into view.",
                     parameters: [.init(name: "direction", type: "string", required: false, summary: "up, down, left, right", standard: "\"down\""),

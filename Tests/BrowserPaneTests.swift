@@ -69,8 +69,9 @@ extension Tests {
               && BrowserPane.emptyLine(Harness.named("goose")).hasPrefix("Goose cannot use the browser"),
               "Before any page the pane says how pages are opened, in words for the harness at hand")
         check(BrowserPane.words(BrowserError.navigation("Could not connect to the server")) == "Could not connect to the server."
-              && BrowserPane.words(BrowserError.timeout("open")) == nil && BrowserPane.words(CancellationError()) == nil,
-              "A failed navigation is said in the engine's words. A slow page goes on loading and says so itself")
+              && BrowserPane.words(BrowserError.timeout("The page did not open within 5 minutes.")) == "The page did not open within 5 minutes."
+              && BrowserPane.words(CancellationError()) == nil,
+              "A failed navigation, and one that never answered, is said in the engine's words")
         let symbols = BrowserCommand.allCases.map(BrowserStepRow.symbol)
         check(Set(symbols).count == symbols.count && symbols.allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil },
               "Every command has a symbol of its own in the step list")
@@ -731,6 +732,50 @@ extension Tests {
             guard let image = box.image else { fatalError("FAILED: No picture of the page") }
             return image
         }()
+        /// What the page itself asks the person, and the find bar, over the page in its card, at a pane's width.
+        func over(_ name: String, _ appearance: NSAppearance?, width: CGFloat = 503, height: CGFloat = 420, _ shown: BrowserDialog? = nil) throws {
+            hub.dialogs[chat.id] = shown.map { dialog in
+                var dialog = dialog
+                dialog.tab = "t1"
+                return [dialog]
+            }
+            defer { hub.dialogs[chat.id] = nil }
+            let card = width - 2 * BrowserPane.cardMargin
+            let page = ZStack {
+                Image(nsImage: pageShot).resizable().aspectRatio(contentMode: .fill).frame(width: card, height: height, alignment: .top).clipped()
+                BrowserFindBar(hub: hub, chat: chat.id)
+                BrowserDialogOverlay(hub: hub, chat: chat)
+            }
+            .frame(width: card, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
+            .padding(BrowserPane.cardMargin)
+            .background(BrowserSurface.colour)
+            try part(page, name, appearance, width: width)
+        }
+        func asks(_ suffix: String, _ appearance: NSAppearance?) throws {
+            let place = "localhost:5173"
+            try over("Browser-Dialog-Alert-" + suffix, appearance, BrowserDialog(kind: .alert, site: place, message: "Your cart was saved."))
+            try over("Browser-Dialog-Confirm-" + suffix, appearance, width: BrowserSplit.pane,
+                     BrowserDialog(kind: .confirm, site: place, message: "Remove Guji Natural from your cart?\nThis can’t be undone.", again: true))
+            try over("Browser-Dialog-Prompt-" + suffix, appearance, BrowserDialog(kind: .prompt, site: place, message: "Name this order:", standard: "Office coffee"))
+            try over("Browser-Dialog-Long-" + suffix, appearance, width: BrowserSplit.pane, height: 260,
+                     BrowserDialog(kind: .confirm, site: "orders.a-shop-with-a-long-name.example", message: Array(repeating: "Every order placed today ships on Monday.", count: 14).joined(separator: " ")))
+            try over("Browser-SignIn-" + suffix, appearance, BrowserDialog(kind: .signIn, site: "staging.beans.example", message: BrowserDialog.signInWords(plain: true, again: true)))
+            hub.finds[chat.id] = BrowserFind(query: "Guji")
+            try over("Browser-Find-" + suffix, appearance, height: 200)
+            hub.finds[chat.id] = BrowserFind(query: "decaf", missing: true)
+            try over("Browser-Find-Narrow-" + suffix, appearance, width: BrowserSplit.pane, height: 200)
+            hub.finds[chat.id] = nil
+            let lines = VStack(spacing: 0) {
+                BrowserProblem(text: BrowserWall.refused(URL(string: "https://beans.example/")!)) {}.modifier(BrowserBannerPlace())
+                BrowserProblem(text: BrowserWall.withheld(URL(string: "https://fonts.example/a.css")!)) {}.modifier(BrowserBannerPlace())
+                BrowserProblem(text: "localhost:5173 did not open. Could not connect to the server.") {}.modifier(BrowserBannerPlace())
+                BrowserNotice(text: "Saved report.zip in Downloads.") {}.modifier(BrowserBannerPlace())
+            }
+            .padding(.top, 8).background(BrowserSurface.colour)
+            try part(lines, "Browser-Lines-" + suffix, appearance)
+            try part(lines, "Browser-Lines-Narrow-" + suffix, appearance, width: BrowserSplit.pane)
+        }
         func top(_ name: String, _ appearance: NSAppearance?, width: CGFloat = 503, stepped: Date? = nil) throws {
             let watch = BrowserPageWatch()
             watch.follow(tab.webView)
@@ -850,6 +895,7 @@ extension Tests {
             }
             try part(tabStates, "Browser-Tabs-" + suffix, appearance)
             try turns(suffix, appearance)
+            try asks(suffix, appearance)
             try part(banners, "Browser-Banners-" + suffix, appearance)
         }
         hub.close(chat.id)

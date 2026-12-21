@@ -364,8 +364,10 @@ struct SidebarMark: View {
         case .done:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(SidebarTone.blue)
         case .working:
-            Image(systemName: "smallcircle.filled.circle").foregroundStyle(SidebarTone.green)
-                .symbolEffect(.pulse, isActive: true)
+            // The dot breathes in its ring, which stays.
+            let mark = Image(systemName: "smallcircle.filled.circle").symbolRenderingMode(.palette)
+            mark.foregroundStyle(.clear, SidebarTone.green)
+                .overlay { mark.foregroundStyle(SidebarTone.green, .clear).breathing() }
         case .running:
             // As wide as the other marks, so that the titles line up: only what it draws is smaller.
             Image(systemName: "circle.fill").scaleEffect(0.5).foregroundStyle(SidebarTone.green)

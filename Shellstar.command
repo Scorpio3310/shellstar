@@ -705,7 +705,8 @@ net_fence() {  # → NET_FENCE NET_UNFENCED
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_BLOCK_PROFILE:-}" ]; then
     if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); else NET_UNFENCED=1; fi
   fi
-  unset SHELLSTAR_BLOCK_PROFILE
+  # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.
+  unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_FENCED
 }
 
 # Quiet's words for the harness, one a line, on the same terms as the browser's: Codex takes its switches there.
@@ -1852,6 +1853,9 @@ embedded_chat() {  # DIR ARGS… — does not return
 # Runs beside the script, in a subshell of its own, and becomes the tool.
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
+  # The engine runs outside the chat's sandbox, and would send a cloud model's prompts out all the same. The helper refuses
+  # such a model when it is told, and tells the harness nothing of it. oMLX has none.
+  if ((${#NET_FENCE[@]})) && ! runs_omlx; then export SHELLSTAR_FENCED=1; fi
   network_proxy
   engine_only
   clear_of_project "$1"

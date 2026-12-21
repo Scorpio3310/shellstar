@@ -1053,6 +1053,15 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     found = fenced("claude", inside=False, SHELLSTAR_BLOCK_PROFILE=fence)
     assert found["sandboxed"] is False and "SHELLSTAR_BLOCK_PROFILE" not in found["environment"], found["sandboxed"]
     print("PASS  With Block Internet the tool starts in the app's sandbox and does not see its profile; in Terminal nothing changes")
+    # The app's helper, which starts a harness on another engine, is told of the sandbox (EngineRun.away), and nobody else is.
+    told = lambda **variables: fenced("claude", **variables)["environment"].get("SHELLSTAR_FENCED")
+    assert told(SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_FENCED="1") is None, "told on oMLX"
+    (config/"engine").write_text("ollama\n")
+    assert told(SHELLSTAR_BLOCK_PROFILE=fence) == told(SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_FENCED="0") == "1", "not told on Ollama"
+    assert told() is None and told(SHELLSTAR_FENCED="1") is None and told(inside=False, SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_FENCED="1") is None, "told without a sandbox"
+    (config/"engine").unlink()
+    (root/"engine-run").unlink()
+    print("PASS  On another engine the app's helper is told of the sandbox, so that it refuses a cloud model there, whatever the shell files say")
     words = ["-c", "analytics.enabled=false", "-c", 'otel.metrics_exporter="none"']
     found = fenced("codex", SHELLSTAR_QUIET_WORDS="\n".join(words), SHELLSTAR_BROWSER_WORDS="--browser")
     assert found["args"] == ["launch", "codex", "--model", "Qwen4", "--", "--browser"] + words + own, found["args"]

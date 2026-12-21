@@ -151,9 +151,9 @@ extension Tests {
         guard case .become(let program, let arguments, let environment) = step else { check(false, "A launch on Ollama becomes a program"); return }
         check(program == bin.appendingPathComponent("ollama").path
               && arguments == ["launch", "claude", "--model", "gemma4:31b", "--", "--resume", "abc"]
-              && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384" && environment["API_TIMEOUT_MS"] == "3000000"
+              && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384" && environment["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536" && environment["API_TIMEOUT_MS"] == "3000000"
               && environment["OLLAMA_HOST"] == "127.0.0.1:\(stub.port)" && environment["HOME"] == dir.path,
-              "Claude Code starts through Ollama's own launcher, with a reply limit for its context window, and never with --yes")
+              "Claude Code starts through Ollama's own launcher, with its context window and a reply limit for it, and never with --yes")
         // What the person's shell files say: a cloud provider for work, which would win over Ollama, and a reply limit.
         var theirs = values
         for name in ClaudeSettings.providers { theirs[name] = "1" }
@@ -219,7 +219,7 @@ extension Tests {
         }
         let first = await EngineRun.step(["launch", "opencode", "--model", "qwen3:0.6b"], engine: engine, store: Store(dir), environment: values)
         guard case .become(_, _, let given) = first else { check(false, "OpenCode starts on Ollama"); return }
-        check(stub.asked.withLock { $0 }.contains("POST /api/show") && stub.asked.withLock { $0 }.contains("POST /api/generate") && stub.bodies.withLock { $0 }.contains { $0.contains(#""keep_alive":-1"#) }
+        check(stub.asked.withLock { $0 }.contains("POST /api/show") && stub.asked.withLock { $0 }.contains("POST /api/generate") && !stub.bodies.withLock { $0 }.contains { $0.contains("keep_alive") }
               && given[BrowserWiring.opencodeVariable]?.contains(#""context":16384"#) == true,
               "A model whose window is an estimate is loaded before the harness starts, which is told the window Ollama gave it")
     }

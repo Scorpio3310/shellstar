@@ -90,4 +90,74 @@ extension Tests {
         check(read.components(separatedBy: "\u{1E}") == given + ["unset"], "The project's instructions reach the harness word for word, \(long.utf8.count) bytes of them")
         check(clock.now - began < .seconds(3), "and are read in no time: \(clock.now - began)")
     }
+
+    /// Ollama's cloud models with Block Internet, what a chat's start tells Ollama and Claude Code, and Ollama's log.
+    static func launchFenced(_ temp: URL) async throws {
+        let fm = FileManager.default, dir = temp.appendingPathComponent("launch-fenced"), bin = dir.appendingPathComponent("bin")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        for name in ["ollama", "claude", "codex"] {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin.appendingPathComponent(name))
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.appendingPathComponent(name).path)
+        }
+        let stub = try StubServer()
+        defer { stub.stop() }
+        stub.answers.withLock {
+            $0["GET /api/version"] = (200, #"{"version":"0.40.22"}"#)
+            $0["GET /api/tags"] = (200, #"""
+            {"models":[
+              {"name":"big:120b-cloud","remote_model":"big:120b","remote_host":"https://ollama.com:443","size":384,
+               "capabilities":["completion","tools"],"details":{"family":"gptoss","context_length":131072}},
+              {"name":"small:latest","size":5000000000,"digest":"sha256:f1","capabilities":["completion","tools"],
+               "details":{"family":"llama","context_length":131072}}]}
+            """#)
+            $0["GET /api/ps"] = (200, #"{"models":[]}"#)
+            $0["POST /api/show"] = (200, "{}")
+            $0["POST /api/generate"] = (200, #"{"done":true}"#)
+        }
+        let engine = OllamaEngine(base: URL(string: "http://127.0.0.1:\(stub.port)")!, helper: "/nowhere", folder: dir)
+        let open = ["PATH": bin.path + ":/usr/bin:/bin", "HOME": dir.path, "SHELLSTAR_OLLAMA": bin.appendingPathComponent("ollama").path]
+        let fenced = open.merging([EngineRun.fencedVariable: "1"]) { $1 }
+        func step(_ words: [String], _ values: [String: String]) async -> EngineRun.Step {
+            await EngineRun.step(["launch"] + words, engine: engine, store: Store(dir), environment: values, here: dir.path)
+        }
+        let why = "big:120b-cloud runs at ollama.com, and Block Internet is on for this chat. Choose a model on this Mac, or turn Block Internet off."
+        for words in [["claude", "--model", "big:120b-cloud"], ["claude", "--model", "small:latest", "--haiku", "big:120b-cloud"],
+                      ["claude", "--model", "small:latest", "--", "--model=big:120b-cloud"], ["codex", "--model", "small:latest", "--", "-m", "big:120b-cloud"],
+                      ["codex", "--model", "small:latest", "--", "-c", "model=\"big:120b-cloud\""], ["codex", "--model", "small:latest", "--", "-m", "own/big:120b-cloud"]] {
+            let kept = await step(words, fenced)
+            check(kept == .say(why, 1), "With Block Internet no chat starts on a model that runs elsewhere: \(words.joined(separator: " "))")
+        }
+        let unlisted = await step(["claude", "--model", "small:latest", "--", "--model", "other:cloud"], fenced)
+        check(unlisted == .say(why.replacingOccurrences(of: "big:120b-cloud", with: "other:cloud"), 1), "nor on a cloud model that Ollama's list doesn't have yet")
+        check(!stub.asked.withLock { $0 }.contains("POST /api/generate"), "and nothing is loaded for a chat that doesn't start")
+        guard case .become = await step(["claude", "--model", "big:120b-cloud"], open) else { return check(false, "Without Block Internet a cloud model starts") }
+
+        stub.queued.withLock {
+            $0["GET /api/ps"] = [(200, #"{"models":[]}"#), (200, #"{"models":[{"name":"small:latest","size":5000000000,"context_length":65536}]}"#)]
+        }
+        stub.bodies.withLock { $0 = [] }
+        guard case .become(_, let words, let values) = await step(["claude", "--model", "small:latest", "--", "-p", "is big:120b-cloud any good? a=b"], fenced)
+        else { return check(false, "With Block Internet a model on this Mac starts, whatever the message speaks of") }
+        check(words == ["launch", "claude", "--model", "small:latest", "--", "-p", "is big:120b-cloud any good? a=b"] && values[EngineRun.fencedVariable] == nil,
+              "With Block Internet a model on this Mac starts, and the harness isn't told of the variable")
+        check(values["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536", "Claude Code is told the window Ollama gave the model: \(values["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] ?? "nothing")")
+        let sent = stub.bodies.withLock { $0 }
+        check(sent.contains { $0.contains("small:latest") } && !sent.contains { $0.contains("keep_alive") }, "A chat's own load leaves it to Ollama how long the model stays: \(sent)")
+
+        // Only the script says it, for a chat it puts in the sandbox, whatever the person's shell files have set.
+        func told(_ environment: [String: String], _ parts: String = "EMBEDDED=1; net_fence") throws -> String {
+            try scriptPart(["net_fence() {"], parts + "; printf '%s %s' \"${#NET_FENCE[@]}\" \"${SHELLSTAR_FENCED-unset}\"", environment: environment).output
+        }
+        check(try told(["SHELLSTAR_BLOCK_PROFILE": "x", "SHELLSTAR_FENCED": "0"]) == "3 unset" && told(["SHELLSTAR_FENCED": "1"]) == "0 unset",
+              "What a shell file says of the sandbox counts for nothing")
+
+        let log = dir.appendingPathComponent("ollama.log"), before = dir.appendingPathComponent("ollama.log.1")
+        try Data("older".utf8).write(to: before)
+        try Data(count: 100).write(to: log)
+        EngineRun.setAside(log, limit: 100)
+        check(fm.fileExists(atPath: log.path) && fm.contents(atPath: before.path) == Data("older".utf8), "Ollama's log goes on while it is small")
+        try Data(count: 101).write(to: log)
+        EngineRun.setAside(log, limit: 100)
+        check(!fm.fileExists(atPath: log.path) && fm.contents(atPath: before.path)?.count == 101, "One that has grown large begins anew, and only the last one is kept")
+    }
 }

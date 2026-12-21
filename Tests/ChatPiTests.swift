@@ -753,9 +753,13 @@ extension Tests {
         let items = history.turns.flatMap(\.items)
         let users = items.compactMap { item -> String? in if case .user(let message) = item.content { message.text } else { nil } }
         let call = items.compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { call } else { nil } }.first
+        // Pi's compaction record says only what the conversation took before it, so after it the count is unknown until
+        // a reply says one; the last reply here failed without one.
+        let compaction = items.compactMap { item -> ChatCompaction? in if case .compaction(let made) = item.content { made } else { nil } }.first
         check(history.turns.count == 2 && users == ["Edit it", "Now this\n[1 picture]"] && history.effort == "high" && history.model == "demo-model"
-              && history.usage?.context == 710 && history.turns.first?.stop == .endTurn && history.turns.last?.stop == .error("Connection error."),
-              "pi: the branch that ends in the newest record is the conversation, with its effort, model, tokens and how each turn ended")
+              && compaction?.before == 710 && compaction?.done == true && history.usage?.context == nil
+              && history.turns.first?.stop == .endTurn && history.turns.last?.stop == .error("Connection error."),
+              "pi: the branch that ends in the newest record is the conversation, with its effort, model, tokens before the compaction, and how each turn ended")
         check(call?.name == "edit" && call?.kind == .edit && call?.status == .done && call?.title == "a.txt" && call?.output == "Edited"
               && call?.diffs.first?.path == "a.txt" && call?.diffs.first?.hunks.first?.oldStart == 3,
               "pi: a call is said with its result and the diff of its patch")

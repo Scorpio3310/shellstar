@@ -344,14 +344,26 @@ enum ChatToolWords {
         return "Edit"
     }
 
-    /// What it was about, with the project's folder left off a path in it.
+    /// What it was about, with the project's folder left off a path in it, and characters that do not show marked.
     static func title(_ call: ChatToolCall, folder: String) -> String {
-        short(call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title, folder: folder)
+        ChatMarks.shown(short(call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title, folder: folder))
     }
 
+    /// The text with the project's folder left off the paths in it. Only where a path begins: in `/backup/Users/me/app/x`
+    /// the folder `/Users/me/app` is another one. The folder alone is `./`, so that `rm -rf` still says of what.
     static func short(_ text: String, folder: String) -> String {
         let base = folder.hasSuffix("/") ? folder : folder + "/"
-        return text.replacingOccurrences(of: base, with: "")
+        guard base.count > 1, text.contains(base) else { return text }
+        func named(_ character: Character) -> Bool { character.isLetter || character.isNumber || "/._-~+%@".contains(character) }
+        var out = "", rest = text[...]
+        while let found = rest.range(of: base) {
+            out += rest[..<found.lowerBound]
+            let begins = found.lowerBound == text.startIndex || !named(text[text.index(before: found.lowerBound)])
+            let goesOn = found.upperBound < text.endIndex && !text[found.upperBound].isWhitespace && !"\"'`;&|)".contains(text[found.upperBound])
+            out += !begins ? base : goesOn ? "" : "./"
+            rest = rest[found.upperBound...]
+        }
+        return out + rest
     }
 
     static func symbol(_ kind: ChatToolCall.Kind) -> String {
@@ -392,6 +404,19 @@ enum ChatToolWords {
     static func purpose(_ call: ChatToolCall?) -> String? {
         guard let call, let arguments = call.arguments else { return nil }
         return (arguments["description"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    }
+    /// What about how a call would run is not in its command: outside the harness's own sandbox, in the background, or in
+    /// another folder than the project's. In sentences, for the card that asks about it.
+    static func circumstances(_ call: ChatToolCall?, harness: String, folder: String) -> String? {
+        guard let arguments = call?.arguments else { return nil }
+        var said: [String] = []
+        if let place = arguments["cwd"] as? String, !place.isEmpty,
+           ChatFolderTrust.spellings(place).allSatisfy({ !ChatFolderTrust.spellings(folder).contains($0) }) {
+            said.append("Runs in \(ChatMarks.shown(shortened(place))).")
+        }
+        if arguments["dangerouslyDisableSandbox"] as? Bool == true { said.append("Runs outside \(ChatApprovalWords.name(harness))’s sandbox.") }
+        if arguments["run_in_background"] as? Bool == true { said.append("Keeps running in the background.") }
+        return said.isEmpty ? nil : said.joined(separator: " ")
     }
 }
 
@@ -443,6 +468,47 @@ enum ChatApprovalWords {
         default: "\(name(harness)) remembers this answer from now on."
         }
     }
+
+    /// The rule an answer that is remembered saves or lets through, in the harness's own words: what "Commands Like This"
+    /// are. Nil for an answer without one, and where the harness does not say. Claude Code's rules are the same for this
+    /// chat and for good; Codex's is for good only, and for a command only.
+    static func rule(_ option: ChatApproval.Option, _ approval: ChatApproval, harness: String) -> String? {
+        guard !approval.rules.isEmpty, option == .session || option == .always else { return nil }
+        switch harness {
+        case "codex":
+            guard option == .always, approval.kind == .execute else { return nil }
+            return "commands that start with " + approval.rules.map { "“" + ChatMarks.shown($0) + "”" }.joined(separator: " or ")
+        case "claude" where option == .session && approval.kind == .edit: return nil
+        default: return approval.rules.map(ChatMarks.shown).joined(separator: ", ")
+        }
+    }
+    /// Under the command, what the answers on the card that are remembered let through from then on.
+    static func ruled(_ approval: ChatApproval, answers: Answers, harness: String) -> String? {
+        guard let rule = (answers.buttons + answers.more).lazy.compactMap({ rule($0.option, approval, harness: harness) }).first else { return nil }
+        return switch approval.kind {
+        case .execute where harness == "codex": "Commands like this" + rule.dropFirst("commands that".count)
+        case .execute: "Commands like this: \(rule)"
+        case .edit: "Edits like this: \(rule)"
+        default: "Calls like this: \(rule)"
+        }
+    }
+    /// Whether an answer writes down what was asked, or lets the harness do so: not Codex's for this chat, nor Pi's.
+    private static func records(_ option: ChatApproval.Option, harness: String) -> Bool {
+        switch option {
+        case .once, .deny: false
+        case .session: harness != "codex" && harness != "pi"
+        case .always: true
+        }
+    }
+    /// Whether the card leaves out the answers that would write the command down, as it holds a key or a password
+    /// (`ChatSecrets`). Not where nothing but such an answer allows it.
+    static func withheld(_ approval: ChatApproval, harness: String, command: String?) -> Bool {
+        guard approval.kind == .execute || approval.kind == .fetch || approval.kind == .other,
+              approval.offered.contains(where: { $0.option == .once }),
+              approval.offered.contains(where: { records($0.option, harness: harness) }) else { return false }
+        return ([command, approval.summary, approval.detail].compactMap { $0 } + approval.rules).contains(where: ChatSecrets.held)
+    }
+    static let withheldWords = "This looks as if it holds a key or a password. It can be allowed once only, as an answer that is remembered would save it in a file."
 
     /// What the card says under its command: the approval's paragraphs, without one that the card shows already, such
     /// as the command's purpose beside it.
@@ -511,10 +577,14 @@ enum ChatApprovalWords {
         /// The answer that is remembered, which ⌥⌘↩ gives.
         var remembered: Answer? { buttons.first { $0.option != .once && $0.id != once?.id } }
     }
-    static func answers(_ approval: ChatApproval, harness: String) -> Answers {
-        let choices = approval.offered
+    static func answers(_ approval: ChatApproval, harness: String, command: String? = nil) -> Answers {
+        let withheld = withheld(approval, harness: harness, command: command)
+        let choices = approval.offered.filter { !withheld || !records($0.option, harness: harness) }
         func made(_ choice: ChatApprovalChoice) -> Answer {
-            let kept = choice.option == .deny || choice.option == .once ? nil : keeps(choice.option, harness: harness, kind: approval.kind)
+            var kept = choice.option == .deny || choice.option == .once ? nil : keeps(choice.option, harness: harness, kind: approval.kind)
+            if let place = kept, let rule = rule(choice.option, approval, harness: harness) {
+                kept = (place.hasSuffix(".") ? String(place.dropLast()) : place) + ": " + rule
+            }
             let title = choice.label ?? title(choice.option, harness: harness, kind: approval.kind)
             let help = choice.label ?? kept ?? (choice.option == .deny ? "Don’t let it. To say what to do instead, write it in the message field and press Return" : "Only this time")
             return Answer(id: choice.id, option: choice.option, title: title, help: help, keeps: choice.label == nil ? kept : nil,
@@ -534,10 +604,11 @@ enum ChatApprovalWords {
     /// The key an answer's button takes on the first card that waits (`first`). ⌘↩ gives the answer for this once,
     /// ⌥⌘↩ the one that is remembered, and Esc a refusal for this once, while find's bar does not have it. Once a note
     /// is written in the composer, ⌘↩ denies with it and nothing else takes a key: the note is never dropped by an
-    /// answer that allows.
-    static func key(_ answer: Answer, of answers: Answers, first: Bool, note: String, finding: Bool) -> ChatCardKey {
+    /// answer that allows. Until the end of what is asked has been in view (`seen`), no answer that allows takes one.
+    static func key(_ answer: Answer, of answers: Answers, first: Bool, note: String, finding: Bool, seen: Bool = true) -> ChatCardKey {
         guard first else { return .none }
         let isDeny = answer.id == answers.deny?.id
+        guard isDeny || seen else { return .none }
         if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return isDeny ? .command : .none }
         if isDeny { return answers.deniesOnce && !finding ? .escape : .none }
         if answer.id == answers.once?.id { return .command }

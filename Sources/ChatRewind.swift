@@ -219,16 +219,6 @@ struct ChatEditBanner: View {
     }
 }
 
-extension ChatLaunch {
-    /// The same launch with one more variable in its environment, or that variable's value changed.
-    func setting(_ name: String, to value: String) -> ChatLaunch {
-        var values = environment.filter { !$0.hasPrefix(name + "=") }
-        values.append(name + "=" + value)
-        return ChatLaunch(executable: executable, arguments: arguments, environment: values, directory: directory,
-                          start: start, browserPass: browserPass, network: network, moveWords: moveWords)
-    }
-}
-
 extension ClaudeHistory {
     /// The records of the conversation as it is now. Claude Code keeps every record when it goes back to before a
     /// message (`rewind_conversation`, or Esc Esc in its terminal): the next message's record names the one it follows

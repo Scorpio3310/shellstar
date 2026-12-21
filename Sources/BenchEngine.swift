@@ -412,9 +412,8 @@ struct BenchEngine: Sendable {
                                              patience: .seconds(25))
             let request = await body
             _ = await ran
-            guard let request, let object = try? JSONSerialization.jsonObject(with: request) as? [String: Any],
-                  let text = object["instructions"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return text
+            // Codex 0.179 sends them as the first developer message, not as `instructions`.
+            return request.flatMap(CodexCatalog.instructions(in:))
         }
     }
 

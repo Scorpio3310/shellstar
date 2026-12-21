@@ -1,0 +1,216 @@
+import Foundation
+
+/// What the app knows of each harness that it drives over ACP, the Agent Client Protocol (see `AcpEngine`): its modes
+/// in words that say what each does, and the app's mode each is nearest to. The agent says its own modes as a session
+/// begins; these are for the chat before then, and for words where the agent's say too little, as Hermes Agent's,
+/// whose modes are about edits alone while it runs commands without asking.
+enum AcpHarness {
+    private static let copilotModes = "https://agentclientprotocol.com/protocol/session-modes#"
+
+    /// The modes the harness offers, as the app knows them, in its order. Empty for a harness that is not driven over
+    /// ACP, or that has none.
+    static func modes(_ harness: String) -> [ChatModeOption] {
+        known[harness] ?? []
+    }
+
+    /// A mode the agent offers, in the app's words where it knows the mode, else in the agent's.
+    static func mode(_ id: String, name: String, description: String?, harness: String) -> ChatModeOption {
+        if let known = known[harness]?.first(where: { $0.id == id }) { return known }
+        let named = name.isEmpty || name == id ? ChatPermissionMode.title(id) : name
+        return ChatModeOption(id: id, name: named, description: description.flatMap { $0.isEmpty ? nil : $0 }, nearest: nearest(id))
+    }
+
+    /// The app's mode that a mode the app does not know comes nearest to, by its id.
+    static func nearest(_ id: String) -> ChatPermission? {
+        let word = id.lowercased()
+        if word.contains("plan") { return .plan }
+        if ["yolo", "bypass", "allow-all", "allow_all", "auto-approve", "auto_approve", "autopilot", "full"].contains(where: { word.contains($0) }) {
+            return .bypass
+        }
+        if word.contains("accept") || word.contains("edit") { return .acceptEdits }
+        if word.contains("auto") || word.contains("smart") || word.contains("dont") { return .auto }
+        if ["default", "ask", "approve", "agent", "build", "manual", "normal"].contains(where: { word.contains($0) }) { return .ask }
+        return nil
+    }
+
+    // MARK: Starting it
+
+    /// The harnesses the app drives over ACP in the Chat view.
+    static let harnesses: Set<String> = ["copilot", "qwen", "vibe", "omp", "goose", "opencode", "hermes"]
+
+    /// The words that start the harness as an ACP agent on its standard input and output, as they go after "--".
+    /// Mistral Vibe's agent is a program of its own, `vibe-acp`, and Hermes Agent's `hermes acp`, which their
+    /// recipes and the launcher start for the word "acp" (see `EngineRecipes` and `acp_shim` in the launcher).
+    /// Oh My Pi asks before each tool, as the other agents do, and the session's mode says when not to.
+    static func words(_ harness: String) -> [String] {
+        switch harness {
+        case "copilot": ["--acp", "--stdio"]
+        case "qwen": ["--acp"]
+        case "omp": ["--mode", "acp", "--approval-mode", "always-ask"]
+        case "goose", "opencode", "vibe", "hermes": ["acp"]
+        default: []
+        }
+    }
+
+    /// The words that start the harness in its terminal in the mode the chat had in the Chat view, where its terminal
+    /// has an option for it: Copilot CLI's `--mode`, Qwen Code's `--approval-mode`, Mistral Vibe's `--approval-policy`
+    /// and OpenCode's `--agent`. The chat's permission is the agent's own mode, or one of the app's, which goes as the
+    /// mode nearest to it. Oh My Pi, Goose and Hermes Agent start in their own default.
+    static func terminalWords(_ harness: String, permission: ChatPermission) -> [String] {
+        let known = modes(harness)
+        guard let mode = known.first(where: { $0.id == permission.rawValue })?.id
+                ?? known.first(where: { $0.nearest == permission })?.id else { return [] }
+        let words: [String]
+        switch harness {
+        case "copilot":
+            let word = mode.hasPrefix(copilotModes) ? String(mode.dropFirst(copilotModes.count)) : mode
+            words = word == "agent" ? [] : ["--mode", word]
+        case "qwen": words = ["--approval-mode", mode]
+        case "vibe": words = ["--approval-policy", mode]
+        case "opencode": words = ["--agent", mode]
+        default: words = []
+        }
+        return words.allSatisfy(ChatHistory.plain) ? words : []
+    }
+
+    // MARK: What it says
+
+    /// The model on the chat's engine that one of the agent's models runs, or nil for one the engine does not
+    /// serve, such as Copilot's Auto, OpenCode's own free models and Mistral's. Each harness names the engine's model
+    /// in its own way: by its provider ("shellstar/…", "omlx/…", Hermes Agent's "custom:…"), by Mistral Vibe's alias
+    /// for the address and model (whose name is the model), or as Qwen Code does, "$runtime|openai|…(openai)". Goose
+    /// lists the models it knows of its provider, which are no engine's, beside the one it runs, `current`.
+    static func engineModel(_ id: String, name: String, harness: String, current: String? = nil) -> String? {
+        switch harness {
+        case "goose":
+            return id == current ? id : nil
+        case "vibe":
+            return id.hasPrefix(Recipe.provider + "-") || id.hasPrefix("omlx-") ? (name.isEmpty ? nil : name) : nil
+        case "qwen":
+            guard id.hasPrefix("$runtime|"), let last = id.split(separator: "|").last else { return nil }
+            var model = String(last)
+            if model.hasSuffix(")"), let open = model.lastIndex(of: "(") { model = String(model[..<open]) }
+            return model.isEmpty ? nil : model
+        default:
+            // Hermes Agent 1.0 names a model of a named custom provider by both: "custom:omlx:<model>".
+            let prefixes = [Recipe.provider + "/", "omlx/", "custom:", "omlx:", Recipe.provider + ":"]
+            var model = Substring(id), stripped = false
+            while let prefix = prefixes.first(where: { model.hasPrefix($0) }) { model = model.dropFirst(prefix.count); stripped = true }
+            return stripped && !model.isEmpty ? String(model) : nil
+        }
+    }
+
+    /// A tool call's title as the card shows it.
+    static func title(_ text: String) -> String? {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
+    }
+
+    /// The name of an option of a permission request, unless it is only its id, as Goose's are ("allow_once"): the
+    /// app's words for its kind say it better.
+    static func label(_ name: String?, id: String) -> String? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != id else { return nil }
+        return name
+    }
+
+    /// The tool's name, where the agent says it: Qwen Code's `_meta.toolName`, Mistral Vibe's `_meta.tool_name`,
+    /// Goose's `_meta.goose.toolCall.toolName`, Oh My Pi's `name`.
+    static func toolName(_ update: AcpJSON) -> String? {
+        let meta = update["_meta"]
+        return meta?["toolName"]?.string ?? meta?["tool_name"]?.string ?? meta?["goose"]?["toolCall"]?["toolName"]?.string
+            ?? update["name"]?.string
+    }
+
+    /// The questions of a permission request that is Qwen Code's way to ask them (`ask_user_question`), as parts.
+    static func question(_ call: AcpJSON) -> [ChatQuestion.Part]? {
+        let meta = call["_meta"]
+        guard meta?["qwenInteractionKind"]?.string == "user_question" || meta?["toolName"]?.string == "ask_user_question" else { return nil }
+        let asked = call["rawInput"]?["questions"]?.array ?? meta?["qwenQuestions"]?.array ?? []
+        return asked.compactMap { question in
+            guard let text = question["question"]?.string, !text.isEmpty else { return nil }
+            let header = question["header"]?.string
+            return ChatQuestion.Part(header: header?.isEmpty == false ? header : nil, text: text,
+                                     choices: (question["options"]?.array ?? []).compactMap { option in
+                                         option["label"]?.string.map { label in
+                                             let detail = option["description"]?.string
+                                             return ChatQuestion.Choice(label: label, detail: detail?.isEmpty == false ? detail : nil)
+                                         }
+                                     },
+                                     multiple: question["multiSelect"]?.bool ?? false)
+        }
+    }
+
+    /// The to-do list a tool writes, for an agent that keeps it as a tool's input (OpenCode's `todowrite`) rather
+    /// than as the session's plan.
+    static func todos(tool: String, input: AcpJSON) -> [ChatTodo]? {
+        guard let list = input["todos"]?.array, !list.isEmpty, list.allSatisfy({ $0["content"]?.string != nil }) else { return nil }
+        return Acp.todos(.array(list))
+    }
+
+    /// The changes an edit made, for an agent that sends no diff with it: from the diff in its raw output (Oh My
+    /// Pi's), else from what its input says to write or to replace (Goose's, Oh My Pi's write).
+    static func diffs(input: AcpJSON?, output: AcpJSON?) -> [DiffModel] {
+        let path = input.flatMap(path) ?? output?["details"]?["resolvedPath"]?.string
+        if let text = output?["details"]?["diff"]?.string, !text.isEmpty {
+            let parsed = DiffModel.parse(text, path: path)
+            if !parsed.isEmpty { return parsed }
+        }
+        guard let input, let path else { return [] }
+        if let content = (input["content"] ?? input["file_text"])?.string { return [DiffModel.writing(content, path: path)] }
+        for (old, new) in [("before", "after"), ("old_string", "new_string"), ("oldString", "newString"), ("old_str", "new_str")] {
+            if let before = input[old]?.string, let after = input[new]?.string, before != after {
+                return [DiffModel.replacing(before, with: after, path: path)]
+            }
+        }
+        return []
+    }
+
+    /// The file a tool's input is about.
+    static func path(_ input: AcpJSON) -> String? {
+        for key in ["path", "file_path", "filePath", "fileName"] {
+            if let path = input[key]?.string, path.hasPrefix("/") { return path }
+        }
+        return nil
+    }
+
+    private static let never = "Never asks before it acts"
+    private static let hermesCommands = "Runs commands without asking, unless it thinks them dangerous."
+
+    private static let known: [String: [ChatModeOption]] = [
+        "copilot": [
+            ChatModeOption(id: copilotModes + "agent", name: "Agent", description: "Asks before it changes files or runs commands", nearest: .ask),
+            ChatModeOption(id: copilotModes + "plan", name: "Plan", description: "Plans first, and asks before it acts", nearest: .plan),
+            ChatModeOption(id: copilotModes + "autopilot", name: "Autopilot", description: "Never asks, and works on until the task is done", nearest: .bypass),
+        ],
+        "qwen": [
+            ChatModeOption(id: "plan", name: "Plan", description: "Reads and plans, and changes nothing", nearest: .plan),
+            ChatModeOption(id: "default", name: "Default", description: "Asks before each edit and each command", nearest: .ask),
+            ChatModeOption(id: "auto-edit", name: "Auto Edit", description: "Edits files without asking, and asks for commands", nearest: .acceptEdits),
+            ChatModeOption(id: "auto", name: "Auto", description: "Qwen Code decides what needs asking", nearest: .auto),
+            ChatModeOption(id: "yolo", name: "YOLO", description: never, nearest: .bypass),
+        ],
+        "vibe": [
+            ChatModeOption(id: "ask", name: "Ask", description: "Asks before each tool it runs", nearest: .ask),
+            ChatModeOption(id: "accept-edits", name: "Accept Edits", description: "Edits files without asking, and asks for the rest", nearest: .acceptEdits),
+            ChatModeOption(id: "auto-approve", name: "Auto Approve", description: never, nearest: .bypass),
+        ],
+        "omp": [
+            ChatModeOption(id: "default", name: "Default", description: "Asks before it acts", nearest: .ask),
+            ChatModeOption(id: "plan", name: "Plan", description: "Reads and drafts a plan, and changes nothing", nearest: .plan),
+        ],
+        "goose": [
+            ChatModeOption(id: "approve", name: "Approve", description: "Asks before each tool it runs", nearest: .ask),
+            ChatModeOption(id: "smart_approve", name: "Smart Approve", description: "Asks only before tools it thinks sensitive", nearest: .auto),
+            ChatModeOption(id: "auto", name: "Auto", description: never, nearest: .bypass),
+        ],
+        "opencode": [
+            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files or runs commands", nearest: .ask),
+            ChatModeOption(id: "plan", name: "Plan", description: "Reads and plans, and changes nothing", nearest: .plan),
+        ],
+        "hermes": [
+            ChatModeOption(id: "default", name: "Default", description: "Asks before edits. " + hermesCommands, nearest: .ask),
+            ChatModeOption(id: "accept_edits", name: "Accept Edits", description: "Edits project files without asking. " + hermesCommands, nearest: .acceptEdits),
+            ChatModeOption(id: "dont_ask", name: "Don't Ask", description: "Edits files without asking, but for sensitive ones. " + hermesCommands, nearest: .auto),
+        ],
+    ]
+}

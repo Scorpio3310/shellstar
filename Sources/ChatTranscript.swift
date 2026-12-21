@@ -16,6 +16,10 @@ struct ChatTranscript: Equatable, Sendable {
     private(set) var turns: [ChatTurn] = []
     /// The newest usage the program gave, for the status bar.
     private(set) var usage: ChatUsage?
+    /// The commands the harness offers, as it said them last (`ChatEvent.commands`).
+    private(set) var commands: [ChatCommand] = []
+    /// The conversation's name, once the harness has given it one (`ChatEvent.title`).
+    private(set) var title: String?
     /// Where each item is, by its id: items are only ever added, so a place stays right.
     private var places: [String: Place] = [:]
     /// The program said that it waits to try a request again, and nothing has come since.
@@ -85,6 +89,13 @@ struct ChatTranscript: Equatable, Sendable {
         case .turnDiff(let diffs):
             guard parent == nil, !turns.isEmpty else { return }
             turns[turns.count - 1].diffs = diffs
+        case .commands(let list):
+            guard parent == nil else { return }
+            commands = list
+        case .title(let name):
+            guard parent == nil else { return }
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { title = name }
 
         case .user(let id, let message):
             put(id, parent: parent, .user(message)) { content in

@@ -80,9 +80,12 @@ struct ChatConversationView: View {
                         .id(entry.id)
                         .onHover { inside in hover(entry.turn, inside) }
                 }
-                // Under the words that come: what the turn does, how fast and how long it has taken.
+                // Under the words that come: what the turn does, how fast and how long it has taken; under a finished
+                // turn, how fast the model was (see ChatTurnMeter.swift).
                 if conversation.running, conversation.turnBegan != nil {
-                    ChatProgressLine(state: state, chat: chat, conversation: conversation).id("progress")
+                    ChatPhaseLine(state: state, chat: chat, conversation: conversation).id("progress")
+                } else if let last = conversation.turns.last, !last.open, let figures = conversation.meter.figures[last.id] {
+                    ChatTurnFooter(figures: figures).id("figures")
                 }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
@@ -145,6 +148,7 @@ struct ChatConversationView: View {
                         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
                 }
+                ChatContextStrip(state: state, chat: chat, conversation: conversation)
                 ChatComposer(state: state, chat: chat, conversation: conversation)
             }
             .frame(maxWidth: ChatColumn.width + 16)
@@ -334,16 +338,7 @@ struct ChatUserBubble: View {
             .opacity(hovering ? 1 : 0)
             .padding(.bottom, 4)
             VStack(alignment: .trailing, spacing: 6) {
-                if !message.attachments.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(message.attachments, id: \.path) { file in
-                            Label(URL(fileURLWithPath: file.path).lastPathComponent, systemImage: file.kind == .image ? "photo" : "doc")
-                                .font(.caption).lineLimit(1)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(ChatColumn.well, in: Capsule())
-                        }
-                    }
-                }
+                if !message.attachments.isEmpty { ChatSentAttachments(attachments: message.attachments) }
                 if !message.text.isEmpty {
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(ChatFinding.marked(message.text, mark))

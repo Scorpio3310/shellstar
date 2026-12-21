@@ -94,12 +94,13 @@ enum HookWiring {
     }
 
     /// Claude Code's `--settings` file: the app's status line, which shows the person's own (see `TheirStatusline`).
-    /// oMLX gives Claude Code settings of its own only when nothing else does, so its one setting comes along.
+    /// oMLX gives Claude Code settings of its own only when nothing else does, so its one setting comes along, and so
+    /// does the one that has Claude Code read AGENTS.md beside CLAUDE.md (`ProjectInstructions.claudeBridge`).
     /// Settings of the folder's own with `--settings` come later and take the place of these. `key`: the command of
     /// `apiKeyHelper`, for a chat on an engine whose key Claude Code asks the app for (see `Recipe.asks`).
     static func claude(key: String? = nil) -> Data? {
         var settings: [String: Any] = ["statusLine": ["type": "command", "command": command + " statusline"], "useAutoModeDuringPlan": false,
-                                       "hooks": claudeHooks]
+                                       "hooks": claudeHooks, "pluginConfigs": ProjectInstructions.claudeBridge]
         if let key { settings["apiKeyHelper"] = key }
         return json(settings)
     }

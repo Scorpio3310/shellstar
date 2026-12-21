@@ -66,11 +66,21 @@ final class ChatSessionController {
     var draft = ""
     /// The files to send with it.
     var attachments: [ChatAttachment] = []
+    /// Why something the person added could not be, under the attachments until the next is added (ChatAttachment.swift).
+    var attachmentNote: String?
+    /// Whether the model takes pictures, as the engine's model list says. Pictures go to one that does not as their paths.
+    var vision = ChatVision.unknown
     /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
     var queued: [ChatQueuedMessage] = []
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?
+    /// The modes the harness offers in its own words, and its models on the chat's engine, as the engine said them last
+    /// (see ChatOptions.swift). No modes for a harness the app has its own words for.
+    private(set) var modes: [ChatModeOption] = []
+    private(set) var models: [ChatModelOption] = []
+    /// What the harness can do here: as the app knows it until the program has said.
+    private(set) var capabilities: ChatCapabilities
     /// What the Chat view has open: the tool call looked at, thinking, a turn's changes.
     var folds = ChatFolds()
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
@@ -79,6 +89,10 @@ final class ChatSessionController {
     var thought: [String: TimeInterval] = [:]
     /// When each thinking that still comes in began.
     @ObservationIgnored private var thinkingSince: [String: Date] = [:]
+    /// How the turns go for a slow local model: their phases and figures (see ChatTurnMeter.swift).
+    let meter = ChatTurnMeter()
+    /// The checks on what a local model gets wrong (see ChatChecks.swift).
+    @ObservationIgnored private var checks = ChatChecks()
     /// When the person's messages and the model's words of this app's runs came, by their ids, and when each turn
     /// ended, by the turn's: for the time beside them. What was read from the records has none.
     var seen: [String: Date] = [:]
@@ -127,6 +141,8 @@ final class ChatSessionController {
         self.permission = permission
         self.session = session
         self.make = make
+        capabilities = .standard(harness)
+        modes = AcpHarness.modes(harness)
         rewinding = ChatRewinding.standard(harness)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
     }
@@ -210,7 +226,6 @@ final class ChatSessionController {
         state = ChatRunState()
         turnBegan = nil
         thinkingSince = [:]
-        replaying = harness == "codex" && start.resume != nil
         stopping = false
         heardAt = ContinuousClock.now
         key = SymmetricKey(size: .bits256)
@@ -219,6 +234,9 @@ final class ChatSessionController {
         let made: any ChatEngine
         do { made = try make(start) } catch { failed(error, run: run); return }
         engine = made
+        // A harness that says its past turns again as it goes on with a conversation has them take the place of these.
+        replaying = made.capabilities.replays && start.resume != nil
+        offered(by: made, said: false)
         efforts = made.efforts
         rewinding = made.rewinding
         let events = made.events, hold = hold
@@ -251,11 +269,41 @@ final class ChatSessionController {
         // says from then on is this run's own.
         if replaying { await settled() }
         replaying = false
-        try await engine.send(ChatUserMessage(text: text, attachments: attachments))
+        try await engine.send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: sight)))
+    }
+    /// The harness compacts the conversation when asked: it says it does (`ChatCapabilities.compacts`), or it offers a
+    /// compact command of its own, as an ACP agent may.
+    var compacts: Bool { capabilities.compacts || transcript.commands.contains { $0.name == "compact" } }
+    /// A turn is at work, or waits for the person: what is asked now would go into it.
+    var busy: Bool {
+        switch status {
+        case .working, .waitingApproval, .waitingQuestion, .retrying: true
+        case .starting, .idle, .ended: false
+        }
+    }
+    /// Compact, from the context's popover or the strip over the composer: the harness compacts the conversation.
+    /// A chat with nothing running starts its harness first, as a message does. Not while a turn is at work.
+    func compact() async throws {
+        guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
+        guard !busy else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
+        if let restarting { await restarting.value }
+        if engine == nil { begin() }
+        guard let engine, let starting else { throw ChatEngineError.notRunning }
+        guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
+        if replaying { await settled() }
+        replaying = false
+        // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
+        if let command = transcript.commands.first(where: { $0.name == "compact" }) {
+            try await engine.run(command, arguments: "")
+        } else {
+            try await engine.compact()
+        }
     }
     /// Stops the turn that runs. The program stays, for the next message.
     func stop() async { await engine?.interrupt() }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
+    /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
+    func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }
     func deny(_ id: String) async throws { try await live().respond(to: id, with: .deny) }
     /// An answer with the person's words beside it, such as a plan's Keep Planning with what to change.
     func respond(_ id: String, _ option: ChatApproval.Option, saying words: String) async throws {
@@ -292,8 +340,7 @@ final class ChatSessionController {
     func setModel(_ next: String) async throws {
         if let engine {
             try await engine.setModel(next)
-            efforts = engine.efforts
-            if let effort, !efforts.contains(effort) { self.effort = nil }
+            offered(by: engine)
         }
         model = next
     }
@@ -306,6 +353,20 @@ final class ChatSessionController {
     func setPermission(_ next: ChatPermission) async throws {
         if let engine { try await engine.setPermission(next) }
         permission = next
+    }
+    /// One of the modes the harness offers in its own words (`modes`), by its id: the chat's permission from then on.
+    func setMode(_ id: String) async throws {
+        if let engine { try await engine.setMode(id) }
+        permission = ChatPermission(rawValue: id)
+    }
+    /// The modes for the composer's menu: the harness's own, or the app's words for its modes.
+    var permissionModes: [ChatPermissionMode] {
+        modes.isEmpty ? ChatPermissionMode.modes(harness) : modes.map(ChatPermissionMode.init)
+    }
+    /// The mode the chat is in, for the menu's label.
+    var permissionMode: ChatPermissionMode {
+        modes.first { $0.id == permission.rawValue }.map(ChatPermissionMode.init)
+            ?? ChatPermissionMode.named(permission, harness: harness)
     }
     /// Ends the program and everything it started, and returns once it has gone. The turns stay.
     func end() async {
@@ -347,6 +408,17 @@ final class ChatSessionController {
         while clock.now < limit, clock.now - max(heardAt, now) < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
+    /// What the engine offers now: efforts, modes, models and what it can do. Once the program has `said` what it has,
+    /// an effort it does not offer is forgotten. A harness that says no modes of its own keeps the ones the app knew
+    /// it by.
+    private func offered(by engine: any ChatEngine, said: Bool = true) {
+        efforts = engine.efforts
+        if said, let effort, !efforts.contains(effort) { self.effort = nil }
+        if !engine.modes.isEmpty { modes = engine.modes }
+        models = engine.models
+        capabilities = engine.capabilities
+    }
+
     private func live() throws -> any ChatEngine {
         guard let engine, phase == .running else { throw ChatEngineError.notRunning }
         return engine
@@ -361,7 +433,11 @@ final class ChatSessionController {
         if replaying, case .turnStarted = event, !earlier.isEmpty { earlier = [] }
         transcript.apply(event)
         time(event)
-        if !replaying { stamp(event) }
+        if !replaying {
+            stamp(event)
+            meter.take(event, turn: transcript.openTurn?.id)
+            for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
+        }
         // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
         switch event {
@@ -372,11 +448,8 @@ final class ChatSessionController {
             }
             if let named, !named.isEmpty { model = named }
             if let mode { permission = mode }
-            // The engine knows the model's efforts once the program has said what it has.
-            if let engine {
-                efforts = engine.efforts
-                if let effort, !efforts.contains(effort) { self.effort = nil }
-            }
+            // The engine knows the model's efforts, its modes and its models once the program has said what it has.
+            if let engine { offered(by: engine) }
             started(run)
         case .usage(let usage):
             report(usage, request: true)

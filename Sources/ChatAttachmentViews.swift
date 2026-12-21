@@ -1,0 +1,480 @@
+import SwiftUI
+import AppKit
+import ImageIO
+import QuickLook
+import UniformTypeIdentifiers
+
+// What goes with a message, as the Chat view shows it: chips over the composer's text (pictures as thumbnails, other
+// files with their icon, name and size, elements pointed at in the browser with their picture, what they are and
+// where), and the same in the person's bubble once sent. A click opens one in Quick Look. Pasting and dropping add them
+// (`ChatAttachmentHandling`); ChatAttachment.swift makes them ready and says how they go.
+
+/// The chips over the composer's text, and what there is to say about them: that the model can't see pictures, or why
+/// one could not be added.
+struct ChatAttachmentTray: View {
+    let conversation: ChatSessionController
+    @State private var preview: URL?
+
+    var body: some View {
+        let attachments = conversation.attachments
+        let pictured = attachments.contains { $0.kind == .image || ($0.kind == .element && !$0.path.isEmpty) }
+        let blindness = pictured ? conversation.blindness : nil, blind = blindness != nil
+        if !attachments.isEmpty || conversation.attachmentNote != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                if !attachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(attachments) { attachment in
+                                ChatAttachmentChip(attachment: attachment, blind: blind, open: { preview = ChatAttachmentChip.file(attachment) },
+                                                   remove: { withAnimation(.snappy(duration: 0.2)) { conversation.detach(attachment.id) } })
+                                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                            }
+                        }
+                        // Room for the remove buttons over the chips' corners.
+                        .padding(.top, 7).padding(.trailing, 7)
+                    }
+                    .scrollClipDisabled()
+                    .animation(.snappy(duration: 0.2), value: attachments.map(\.id))
+                }
+                if let blindness {
+                    ChatAttachmentNote(symbol: "eye.slash", text: blindness, warning: true)
+                }
+                if let note = conversation.attachmentNote {
+                    ChatAttachmentNote(symbol: "exclamationmark.triangle", text: note, warning: false) { conversation.attachmentNote = nil }
+                }
+            }
+            .quickLookPreview($preview, in: attachments.compactMap(ChatAttachmentChip.file))
+        }
+    }
+}
+
+/// The person's words about the attachments.
+enum ChatAttachmentWords {
+    /// Under the chips while the chosen model can't see pictures.
+    static func blind(_ model: String) -> String {
+        (model.isEmpty ? "This model" : model) + " can't see pictures. They go as their file paths."
+    }
+    /// For a harness that takes no pictures with a message.
+    static func unpictured(_ harness: String) -> String { harness + " takes no pictures. They go as their file paths." }
+    /// What a chip says to VoiceOver.
+    static func spoken(_ attachment: ChatAttachment) -> String {
+        switch attachment.kind {
+        case .image: "Picture " + attachment.title
+        case .file: "File " + attachment.title
+        case .element: "Element " + attachment.title + (attachment.element.map { " on " + $0.host } ?? "")
+        }
+    }
+    /// What shows over an element's chip: what it is, its ref and selector, and its page.
+    static func details(_ element: ChatElement) -> String {
+        var lines = [element.label]
+        let found = [element.ref.map { "Ref " + $0 }, element.selector.map { "Selector " + $0 }].compactMap { $0 }
+        if !found.isEmpty { lines.append(found.joined(separator: " · ")) }
+        if !element.page.isEmpty { lines.append(element.page) }
+        return lines.joined(separator: "\n")
+    }
+    /// "PDF · 1.2 MB", "Folder".
+    static func detail(_ path: String) -> String {
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &directory) else { return "Not on disk" }
+        if directory.boolValue { return "Folder" }
+        let kind = (path as NSString).pathExtension.uppercased()
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? nil
+        return [kind.isEmpty ? "File" : kind, bytes.map(ChatAttachments.size)].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// A line under the chips.
+struct ChatAttachmentNote: View {
+    let symbol: String
+    let text: String
+    let warning: Bool
+    var dismiss: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: symbol).foregroundStyle(warning ? AnyShapeStyle(ChatColumn.asking) : AnyShapeStyle(.secondary))
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            if let dismiss {
+                Spacer(minLength: 4)
+                Button("Dismiss", systemImage: "xmark", action: dismiss)
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.small)
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One attachment on the composer: a picture's thumbnail, a file's icon, name and size, or an element's picture with
+/// what it is and where. A click opens it in Quick Look; the button on its corner takes it off.
+struct ChatAttachmentChip: View {
+    let attachment: ChatAttachment
+    /// The model can't see pictures: a picture says so.
+    var blind = false
+    var open: () -> Void
+    var remove: (() -> Void)?
+
+    static let side: CGFloat = 58
+
+    /// The file Quick Look opens: the picture, the file, the element's picture.
+    static func file(_ attachment: ChatAttachment) -> URL? {
+        attachment.path.isEmpty ? nil : URL(fileURLWithPath: attachment.path)
+    }
+
+    var body: some View {
+        Button(action: open) { face }
+            .buttonStyle(.plain)
+            .overlay(alignment: .topTrailing) {
+                if let remove {
+                    Button(action: remove) {
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .background(ChatColumn.card, in: Circle())
+                            .overlay(Circle().strokeBorder(ChatColumn.line))
+                            .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: 6, y: -6)
+                    .help("Remove")
+                    .accessibilityLabel("Remove " + attachment.title)
+                }
+            }
+            .help(help)
+            .accessibilityLabel(ChatAttachmentWords.spoken(attachment))
+            .accessibilityHint("Opens it in Quick Look")
+    }
+
+    private var help: String {
+        switch attachment.kind {
+        case .element: attachment.element.map(ChatAttachmentWords.details) ?? attachment.title
+        case .image where blind: attachment.title + "\nThe model can't see pictures: it gets the file's path."
+        default: attachment.title
+        }
+    }
+
+    @ViewBuilder private var face: some View {
+        switch attachment.kind {
+        case .image:
+            ChatThumbnail(path: attachment.path, edge: 160)
+                .frame(width: Self.side, height: Self.side)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
+                .overlay(alignment: .bottomLeading) { if blind { ChatBlindMark().padding(4) } }
+        case .file:
+            card {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: attachment.path)).resizable().interpolation(.high)
+                    .frame(width: 34, height: 34)
+            } words: {
+                Text(attachment.title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(ChatAttachmentWords.detail(attachment.path)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        case .element:
+            card {
+                ChatThumbnail(path: attachment.path, edge: 120, fill: false, symbol: "scope")
+                    .frame(width: 40, height: 40)
+                    .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ChatColumn.line))
+                    .overlay(alignment: .bottomLeading) { if blind && !attachment.path.isEmpty { ChatBlindMark().offset(x: -3, y: 3) } }
+            } words: {
+                Text(attachment.title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                HStack(spacing: 3) {
+                    Image(systemName: "scope").foregroundStyle(.tint)
+                    Text(attachment.element?.host ?? "").lineLimit(1).truncationMode(.middle)
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func card(@ViewBuilder _ tile: () -> some View, @ViewBuilder words: () -> some View) -> some View {
+        HStack(spacing: 9) {
+            tile()
+            VStack(alignment: .leading, spacing: 2) { words() }
+        }
+        .padding(.leading, 9).padding(.trailing, 13)
+        .frame(height: Self.side)
+        .frame(maxWidth: 240, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+        .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// On a picture the model can't see.
+struct ChatBlindMark: View {
+    var body: some View {
+        Image(systemName: "eye.slash.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 17, height: 17)
+            .background(ChatColumn.asking, in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1))
+            .accessibilityLabel("Not shown to the model")
+    }
+}
+
+/// A picture made small, filling its frame or fitting in it. One that is gone shows a symbol in its place.
+struct ChatThumbnail: View {
+    let path: String
+    /// The longest side wanted, in pixels.
+    let edge: Int
+    var fill = true
+    var symbol = "photo"
+
+    var body: some View {
+        if let image = ChatThumbnails.image(path, edge: edge) {
+            Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: fill ? .fill : .fit)
+        } else {
+            ZStack {
+                ChatColumn.inset
+                Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
+/// Thumbnails, made once each: a picture of the conversation is drawn again with every change of it.
+@MainActor enum ChatThumbnails {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func image(_ path: String, edge: Int) -> NSImage? {
+        guard !path.isEmpty else { return nil }
+        let key = "\(edge)@\(path)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: edge]
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let image = NSImage(cgImage: picture, size: NSSize(width: picture.width, height: picture.height))
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+// MARK: In the person's bubble
+
+/// What went with a message, over its bubble: one picture large, several as squares, then files and elements as chips.
+/// A click opens them in Quick Look.
+struct ChatSentAttachments: View {
+    let attachments: [ChatAttachment]
+    @State private var preview: URL?
+
+    static let one = CGSize(width: 300, height: 220)
+    static let several: CGFloat = 96
+
+    var body: some View {
+        let pictures = attachments.filter { $0.kind == .image }, others = attachments.filter { $0.kind != .image }
+        VStack(alignment: .trailing, spacing: 6) {
+            if pictures.count == 1, let picture = pictures.first {
+                Button { preview = ChatAttachmentChip.file(picture) } label: { large(picture) }
+                    .buttonStyle(.plain)
+                    .help(picture.title)
+                    .accessibilityLabel(ChatAttachmentWords.spoken(picture))
+            } else if !pictures.isEmpty {
+                ChatTrailingFlow(spacing: 6) {
+                    ForEach(pictures) { picture in
+                        Button { preview = ChatAttachmentChip.file(picture) } label: {
+                            ChatThumbnail(path: picture.path, edge: Int(Self.several * 2))
+                                .frame(width: Self.several, height: Self.several)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
+                                .overlay(alignment: .bottomLeading) { if picture.blind { ChatBlindMark().padding(5) } }
+                        }
+                        .buttonStyle(.plain)
+                        .help(picture.title)
+                        .accessibilityLabel(ChatAttachmentWords.spoken(picture))
+                    }
+                }
+            }
+            if !others.isEmpty {
+                ChatTrailingFlow(spacing: 6) {
+                    ForEach(others) { attachment in
+                        ChatAttachmentChip(attachment: attachment, blind: attachment.blind, open: { preview = ChatAttachmentChip.file(attachment) }, remove: nil)
+                    }
+                }
+            }
+        }
+        .quickLookPreview($preview, in: attachments.compactMap(ChatAttachmentChip.file))
+    }
+
+    /// One picture, as large as the bubble's room allows, in its own shape.
+    private func large(_ picture: ChatAttachment) -> some View {
+        let image = ChatThumbnails.image(picture.path, edge: 640)
+        let size = image.map { Self.fit($0.size, in: Self.one) } ?? CGSize(width: 120, height: 90)
+        return ChatThumbnail(path: picture.path, edge: 640)
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ChatColumn.line))
+            .overlay(alignment: .bottomLeading) { if picture.blind { ChatBlindMark().padding(6) } }
+    }
+
+    /// A picture's size within a box, its shape kept, never larger than it is, and not so thin that it can't be seen.
+    static func fit(_ size: CGSize, in box: CGSize) -> CGSize {
+        guard size.width > 0, size.height > 0 else { return CGSize(width: 120, height: 90) }
+        let scale = min(1, box.width / size.width, box.height / size.height)
+        return CGSize(width: max(48, (size.width * scale).rounded()), height: max(48, (size.height * scale).rounded()))
+    }
+}
+
+/// Views in rows that wrap, each row against the trailing edge, as the bubble they go with.
+struct ChatTrailingFlow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = rows(proposal.width ?? .infinity, subviews)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(bounds.width, subviews) {
+            var x = bounds.maxX - row.width
+            for index in row.items {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private func rows(_ most: CGFloat, _ subviews: Subviews) -> [(items: [Int], width: CGFloat, height: CGFloat)] {
+        var rows: [(items: [Int], width: CGFloat, height: CGFloat)] = []
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(.unspecified)
+            if let last = rows.last, last.width + spacing + size.width <= most {
+                rows[rows.count - 1] = (last.items + [index], last.width + spacing + size.width, max(last.height, size.height))
+            } else {
+                rows.append(([index], size.width, size.height))
+            }
+        }
+        return rows
+    }
+}
+
+// MARK: Pasting, dropping and the model's sight
+
+/// On the composer: ⌘V of a picture or of files copied in the Finder adds them, as does a drop of either, which the
+/// composer shows it takes; the model's sight follows the model chosen; and Point at Element gives the keyboard back.
+struct ChatAttachmentHandling: ViewModifier {
+    let state: PickerState
+    let conversation: ChatSessionController
+    var focused: FocusState<Bool>.Binding
+    @State private var paste = ChatPasteMonitor()
+    @State private var dropping = false
+
+    func body(content: Content) -> some View {
+        let vision = ChatAttachments.vision(of: conversation.model, in: state.catalog.models)
+        content
+            .overlay {
+                if dropping {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor.opacity(0.07))
+                        RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        Label("Add to the Message", systemImage: "paperclip").font(.callout.weight(.medium)).foregroundStyle(.tint)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(ChatColumn.page, in: Capsule())
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: dropping)
+            .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
+                ChatAttachments.take(providers, into: conversation)
+            }
+            .onChange(of: vision, initial: true) { conversation.vision = vision }
+            .onChange(of: focused.wrappedValue, initial: true) { paste.focused = focused.wrappedValue }
+            .onReceive(NotificationCenter.default.publisher(for: ChatAttachments.focusing)) { note in
+                if (note.object as AnyObject?) === conversation { focused.wrappedValue = true }
+            }
+            .onAppear { paste.start(conversation) }
+            .onDisappear { paste.stop() }
+    }
+}
+
+extension View {
+    /// See `ChatAttachmentHandling`.
+    func chatAttachments(state: PickerState, conversation: ChatSessionController, focused: FocusState<Bool>.Binding) -> some View {
+        modifier(ChatAttachmentHandling(state: state, conversation: conversation, focused: focused))
+    }
+}
+
+/// ⌘V while the composer has the keyboard: a picture or copied files go with the message, and words into the text as
+/// ever. The text field's own paste takes words only, so the key is looked at before it gets there.
+@MainActor final class ChatPasteMonitor {
+    var focused = false
+    private weak var conversation: ChatSessionController?
+    private var monitor: Any?
+    /// The pasteboard read, for the checks.
+    var pasteboard: () -> NSPasteboard = { .general }
+
+    func start(_ conversation: ChatSessionController) {
+        self.conversation = conversation
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.takes(event) == true } ? nil : event
+        }
+    }
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// Whether the key is a paste this takes, which it then does.
+    func takes(_ event: NSEvent) -> Bool {
+        guard focused, let conversation, ChatAttachments.pastes(event), event.window == nil || event.window?.isKeyWindow == true,
+              let paste = ChatAttachments.paste(from: pasteboard()) else { return false }
+        switch paste {
+        case .files(let urls): Task { await conversation.attach(urls) }
+        case .picture(let data): Task { await conversation.attach(picture: data) }
+        }
+        return true
+    }
+}
+
+extension ChatAttachments {
+    /// ⌘V, with no other modifier.
+    static func pastes(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command
+            && event.charactersIgnoringModifiers?.lowercased() == "v"
+    }
+
+    /// The sight of the chat's model, by its id or alias in the engine's list. The one place it is decided: the model's
+    /// profile (`ModelProfile`), what the engine says and else what its family does.
+    static func vision(of model: String, in models: [Model]) -> ChatVision {
+        let listed = models.first { $0.id == model || (!$0.alias.isEmpty && $0.alias == model) }
+        return ChatVision(ModelProfile(id: listed?.id ?? model, traits: listed?.traits ?? ModelTraits(), context: listed?.limit).vision.value)
+    }
+
+    /// A drop on the composer: files, and pictures that come without a file, as from a browser's page.
+    @MainActor static func take(_ providers: [NSItemProvider], into conversation: ChatSessionController) -> Bool {
+        let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        let pictures = providers.filter { !files.contains($0) && $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        guard !files.isEmpty || !pictures.isEmpty else { return false }
+        Task {
+            var urls: [URL] = []
+            for provider in files { if let url = await url(provider) { urls.append(url) } }
+            await conversation.attach(urls)
+            for provider in pictures {
+                if let data = await picture(provider) { await conversation.attach(picture: data, named: "Dropped Image") }
+            }
+        }
+        return true
+    }
+
+    @MainActor private static func url(_ provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { (done: CheckedContinuation<URL?, Never>) in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
+        }
+    }
+
+    @MainActor private static func picture(_ provider: NSItemProvider) async -> Data? {
+        await withCheckedContinuation { (done: CheckedContinuation<Data?, Never>) in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in done.resume(returning: data) }
+        }
+    }
+}

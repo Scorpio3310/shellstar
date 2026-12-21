@@ -62,11 +62,41 @@ struct ChatUsage: Equatable, Sendable {
     var cost: Double?
 }
 
-/// A file or picture sent with a message.
-struct ChatAttachment: Equatable, Sendable {
-    enum Kind: Equatable, Sendable { case image, file }
+/// A file or picture sent with a message, or an element of the browser's page the person pointed at. How each engine
+/// sends it: `ChatInputPart` (ChatAttachment.swift).
+struct ChatAttachment: Equatable, Sendable, Identifiable {
+    enum Kind: Equatable, Sendable { case image, file, element }
+    /// The file that goes. A picture's may be a smaller copy of the person's (see `ChatAttachments.prepare`); an
+    /// element's is its picture, cut from the page, or empty when there is none.
     var path: String
     var kind: Kind
+    /// What the chip and the bubble call it when the file's own name would not do: "Pasted Image", or the name of the
+    /// person's picture that `path` is a copy of.
+    var name: String? = nil
+    /// The element pointed at, for `.element`.
+    var element: ChatElement? = nil
+    /// The model can't see pictures: this one goes as its path, in words.
+    var blind = false
+
+    var id: String { element.map { "element:\($0.line):" + path } ?? path }
+    /// "shot.png", "Pasted Image", `button "Sign In"`.
+    var title: String { element?.label ?? name ?? (path as NSString).lastPathComponent }
+}
+
+/// An element of the browser's page that the person pointed at in the Chat view: the line Point at Element types into
+/// a terminal, which is what the harness is told, and what its chip shows.
+struct ChatElement: Equatable, Sendable {
+    /// `[Browser: button "Sign In" [t1:e7] · #signin · localhost:5173/login]`, without the space a terminal gets after it.
+    var line: String
+    /// `button "Sign In"`.
+    var label: String
+    /// `localhost:5173`, or a file's name.
+    var host: String
+    /// `t1:e7`, for the browser's tools.
+    var ref: String? = nil
+    var selector: String? = nil
+    /// `localhost:5173/login`, as the address field shows it.
+    var page: String = ""
 }
 
 /// What the person wrote.
@@ -222,6 +252,11 @@ struct ChatApproval: Equatable, Sendable {
     /// What the person can answer, in the order they are offered. Each program allows its own.
     var options: [Option] = [.once, .session, .deny]
     var resolution: Resolution?
+    /// The harness's own ways of answering, with its words for them, where it has them (see `ChatApprovalChoice`).
+    /// `options` are then the app's options they stand for.
+    var choices: [ChatApprovalChoice] = []
+    /// The one of `choices` the person took, by its id.
+    var picked: String?
     /// The plan the model asks to start on, in Markdown, as Claude Code's ExitPlanMode asks. The card shows the plan,
     /// and its answers are a plan's: `session` starts on it accepting edits, `once` starts asking before edits, and
     /// `deny` keeps planning, with what the person wrote (see `ChatEngine.respond(to:with:saying:)`).
@@ -381,4 +416,8 @@ enum ChatEvent: Equatable, Sendable {
     case compaction(id: String, ChatCompaction)
     /// An event of a subagent's, which belongs to the tool call `parent` that started it.
     indirect case child(of: String, ChatEvent)
+    /// The commands the harness offers now, all of them: the list replaces the one said before.
+    case commands([ChatCommand])
+    /// The conversation's name, as the harness gave it or the person changed it.
+    case title(String)
 }

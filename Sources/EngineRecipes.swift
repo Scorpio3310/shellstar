@@ -134,11 +134,20 @@ enum Recipe {
     }
 
     /// The plan for a harness that `refusal` lets through. `context` is the model's context window,
-    /// `models` every model the engine lists with its window, and `folder` the app's own folder.
+    /// `models` every model the engine lists with its window, and `folder` the app's own folder. `profiles` say what
+    /// the engine's models can do, as far as it says (see `ModelProfile`); a model without one is known by its family alone.
+    /// `codex` is Codex's own instructions, for the catalog that tells Codex of the engine's models (see `CodexCatalog`).
     static func plan(_ launch: EngineRun.Launch, target: Target, context: Int?, models: [(id: String, limit: Int?)],
-                     folder: URL, environment: [String: String], benchmark: Bool = false) throws -> EngineRun.Plan {
+                     folder: URL, environment: [String: String], benchmark: Bool = false, profiles: [ModelProfile] = [],
+                     codex instructions: String? = nil) throws -> EngineRun.Plan {
         let model = launch.model
         let key = target.key.isEmpty ? noKey : target.key
+        func profile(_ id: String, limit: Int?) -> ModelProfile {
+            var found = profiles.first { $0.id == id } ?? ModelProfile(id: id)
+            if let limit { found.context = limit }
+            return found
+        }
+        let chosen = profile(model, limit: context)
         switch launch.tool {
         case "claude":
             return try claude(launch, target: target, context: context, environment: environment, folder: folder)
@@ -150,6 +159,15 @@ enum Recipe {
                              "-c", "model_providers.\(provider).wire_api=" + toml("responses"),
                              "-c", "model_providers.\(provider).env_key=" + toml(keyVariable)]
             if let context { arguments += ["-c", "model_context_window=\(context)"] }
+            // The engine's models, so that Codex knows their windows, their pictures and their efforts, one file for each
+            // engine's address. Without Codex's instructions there is none, and Codex starts on its fallback, as before.
+            if let instructions {
+                let all = models.map { profile($0.id, limit: $0.limit) }.filter { $0.id != model } + [chosen]
+                let file = folder.appendingPathComponent("codex-models-\(digest(target.base)).json")
+                let catalog = CodexCatalog.catalog(all, first: model, engine: target.name, instructions: instructions)
+                try write(try JSONSerialization.data(withJSONObject: catalog, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]), to: file)
+                arguments += ["-c", "model_catalog_json=" + toml(file.path)]
+            }
             arguments += ["-m", model] + launch.words
             return EngineRun.Plan(program: "codex", arguments: arguments, environment: [keyVariable: key])
         case "opencode":
@@ -158,8 +176,10 @@ enum Recipe {
             var config = (environment[BrowserWiring.opencodeVariable].flatMap { $0.data(using: .utf8) }
                 .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
             var providers = config["provider"] as? [String: Any] ?? [:]
-            var entry: [String: Any] = ["name": model, "tool_call": true]
-            if let context { entry["limit"] = ["context": context, "output": EngineRun.output(context)] }
+            // Pictures go only to a model that sees them: OpenCode would send them to any other and have them refused.
+            var entry: [String: Any] = ["name": model, "tool_call": chosen.tools.value != false, "reasoning": chosen.reasons,
+                                        "attachment": chosen.sees, "modalities": ["input": chosen.sees ? ["text", "image"] : ["text"], "output": ["text"]]]
+            if let context { entry["limit"] = ["context": context, "output": output(context, chosen)] }
             providers[provider] = ["npm": "@ai-sdk/openai-compatible", "name": target.name,
                                    "options": ["baseURL": target.openAI, "apiKey": key], "models": [model: entry]] as [String: Any]
             config["provider"] = providers
@@ -167,7 +187,8 @@ enum Recipe {
             let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
             // Words that name the model already, as the benchmark's `run … -m` do, are not given a second: OpenCode
             // would read two as a list, and end with "e.split is not a function".
-            let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") }
+            // `opencode acp` takes no model of its own, and prints its help for one: the configuration names it.
+            let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") } || launch.words.first == "acp"
             return EngineRun.Plan(program: "opencode", arguments: (named ? [] : ["-m", provider + "/" + model]) + launch.words,
                                   environment: [BrowserWiring.opencodeVariable: String(decoding: data, as: UTF8.self)])
         case "pi":
@@ -175,11 +196,8 @@ enum Recipe {
             // and what it registers comes in a variable, so Pi's own files stay as they are.
             let file = folder.appendingPathComponent(piFile)
             try write(Data(piExtension.utf8), to: file)
-            var entry: [String: Any] = ["id": model, "name": model, "reasoning": false, "input": ["text"],
-                                        "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0]]
-            if let context { entry["contextWindow"] = context; entry["maxTokens"] = EngineRun.output(context) }
             let described: [String: Any] = ["name": target.name, "baseUrl": target.openAI, "api": "openai-completions",
-                                            "apiKey": "$" + keyVariable, "models": [entry]]
+                                            "apiKey": "$" + keyVariable, "models": [piModel(chosen, context: context)]]
             let data = try JSONSerialization.data(withJSONObject: described, options: [.sortedKeys, .withoutEscapingSlashes])
             // In a chat in the window the extension asks the app for the key, which no variable then carries.
             let asking = asks(target, environment: environment)
@@ -188,23 +206,28 @@ enum Recipe {
             return EngineRun.Plan(program: "pi", arguments: ["-e", file.path, "--model", provider + "/" + model] + launch.words,
                                   environment: values, removed: asking ? [keyVariable] : [])
         case "omp":
-            return try omp(launch, target: target, context: context, folder: folder, environment: environment)
+            return try omp(launch, target: target, context: context, folder: folder, environment: environment, profile: chosen)
         case "vibe":
-            return try vibe(launch, target: target, context: context, environment: environment)
+            return try vibe(launch, target: target, context: context, environment: environment, profile: chosen)
         case "goose":
             return goose(launch, target: target, context: context, environment: environment)
         case "qwen":
-            return try qwen(launch, target: target, context: context, folder: folder, environment: environment)
+            return try qwen(launch, target: target, context: context, folder: folder, environment: environment, profile: chosen)
         case "copilot":
             // Copilot CLI reads its providers from the file the variable names, in place of its own providers.json.
             // The file is the app's, one for each engine's address, and lists every model with its window.
             var entries: [[String: Any]] = []
             for item in models {
-                var entry: [String: Any] = ["id": item.id, "provider": provider, "capabilities": ["supports": ["vision": false]]]
+                // Pictures for a model that sees them, and the efforts of one that thinks, as oMLX's launcher writes them.
+                let each = profile(item.id, limit: item.limit)
+                var supports: [String: Any] = ["vision": each.sees]
+                let efforts = each.efforts.filter { ["none", "minimal", "low", "medium", "high", "xhigh", "max"].contains($0) }
+                if each.reasons, !efforts.isEmpty { supports["reasoning_effort"] = efforts }
+                var entry: [String: Any] = ["id": item.id, "provider": provider, "capabilities": ["supports": supports]]
                 if let limit = item.limit {
                     entry["maxPromptTokens"] = limit
                     entry["maxContextWindowTokens"] = limit
-                    entry["maxOutputTokens"] = EngineRun.output(limit)
+                    entry["maxOutputTokens"] = output(limit, each)
                 }
                 entries.append(entry)
             }
@@ -292,9 +315,10 @@ enum Recipe {
             }
         }
         // As oMLX starts it: a plan's classifier would wait longer for a local model than it may, and a language
-        // server that joins mid-chat changes the tools at the head of the prompt, which is then read again.
+        // server that joins mid-chat changes the tools at the head of the prompt, which is then read again. And AGENTS.md
+        // is read beside CLAUDE.md, as in the app's own settings (`ProjectInstructions.claudeBridge`).
         if !words.contains(where: { $0 == "--settings" || $0.hasPrefix("--settings=") }) {
-            words = ["--settings", #"{"useAutoModeDuringPlan":false}"#] + words
+            words = ["--settings", #"{"useAutoModeDuringPlan":false,"# + ProjectInstructions.claudeBridgeJSON + "}"] + words
         }
         if !words.contains(where: { $0 == "--disallowedTools" || $0 == "--disallowed-tools" }) {
             words = ["--disallowedTools", "LSP"] + words
@@ -308,14 +332,12 @@ enum Recipe {
     /// Oh My Pi, which learns of a provider from its models.yml or from an extension, as Pi does. The extension is the
     /// app's, and what it registers comes in a variable, so Oh My Pi's own files stay as they are.
     static func omp(_ launch: EngineRun.Launch, target: Target, context: Int?, folder: URL,
-                    environment: [String: String]) throws -> EngineRun.Plan {
+                    environment: [String: String], profile: ModelProfile? = nil) throws -> EngineRun.Plan {
         let model = launch.model
         let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(ompConfigFile)
         try write(Data(ompExtension.utf8), to: file)
         try write(Data(try text(ompConfig).utf8), to: config)
-        var entry: [String: Any] = ["id": model, "name": model, "reasoning": false, "input": ["text"],
-                                    "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0]]
-        if let context { entry["contextWindow"] = context; entry["maxTokens"] = EngineRun.output(context) }
+        let entry = piModel(profile ?? ModelProfile(id: model, context: context), context: context)
         let asking = asks(target, environment: environment)
         let described: [String: Any] = ["baseUrl": target.openAI, "api": "openai-completions",
                                         "apiKey": asking ? "!" + keyCommand : keyVariable, "models": [entry]]
@@ -337,16 +359,21 @@ enum Recipe {
             values["GOOSE_CONTEXT_LIMIT"] = String(context)
             if (environment["GOOSE_MAX_TOKENS"] ?? "").isEmpty { values["GOOSE_MAX_TOKENS"] = String(EngineRun.output(context)) }
         }
-        // `goose run`, as the benchmark starts it headless, takes the place of the session.
-        let headless = launch.words.first == "run"
-        return EngineRun.Plan(program: "goose", arguments: (headless ? [] : ["session", "--with-builtin", "developer"]) + launch.words,
-                              environment: values)
+        // `goose run`, as the benchmark starts it headless, takes the place of the session, and `goose acp`, as the
+        // Chat view starts it, too, with the same tools.
+        let arguments: [String] = switch launch.words.first {
+        case "run": launch.words
+        case "acp": ["acp", "--with-builtin", "developer"] + launch.words.dropFirst()
+        default: ["session", "--with-builtin", "developer"] + launch.words
+        }
+        return EngineRun.Plan(program: "goose", arguments: arguments, environment: values)
     }
 
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the
     /// person's own config.toml, which stays as it is. In a chat in the window Vibe runs the app's helper for the key (its
     /// provider's `credential_command`); otherwise the key is in the variable that `api_key_env_var` names.
-    static func vibe(_ launch: EngineRun.Launch, target: Target, context: Int?, environment: [String: String]) throws -> EngineRun.Plan {
+    static func vibe(_ launch: EngineRun.Launch, target: Target, context: Int?, environment: [String: String],
+                     profile: ModelProfile? = nil) throws -> EngineRun.Plan {
         let model = launch.model
         // Vibe picks a model by its alias, which here names the provider too: one for each address and model, as oMLX's.
         let alias = provider + "-" + digest(target.openAI + "\n" + model)
@@ -357,10 +384,16 @@ enum Recipe {
         var entry: [String: Any] = ["name": model, "provider": alias, "alias": alias, "display_name": model,
                                     "input_price": 0, "output_price": 0, "thinking": "off"]
         if let context { entry["max_context_length"] = context }
+        // Without a word, Vibe offers the model no pictures.
+        if let sees = profile?.vision.value { entry["supports_images"] = sees }
         var values = ["VIBE_PROVIDERS": try text([described]), "VIBE_MODELS": try text([entry]), "VIBE_ACTIVE_MODEL": alias,
                       // Vibe sends its usage to Mistral unless told not to. A local model's chat has no business there.
                       "VIBE_ENABLE_TELEMETRY": "false"]
         if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
+        // Vibe's ACP agent, for the Chat view, is a program of its own, which takes no words: the variables say it all.
+        if launch.words.first == "acp" {
+            return EngineRun.Plan(program: "vibe-acp", arguments: [], environment: values, removed: asking ? [keyVariable] : [])
+        }
         return EngineRun.Plan(program: "vibe", arguments: launch.words, environment: values, removed: asking ? [keyVariable] : [])
     }
 
@@ -376,7 +409,7 @@ enum Recipe {
     /// system settings file, which an administrator may have written: what that file says comes along, and wins over the
     /// app's. The key is in its environment: Qwen Code cannot run a command for one.
     static func qwen(_ launch: EngineRun.Launch, target: Target, context: Int?, folder: URL,
-                     environment: [String: String]) throws -> EngineRun.Plan {
+                     environment: [String: String], profile: ModelProfile? = nil) throws -> EngineRun.Plan {
         let model = launch.model
         var values = ["OPENAI_BASE_URL": target.openAI, "OPENAI_MODEL": model, "OPENAI_API_KEY": target.key.isEmpty ? noKey : target.key,
                       // Usage statistics go to Qwen's servers unless they are switched off; telemetry only where it is set up.
@@ -398,6 +431,11 @@ enum Recipe {
         }
         if readable {
             if let context { settings = setting(settings, ["model", "generationConfig", "contextWindowSize"], context) }
+            // Qwen Code guesses from the model's name whether it sees pictures, as the app's families do. What the engine
+            // says wins.
+            if let vision = profile?.vision, vision.source == .engine, let sees = vision.value {
+                settings = setting(settings, ["model", "generationConfig", "modalities", "image"], sees)
+            }
             // The app says when a newer one is out and updates it when asked, not in the middle of a chat.
             settings = setting(settings, ["general", "enableAutoUpdate"], false)
             settings = setting(settings, ["privacy", "usageStatisticsEnabled"], false)
@@ -420,6 +458,29 @@ enum Recipe {
             }
         }
         return EngineRun.Plan(program: "qwen", arguments: ["--auth-type", "openai", "--model", model] + launch.words, environment: values)
+    }
+
+    /// The most a reply may take: a quarter of the window, as `EngineRun.output` says, and no more than the engine allows.
+    static func output(_ context: Int, _ profile: ModelProfile) -> Int {
+        let room = EngineRun.output(context)
+        guard let most = profile.output, most > 0 else { return room }
+        return min(room, max(1024, most))
+    }
+
+    /// The model as Pi and Oh My Pi register it: pictures and thinking where it has them, with the window and a reply limit.
+    /// A model that thinks unless told not to is told through `chat_template_kwargs.enable_thinking`, which oMLX, llama.cpp,
+    /// vLLM and LM Studio read; one that takes efforts alone, as gpt-oss, through `reasoning_effort`.
+    static func piModel(_ profile: ModelProfile, context: Int?) -> [String: Any] {
+        var entry: [String: Any] = ["id": profile.id, "name": profile.id, "reasoning": profile.reasons,
+                                    "input": profile.sees ? ["text", "image"] : ["text"],
+                                    "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0]]
+        if let context { entry["contextWindow"] = context; entry["maxTokens"] = output(context, profile) }
+        switch profile.thinking.value {
+        case .switchable?: entry["compat"] = ["thinkingFormat": "qwen-chat-template"]
+        case .always? where !profile.efforts.isEmpty: entry["compat"] = ["thinkingFormat": "openai"]
+        default: break
+        }
+        return entry
     }
 
     /// `settings` with `value` at `path`, unless the settings have something there already: an administrator's wins.

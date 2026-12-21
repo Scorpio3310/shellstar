@@ -202,6 +202,16 @@ struct Store {
     func setChatPlace(_ place: ChatPlace) throws {
         try locked { try write(place.rawValue + "\n", "chats") }
     }
+    /// Where a new chat of a harness with a Chat view begins: in the Chat view, unless the file says `terminal`.
+    /// Without the file, `SHELLSTAR_NEW_CHATS` says it: the checks, most of which were written for chats in their
+    /// terminals, begin them there.
+    var newChats: ChatSurface {
+        let word = ((try? read("new-chats")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ChatSurface(rawValue: word.isEmpty ? env["SHELLSTAR_NEW_CHATS"] ?? "" : word) ?? .chat
+    }
+    func setNewChats(_ surface: ChatSurface) throws {
+        try locked { try write(surface.rawValue + "\n", "new-chats") }
+    }
     /// Whether a chat that waits for an answer shows a macOS notification. It does, unless the file says off.
     var notifications: Bool {
         ((try? read("notifications")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
@@ -446,6 +456,36 @@ struct Store {
         guard path.hasPrefix("/"), printable(path), Harness.valid(harness),
               options.map(LaunchOptions.plain) ?? true else { throw LauncherError.invalid }
         try choose(Store.optionsKey(path, harness), options, in: Store.options)
+    }
+    /// The folders whose CLAUDE.md every harness that can is given, as the Instructions sheet chose it for a folder
+    /// without AGENTS.md (see `InstructionWiring`): "claude-md". None: each harness reads what it reads.
+    static let instructions = "project-instructions.json"
+    func readsClaudeEverywhere(_ path: String) -> Bool { choices(Store.instructions)?[path] == "claude-md" }
+    func assign(_ path: String, readsClaude: Bool) throws {
+        guard path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
+        try choose(path, readsClaude ? "claude-md" : nil, in: Store.instructions)
+    }
+    /// A project's instructions for the person alone ("Just for Me"), kept here and never in the folder: an AGENTS.md
+    /// in a folder of its own per project, which Copilot CLI reads as it is and the other harnesses are given.
+    func personalFile(_ path: String) -> URL {
+        dir.appendingPathComponent("instructions").appendingPathComponent(Recipe.digest(path)).appendingPathComponent("AGENTS.md")
+    }
+    func personalInstructions(_ path: String) -> String {
+        (try? String(contentsOf: personalFile(path), encoding: .utf8)) ?? ""
+    }
+    /// Empty text takes the app's copy away.
+    func assign(_ path: String, personal text: String) throws {
+        guard path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
+        let file = personalFile(path), folder = file.deletingLastPathComponent()
+        try locked {
+            if text.allSatisfy(\.isWhitespace) {
+                if fm.fileExists(atPath: folder.path) { try fm.removeItem(at: folder) }
+            } else {
+                try Recipe.write(Data(text.utf8), to: file)
+                // Which project it is, for whoever looks in the folder.
+                try Data((path + "\n").utf8).write(to: folder.appendingPathComponent("project"), options: .atomic)
+            }
+        }
     }
     private func history() throws -> [Project] {
         var seen = Set<String>()

@@ -241,6 +241,29 @@ extension Tests {
         check(todos == [ChatTodo(text: "One", status: .done), ChatTodo(text: "Two", status: .active), ChatTodo(text: "Three", status: .pending)],
               "TodoWrite's list is the plan, its steps done, active and pending")
 
+        // The task tools, from their results where the stream has them, else from their text.
+        var tasks = ClaudeStreamTasks()
+        let added = tasks.take("TaskCreate", input: .object(["subject": .string("Read the notes")]), result: nil, text: "Task #7 created successfully: Read the notes")
+        _ = tasks.take("TaskCreate", input: .object(["subject": .string("Write it")]),
+                       result: .object(["task": .object(["id": .string("8"), "subject": .string("Write it")])]), text: "")
+        _ = tasks.take("TaskUpdate", input: .object(["taskId": .number(7), "status": .string("in_progress")]), result: nil, text: "Updated task #7 status")
+        let unknown = tasks.take("TaskUpdate", input: .object(["taskId": .string("3"), "status": .string("completed")]), result: nil, text: "")
+        check(added && !unknown && tasks.todos == [ChatTodo(text: "Read the notes", status: .active), ChatTodo(text: "Write it", status: .pending)],
+              "TaskCreate adds a task by its number, TaskUpdate changes it, and one of an earlier run waits until its subject is known")
+        _ = tasks.take("TaskUpdate", input: .object(["taskId": .string("3"), "subject": .string("Earlier"), "status": .string("completed")]), result: nil, text: "")
+        _ = tasks.take("TaskUpdate", input: .object(["taskId": .string("8"), "status": .string("deleted")]), result: nil, text: "")
+        check(tasks.todos == [ChatTodo(text: "Read the notes", status: .active), ChatTodo(text: "Earlier", status: .done)],
+              "An update that names the subject shows that task, and a deleted one goes")
+        let listed = tasks.take("TaskList", input: nil, result: nil, text: "#1 [completed] Read the notes\n#2 [in_progress] Write the summary\n#3 [pending] Check it")
+        check(listed && tasks.todos == [ChatTodo(text: "Read the notes", status: .done), ChatTodo(text: "Write the summary", status: .active),
+                                        ChatTodo(text: "Check it", status: .pending)],
+              "TaskList is the whole list, in Claude Code's order")
+        check(!tasks.take("TaskList", input: nil, result: nil, text: "No tasks found") && tasks.todos.count == 3
+              && !tasks.take("TaskGet", input: .object(["taskId": .string("2")]), result: nil, text: "Task #2: Write the summary"),
+              "Words it cannot read change nothing")
+        check(ClaudeStreamTools.hidden.isSuperset(of: ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]) && !ClaudeStreamTools.hidden.contains("TaskStop"),
+              "The task tools are the plan, not tool calls; stopping a background task is a call")
+
         let suggestion = ClaudeStreamJSON.object(["type": .string("addRules"), "behavior": .string("allow"), "destination": .string("session"),
                                                   "rules": .array([.object(["toolName": .string("Bash")])])])
         check(ClaudeStreamTools.remembered([suggestion], always: false).first?["destination"] == .string("session")
@@ -423,6 +446,19 @@ extension Tests {
               && chat.texts.last == "Version 1.1 it is." && chat.turns.count == 1 && chat.turns.first?.stop == .endTurn
               && plannedScript.answer(to: "5b8e2d71-0c4f-4a96-b3d2-8f1e6a7c9b40") == nil,
               "AskUserQuestion is a question with its choices, which nobody answered in a replay, and the turn goes on to its end")
+
+        // Recorded from Claude Code 2.1.353 with CLAUDE_CODE_ENABLE_TODO_TOOLS: the task tools in two turns.
+        let (tasked, _) = try await replay("tasks")
+        let board = tasked.chat
+        func plans(_ turn: ChatTurn) -> [[ChatTodo]] { turn.items.compactMap { if case .plan(let todos) = $0.content { todos } else { nil } } }
+        check(board.turns.count == 2 && board.turns.map(plans) == [
+                [[ChatTodo(text: "Read the notes", status: .done), ChatTodo(text: "Write the summary", status: .active)]],
+                [[ChatTodo(text: "Read the notes", status: .done)]]]
+              && board.plan == [ChatTodo(text: "Read the notes", status: .done)],
+              "Each turn has one plan, the task list as its calls left it, and the newest is the chat's: \(board.turns.map(plans))")
+        check(!board.calls.contains { $0.name.hasPrefix("Task") } && board.calls.map(\.name) == ["ToolSearch"]
+              && board.turns.allSatisfy { $0.stop == .endTurn } && board.texts == ["The tasks are set.", "One task is left."],
+              "The task tools are not shown as calls; the tool search that loaded them is")
     }
 
     /// Claude Code 2.1.346's own lines, recorded for the benchmark without partial messages, with what it said on
@@ -780,7 +816,7 @@ extension Tests {
         let told = root.appendingPathComponent("told.txt"), script = root.appendingPathComponent("Shellstar.command")
         try """
             #!/bin/sh
-            { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED"; } > '\(told.path)'
+            { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n-- tasks\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED" "$CLAUDE_CODE_ENABLE_TODO_TOOLS"; } > '\(told.path)'
             echo 'the script says this' >&2
             cat '\(fixture)'
             exec cat > /dev/null
@@ -805,9 +841,9 @@ extension Tests {
         try await engine.start(start)
         check(await log.wait(.seconds(10)) { $0.turns.first?.stop == .endTurn }, "The program's lines come through the pipe")
         let said = (try? String(contentsOf: told, encoding: .utf8)) ?? ""
-        check(said == (["--native", "resume", folder.path, small, "claude", id, "-- words"] + ClaudeStreamEngine.words(start) + ["-- embedded", "pipes"])
-                .joined(separator: "\n") + "\n",
-              "A resumed chat goes through the launcher script with its id, the stream-json words and the pipes, as a terminal chat would")
+        check(said == (["--native", "resume", folder.path, small, "claude", id, "-- words"] + ClaudeStreamEngine.words(start)
+                       + ["-- embedded", "pipes", "-- tasks", "1"]).joined(separator: "\n") + "\n",
+              "A resumed chat goes through the launcher script with its id, the stream-json words and the pipes, as a terminal chat would, with Claude Code's task list")
         check(log.chat.texts == ["Hello! How can I help today?"] && log.chat.session.id == id && log.chat.notices.isEmpty,
               "What Claude Code says on the pipe becomes the chat, and standard error is not shown while all is well")
         await engine.stop()
@@ -881,8 +917,7 @@ extension Tests {
         catch { check(error as? ChatEngineError == .refused("Claude Code did not go back to that message."), "A conversation that did not go back is an error") }
         await engine.stop()
 
-        let launch = ChatLaunch(executable: "/bin/zsh", arguments: [], environment: ["A=1", "\(ClaudeStreamEngine.checkpoints)=false"], directory: "/", start: "/")
-        check(launch.setting(ClaudeStreamEngine.checkpoints, to: "true").environment == ["A=1", "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true"],
+        check(ClaudeStreamEngine.environment["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] == "true",
               "A chat on pipes has Claude Code keep copies of the files it changes")
     }
 }

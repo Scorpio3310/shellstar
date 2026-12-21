@@ -954,6 +954,20 @@ extension Tests {
         try render(window, "ChatView-Codex-" + suffix, Self.chatViewSize)
         terminals.close(codex)
 
+        // Nearly full: over the composer a strip says so, with Compact Now and New Chat from Summary.
+        let (full, nearly, _) = chat("claude", permission: .acceptEdits, message: "Add the gift card step to checkout.", events: [
+            .textDelta(id: "text-f", "The gift card step is in, between the address and the payment, and the cart tests pass."),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 900, cachedInput: 113_000, output: 240, context: 115 * 1024, window: 128 * 1024))])
+        spin { nearly.status == .idle && nearly.turns.last?.stop != nil && state.contextPanel(full).crowded }
+        state.show(full)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        let crowded = state.contextPanel(full)
+        check(ChatContextStrip.shown(crowded, putAway: nil) && crowded.percent == "90%" && crowded.compact.enabled
+              && state.summaryRefusal(full) == nil,
+              "At 90% of the window the strip offers Compact Now and New Chat from Summary · " + suffix)
+        try render(window, "ChatView-NearlyFull-" + suffix, Self.chatViewSize)
+        terminals.close(full)
+
         // What fills the context, as Claude Code answers /context.
         let (report, reportChat, _) = chat("claude", permission: .acceptEdits, message: "/context", events: [
             .notice(id: "context-1", ChatNote(level: .info, text: CartScript.context)),
@@ -988,10 +1002,12 @@ extension Tests {
         try? fm.removeItem(at: codexHome)
         try fm.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/codex-rollout/restored-0.179.0.jsonl"), to: rollout)
-        let reads = terminals.chatMode.history
+        let reads = terminals.chatMode.history, writtenDown = terminals.chatMode.recorded
         terminals.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: codexHome) }
+        terminals.chatMode.recorded = { ChatSurface.recorded(harness: $0, folder: $1, session: $2, codex: codexHome) }
         terminals.restore([KeptChat(folder: folder, harness: "codex", model: large, session: restoredID, surface: .chat)])
         terminals.chatMode.history = reads
+        terminals.chatMode.recorded = writtenDown
         if let restored = terminals.chats.last, let conversation = restored.conversation {
             spin { conversation.loaded }
             state.show(restored)
@@ -1017,6 +1033,39 @@ extension Tests {
         check(moved.notice != nil, "The note about the move shows until the next reply begins · " + suffix)
         try render(window, "ChatView-Moved-" + suffix, Self.chatViewSize)
         terminals.close(movedChat)
+
+        // A local model reads a long agent prompt before its first word, as oMLX says it, and a finished turn on one
+        // with its figures under it and the checks' notes in it.
+        let (readingChat, reading, _) = chat("codex", permission: .ask, message: "Why does the cart drop the discount?", events: [])
+        reading.meter.heard(EngineTurnActivity(reading: .init(done: 12_400, total: 31_000, cached: 18_600, speed: 1_450, left: 12)))
+        reading.turnBegan = Date().addingTimeInterval(-21)
+        state.show(readingChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(ChatTurnPhase.of(doing: ChatProgress.doing(reading.transcript.openTurn), engine: reading.meter.engine, waiting: 21).words
+              == "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached",
+              "While a local model reads its prompt, the line under the chat says how far · " + suffix)
+        try render(window, "ChatView-LocalReading-" + suffix, Self.chatViewSize)
+        terminals.close(readingChat)
+
+        let read: [ChatEvent] = (1 ... 3).flatMap { index -> [ChatEvent] in
+            [.toolStarted(id: "read-\(index)", name: "commandExecution", kind: .execute, title: "sed -n 1,80p src/lib/cart.ts"),
+             .toolInput(id: "read-\(index)", #"{"command":"/bin/zsh -lc 'sed -n 1,80p src/lib/cart.ts'"}"#),
+             .toolFinished(id: "read-\(index)", output: "export function total(items: Item[], code?: string) {", failed: false)]
+        }
+        let (localChat, local, _) = chat("codex", permission: .auto, message: "Fix the discount, then run the tests.", events: read + [
+            .text(id: "said-local", "<tool_call>\n{\"name\": \"edit\", \"arguments\": {\"path\": \"src/lib/cart.ts\"}}\n</tool_call>"),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 2_480, cachedInput: 28_520, output: 1_204, context: 31 * 1024, window: 64 * 1024))])
+        spin { local.status == .idle && local.transcript.openTurn == nil }
+        if let last = local.turns.last?.id {
+            local.meter.figures[last] = ChatTurnFigures(firstToken: 21.4, prefill: 1_450, generation: 38, output: 1_204, cached: 0.92)
+        }
+        state.show(localChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        let noted = local.turns.last?.items.compactMap { item -> String? in if case .notice = item.content { item.id } else { nil } } ?? []
+        check(noted == ["shellstar-check-tool-loop-" + (local.turns.last?.id ?? ""), "shellstar-check-tool-as-text-" + (local.turns.last?.id ?? "")],
+              "A local model that runs one command three times and writes its edit as text gets two quiet notes · " + suffix)
+        try render(window, "ChatView-LocalChecks-" + suffix, Self.chatViewSize)
+        terminals.close(localChat)
         state.recent = [:]
         state.select(state.projects[0])
         try renderChatConversation(state, suffix, render: render)

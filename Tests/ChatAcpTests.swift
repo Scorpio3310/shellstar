@@ -392,6 +392,7 @@ extension Tests {
         try await acpVersions()
         try await acpAgainFails()
         try await acpAfterStop()
+        try await acpAsksAnother()
         try await acpOwnTurns()
         try await acpWithdrawn()
     }

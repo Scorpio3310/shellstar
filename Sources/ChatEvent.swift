@@ -257,6 +257,10 @@ struct ChatApproval: Equatable, Sendable {
     var choices: [ChatApprovalChoice] = []
     /// The one of `choices` the person took, by its id.
     var picked: String?
+    /// The plan the model asks to start on, in Markdown, as Claude Code's ExitPlanMode asks. The card shows the plan,
+    /// and its answers are a plan's: `session` starts on it accepting edits, `once` starts asking before edits, and
+    /// `deny` keeps planning, with what the person wrote (see `ChatEngine.respond(to:with:saying:)`).
+    var plan: String? = nil
 
     var pending: Bool { resolution == nil }
 }
@@ -416,4 +420,7 @@ enum ChatEvent: Equatable, Sendable {
     case commands([ChatCommand])
     /// The conversation's name, as the harness gave it or the person changed it.
     case title(String)
+    /// The harness began a new conversation in the same program, as Claude Code does for /clear and Codex for a new
+    /// thread: what came before is no longer the conversation. Its id, when the harness says it here.
+    case cleared(session: String?)
 }

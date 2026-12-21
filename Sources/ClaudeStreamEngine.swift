@@ -45,8 +45,8 @@ extension ClaudeStreamLink {
 /// Turns follow the person's messages: one begins when a message is sent while none runs, or when Claude Code starts
 /// on something by itself, and it ends with Claude Code's `result`. Items keep Claude Code's ids where it has them: a
 /// tool call's, a reply's with the block's index (`msg_…#1`), a request's for an approval or a question, and the app's
-/// own id for a message of the person's. TodoWrite is shown as the plan and AskUserQuestion as a question, not as tool
-/// calls. Lines that are not JSON, such as what the person's shell files print, are passed over, and standard error is
+/// own id for a message of the person's. TodoWrite and the task tools are shown as the plan (`ClaudeStreamTasks`) and
+/// AskUserQuestion as a question, not as tool calls. Lines that are not JSON, such as what the person's shell files print, are passed over, and standard error is
 /// shown only when the program ends in an error.
 actor ClaudeStreamEngine: ChatEngine {
     nonisolated let harness = "claude"
@@ -79,6 +79,11 @@ actor ClaudeStreamEngine: ChatEngine {
     private var models: [ClaudeStreamModel] = []
     /// The efforts of the model the chat uses, which `efforts` says outside the actor.
     private let levels = Mutex<[String]>([])
+    /// The commands `initialize` listed, and the skills and command names the last `system/init` said.
+    private var listed: [ClaudeStreamJSON] = []
+    private var skillNames: [String] = [], slashNames: [String] = []
+    /// The commands as the chat has them, which `commands` says outside the actor.
+    private let offered = Mutex<[ChatCommand]>([])
     private enum Control {
         case initialize
         case interrupt(turn: String?)
@@ -107,6 +112,8 @@ actor ClaudeStreamEngine: ChatEngine {
         var finished = false
         /// TodoWrite's list, which is the plan once Claude Code has taken it.
         var todos: [ChatTodo]?
+        /// A task tool's input, which its result applies to the task list.
+        var input: ClaudeStreamJSON?
     }
     /// How much of each streaming text, thinking and tool input has been passed on, in bytes.
     private var passed: [String: Int] = [:]
@@ -117,6 +124,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private var replies = 0
     /// How many blocks of each complete message have come, by the message's id.
     private var blocks: [String: Int] = [:]
+    /// Claude Code's task list, as its task tools have said it in this run.
+    private var tasks = ClaudeStreamTasks()
 
     /// The open turn's id.
     private var turn: String?
@@ -154,8 +163,16 @@ actor ClaudeStreamEngine: ChatEngine {
     /// Claude Code on pipes, started as a terminal chat is: `launch` makes the chat's launch, as `launch(_:engine:…)`
     /// does with the app's engine, switches and setup.
     init(launch: @escaping @Sendable (ChatStart) throws -> ChatLaunch) {
-        self.init { start, words in ClaudeStreamLink(try ChatPipe.start(try launch(start).piped(words))) }
+        self.init { start, words in ClaudeStreamLink(try ChatPipe.start(try launch(start).piped(words, adding: ClaudeStreamEngine.environment))) }
     }
+    /// Makes Claude Code keep a copy of the files it changes at each message of the person's, which `rewind_files`
+    /// brings back (see `rewind`). Claude Code's SDKs turn it on with `enableFileCheckpointing`.
+    static let checkpoints = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
+
+    /// Claude Code's own variables for a chat in the Chat view: its task list, and the copies of files that going back
+    /// to an earlier message puts back. 2.1.353 has no TodoWrite with `-p`, and with this it has TaskCreate, TaskUpdate,
+    /// TaskList and TaskGet, whose list is the plan (see `ClaudeStreamTasks`).
+    static let environment = ["CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", checkpoints: "true"]
 
     /// The words that make Claude Code speak stream-json on its pipes and ask the app for permissions, with the
     /// chat's permission mode, which `-p` does not keep for a chat it resumes. A new conversation the app has an id for
@@ -247,20 +264,63 @@ actor ClaudeStreamEngine: ChatEngine {
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
+        try await respond(to: approval, with: option, saying: "")
+    }
+
+    /// A plan's answers set the mode the work goes on in, as Claude Code's own do: accepting edits, or asking before
+    /// them; keep planning refuses ExitPlanMode with what the person wrote, and the model plans on. Other refusals
+    /// pass the person's words on as the reason.
+    @discardableResult
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool {
         guard running else { throw ChatEngineError.notRunning }
         guard let ask = asked[approval], !ask.question else { throw ChatEngineError.unknown(approval) }
         guard ask.options.contains(option) else { throw ChatEngineError.unsupported("remember this approval") }
+        let planning = ask.permission.toolName == ClaudeStreamTools.planning
         let answer: ClaudeStreamPermissionAnswer = switch option {
+        case .once where planning: ask.permission.allow(remember: [ClaudeStreamTools.mode(.ask)])
+        case .session where planning, .always where planning: ask.permission.allow(remember: [ClaudeStreamTools.mode(.acceptEdits)])
+        case .deny where planning: ask.permission.deny(ClaudeStreamTools.keepPlanning(words))
         case .once: ask.permission.allow()
         case .session: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: false))
         case .always: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: true))
-        case .deny: ask.permission.deny()
+        case .deny: ask.permission.deny(words)
         }
         guard write(.permission(requestID: approval, answer)) else { throw ChatEngineError.notRunning }
         asked[approval] = nil
         say(.approvalResolved(id: approval, .chosen(option)))
         if option != .deny, let tool = ask.permission.toolUseID, let call = calls[tool], !call.hidden, !call.finished {
             item(.toolUpdated(id: tool, ChatToolUpdate(status: .running)), parent: call.parent)
+        }
+        // A refusal takes its words as its reason; an allowance has none.
+        return option == .deny
+    }
+
+    /// Claude Code goes back to before a message of the person's (`rewind_conversation`), and, with `files`, puts the
+    /// files it changed since back as they were then (`rewind_files`, from the copies `checkpoints` makes it keep).
+    nonisolated var rewinding: ChatRewinding { [.conversation, .files] }
+
+    func rewindPreview(before message: String) async throws -> ChatRewindPreview {
+        do {
+            let answer = try await request(.rewindFiles(message, dryRun: true))
+            return ClaudeStreamTools.preview(answer)
+        } catch ChatEngineError.notRunning {
+            throw ChatEngineError.notRunning
+        } catch {
+            // No copy for that message: one from before the copies were kept, or a chat Claude Code began without them.
+            return ChatRewindPreview()
+        }
+    }
+
+    func rewind(before message: String, turn: String, files: Bool) async throws {
+        if files {
+            let answer = try await request(.rewindFiles(message, dryRun: false))
+            guard answer?["canRewind"]?.bool != false else {
+                throw ChatEngineError.refused(answer?["error"]?.string ?? "Claude Code kept no copy of the files from then.")
+            }
+        }
+        let answer = try await request(.rewindConversation(message))
+        guard answer?["rewound"]?.bool == true else {
+            throw ChatEngineError.refused(answer?["error"]?.string ?? "Claude Code did not go back to that message.")
         }
     }
 
@@ -302,6 +362,23 @@ actor ClaudeStreamEngine: ChatEngine {
         let mode = ClaudeStreamPermissionMode(permission)
         _ = try await request(.setPermissionMode(mode))
         say(.session(id: nil, model: nil, permission: mode.permission))
+    }
+
+    /// Claude Code's commands, as `initialize` and the last `system/init` said them (see `ChatCommand.claude`).
+    nonisolated var commands: [ChatCommand] { offered.withLock { $0 } }
+
+    /// Says the commands again when they have changed.
+    private func offerCommands() {
+        let now = ChatCommand.claude(listed, skills: skillNames, named: slashNames)
+        guard offered.withLock({ $0 }) != now else { return }
+        offered.withLock { $0 = now }
+        say(.commands(now))
+    }
+
+    /// One of Claude Code's other requests, by its subtype, for the Chat view's panels: `get_settings`, `mcp_status`,
+    /// `mcp_reconnect`, `mcp_toggle`, `rename_session`. Its answer, or an error with Claude Code's words.
+    func control(_ subtype: String, _ fields: [String: ClaudeStreamJSON] = [:]) async throws -> ClaudeStreamJSON? {
+        try await request(.other(subtype, fields))
     }
 
     /// What fills the context window now, by Claude Code's own count, part by part (the `get_context_usage` request).
@@ -431,6 +508,9 @@ actor ClaudeStreamEngine: ChatEngine {
             if !models.isEmpty { offer(model) }
             cwd = start.cwd.isEmpty ? cwd : start.cwd
             say(.session(id: session, model: model, permission: start.permissionMode?.permission))
+            skillNames = start.skills
+            slashNames = start.slashCommands
+            offerCommands()
         case .retry(let retry):
             open()
             let id = retrying ?? "\(tag)-retry-\(turns)-\(retry.attempt)"
@@ -469,6 +549,13 @@ actor ClaudeStreamEngine: ChatEngine {
             if let id = raw["tool_use_id"]?.string, let call = calls[id], !call.hidden, !call.finished {
                 item(.toolUpdated(id: id, ChatToolUpdate(status: .running)), parent: call.parent)
             }
+        case .system("session_title_changed", let raw):
+            if let title = raw["title"]?.string { say(.title(title)) }
+        case .unknown("conversation_reset", let raw):
+            // /clear: Claude Code goes on in a new conversation, whose `system/init` follows.
+            let id = raw["new_conversation_id"]?.string
+            if let id, !id.isEmpty { session = id }
+            say(.cleared(session: id))
         case .thinkingTokens, .system, .streamEvent, .assistant, .keepAlive, .unknown, .notJSON:
             break
         }
@@ -646,6 +733,7 @@ actor ClaudeStreamEngine: ChatEngine {
         call.whole = true
         if call.hidden {
             if call.name == "TodoWrite" { call.todos = ClaudeStreamTools.todos(input) }
+            if ClaudeStreamTasks.tools.contains(call.name) { call.input = input }
             calls[id] = call
             return
         }
@@ -711,6 +799,11 @@ actor ClaudeStreamEngine: ChatEngine {
             // A plan Claude Code did not take is none: 2.1.353 has no TodoWrite in -p, and a model that calls it all the
             // same is told "No such tool available".
             if let todos = call.todos, !result.isError { item(.plan(id: id, todos), parent: call.parent) }
+            // The task list is the session's, a subagent's tasks included: one plan to a turn, which each change replaces.
+            if ClaudeStreamTasks.tools.contains(call.name), !result.isError,
+               tasks.take(call.name, input: call.input, result: alone ? user.toolUseResult : nil, text: result.text) {
+                item(.plan(id: "plan:" + (turn ?? tag), tasks.todos))
+            }
             return
         }
         // The change an edit made, as Claude Code reports it: it replaces the one read from the input.
@@ -746,14 +839,19 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         // Claude Code says which rules would allow calls like this one. Without them there is nothing to remember, and a
         // mode alone is for this session only (see `ClaudeStreamTools.remembered`).
-        let options: [ChatApproval.Option] = [.once] + ClaudeStreamTools.rememberable(permission.suggestions) + [.deny]
+        // A plan is started on accepting edits or asking before them, or planned on (see `respond`).
+        let plan = permission.toolName == ClaudeStreamTools.planning ? permission.input["plan"]?.string ?? "" : nil
+        let options: [ChatApproval.Option] = plan != nil ? [.session, .once, .deny]
+            : [.once] + ClaudeStreamTools.rememberable(permission.suggestions) + [.deny]
         asked[id] = Asked(permission: permission, parent: parent, question: false, options: options)
         if let toolID = permission.toolUseID, let tool, !tool.hidden, !tool.finished {
             item(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending)), parent: parent)
         }
         let (summary, detail) = ClaudeStreamTools.describe(permission, within: folders)
-        item(.approval(id: id, ChatApproval(tool: permission.toolUseID, kind: ClaudeStreamTools.kind(permission.toolName),
-                                            summary: summary, detail: detail, options: options)), parent: parent)
+        var approval = ChatApproval(tool: permission.toolUseID, kind: ClaudeStreamTools.kind(permission.toolName),
+                                    summary: summary, detail: plan == nil ? detail : nil, options: options)
+        approval.plan = plan
+        item(.approval(id: id, approval), parent: parent)
     }
 
     private func take(_ response: ClaudeStreamControlResponse) {
@@ -763,6 +861,8 @@ actor ClaudeStreamEngine: ChatEngine {
             // The first thing the program says: it is there, and waits for a message.
             models = answer?["models"]?.array?.compactMap(ClaudeStreamModel.init) ?? []
             offer(model ?? begun?.model)
+            listed = answer?["commands"]?.array ?? []
+            offerCommands()
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
         case (.initialize, .error(let words)):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))
@@ -878,11 +978,111 @@ extension ClaudeStreamPermissionMode {
     }
 }
 
+/// Claude Code's task list, as its task tools say it: the plan of a chat in the Chat view. Claude Code 2.1.353 has
+/// these with `CLAUDE_CODE_ENABLE_TODO_TOOLS` in place of TodoWrite, which `-p` leaves out, behind its tool search, and
+/// asks no permission for them. Each call is about one task by its number, "1" on, and Claude Code keeps the list with
+/// the session, so a conversation that goes on has the tasks of its earlier runs: one this run has not heard of shows
+/// once a call names its subject, as TaskList does with every task.
+///
+/// - TaskCreate `{subject, description, activeForm}`, whose result is `{task: {id, subject}}`, said "Task #1 created
+///   successfully: …";
+/// - TaskUpdate `{taskId, status, subject, …}`, `deleted` for a task that goes; its result says only what changed;
+/// - TaskList, `{tasks: [{id, subject, status}]}`, said "#1 [completed] …" a line; TaskGet `{task: {id, subject, status}}`.
+struct ClaudeStreamTasks: Equatable, Sendable {
+    static let tools: Set<String> = ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]
+    struct Task: Equatable, Sendable {
+        var id: String
+        var subject: String
+        var status: ChatTodo.Status
+    }
+    private(set) var tasks: [Task] = []
+
+    /// The list as the plan shows it.
+    var todos: [ChatTodo] { tasks.map { ChatTodo(text: $0.subject, status: $0.status) } }
+
+    /// What a call that worked says of the list, from its input, and from its result where the stream has it, else its
+    /// text. False when the list is as it was.
+    mutating func take(_ name: String, input: ClaudeStreamJSON?, result: ClaudeStreamJSON?, text: String) -> Bool {
+        let before = tasks
+        switch name {
+        case "TaskCreate":
+            let made = result?["task"]
+            guard let id = Self.id(made?["id"]) ?? Self.created(text),
+                  let subject = Self.line(made?["subject"]?.string) ?? Self.line(input?["subject"]?.string) else { break }
+            put(Task(id: id, subject: subject, status: Self.status(input?["status"]?.string) ?? .pending))
+        case "TaskUpdate":
+            guard let id = Self.id(input?["taskId"]) ?? Self.id(result?["taskId"]) else { break }
+            let said = input?["status"]?.string ?? result?["statusChange"]?["to"]?.string
+            if said == "deleted" { tasks.removeAll { $0.id == id }; break }
+            guard let index = tasks.firstIndex(where: { $0.id == id }) else {
+                // A task of an earlier run: shown once its subject is known.
+                if let subject = Self.line(input?["subject"]?.string) { put(Task(id: id, subject: subject, status: Self.status(said) ?? .pending)) }
+                break
+            }
+            if let status = Self.status(said) { tasks[index].status = status }
+            if let subject = Self.line(input?["subject"]?.string) { tasks[index].subject = subject }
+        case "TaskList":
+            let listed = result?["tasks"]?.array.map { $0.compactMap(Self.task) } ?? Self.listed(text)
+            // The whole list, in Claude Code's order. A result that names no task says nothing new of one that is shown.
+            if let listed, !listed.isEmpty || result?["tasks"] != nil { tasks = listed }
+        case "TaskGet":
+            if let task = result?["task"].flatMap(Self.task) { put(task) }
+        default:
+            break
+        }
+        return tasks != before
+    }
+
+    private mutating func put(_ task: Task) {
+        if let index = tasks.firstIndex(where: { $0.id == task.id }) { tasks[index] = task } else { tasks.append(task) }
+    }
+    private static func task(_ value: ClaudeStreamJSON) -> Task? {
+        guard let id = id(value["id"]), let subject = line(value["subject"]?.string) else { return nil }
+        return Task(id: id, subject: subject, status: status(value["status"]?.string) ?? .pending)
+    }
+    /// A task's number, which the tools say as a string and a model may write as a number.
+    private static func id(_ value: ClaudeStreamJSON?) -> String? {
+        if let text = value?.string?.trimmingCharacters(in: .whitespaces), !text.isEmpty, text.count <= 32 { return text }
+        return value?.int.map(String.init)
+    }
+    private static func status(_ word: String?) -> ChatTodo.Status? {
+        switch word {
+        case "pending": .pending
+        case "in_progress": .active
+        case "completed": .done
+        default: nil
+        }
+    }
+    private static func line(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let plain = TerminalText.plain(text, limit: 200)
+        return plain.isEmpty ? nil : plain
+    }
+    /// "Task #3 created successfully: …"
+    private static func created(_ text: String) -> String? {
+        guard text.hasPrefix("Task #") else { return nil }
+        let number = text.dropFirst(6).prefix { $0.isNumber }
+        return number.isEmpty ? nil : String(number)
+    }
+    /// "#1 [completed] Read the notes", a line each. Nil when a line is not of that form.
+    private static func listed(_ text: String) -> [Task]? {
+        var found: [Task] = []
+        for line in text.split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            guard line.hasPrefix("#"), let space = line.firstIndex(of: " ") else { return nil }
+            let id = String(line[line.index(after: line.startIndex) ..< space]), rest = line[line.index(after: space)...]
+            guard !id.isEmpty, id.allSatisfy(\.isNumber), rest.hasPrefix("["), let close = rest.firstIndex(of: "]"),
+                  let subject = Self.line(String(rest[rest.index(after: close)...])) else { return nil }
+            found.append(Task(id: id, subject: subject, status: status(String(rest[rest.index(after: rest.startIndex) ..< close])) ?? .pending))
+        }
+        return found
+    }
+}
+
 /// What Claude Code's tools are in the Chat view: their kinds, a line about each call, the places and changes they are
 /// about, and the plan.
 enum ClaudeStreamTools {
     /// Tools that are shown as something else than a tool call: the plan, and a question.
-    static let hidden: Set<String> = ["TodoWrite", "AskUserQuestion"]
+    static let hidden: Set<String> = Set(["TodoWrite", "AskUserQuestion"]).union(ClaudeStreamTasks.tools)
 
     static func kind(_ name: String) -> ChatToolCall.Kind {
         switch name {
@@ -1070,6 +1270,25 @@ enum ClaudeStreamTools {
     }
 
     /// How a request that suggests these may be remembered, besides once and deny.
+    /// The tool with which the model asks to start on its plan.
+    static let planning = "ExitPlanMode"
+    /// A rule that puts the session in a mode, as Claude Code's own answer to a plan sends it.
+    static func mode(_ mode: ClaudeStreamPermissionMode) -> ClaudeStreamJSON {
+        .object(["type": .string("setMode"), "mode": .string(mode.rawValue), "destination": .string("session")])
+    }
+    /// What the model reads when the person keeps planning: their words, or that it is to ask what to change.
+    static func keepPlanning(_ words: String) -> String {
+        let said = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        return said.isEmpty ? "The person did not accept the plan yet and wants to keep planning. Ask what to change, or improve the plan."
+            : "The person did not accept the plan and wants to keep planning. They said: " + said
+    }
+    /// What `rewind_files` with `dry_run` says would change: the files, and the lines that would come and go.
+    static func preview(_ answer: ClaudeStreamJSON?) -> ChatRewindPreview {
+        guard let answer, answer["canRewind"]?.bool == true else { return ChatRewindPreview() }
+        return ChatRewindPreview(files: answer["filesChanged"]?.array?.compactMap(\.string) ?? [],
+                                 added: answer["insertions"]?.int ?? 0, removed: answer["deletions"]?.int ?? 0, possible: true)
+    }
+
     static func rememberable(_ suggestions: [ClaudeStreamJSON]) -> [ChatApproval.Option] {
         if suggestions.isEmpty { return [] }
         return suggestions.allSatisfy(isMode) ? [.session] : [.session, .always]

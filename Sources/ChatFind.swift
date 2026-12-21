@@ -1,0 +1,170 @@
+import SwiftUI
+import AppKit
+
+// ⌘F in the Chat view: a find bar over the conversation, every match marked, the chosen one brighter, and ⌘G and ⇧⌘G
+// (or Return and ⇧Return in the field) to go from match to match. It looks through what is read: the person's
+// messages, the model's words with their code, and plans.
+
+/// The find bar's state, kept with the chat while it is in the Chat view.
+struct ChatFind: Equatable, Sendable {
+    var shown = false
+    var query = ""
+    /// The chosen match, counted over the whole conversation.
+    var current = 0
+    /// Goes up each time ⌘F asks for the field, so that the bar takes the keyboard again when it is open already.
+    var asked = 0
+
+    /// Opens the bar, with what it looked for last chosen.
+    mutating func open() {
+        shown = true
+        asked += 1
+    }
+    mutating func close() {
+        shown = false
+    }
+    /// What the column marks: nothing while the bar is closed.
+    var looking: String? {
+        let words = query.trimmingCharacters(in: .whitespaces)
+        return shown && !words.isEmpty ? words : nil
+    }
+}
+
+/// One match: in which block, and which of that block's matches it is.
+struct ChatFindMatch: Equatable, Sendable {
+    var block: String
+    var index: Int
+}
+
+/// What the column marks in one block: the words looked for, and which of the block's matches is the chosen one.
+struct ChatFindMark: Equatable, Sendable {
+    var query: String
+    var current: Int?
+}
+
+extension EnvironmentValues {
+    /// The find bar's marks for the block that is drawn, or nil while nothing is looked for.
+    @Entry var chatFindMark: ChatFindMark? = nil
+}
+
+enum ChatFinding {
+    /// Where `query` is in `text`, whatever the case and the accents, in order and not overlapping.
+    static func ranges(of query: String, in text: String) -> [Range<String.Index>] {
+        guard !query.isEmpty else { return [] }
+        var found: [Range<String.Index>] = [], from = text.startIndex
+        while from < text.endIndex, let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive], range: from ..< text.endIndex) {
+            found.append(range)
+            from = range.upperBound > range.lowerBound ? range.upperBound : text.index(after: range.lowerBound)
+        }
+        return found
+    }
+
+    /// The texts of a block that find looks through, in the order the block shows them, as it shows them.
+    static func texts(_ block: ChatBlock) -> [String] {
+        switch block {
+        case .user(_, let message): [ChatRevert.parted(message.text).text]
+        case .text(_, let text), .planned(_, let text): ChatMarkdown.segments(text.text).compactMap(\.searchable)
+        case .approval(_, let approval): approval.plan.map { ChatMarkdown.segments($0).compactMap(\.searchable) } ?? []
+        case .proposal(_, let plan, _): ChatMarkdown.segments(plan).compactMap(\.searchable)
+        default: []
+        }
+    }
+
+    /// Every match in the column, in its order.
+    static func matches(_ blocks: [ChatBlock], _ query: String) -> [ChatFindMatch] {
+        guard !query.isEmpty else { return [] }
+        var all: [ChatFindMatch] = []
+        for block in blocks {
+            let count = texts(block).reduce(0) { $0 + ranges(of: query, in: $1).count }
+            all += (0 ..< count).map { ChatFindMatch(block: block.id, index: $0) }
+        }
+        return all
+    }
+
+    /// What one block marks, with the chosen match of the whole column.
+    static func mark(_ block: String, query: String?, chosen: ChatFindMatch?) -> ChatFindMark? {
+        guard let query else { return nil }
+        return ChatFindMark(query: query, current: chosen?.block == block ? chosen?.index : nil)
+    }
+
+    /// `text` with its matches on a ground of their own, the chosen one brighter. `first` is the number of the block's
+    /// matches before this text.
+    /// `base`: the text already styled, as code is coloured, to mark on.
+    static func marked(_ text: String, _ mark: ChatFindMark?, first: Int = 0, on base: AttributedString? = nil) -> AttributedString {
+        var styled = base ?? AttributedString(text)
+        guard let mark else { return styled }
+        for (number, range) in ranges(of: mark.query, in: text).enumerated() {
+            guard let lower = AttributedString.Index(range.lowerBound, within: styled),
+                  let upper = AttributedString.Index(range.upperBound, within: styled) else { continue }
+            let chosen = mark.current == first + number
+            styled[lower ..< upper].backgroundColor = Color(nsColor: chosen ? ChatFinding.chosenGround : ChatFinding.ground)
+            if chosen { styled[lower ..< upper].foregroundColor = .black }
+        }
+        return styled
+    }
+
+    /// The ground of a match, and of the chosen one: the system's find colour.
+    static var ground: NSColor { NSColor.findHighlightColor.withAlphaComponent(0.38) }
+    static var chosenGround: NSColor { NSColor.findHighlightColor }
+}
+
+/// The bar over the column: the field, how many matches there are and which is chosen, the arrows, and Done.
+struct ChatFindBar: View {
+    @Bindable var conversation: ChatSessionController
+    /// Every match, in the column's order.
+    let matches: [ChatFindMatch]
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let count = matches.count, current = count == 0 ? 0 : min(conversation.find.current, count - 1)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Find in Conversation", text: $conversation.find.query)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onSubmit { step(1) }
+                .onKeyPress(.return, phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    step(-1)
+                    return .handled
+                }
+                .onKeyPress(.escape) {
+                    close()
+                    return .handled
+                }
+                .onChange(of: conversation.find.query) { conversation.find.current = 0 }
+            if conversation.find.looking != nil {
+                Text(count == 0 ? "No matches" : "\(current + 1) of \(count)")
+                    .font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            }
+            ControlGroup {
+                Button("Previous Match", systemImage: "chevron.up") { step(-1) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("Next Match", systemImage: "chevron.down") { step(1) }
+                    .keyboardShortcut("g", modifiers: .command)
+            }
+            .labelStyle(.iconOnly)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(count == 0)
+            Button("Done") { close() }
+                .controlSize(.small)
+        }
+        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        .onAppear { focused = true }
+        .onChange(of: conversation.find.asked) { focused = true }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Find in Conversation")
+    }
+
+    private func step(_ by: Int) {
+        guard !matches.isEmpty else { return }
+        conversation.find.current = (min(conversation.find.current, matches.count - 1) + by + matches.count) % matches.count
+    }
+
+    private func close() {
+        conversation.find.close()
+    }
+}

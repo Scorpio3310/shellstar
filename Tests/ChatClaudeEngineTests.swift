@@ -195,6 +195,7 @@ extension Tests {
         try await chatClaudeControls()
         try await chatClaudeOdd()
         try await chatClaudeLaunch()
+        try await chatClaudePlansAndRewinds()
     }
 
     // MARK: Tools in the app's words
@@ -239,6 +240,29 @@ extension Tests {
         ])]))
         check(todos == [ChatTodo(text: "One", status: .done), ChatTodo(text: "Two", status: .active), ChatTodo(text: "Three", status: .pending)],
               "TodoWrite's list is the plan, its steps done, active and pending")
+
+        // The task tools, from their results where the stream has them, else from their text.
+        var tasks = ClaudeStreamTasks()
+        let added = tasks.take("TaskCreate", input: .object(["subject": .string("Read the notes")]), result: nil, text: "Task #7 created successfully: Read the notes")
+        _ = tasks.take("TaskCreate", input: .object(["subject": .string("Write it")]),
+                       result: .object(["task": .object(["id": .string("8"), "subject": .string("Write it")])]), text: "")
+        _ = tasks.take("TaskUpdate", input: .object(["taskId": .number(7), "status": .string("in_progress")]), result: nil, text: "Updated task #7 status")
+        let unknown = tasks.take("TaskUpdate", input: .object(["taskId": .string("3"), "status": .string("completed")]), result: nil, text: "")
+        check(added && !unknown && tasks.todos == [ChatTodo(text: "Read the notes", status: .active), ChatTodo(text: "Write it", status: .pending)],
+              "TaskCreate adds a task by its number, TaskUpdate changes it, and one of an earlier run waits until its subject is known")
+        _ = tasks.take("TaskUpdate", input: .object(["taskId": .string("3"), "subject": .string("Earlier"), "status": .string("completed")]), result: nil, text: "")
+        _ = tasks.take("TaskUpdate", input: .object(["taskId": .string("8"), "status": .string("deleted")]), result: nil, text: "")
+        check(tasks.todos == [ChatTodo(text: "Read the notes", status: .active), ChatTodo(text: "Earlier", status: .done)],
+              "An update that names the subject shows that task, and a deleted one goes")
+        let listed = tasks.take("TaskList", input: nil, result: nil, text: "#1 [completed] Read the notes\n#2 [in_progress] Write the summary\n#3 [pending] Check it")
+        check(listed && tasks.todos == [ChatTodo(text: "Read the notes", status: .done), ChatTodo(text: "Write the summary", status: .active),
+                                        ChatTodo(text: "Check it", status: .pending)],
+              "TaskList is the whole list, in Claude Code's order")
+        check(!tasks.take("TaskList", input: nil, result: nil, text: "No tasks found") && tasks.todos.count == 3
+              && !tasks.take("TaskGet", input: .object(["taskId": .string("2")]), result: nil, text: "Task #2: Write the summary"),
+              "Words it cannot read change nothing")
+        check(ClaudeStreamTools.hidden.isSuperset(of: ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]) && !ClaudeStreamTools.hidden.contains("TaskStop"),
+              "The task tools are the plan, not tool calls; stopping a background task is a call")
 
         let suggestion = ClaudeStreamJSON.object(["type": .string("addRules"), "behavior": .string("allow"), "destination": .string("session"),
                                                   "rules": .array([.object(["toolName": .string("Bash")])])])
@@ -422,6 +446,19 @@ extension Tests {
               && chat.texts.last == "Version 1.1 it is." && chat.turns.count == 1 && chat.turns.first?.stop == .endTurn
               && plannedScript.answer(to: "5b8e2d71-0c4f-4a96-b3d2-8f1e6a7c9b40") == nil,
               "AskUserQuestion is a question with its choices, which nobody answered in a replay, and the turn goes on to its end")
+
+        // Recorded from Claude Code 2.1.353 with CLAUDE_CODE_ENABLE_TODO_TOOLS: the task tools in two turns.
+        let (tasked, _) = try await replay("tasks")
+        let board = tasked.chat
+        func plans(_ turn: ChatTurn) -> [[ChatTodo]] { turn.items.compactMap { if case .plan(let todos) = $0.content { todos } else { nil } } }
+        check(board.turns.count == 2 && board.turns.map(plans) == [
+                [[ChatTodo(text: "Read the notes", status: .done), ChatTodo(text: "Write the summary", status: .active)]],
+                [[ChatTodo(text: "Read the notes", status: .done)]]]
+              && board.plan == [ChatTodo(text: "Read the notes", status: .done)],
+              "Each turn has one plan, the task list as its calls left it, and the newest is the chat's: \(board.turns.map(plans))")
+        check(!board.calls.contains { $0.name.hasPrefix("Task") } && board.calls.map(\.name) == ["ToolSearch"]
+              && board.turns.allSatisfy { $0.stop == .endTurn } && board.texts == ["The tasks are set.", "One task is left."],
+              "The task tools are not shown as calls; the tool search that loaded them is")
     }
 
     /// Claude Code 2.1.346's own lines, recorded for the benchmark without partial messages, with what it said on
@@ -779,7 +816,7 @@ extension Tests {
         let told = root.appendingPathComponent("told.txt"), script = root.appendingPathComponent("Shellstar.command")
         try """
             #!/bin/sh
-            { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED"; } > '\(told.path)'
+            { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n-- tasks\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED" "$CLAUDE_CODE_ENABLE_TODO_TOOLS"; } > '\(told.path)'
             echo 'the script says this' >&2
             cat '\(fixture)'
             exec cat > /dev/null
@@ -804,12 +841,83 @@ extension Tests {
         try await engine.start(start)
         check(await log.wait(.seconds(10)) { $0.turns.first?.stop == .endTurn }, "The program's lines come through the pipe")
         let said = (try? String(contentsOf: told, encoding: .utf8)) ?? ""
-        check(said == (["--native", "resume", folder.path, small, "claude", id, "-- words"] + ClaudeStreamEngine.words(start) + ["-- embedded", "pipes"])
-                .joined(separator: "\n") + "\n",
-              "A resumed chat goes through the launcher script with its id, the stream-json words and the pipes, as a terminal chat would")
+        check(said == (["--native", "resume", folder.path, small, "claude", id, "-- words"] + ClaudeStreamEngine.words(start)
+                       + ["-- embedded", "pipes", "-- tasks", "1"]).joined(separator: "\n") + "\n",
+              "A resumed chat goes through the launcher script with its id, the stream-json words and the pipes, as a terminal chat would, with Claude Code's task list")
         check(log.chat.texts == ["Hello! How can I help today?"] && log.chat.session.id == id && log.chat.notices.isEmpty,
               "What Claude Code says on the pipe becomes the chat, and standard error is not shown while all is well")
         await engine.stop()
         check(await log.finished().session.status == .ended(error: nil) && log.done, "Stopping the chat ends the program on the pipe")
+    }
+}
+
+extension Tests {
+    // MARK: Plans and going back
+
+    static func chatClaudePlansAndRewinds() async throws {
+        let plan = "# Plan\\n\\n1. Test\\n2. Ship"
+        func planned(_ option: ChatApproval.Option, saying words: String = "") async throws -> (ClaudeScript, ClaudeEngineLog) {
+            let (engine, script, log) = try await scripted(.plan)
+            script.play([asking("p1", tool: "ExitPlanMode", input: #"{"plan":"\#(plan)","planFilePath":"/tmp/plan.md"}"#, call: "toolu_plan")])
+            check(await log.wait { $0.pendingApproval != nil }, "A plan waits for its answer")
+            try await engine.respond(to: "p1", with: option, saying: words)
+            return (script, log)
+        }
+        let (accepting, acceptingLog) = try await planned(.session)
+        let asked = acceptingLog.events.compactMap { if case .approval(_, let approval) = $0 { approval } else { nil } }.first
+        check(asked?.plan == "# Plan\n\n1. Test\n2. Ship" && asked?.options == [.session, .once, .deny] && asked?.detail == nil,
+              "A plan's approval has the plan in Markdown, and starts on it accepting edits, asking before them, or plans on")
+        check(accepting.answer(to: "p1")?["response"]?["updatedPermissions"] == .array([.object([
+                  "type": .string("setMode"), "mode": .string("acceptEdits"), "destination": .string("session")])]),
+              "Accepting edits puts the session in acceptEdits, as Claude Code's own answer does")
+        let (cautious, _) = try await planned(.once)
+        check(cautious.answer(to: "p1")?["response"]?["updatedPermissions"]?.array?.first?["mode"] == .string("default"),
+              "Asking before edits puts the session in the mode that asks")
+        let (keeping, _) = try await planned(.deny, saying: "Add a step for the docs")
+        check(keeping.answer(to: "p1")?["response"] == .object(["behavior": .string("deny"), "message": .string(
+                  "The person did not accept the plan and wants to keep planning. They said: Add a step for the docs")]),
+              "Keep planning refuses the plan with what the person wrote, and does not stop the turn")
+        let (silent, _) = try await planned(.deny)
+        check(silent.answer(to: "p1")?["response"]?["message"]?.string?.hasPrefix("The person did not accept the plan yet") == true
+              && silent.answer(to: "p1")?["response"]?["interrupt"] == nil,
+              "Keep planning without words asks the model to ask what to change")
+
+        // Going back to before a message: the files first, then the conversation.
+        let (engine, script, _) = try await scripted(patience: .milliseconds(800))
+        check(engine.rewinding == [.conversation, .files], "Claude Code goes back to a message, and puts the files back")
+        let previewing = Task { try await engine.rewindPreview(before: "u-1") }
+        check(await script.wait { _ in script.request("rewind_files") != nil }
+              && script.request("rewind_files")?.request == .object(["subtype": .string("rewind_files"), "user_message_id": .string("u-1"), "dry_run": .bool(true)]),
+              "What putting the files back would do is asked with dry_run")
+        let previewID = script.request("rewind_files")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(previewID)","response":{"canRewind":true,"filesChanged":["/Users/person/project/a.swift"],"insertions":4,"deletions":2}}}"#])
+        check(try await previewing.value == ChatRewindPreview(files: ["/Users/person/project/a.swift"], added: 4, removed: 2, possible: true),
+              "The preview names the files and counts the lines")
+        let refused = Task { try await engine.rewindPreview(before: "u-0") }
+        check(await script.wait { _ in script.request("rewind_files")?.request["user_message_id"]?.string == "u-0" }, "Another preview is asked")
+        script.respond(script.request("rewind_files")?.id ?? "", error: "No file checkpoint found for this message.")
+        check(try await refused.value == ChatRewindPreview(), "A message without a copy of the files cannot put them back")
+
+        let rewinding = Task { try await engine.rewind(before: "u-1", turn: "t-1", files: true) }
+        check(await script.wait { written in written.contains { $0["request"]?["subtype"]?.string == "rewind_files" && $0["request"]?["dry_run"] == .bool(false) } },
+              "Going back with the files puts them back first")
+        let filesID = script.request("rewind_files")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(filesID)","response":{"canRewind":true}}}"#])
+        check(await script.wait { _ in script.request("rewind_conversation") != nil }
+              && script.request("rewind_conversation")?.request == .object(["subtype": .string("rewind_conversation"), "target_message_uuid": .string("u-1")]),
+              "Then the conversation goes back to before the message")
+        let conversationID = script.request("rewind_conversation")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(conversationID)","response":{"rewound":true,"prefillText":"Fix it"}}}"#])
+        try await rewinding.value
+        let failing = Task { try await engine.rewind(before: "u-2", turn: "t-2", files: false) }
+        check(await script.wait { _ in script.request("rewind_conversation")?.request["target_message_uuid"]?.string == "u-2" }, "A conversation alone goes back")
+        let failingID = script.request("rewind_conversation")?.id ?? ""
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(failingID)","response":{"rewound":false}}}"#])
+        do { try await failing.value; check(false, "A conversation that did not go back is an error") }
+        catch { check(error as? ChatEngineError == .refused("Claude Code did not go back to that message."), "A conversation that did not go back is an error") }
+        await engine.stop()
+
+        check(ClaudeStreamEngine.environment["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] == "true",
+              "A chat on pipes has Claude Code keep copies of the files it changes")
     }
 }

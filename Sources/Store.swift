@@ -67,6 +67,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     var session: String?
     /// Where the chat showed its conversation. Nil is its terminal, as for a chat kept before there was a Chat view.
     var surface: ChatSurface? = nil
+    /// What its composer in the Chat view held: the words not sent yet and the queued messages.
+    var composer: KeptComposer? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -80,6 +82,7 @@ struct KeptChat: Codable, Equatable, Sendable {
             && (model.isEmpty || printable(model) && !model.hasPrefix("-")) && model.count <= 300
             && (session.map(KeptChat.named) ?? true)
             && (surface != .chat || ChatSurface.offered(harness) && session != nil)
+            && (composer?.sound ?? true)
     }
 }
 
@@ -201,6 +204,16 @@ struct Store {
     }
     func setChatPlace(_ place: ChatPlace) throws {
         try locked { try write(place.rawValue + "\n", "chats") }
+    }
+    /// Where a new chat of a harness with a Chat view begins: in the Chat view, unless the file says `terminal`.
+    /// Without the file, `SHELLSTAR_NEW_CHATS` says it: the checks, most of which were written for chats in their
+    /// terminals, begin them there.
+    var newChats: ChatSurface {
+        let word = ((try? read("new-chats")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ChatSurface(rawValue: word.isEmpty ? env["SHELLSTAR_NEW_CHATS"] ?? "" : word) ?? .chat
+    }
+    func setNewChats(_ surface: ChatSurface) throws {
+        try locked { try write(surface.rawValue + "\n", "new-chats") }
     }
     /// Whether a chat that waits for an answer shows a macOS notification. It does, unless the file says off.
     var notifications: Bool {

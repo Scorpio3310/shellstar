@@ -16,10 +16,15 @@ extension OpenChat {
     /// Ends the chat's terminal and goes on with its conversation in the Chat view. The conversation's turns so far
     /// are read from the harness's records once the terminal's programs have gone, and the harness then starts again
     /// on it, resumed by its id. One the harness had not written down yet, as a new Claude Code chat before its first
-    /// message, is begun in the Chat view under the same id instead: there is nothing to go on with.
+    /// message, is begun in the Chat view under the same id instead: there is nothing to go on with. So is a Codex one
+    /// whose conversation the app never found, which had no message (see `ChatSurface.beginsUnknown`), under the id
+    /// its new thread gets.
     func switchToChat() async -> ChatSwitch {
         if let reason = refusal(to: .chat) { return .refused(reason) }
-        guard let id = conversationID else { return .refused("The conversation is not known.") }
+        let id = conversationID
+        guard id != nil || ChatSurface.beginsUnknown.contains(tool) else { return .refused("The conversation is not known.") }
+        // Before the terminal ends: a conversation that another program writes stays where it is.
+        if let id, let writer = chatMode.writing?(self, id) { return .refused(writer) }
         moving = true
         defer { moving = false }
         let retired = discard(), retire = chatMode.retire
@@ -31,7 +36,7 @@ extension OpenChat {
         controller.note(note)
         enterChat(controller, resting: false)
         await ending.value
-        let written = await recorded(id)
+        let written = if let id { await recorded(id) } else { false }
         await readHistory(into: controller)
         // The chat may have been closed meanwhile, or moved back.
         guard conversation === controller else { return .refused("The chat was closed before it could move.") }
@@ -57,6 +62,18 @@ extension OpenChat {
         return .switched(note: written ? ChatSurface.prefill(harness) : nil)
     }
 
+    /// Begins a new chat's conversation in the Chat view, with no terminal first. Claude Code's is given its id as it
+    /// begins, as a chat moved there before its first message is (see `ChatSurface.named`); another harness's says its own.
+    func beginInChat() {
+        guard conversation == nil, phase == .starting, mode == .new, ChatSurface.begins(tool) else { return }
+        let controller = conversation(ChatSurface.named.contains(tool) ? UUID().uuidString.lowercased() : nil)
+        // Nothing is written down yet, and there is nothing to read.
+        controller.recorded = false
+        controller.load(nil)
+        enterChat(controller, resting: false)
+        controller.begin()
+    }
+
     /// A chat from the last time the app ran that was in Chat mode: its turns show, read from the harness's records,
     /// and nothing runs until a message is sent.
     func restInChat() {
@@ -69,12 +86,31 @@ extension OpenChat {
         }
     }
 
-    /// A controller for the conversation, whose engines the app makes.
+    /// Begins the program of a chat from last time whose turns only its program says, as an ACP agent's, once the chat
+    /// is shown: it says them again, and nothing is sent (see `ChatSessionController.asleep`). Not while another program
+    /// has the conversation open: the chat says where instead, and stays as it is.
+    func wakeInChat() {
+        guard let controller = conversation, controller.asleep, let id = controller.session else { return }
+        if let writer = chatMode.writing?(self, id) { return controller.note(writer) }
+        controller.wake()
+    }
+
+    /// A controller for the conversation, whose engines the app makes. One back from its terminal begins in the mode it
+    /// left the Chat view in, until its records say another: an ACP agent's records are read by the agent alone.
     private func conversation(_ id: String?) -> ChatSessionController {
-        ChatSessionController(harness: tool, folder: folder, model: model, session: id) { [weak self] start in
+        let left = leftChatView.flatMap { $0.session == id ? $0.permission : nil }
+        let controller = ChatSessionController(harness: tool, folder: folder, model: model, permission: left, session: id) { [weak self] start in
             guard let self else { throw ChatEngineError.notRunning }
+            // A conversation that another program has open since, here or outside the app, is not opened a second time.
+            if let resumed = start.resume, let writer = self.chatMode.writing?(self, resumed) { throw ChatEngineError.refused(writer) }
             return try self.chatMode.engine(self, start)
         }
+        // And one that another program opened after this chat did takes no more messages here.
+        controller.writers = { [weak self] session in
+            guard let self else { return nil }
+            return self.chatMode.writing?(self, session)
+        }
+        return controller
     }
 
     /// Reads the conversation's turns away from the main actor and shows them, unless the chat has left Chat mode since.

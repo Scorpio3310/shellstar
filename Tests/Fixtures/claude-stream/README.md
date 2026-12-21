@@ -10,3 +10,11 @@ come as whole messages with its `parent_tool_use_id`, an automatic compaction (`
 `compact_boundary`), and AskUserQuestion asked through can_use_tool. What is a guess there still: the agent's result as
 blocks of text, and the automatic compaction (a manual one, recorded, ends with `status` null and `compact_result`
 "success"). AskUserQuestion's result text is as recorded. TodoWrite is not among Claude Code 2.1.353's tools in -p.
+
+tasks.jsonl is not written by hand: Claude Code 2.1.353's own lines, recorded in the VM against the canned server with
+`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` and scrubbed (the answer to `initialize` left out). With it Claude Code has
+TaskCreate, TaskUpdate, TaskList and TaskGet behind its tool search, and asks no permission for them. The first turn
+loads them with ToolSearch, creates two tasks, moves them on, lists them and gets one; the second deletes one and lists
+what is left. Each result comes with `tool_use_result`: `{task: {id, subject}}` for TaskCreate, `{success, taskId,
+updatedFields, statusChange}` for TaskUpdate, `{tasks: [{id, subject, status, blockedBy}]}` for TaskList. Claude Code
+keeps the list with the session (`tasks/<session>/<n>.json` in its folder), so a conversation that goes on keeps it.

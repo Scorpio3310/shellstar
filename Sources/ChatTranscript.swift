@@ -96,6 +96,13 @@ struct ChatTranscript: Equatable, Sendable {
             guard parent == nil else { return }
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty { title = name }
+        case .cleared(let id):
+            guard parent == nil else { return }
+            turns = []
+            places = [:]
+            retrying = false
+            usage = nil
+            if let id { session.id = id }
 
         case .user(let id, let message):
             put(id, parent: parent, .user(message)) { content in
@@ -294,6 +301,28 @@ struct ChatTranscript: Equatable, Sendable {
         session.status = pendingApproval != nil ? .waitingApproval
             : pendingQuestion != nil ? .waitingQuestion
             : retrying ? .retrying : .working
+    }
+
+    /// Forgets the item `id` and everything after it, as a harness does that went back to before the person's message:
+    /// later turns go, and a turn left with nothing goes too. Nil forgets every turn. An id the transcript does not have
+    /// forgets nothing.
+    mutating func forget(from id: String?) {
+        guard let id else {
+            turns = []
+            places = [:]
+            settle()
+            return
+        }
+        guard let place = places[id] else { return }
+        turns.removeSubrange((place.turn + 1)...)
+        turns[place.turn].items.removeSubrange(place.item...)
+        if turns[place.turn].items.isEmpty { turns.removeLast() }
+        places = [:]
+        for (turn, made) in turns.enumerated() {
+            for (item, entry) in made.items.enumerated() { places[entry.id] = Place(turn: turn, item: item) }
+        }
+        retrying = false
+        settle()
     }
 
     private func unique(turn id: String) -> String {

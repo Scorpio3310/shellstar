@@ -362,6 +362,8 @@ extension CodexAppServer {
         /// The turn stops. Its end still comes as `turn/completed`.
         case turnInterrupt
         case modelList(ModelListResponse)
+        /// The thread went back. Its response has the thread as it is now, which the app does not read.
+        case threadRevert
         case failed(RPCError)
         /// A result that does not read as its request's response, kept as it came.
         case unknown(JSON)
@@ -377,6 +379,8 @@ extension CodexAppServer {
             case .turnStart: self = read(Reply.turnStart)
             case .turnInterrupt: self = .turnInterrupt
             case .modelList: self = read(Reply.modelList)
+            case .threadRevert: self = .threadRevert
+            case .other: self = .unknown(result)
             }
         }
     }

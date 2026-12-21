@@ -498,10 +498,11 @@ extension ChatAttachments {
             && event.charactersIgnoringModifiers?.lowercased() == "v"
     }
 
-    /// The sight of the chat's model, by its id or alias in the engine's list. The one place it is decided: a profile of
-    /// each model's abilities can take the place of the list's word here.
+    /// The sight of the chat's model, by its id or alias in the engine's list. The one place it is decided: the model's
+    /// profile (`ModelProfile`), what the engine says and else what its family does.
     static func vision(of model: String, in models: [Model]) -> ChatVision {
-        ChatVision(models.first { $0.id == model || (!$0.alias.isEmpty && $0.alias == model) }?.vision)
+        let listed = models.first { $0.id == model || (!$0.alias.isEmpty && $0.alias == model) }
+        return ChatVision(ModelProfile(id: listed?.id ?? model, traits: listed?.traits ?? ModelTraits(), context: listed?.limit).vision.value)
     }
 
     /// The kinds of a drop the composer takes: files (by both their names, as the Finder gives them), files still to be

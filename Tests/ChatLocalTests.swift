@@ -1,0 +1,178 @@
+import Foundation
+
+extension Tests {
+    /// The Chat view's help for slow and flaky local models: the turn's phases, its figures, and the checks.
+    @MainActor static func chatLocal() {
+        // MARK: What oMLX says it does
+        let activity = Data(#"""
+            {"active_models": {"models": [
+              {"id": "other", "is_loading": true, "loading_elapsed_seconds": 3},
+              {"id": "Qwen3-8B", "is_loading": false, "waiting": [],
+               "prefilling": [{"request_id": "a", "processed": 2048, "total": 31000, "speed": 1450.5, "eta": 20, "cached_tokens": 18600},
+                              {"request_id": "b", "processed": 100, "total": 50000, "speed": 900}],
+               "generating": [{"request_id": "c", "generated_tokens": 40, "tokens_per_second": 38.2}]}
+            ]}}
+            """#.utf8)
+        let read = EngineTurnActivity.omlx(activity, model: ["qwen3-8b-alias", "Qwen3-8B"])
+        check(read?.reading == EngineTurnActivity.Reading(done: 2048, total: 31000, cached: 18600, speed: 1450.5, left: 20)
+              && read?.writing == EngineTurnActivity.Writing(tokens: 40, speed: 38.2) && read?.loading == nil && read?.queued == nil
+              && EngineTurnActivity.omlx(activity, model: ["other"])?.loading == EngineTurnActivity.Loading(seconds: 3, left: nil)
+              && EngineTurnActivity.omlx(activity, model: ["missing"]) == nil && EngineTurnActivity.omlx(Data("[]".utf8), model: ["x"]) == nil,
+              "oMLX's live list: the chat's model by any name, the prompt furthest read, the reply being written, a load")
+
+        // MARK: Phases
+        let reading = EngineTurnActivity.Reading(done: 12400, total: 31000, cached: 18600, speed: 1450, left: 12)
+        check(ChatTurnPhase.of(doing: "Working", engine: EngineTurnActivity(reading: reading), waiting: 5) == .reading(reading)
+              && ChatTurnPhase.of(doing: "Working", engine: EngineTurnActivity(loading: .init(seconds: 2, left: 30)), waiting: 5) == .loading(left: 30)
+              && ChatTurnPhase.of(doing: "Starting", engine: EngineTurnActivity(queued: 2), waiting: nil) == .queued(2)
+              && ChatTurnPhase.of(doing: "Working", engine: nil, waiting: 3) == .reading(nil)
+              && ChatTurnPhase.of(doing: "Working", engine: nil, waiting: 1) == .other("Working")
+              && ChatTurnPhase.of(doing: "Writing", engine: EngineTurnActivity(reading: reading), waiting: nil) == .writing
+              && ChatTurnPhase.of(doing: "Waiting for you", engine: EngineTurnActivity(reading: reading), waiting: 9) == .other("Waiting for you"),
+              "The phase: what streams first, then what the engine says, then a model asked 2 seconds ago without an answer reads its prompt")
+        check(ChatTurnPhase.reading(reading).words == "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached"
+              && ChatTurnPhase.reading(nil).words == "Reading prompt" && ChatTurnPhase.loading(left: 65).words == "Loading model · about 1:05 left"
+              && ChatTurnPhase.loading(left: nil).words == "Loading model" && ChatTurnPhase.queued(3).words == "Waiting for the engine · 2 ahead"
+              && ChatTurnPhase.thinking.writes && !ChatTurnPhase.reading(nil).writes,
+              "Each phase in words, with how far the prompt is read and what the cache held")
+        check(ChatPhaseLine.help(.reading(nil), waited: 25).contains("normal") && !ChatPhaseLine.help(.reading(nil), waited: 5).contains("normal"),
+              "After 20 seconds of reading, the line says that a long agent prompt takes that long on a local model")
+
+        // MARK: Figures
+        let meter = ChatTurnMeter(), start = Date(timeIntervalSince1970: 1_000_000)
+        meter.take(.turnStarted(id: "t1"), turn: "t1", at: start)
+        meter.take(.user(id: "u1", ChatUserMessage(text: "Fix it")), turn: "t1", at: start)
+        check(meter.waiting(at: start.addingTimeInterval(4)) == 4, "Until the first token, the meter counts the wait")
+        meter.take(.thinkingDelta(id: "k1", "Let me look."), turn: "t1", at: start.addingTimeInterval(20))
+        check(meter.waiting(at: start.addingTimeInterval(21)) == nil, "Once the model answers, there is no wait")
+        meter.take(.toolStarted(id: "c1", name: "Read", kind: .read, title: "a.swift"), turn: "t1", at: start.addingTimeInterval(22))
+        meter.take(.toolFinished(id: "c1", output: "x", failed: false), turn: "t1", at: start.addingTimeInterval(23))
+        check(meter.waiting(at: start.addingTimeInterval(25)) == 2, "After a tool call the model is asked again, and the wait starts over")
+        meter.take(.textDelta(id: "m1", String(repeating: "word ", count: 80)), turn: "t1", at: start.addingTimeInterval(26))
+        meter.take(.textDelta(id: "m1", "done"), turn: "t1", at: start.addingTimeInterval(30))
+        meter.take(.turnEnded(.endTurn, usage: ChatUsage(input: 2000, cachedInput: 18000, output: 120)), turn: nil, at: start.addingTimeInterval(30))
+        let figures = meter.figures["t1"]
+        check(figures?.firstToken == 20 && figures?.output == 120 && figures?.generation == 20 && figures?.cached == 0.9
+              && figures?.prefill == 100 && meter.waiting(at: start.addingTimeInterval(40)) == nil,
+              "A turn's figures: the first token's wait, the tokens over the time spent writing, the cache's share, the new prompt over the wait")
+        check(figures?.line == "First token 20 s · prefill 100 tok/s · 20 tok/s · 120 tokens · cache 90 %"
+              && ChatTurnFigures(firstToken: 1.26).line == "First token 1.3 s",
+              "The footer says them in one line")
+        meter.take(.turnStarted(id: "t2"), turn: "t2", at: start.addingTimeInterval(50))
+        meter.heard(EngineTurnActivity(reading: reading))
+        meter.heard(EngineTurnActivity(writing: .init(tokens: 64, speed: 41)))
+        meter.take(.textDelta(id: "m2", "Hi"), turn: "t2", at: start.addingTimeInterval(52))
+        meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: start.addingTimeInterval(53))
+        check(meter.figures["t2"]?.prefill == 1450 && meter.figures["t2"]?.generation == 41 && meter.figures["t2"]?.output == 64
+              && meter.figures["t2"].map { abs(($0.cached ?? 0) - 0.6) < 0.001 } == true && meter.engine == nil,
+              "What the engine said during the turn wins over the guesses, and is forgotten when the turn ends")
+
+        // MARK: Checks
+        check(ChatCheck.toolAsText(#"<tool_call>{"name": "read_file", "arguments": {"path": "a.ts"}}</tool_call>"#)
+              && ChatCheck.toolAsText("<function=run_shell>\n<parameter=command>ls</parameter>\n</function>")
+              && ChatCheck.toolAsText(#"{"name": "bash", "arguments": {"command": "ls"}}"#)
+              && ChatCheck.toolAsText("```json\n{\"name\": \"bash\", \"parameters\": {\"command\": \"ls\"}}\n```")
+              && !ChatCheck.toolAsText("Tool calls look like this:\n```\n<tool_call>{\"name\": \"x\"}</tool_call>\n```\nas the docs say.")
+              && !ChatCheck.toolAsText("I'll read the file next.") && !ChatCheck.toolAsText(#"The config is {"name": "app", "version": 1}."#),
+              "A tool call written as text, in the formats models use, but not one shown as code or a JSON object in a sentence")
+        check(ChatCheck.leaked("<|channel|>analysis<|message|>The user wants") == "<|channel|>" && ChatCheck.leaked("Done.</think>") == "</think>"
+              && ChatCheck.leaked("Use `<think>` tags?\n```\n<think>\n```") == nil && ChatCheck.leaked("All good.") == nil,
+              "The model's own tokens in its words, but not in code")
+        let lines = (1 ... 7).map { _ in "I will now check the file again." }.joined(separator: "\n")
+        let phrase = String(repeating: "and then the model said that ", count: 40)
+        check(ChatCheck.repeats("Start\n" + lines) && ChatCheck.repeats(phrase) && !ChatCheck.repeats(String(repeating: "-", count: 900))
+              && !ChatCheck.repeats((1 ... 40).map { "Line \($0) of the report, with its own words." }.joined(separator: "\n"))
+              && !ChatCheck.repeats(String(repeating: "}\n", count: 20)),
+              "Output that goes round in a loop, but not a rule, numbered lines or closing braces")
+
+        var transcript = ChatTranscript(session: ChatSession(harness: "pi", folder: "/p", model: "m", permission: .ask))
+        var checks = ChatChecks(), notes: [(id: String, note: ChatNote)] = []
+        func apply(_ event: ChatEvent) {
+            transcript.apply(event)
+            for found in checks.notes(after: event, in: transcript) {
+                notes.append(found)
+                transcript.apply(.notice(id: found.id, found.note))
+            }
+        }
+        apply(.turnStarted(id: "t1"))
+        apply(.user(id: "u1", ChatUserMessage(text: "Look")))
+        for index in 1 ... 4 {
+            apply(.toolStarted(id: "c\(index)", name: "read", kind: .read, title: "src/a.ts"))
+            apply(.toolInput(id: "c\(index)", #"{"path":"src/a.ts"}"#))
+            apply(.toolFinished(id: "c\(index)", output: "same", failed: false))
+        }
+        apply(.text(id: "m1", "<tool_call>{\"name\": \"read\", \"arguments\": {}}</tool_call>"))
+        apply(.turnEnded(.endTurn, usage: nil))
+        let loopNote = transcript.item("shellstar-check-tool-loop-t1").flatMap { item -> ChatNote? in if case .notice(let note) = item.content { note } else { nil } }
+        check(notes.map(\.id) == ["shellstar-check-tool-loop-t1", "shellstar-check-tool-loop-t1", "shellstar-check-tool-as-text-t1"]
+              && notes[0].note.text.contains("3 times in a row (src/a.ts)") && notes[0].note.level == .warning
+              && loopNote?.text.contains("4 times in a row (src/a.ts)") == true
+              && transcript.turns.last?.items.filter { $0.id.hasPrefix("shellstar-check-") }.count == 2,
+              "Each finding is said once a turn, as a note in the conversation: the loop from its third call on, counting, the call as text at the turn's end")
+
+        // MARK: A model with less context than its harness needs to start
+        check(HarnessStart.needs("codex") == 16 * 1024 && HarnessStart.needs("claude") == 18 * 1024 && HarnessStart.needs("qwen") == 13 * 1024
+              && HarnessStart.needs("opencode") == 13 * 1024 && HarnessStart.needs("pi") == 6 * 1024 && HarnessStart.needs("copilot") == nil,
+              "What each harness needs to start: its measured prompt and room for a first exchange, in whole K")
+        let omlx = OMLXEngine(cli: "/nowhere/omlx-cli")
+        let ollama = OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/nowhere", folder: URL(fileURLWithPath: "/nowhere"))
+        func endpoint(_ preset: EndpointPreset) -> EndpointEngine {
+            EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080", preset: preset), key: "", helper: "/nowhere", live: EndpointLive())
+        }
+        check(ContextShortfall.of(model: "Qwen3-8B", context: 8192, harness: "codex", engine: omlx)?.text
+              == "Qwen3-8B has 8K of context; Codex needs about 16K to start — pick a larger context in oMLX (the model's context window in its settings) or another model.",
+              "An 8K model for Codex on oMLX: what it has, what Codex needs, and where oMLX sets it")
+        check(ContextShortfall.of(model: "llama3:8b", context: 8192, estimated: true, harness: "qwen", engine: ollama)?.text
+              == "llama3:8b most likely has 8K of context; Qwen Code needs about 13K to start — pick a larger context in Ollama (its Context length setting, or the model's num_ctx) or another model."
+              && ContextShortfall.of(model: "m", context: 4096, harness: "opencode", engine: endpoint(.lmstudio))?.place == "in LM Studio (the Context Length the model is loaded with)"
+              && ContextShortfall.of(model: "m", context: 4096, harness: "goose", engine: endpoint(.llama))?.place == "in llama-server (its --ctx-size)"
+              && ContextShortfall.of(model: "m", context: 4096, harness: "pi", engine: endpoint(.generic))?.place == "on the server",
+              "Each engine's own setting is named, and a window not yet known is said as likely")
+        check(ContextShortfall.of(model: "m", context: 32 * 1024, harness: "codex", engine: omlx) == nil
+              && ContextShortfall.of(model: "m", context: nil, harness: "codex", engine: omlx) == nil
+              && ContextShortfall.of(model: "m", context: 8192, harness: "copilot", engine: omlx) == nil
+              && ContextShortfall.of(model: "m", context: 16 * 1024, harness: "claude", engine: omlx) == nil,
+              "Nothing is said of a model with room, one whose window is not known, a harness not measured, or one under Claude Code's own floor, which says why already")
+    }
+
+    /// The ACP harnesses' Chat view: the events their engine makes of a recording, taken as the Chat view takes them,
+    /// time each turn and pass the checks without a word.
+    @MainActor static func chatLocalAcp() async throws {
+        for harness in ["qwen", "opencode"] {
+            let run = try await acpReplayed(harness, harness)
+            let events = run.watch.events
+            await run.engine.stop()
+            var transcript = ChatTranscript(session: ChatSession(harness: harness, folder: acpProject, model: "demo-model", permission: .ask))
+            let meter = ChatTurnMeter()
+            var checks = ChatChecks(), noted: [String] = []
+            var counted: [String: Int] = [:], said: Int?
+            let start = Date()
+            for (index, event) in events.enumerated() {
+                transcript.apply(event)
+                // A fifth of a second from one event to the next.
+                meter.take(event, turn: transcript.openTurn?.id, at: start.addingTimeInterval(Double(index) / 5))
+                for (id, note) in checks.notes(after: event, in: transcript) {
+                    noted.append(id)
+                    transcript.apply(.notice(id: id, note))
+                }
+                if case .usage(let usage) = event { said = usage.output }
+                if case .turnEnded = event, let last = transcript.turns.last?.id {
+                    counted[last] = said
+                    said = nil
+                }
+            }
+            let written = transcript.turns.filter { turn in
+                turn.stop != nil && turn.items.contains { if case .assistant = $0.content { true } else { false } }
+            }
+            let figures = written.compactMap { meter.figures[$0.id] }
+            check(written.count >= 5 && figures.count == written.count
+                  && figures.allSatisfy { ($0.firstToken ?? 0) >= 0.1 && ($0.output ?? 0) > 0 && !$0.line.isEmpty }
+                  && noted.isEmpty, "\(harness): every turn it wrote in has its figures under it, and the checks say nothing of a sound run")
+            if harness == "qwen" {
+                check(counted.values.contains { $0 > 0 }
+                      && written.allSatisfy { turn in counted[turn.id].map { $0 == meter.figures[turn.id]?.output } ?? true },
+                      "qwen: a turn's tokens are Qwen Code's own count of them")
+            }
+        }
+    }
+}

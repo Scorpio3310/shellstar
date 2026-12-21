@@ -300,6 +300,8 @@ struct SettingsRow: View {
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
             }
+        case "restore-chats":
+            toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
         default:
             toggle(Binding(get: { state.menuBar }, set: state.setMenuBar))
         }
@@ -336,8 +338,14 @@ struct SettingsRow: View {
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
-        case "restore-chats":
-            toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+        case "new-chats":
+            SettingLine(text: text) {
+                Picker(text.title, selection: Binding(get: { state.newChats }, set: state.setNewChats)) {
+                    Text("Chat View").tag(ChatSurface.chat)
+                    Text("Terminal").tag(ChatSurface.terminal)
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
         case "stuck-chats":
             toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
         case "network-watch":

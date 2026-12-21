@@ -352,8 +352,11 @@ extension ChatLaunch {
     /// nothing to them itself, so that they are the harness's alone, and it starts the harness with `words`, such as
     /// Claude Code's stream-json options or Codex's `app-server`. Everything else stays as `make` set it: the shell,
     /// the environment, Block Internet's profile and the chat's proxy. Only a chat for the window can be one.
-    func piped(_ words: [String]) throws -> ChatLaunch {
+    /// `adding`: variables of the harness's own that only its stream takes, such as Claude Code's for its task list.
+    func piped(_ words: [String], adding extra: [String: String] = [:]) throws -> ChatLaunch {
         guard !words.isEmpty, words.allSatisfy(printable) else { throw LauncherError.invalid }
+        guard extra.allSatisfy({ !$0.key.isEmpty && $0.key.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }
+                                 && printable($0.value) }) else { throw LauncherError.invalid }
         var values: [String: String] = [:]
         for entry in environment {
             guard let cut = entry.firstIndex(of: "=") else { continue }
@@ -362,7 +365,79 @@ extension ChatLaunch {
         guard values["SHELLSTAR_EMBEDDED"] == "1" else { throw LauncherError.invalid }
         values["SHELLSTAR_EMBEDDED"] = Self.pipes
         values[Self.pipeWordsVariable] = words.joined(separator: "\n")
+        values.merge(extra) { $1 }
         return ChatLaunch(executable: executable, arguments: arguments, environment: ChatEnvironment.list(values),
                           directory: directory, start: start, browserPass: browserPass, network: network)
+    }
+}
+
+/// One run of a chat's program on pipes, in the Chat view: what a run in a terminal keeps of its shell (see
+/// `OpenChat.begin`). The program leads everything it starts, so the hooks and the browser's helper know the chat by
+/// it, as they know a terminal's chat by its shell (`OpenChat.process`); the launch's own proxy is told of it, and from
+/// then on counts the chat's connections for the Network view, and refuses them with Block Internet; and a Hermes
+/// Agent chat's browser pass is kept while the run lasts. The engine starts the program away from the main actor
+/// (`start`), and the chat ends the run once its program has gone, or once the chat has left Chat mode (`end`).
+final class ChatPipeRun: Sendable {
+    let chat: UUID
+    private let state = Mutex(State())
+    private struct State {
+        var leader: ProcessEntry?
+        var network: ChatNetwork?
+        var pass: HermesBrowser.Pass?
+        var over = false
+    }
+
+    init(chat: UUID) { self.chat = chat }
+
+    /// The program, from its start until the run is over.
+    var leader: ProcessEntry? { state.withLock { $0.leader } }
+    var network: ChatNetwork? { state.withLock { $0.network } }
+    var browserPass: HermesBrowser.Pass? { state.withLock { $0.pass } }
+    var over: Bool { state.withLock { $0.over } }
+
+    /// Starts the chat's launch on pipes, with the harness's `words` and `extra` variables (see `ChatLaunch.piped`).
+    /// A run that is over starts nothing: the chat was closed or moved meanwhile. What the launch holds, its proxy and
+    /// its pass, goes with a program that could not start, or with a run that ended while it started. An engine that
+    /// starts its program again in the same run, as an ACP agent does on another model, has ended the one before: its
+    /// proxy and pass go as the next one starts.
+    func start(_ launch: ChatLaunch, words: [String], adding extra: [String: String] = [:]) throws -> ChatPipe {
+        let pipe: ChatPipe
+        do {
+            guard !over else { throw ChatEngineError.notRunning }
+            pipe = try ChatPipe.start(try launch.piped(words, adding: extra))
+        } catch {
+            Self.release(launch.network, launch.browserPass)
+            throw error
+        }
+        let (late, before) = state.withLock { state -> (Bool, (ChatNetwork?, HermesBrowser.Pass?)) in
+            guard !state.over else { return (true, (nil, nil)) }
+            let before = (state.network, state.pass)
+            state.leader = pipe.leader
+            state.network = launch.network
+            state.pass = launch.browserPass
+            // Within the lock, so that a run that ends meanwhile never leaves a proxy that counts as begun.
+            if let leader = pipe.leader { launch.network?.begin(chat: chat, leader: leader) }
+            return (false, before)
+        }
+        // The program before it in this run has ended: what it held goes.
+        Self.release(before.0 === launch.network ? nil : before.0, before.1 == launch.browserPass ? nil : before.1)
+        // The engine ends the program, as whatever ended the run ends the engine.
+        if late { Self.release(launch.network, launch.browserPass) }
+        return pipe
+    }
+
+    /// The run is over: no process counts as the chat's by this program any more, the proxy stops and closes what went
+    /// through it, and the pass's folder goes. Again does nothing.
+    func end() {
+        let (network, pass) = state.withLock { state -> (ChatNetwork?, HermesBrowser.Pass?) in
+            defer { state = State(over: true) }
+            return (state.network, state.pass)
+        }
+        Self.release(network, pass)
+    }
+
+    private static func release(_ network: ChatNetwork?, _ pass: HermesBrowser.Pass?) {
+        network?.end()
+        if let pass { HermesBrowser.discard(pass) }
     }
 }

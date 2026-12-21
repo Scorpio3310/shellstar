@@ -15,10 +15,13 @@ actor FakeChatEngine: ChatEngine {
     private let levels: [String], atStart: Bool
     private let offered: Mutex<[String]>
     nonisolated var efforts: [String] { offered.withLock { $0 } }
+    /// The harness's own modes, as an engine that has them says them.
+    nonisolated let modes: [ChatModeOption]
 
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
-    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false) {
+    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, modes: [ChatModeOption] = []) {
         self.harness = harness
+        self.modes = modes
         levels = efforts
         atStart = offeredAtStart
         offered = Mutex(offeredAtStart ? [] : efforts)
@@ -72,6 +75,26 @@ actor FakeChatEngine: ChatEngine {
     }
     /// What the program would say by itself.
     func say(_ events: ChatEvent...) { for event in events { continuation.yield(event) } }
+
+    // Going back, as each harness can (see ChatRewind.swift).
+    nonisolated var rewinding: ChatRewinding { ChatRewinding.standard(harness) }
+    func rewindPreview(before message: String) async throws -> ChatRewindPreview {
+        asked.append("preview \(message)")
+        return ChatRewindPreview(files: ["/Users/person/project/Cart.swift"], added: 3, removed: 1, possible: true)
+    }
+    func rewind(before message: String, turn: String, files: Bool) async throws {
+        asked.append("rewind \(message) \(turn)" + (files ? " files" : ""))
+    }
+    /// Claude Code takes words with a refusal; the others' refusal is a refusal alone.
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool {
+        guard !words.isEmpty, harness == "claude" else {
+            try await respond(to: approval, with: option)
+            return false
+        }
+        asked.append("respond \(approval) \(option.rawValue): \(words)")
+        continuation.yield(.approvalResolved(id: approval, .chosen(option)))
+        return true
+    }
 }
 
 /// Everything a pipe's program says, as it comes, for the checks to wait on.
@@ -116,6 +139,8 @@ extension Tests {
         chatStatus()
         chatDiffs()
         chatLines()
+        chatLocal()
+        try await chatLocalAcp()
         try await chatEngine()
         try await chatPipes(root)
         try await chatLaunch(root)

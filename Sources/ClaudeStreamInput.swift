@@ -31,6 +31,15 @@ enum ClaudeStreamControl: Sendable, Equatable {
     /// `initialize`'s answer, as `--effort` sets it at the start (the `apply_flag_settings` request). Nil goes back to
     /// the default. Claude Code answers success to a level it does not have as well, and keeps the one before.
     case effort(String?)
+    /// Puts the files back as they were at the person's message with this id, from the copies Claude Code keeps with
+    /// `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING`. With `dryRun` it only says what would change: `canRewind`,
+    /// `filesChanged`, `insertions` and `deletions`.
+    case rewindFiles(String, dryRun: Bool)
+    /// Takes the conversation back to before the person's message with this id: it and all after it go. Answers
+    /// `rewound` and the message's words, `prefillText`.
+    case rewindConversation(String)
+    /// Any other request, by its subtype, with its fields: `get_settings`, `mcp_status`, `mcp_toggle`, `rename_session`.
+    case other(String, [String: ClaudeStreamJSON] = [:])
 }
 
 /// The app's answer to a can_use_tool request.
@@ -124,6 +133,9 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
             case .contextUsage: ["subtype": .string("get_context_usage")]
             case .effort(let level): ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null])]
+            case .rewindFiles(let message, let dryRun): ["subtype": .string("rewind_files"), "user_message_id": .string(message), "dry_run": .bool(dryRun)]
+            case .rewindConversation(let message): ["subtype": .string("rewind_conversation"), "target_message_uuid": .string(message)]
+            case .other(let subtype, let fields): fields.merging(["subtype": .string(subtype)]) { _, own in own }
             }
             return .object(["type": .string("control_request"), "request_id": .string(id), "request": .object(request)])
         case .permission(let id, let answer):

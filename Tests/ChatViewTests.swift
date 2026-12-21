@@ -124,6 +124,7 @@ extension Tests {
         chatViewScroll()
         chatViewDiffWidth()
         try await chatViewMove(root)
+        try await chatConversation()
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -149,6 +150,10 @@ extension Tests {
             case .notice: "notice"
             case .compaction: "compaction"
             case .changes(_, let files): "changes \(files.count)"
+            case .proposal: "proposal"
+            case .planned: "planned"
+            case .footer: "footer"
+            case .problem: "problem"
             }
         }
         check(kinds == ["user", "thinking", "tools 2", "text", "tools 2", "approval"],
@@ -181,7 +186,8 @@ extension Tests {
 
         let codex = cartTranscript(CartScript().codex, harness: "codex")
         let ends = ChatBlock.of(codex.turns)
-        guard case .changes(_, let files)? = ends.last else { return check(false, "A Codex turn ends with what it changed") }
+        // The reply's actions come under its changes.
+        guard case .footer? = ends.last, case .changes(_, let files)? = ends.dropLast().last else { return check(false, "A Codex turn ends with what it changed") }
         check(files.map(\.path) == [CartScript().folder + "/src/lib/cart.ts", CartScript().folder + "/src/lib/cart.test.ts"]
               && files.map(\.added) == [2, 4] && files.map(\.removed) == [1, 0],
               "A finished Codex turn ends with its changes, file by file")
@@ -201,12 +207,12 @@ extension Tests {
     }
 
     static func chatViewWords() {
-        let claude = OpenChat.still(folder: "/p", model: large, tool: "claude", phase: .running), pi = OpenChat.still(folder: "/p", model: large, tool: "pi", phase: .running)
+        let claude = OpenChat.still(folder: "/p", model: large, tool: "claude", phase: .running), other = OpenChat.still(folder: "/p", model: large, tool: "openclaw", phase: .running)
         check(ChatSurfacePicker.fit(claude, room: 520) == .words && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width) == .words
               && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width - 1) == .symbols
               && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth) == .symbols
               && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth - 1) == nil && ChatSurfacePicker.fit(claude, room: nil) == nil
-              && ChatSurfacePicker.fit(pi, room: 520) == nil,
+              && ChatSurfacePicker.fit(other, room: 520) == nil,
               "Chat | Terminal is in words in a wide toolbar, in symbols in a narrower one, and gone where there is no room for it, or for a harness without a Chat view")
         let chat = cartTranscript(CartScript().claude)
         func call(_ id: String, _ transcript: ChatTranscript = chat) -> ChatToolCall {
@@ -508,10 +514,10 @@ extension Tests {
         let terminals = state.terminals
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         check(!state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "Without a chat shown there is nothing to move")
-        let pi = OpenChat.still(folder: folder, model: large, tool: "pi", phase: .running)
-        pi.note(session: "5c4b3a29-1807-4f6e-9d5c-4b3a29180f7e")
-        terminals.add(pi)
-        state.show(pi)
+        let openclaw = OpenChat.still(folder: folder, model: large, tool: "openclaw", phase: .running)
+        openclaw.note(session: "5c4b3a29-1807-4f6e-9d5c-4b3a29180f7e")
+        terminals.add(openclaw)
+        state.show(openclaw)
         check(!state.enabled(.chatView), "A chat of a harness without a Chat view has nowhere to move")
         let fresh = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running)
         terminals.add(fresh)
@@ -549,7 +555,7 @@ extension Tests {
         state.perform(.chatView)
         check(await soon { chat.surface == .terminal && moves.resumed == [id] } && state.title(.chatView) == "Show in Chat View",
               "Show in Terminal moves it back, and the same conversation goes on in a terminal")
-        for open in [pi, fresh, chat, other] { terminals.close(open) }
+        for open in [openclaw, fresh, chat, other] { terminals.close(open) }
     }
 
     // MARK: Moves
@@ -564,8 +570,11 @@ extension Tests {
         check(ChatSurface.terminalWords("codex", permission: .plan, effort: "high")
                 == ["-a", "on-request", "-s", "read-only", "-c", #"model_reasoning_effort="high""#]
               && ChatSurface.terminalWords("codex", permission: .bypass, effort: nil) == ["-a", "never", "-s", "danger-full-access"]
-              && ChatSurface.terminalWords("pi", permission: .auto, effort: "high").isEmpty,
-              "Codex's terminal takes the mode as its options and the effort as a setting, and a harness without a Chat view gets none")
+              && ChatSurface.terminalWords("openclaw", permission: .auto, effort: "high").isEmpty
+              && ChatSurface.terminalWords("pi", permission: .bypass, effort: "high") == ["--thinking", "high"]
+              && ChatSurface.terminalWords("pi", permission: .ask, effort: "a b").isEmpty,
+              "Codex's terminal takes the mode as its options and the effort as a setting, Pi's the effort alone, and a harness "
+              + "without a Chat view gets none")
         // What `codex --help` 0.179.0 lists for -a and -s. It refuses "untrusted" as it starts: "approval_policy = "untrusted"
         // is no longer supported".
         let approvals: Set<String> = ["on-request", "never"], sandboxes: Set<String> = ["read-only", "workspace-write", "danger-full-access"]
@@ -881,8 +890,9 @@ extension Tests {
         }
         let script = CartScript(folder: folder)
         /// A chat in the Chat view whose engine says `events` after the person's message.
-        func chat(_ harness: String, permission: ChatPermission, message: String, events: [ChatEvent]) -> (OpenChat, ChatSessionController, FakeChatEngine) {
-            let engine = FakeChatEngine(harness: harness)
+        func chat(_ harness: String, permission: ChatPermission, message: String, events: [ChatEvent],
+                  modes: [ChatModeOption] = []) -> (OpenChat, ChatSessionController, FakeChatEngine) {
+            let engine = FakeChatEngine(harness: harness, modes: modes)
             let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: message)
             chat.note(session: harness == "codex" ? "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" : "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
             terminals.add(chat)
@@ -950,6 +960,45 @@ extension Tests {
         try render(window, "ChatView-Codex-" + suffix, Self.chatViewSize)
         terminals.close(codex)
 
+        // Nearly full: over the composer a strip says so, with Compact Now and New Chat from Summary.
+        let (full, nearly, _) = chat("claude", permission: .acceptEdits, message: "Add the gift card step to checkout.", events: [
+            .textDelta(id: "text-f", "The gift card step is in, between the address and the payment, and the cart tests pass."),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 900, cachedInput: 113_000, output: 240, context: 115 * 1024, window: 128 * 1024))])
+        spin { nearly.status == .idle && nearly.turns.last?.stop != nil && state.contextPanel(full).crowded }
+        state.show(full)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        let crowded = state.contextPanel(full)
+        check(ChatContextStrip.shown(crowded, putAway: nil) && crowded.percent == "90%" && crowded.compact.enabled
+              && state.summaryRefusal(full) == nil,
+              "At 90% of the window the strip offers Compact Now and New Chat from Summary · " + suffix)
+        try render(window, "ChatView-NearlyFull-" + suffix, Self.chatViewSize)
+        terminals.close(full)
+
+        // Codex's hooks wait for trust: the card over the composer asks, as Codex's terminal does.
+        let hooks = [ChatHookTrust.Hook(key: "/<session-flags>/config.toml:post_tool_use:0:0", hash: "sha256:74da", event: "postToolUse",
+                                        command: HookWiring.command + " codex PostToolUse", source: "sessionFlags"),
+                     ChatHookTrust.Hook(key: "/<session-flags>/config.toml:stop:0:0", hash: "sha256:07ce", event: "stop",
+                                        command: HookWiring.command + " codex Stop", source: "sessionFlags"),
+                     ChatHookTrust.Hook(key: "/Users/someone/.codex/config.toml:stop:0:0", hash: "sha256:9a1b", event: "stop",
+                                        command: "say 'Codex is done'", source: "user", changed: true)]
+        let trusting = TrustingChatEngine(hooks)
+        let hooked = OpenChat.still(folder: folder, model: large, tool: "codex", mode: .resume, phase: .running, title: "Run the cart tests.")
+        hooked.note(session: "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d")
+        terminals.add(hooked)
+        let review = ChatSessionController(harness: "codex", folder: folder, model: large, permission: .auto, session: hooked.session) { _ in trusting }
+        hooked.enterChat(review, resting: false)
+        review.load(nil)
+        Task { try? await review.send("Run the cart tests.") }
+        spin { review.hookTrust != nil && review.turns.last?.stop != nil }
+        state.show(hooked)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(review.hookTrust?.hooks == hooks && review.status == .idle, "A Codex chat whose hooks wait for trust shows the card · " + suffix)
+        try render(window, "ChatView-HookTrust-" + suffix, Self.chatViewSize)
+        try render(AnyView(ChatHookTrustCard(conversation: review, listed: true).frame(width: ChatColumn.width).padding(20)
+                    .background(ChatColumn.page)),
+                   "HookTrustCard-" + suffix, CGSize(width: ChatColumn.width + 40, height: 260))
+        terminals.close(hooked)
+
         // What fills the context, as Claude Code answers /context.
         let (report, reportChat, _) = chat("claude", permission: .acceptEdits, message: "/context", events: [
             .notice(id: "context-1", ChatNote(level: .info, text: CartScript.context)),
@@ -977,6 +1026,24 @@ extension Tests {
         try render(window, "ChatView-CodexAsks-" + suffix, Self.chatViewSize)
         terminals.close(codexAsks)
 
+        // Pi asks through the app's extension for it, with that one's choices, in its modes (PiRpcEngine, PiChat).
+        let (piAsking, piAsks, _) = chat("pi", permission: .ask, message: "Run the cart tests, then fix what fails.", events: [
+            .toolStarted(id: "pi-bash-1", name: "bash", kind: .execute, title: "npm test -- cart"),
+            .toolInput(id: "pi-bash-1", #"{"command":"npm test -- cart"}"#),
+            .usage(ChatUsage(input: 4_100, cachedInput: 0, output: 70, context: 14 * 1024, window: 128 * 1024)),
+            .approval(id: "approval:pi-bash-1", ChatApproval(tool: "pi-bash-1", kind: .execute, summary: "Run npm test -- cart",
+                                                             detail: "npm test -- cart", options: ChatApprovalChoice.options(PiChat.choices),
+                                                             choices: PiChat.choices))], modes: PiChat.modes)
+        spin { piAsks.pendingApproval != nil && piAsks.usage != nil }
+        piAsks.turnBegan = Date().addingTimeInterval(-6)
+        state.show(piAsking)
+        check(piAsking.surface == .chat && piAsks.permissionMode.title == "Ask First" && piAsks.permissionModes.map(\.title) == PiChat.modes.map(\.name)
+              && state.status(of: piAsking).contains { $0.text.hasPrefix("14K of ") }
+              && piAsks.pendingApproval.flatMap { ChatApprovalWords.note($0.approval, harness: "pi") } == "Allow for This Chat: Every command, until this chat ends.",
+              "A Pi chat in the Chat view asks before a command, in Pi's modes from the app's extension · " + suffix)
+        try render(window, "ChatView-PiAsks-" + suffix, Self.chatViewSize)
+        terminals.close(piAsking)
+
         // A Codex chat from the last time the app ran, back in the Chat view: its turns read from what Codex 0.179.0 wrote.
         let restoredID = "01a29459-8c23-7921-8a89-ef969940d507"
         let codexHome = fm.temporaryDirectory.appendingPathComponent("shellstar-render-codex-\(suffix)-\(getpid())")
@@ -984,10 +1051,12 @@ extension Tests {
         try? fm.removeItem(at: codexHome)
         try fm.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/codex-rollout/restored-0.179.0.jsonl"), to: rollout)
-        let reads = terminals.chatMode.history
+        let reads = terminals.chatMode.history, writtenDown = terminals.chatMode.recorded
         terminals.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: codexHome) }
+        terminals.chatMode.recorded = { ChatSurface.recorded(harness: $0, folder: $1, session: $2, codex: codexHome) }
         terminals.restore([KeptChat(folder: folder, harness: "codex", model: large, session: restoredID, surface: .chat)])
         terminals.chatMode.history = reads
+        terminals.chatMode.recorded = writtenDown
         if let restored = terminals.chats.last, let conversation = restored.conversation {
             spin { conversation.loaded }
             state.show(restored)
@@ -1013,7 +1082,81 @@ extension Tests {
         check(moved.notice != nil, "The note about the move shows until the next reply begins · " + suffix)
         try render(window, "ChatView-Moved-" + suffix, Self.chatViewSize)
         terminals.close(movedChat)
+
+        // A local model reads a long agent prompt before its first word, as oMLX says it, and a finished turn on one
+        // with its figures under it and the checks' notes in it.
+        let (readingChat, reading, _) = chat("codex", permission: .ask, message: "Why does the cart drop the discount?", events: [])
+        reading.meter.heard(EngineTurnActivity(reading: .init(done: 12_400, total: 31_000, cached: 18_600, speed: 1_450, left: 12)))
+        reading.turnBegan = Date().addingTimeInterval(-21)
+        state.show(readingChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(ChatTurnPhase.of(doing: ChatProgress.doing(reading.transcript.openTurn), engine: reading.meter.engine, waiting: 21).words
+              == "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached",
+              "While a local model reads its prompt, the line under the chat says how far · " + suffix)
+        try render(window, "ChatView-LocalReading-" + suffix, Self.chatViewSize)
+        terminals.close(readingChat)
+
+        let read: [ChatEvent] = (1 ... 3).flatMap { index -> [ChatEvent] in
+            [.toolStarted(id: "read-\(index)", name: "commandExecution", kind: .execute, title: "sed -n 1,80p src/lib/cart.ts"),
+             .toolInput(id: "read-\(index)", #"{"command":"/bin/zsh -lc 'sed -n 1,80p src/lib/cart.ts'"}"#),
+             .toolFinished(id: "read-\(index)", output: "export function total(items: Item[], code?: string) {", failed: false)]
+        }
+        let (localChat, local, _) = chat("codex", permission: .auto, message: "Fix the discount, then run the tests.", events: read + [
+            .text(id: "said-local", "<tool_call>\n{\"name\": \"edit\", \"arguments\": {\"path\": \"src/lib/cart.ts\"}}\n</tool_call>"),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 2_480, cachedInput: 28_520, output: 1_204, context: 31 * 1024, window: 64 * 1024))])
+        spin { local.status == .idle && local.transcript.openTurn == nil }
+        if let last = local.turns.last?.id {
+            local.meter.figures[last] = ChatTurnFigures(firstToken: 21.4, prefill: 1_450, generation: 38, output: 1_204, cached: 0.92)
+        }
+        state.show(localChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        let noted = local.turns.last?.items.compactMap { item -> String? in if case .notice = item.content { item.id } else { nil } } ?? []
+        check(noted == ["shellstar-check-tool-loop-" + (local.turns.last?.id ?? ""), "shellstar-check-tool-as-text-" + (local.turns.last?.id ?? "")],
+              "A local model that runs one command three times and writes its edit as text gets two quiet notes · " + suffix)
+        try render(window, "ChatView-LocalChecks-" + suffix, Self.chatViewSize)
+        terminals.close(localChat)
+
+        // Qwen Code over the Agent Client Protocol, as its engine says a turn: timed by the same meter, its tokens Qwen
+        // Code's own count of them.
+        let thought = "The code is applied before the shipping, so an order just over 50 € never counts it."
+        let answer = "The cart applies the code before it adds the shipping, so a code for orders over 50 € leaves the shipping out. "
+            + "`total()` in src/lib/cart.ts should add the shipping first."
+        let (qwenChat, qwen, _) = chat("qwen", permission: .ask, message: "Why does the cart drop the discount?", events: [
+            .thinkingDelta(id: "qwen-thought-1", thought), .thinking(id: "qwen-thought-1", text: thought, summary: nil),
+            .usage(ChatUsage(input: 1_810, cachedInput: 4_200, output: 96, context: 6_106)),
+            .textDelta(id: "qwen-text-2", answer), .text(id: "qwen-text-2", answer),
+            .usage(ChatUsage(input: 1_840, cachedInput: 4_200, output: 312, context: 6_352)),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 1_840, cachedInput: 4_200, output: 312, context: 6_352, window: 32 * 1024))])
+        spin { qwen.status == .idle && qwen.transcript.openTurn == nil }
+        let qwenFigures = qwen.turns.last.flatMap { qwen.meter.figures[$0.id] }
+        check(qwenFigures?.output == 312 && qwenFigures?.line.hasSuffix("312 tokens · cache 70 %") == true,
+              "A Qwen Code turn in the Chat view has its figures under it, from Qwen Code's own counts · " + suffix)
+        state.show(qwenChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "ChatView-LocalAcp-" + suffix, Self.chatViewSize)
+        terminals.close(qwenChat)
+
+        // A model with 8K of context for Codex, which needs about 16K to start: said over the composer before the first
+        // message, and the chat starts all the same.
+        let listed = state.catalog
+        state.catalog.models.append(Model(id: "Qwen3-4B-8K", alias: "", loaded: true, loading: false, favorite: false, limit: 8192,
+                                          reason: "", blocked: false, estimated: false))
+        let smallChat = OpenChat.still(folder: folder, model: "Qwen3-4B-8K", tool: "codex", mode: .new, phase: .running, title: "New chat",
+                                       engine: state.engine)
+        terminals.add(smallChat)
+        let smallEngine = FakeChatEngine(harness: "codex")
+        let small = ChatSessionController(harness: "codex", folder: folder, model: "Qwen3-4B-8K", permission: .ask) { _ in smallEngine }
+        smallChat.enterChat(small, resting: false)
+        small.load(nil)
+        state.show(smallChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(state.contextShortfall(of: smallChat)?.text.hasPrefix("Qwen3-4B-8K has 8K of context; Codex needs about 16K to start") == true
+              && small.turns.isEmpty, "A chat whose model has less context than Codex needs to start says so over the composer · " + suffix)
+        try render(window, "ChatView-SmallContext-" + suffix, Self.chatViewSize)
+        terminals.close(smallChat)
+        state.catalog = listed
         state.recent = [:]
         state.select(state.projects[0])
+        try renderChatConversation(state, suffix, render: render)
     }
 }

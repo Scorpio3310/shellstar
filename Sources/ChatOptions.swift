@@ -133,7 +133,8 @@ struct ChatCapabilities: Equatable, Sendable {
     var plan = true
     /// Keeps a to-do list as it works, which the view shows (`ChatEvent.plan`).
     var todo = true
-    /// Can go back to an earlier message of the conversation.
+    /// Can go back to an earlier message of the conversation: Edit on the person's messages. How far it goes back, and
+    /// whether it puts the files back too, is the engine's `ChatEngine.rewinding`.
     var rewind = false
     /// Can branch a conversation off into a new one.
     var fork = false
@@ -163,6 +164,14 @@ struct ChatCapabilities: Equatable, Sendable {
     /// Going on with a conversation, the harness says its past turns again, and they take the place of the ones the
     /// chat had (Codex's app-server, ACP's `session/load`).
     var replays = false
+    /// Begins a conversation of its own in the Chat view, with no terminal first: a new chat can start there
+    /// (Settings › Chats › Open New Chats In).
+    var begins = true
+    /// Compacts the conversation when asked, as Claude Code takes /compact for a message (`ChatEngine.compact`): Compact
+    /// in the context's popover, and the strip over the composer as the context fills up. A harness whose engine offers
+    /// a compact command of its own compacts with that, as Codex's and an ACP agent's may (see
+    /// `ChatSessionController.compacts`).
+    var compacts = true
 
     /// What the harness can do before its program has said, as the app knows each harness. An ACP agent says more of
     /// it as it starts (see `AcpEngine`).
@@ -170,15 +179,21 @@ struct ChatCapabilities: Equatable, Sendable {
         var can = ChatCapabilities()
         switch harness {
         case "claude":
+            can.rewind = true
             return can
         case "codex":
+            can.rewind = true
             can.turnDiff = true
             can.replays = true
+            // Codex compacts with its compact command (`thread/compact/start`), once its engine offers it.
+            can.compacts = false
             return can
         case "pi":
-            // Pi's RPC: no modes, no approvals, no plan and no questions of its own.
-            can.plan = false; can.todo = false; can.questions = false; can.modes = false; can.approvals = false
-            can.compaction = false
+            // Pi's RPC (see `PiRpcEngine`): no plan and no to-do list. Its modes and approvals are the app's extension's
+            // (`PiChat`), its questions other extensions' dialogs; it says its past turns again, and compacts when asked.
+            can.plan = false; can.todo = false
+            can.replays = true
+            can.compacts = true
             return can
         default:
             break
@@ -187,6 +202,7 @@ struct ChatCapabilities: Equatable, Sendable {
         // compacts. Questions, plans and to-do lists are each harness's own.
         can.replays = true
         can.compaction = false
+        can.compacts = false
         can.questions = false
         switch harness {
         case "copilot":
@@ -197,9 +213,10 @@ struct ChatCapabilities: Equatable, Sendable {
         case "vibe":
             can.plan = false
         case "omp":
-            can.diffs = false
+            // Its edits' diffs, as Goose's, are read from the calls' input and output (see `AcpHarness.diffs`).
+            break
         case "goose":
-            can.plan = false; can.todo = false; can.diffs = false; can.sessionList = false
+            can.plan = false; can.todo = false; can.sessionList = false
         case "opencode":
             break
         case "hermes":

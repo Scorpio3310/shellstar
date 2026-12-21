@@ -25,11 +25,12 @@ struct ChatHistory: Equatable, Sendable {
         !word.isEmpty && word.count <= 32 && word.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
     }
 
-    /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, or Codex's rollout
-    /// where `CodexStore` does. Nil for another harness, or when there is no such conversation.
+    /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, Codex's rollout
+    /// where `CodexStore` does, Pi's file of it where `PiStore` does, or an ACP harness's records (`AcpHistory`). Nil for
+    /// another harness, or when there is no such conversation.
     /// The pictures of Claude Code's transcript, which keeps them only in it, are kept in `pictures` to be shown.
     static func read(harness: String, folder: String, session: String, claude: URL = Sessions.root,
-                     codex: URL = CodexStore.root, pictures: URL? = ChatAttachments.home) -> ChatHistory? {
+                     codex: URL = CodexStore.root, pi: URL? = nil, pictures: URL? = ChatAttachments.home) -> ChatHistory? {
         guard KeptChat.named(session) else { return nil }
         switch harness {
         case "claude":
@@ -44,8 +45,16 @@ struct ChatHistory: Equatable, Sendable {
             var history = of(CodexHistory.events(read.lines, cut: read.cut, pictures: pictures), harness: harness, folder: folder)
             (history.permission, history.effort) = CodexHistory.settings(read.lines)
             return history
+        case "pi":
+            guard folder.hasPrefix("/"), let url = PiStore.pi.file(of: session, folder: folder, in: pi), let read = lines(of: url) else { return nil }
+            let said = PiHistory.events(read.lines, folder: folder)
+            var history = of(said.events, harness: harness, folder: folder)
+            history.usage = history.usage ?? said.usage
+            history.model = said.model
+            history.effort = said.effort
+            return history
         default:
-            return nil
+            return AcpHistory.read(harness: harness, session: session, folder: folder.isEmpty ? nil : folder)
         }
     }
 
@@ -84,7 +93,8 @@ enum ClaudeHistory {
     /// `pictures`: where the pictures of the person's messages are kept to be shown. Without it a message shows none.
     static func events(_ lines: [Substring], folder: String, cut: Bool = false, pictures: URL? = nil) -> [ChatEvent] {
         var reader = Reader(folders: [folder], waiting: cut, pictures: pictures)
-        for line in lines { reader.take(line) }
+        // A conversation that went back to an earlier message is read as it is now.
+        for line in current(lines) { reader.take(line) }
         return reader.end()
     }
 
@@ -134,6 +144,9 @@ enum ClaudeHistory {
         var blocks: [String: Int] = [:]
         /// The tool calls, by their ids, with their names and inputs.
         var calls: [String: (name: String, input: ClaudeStreamJSON)] = [:]
+        /// The task list, as the task tools said it (see `ClaudeStreamTasks`), and the open turn's id, which its plan is named by.
+        var tasks = ClaudeStreamTasks()
+        var turn = ""
 
         init(folders: [String], waiting: Bool, pictures: URL?) {
             self.folders = folders
@@ -179,6 +192,7 @@ enum ClaudeHistory {
             close(replied ? .endTurn : .cancelled)
             waiting = false
             let id = user.uuid ?? "prompt-\(events.count)"
+            turn = id
             events.append(.turnStarted(id: id))
             // The transcript holds each picture's bytes, and Claude Code's copy of the file is gone with its temporary folder.
             let kept = pictures.map { folder in images.compactMap { Data(base64Encoded: $0.data).flatMap { ChatAttachments.keep($0, in: folder) } } }
@@ -234,7 +248,7 @@ enum ClaudeHistory {
                                       ChatCompaction(automatic: meta?["trigger"]?.string == "auto", before: meta?["preTokens"]?.int, done: true)))
         }
 
-        /// A tool call, shown as the stream shows it: the plan for TodoWrite, a question for AskUserQuestion, else a call
+        /// A tool call, shown as the stream shows it: the plan for TodoWrite and the task tools, a question for AskUserQuestion, else a call
         /// with its title, its input and what an edit changes.
         mutating func use(_ call: ClaudeStreamToolUse) {
             guard !call.id.isEmpty, calls[call.id] == nil else { return }
@@ -242,6 +256,8 @@ enum ClaudeHistory {
             switch call.name {
             case "TodoWrite":
                 events.append(.plan(id: call.id, ClaudeStreamTools.todos(call.input)))
+            case _ where ClaudeStreamTasks.tools.contains(call.name):
+                break
             case "AskUserQuestion":
                 let parts = (call.input["questions"]?.array ?? []).compactMap(ClaudeStreamQuestion.init).map(ClaudeStreamTools.part)
                 if !parts.isEmpty { events.append(.question(id: call.id, ChatQuestion(parts: parts))) }
@@ -263,6 +279,11 @@ enum ClaudeHistory {
             guard let call = calls[id] else { return }
             switch call.name {
             case "TodoWrite":
+                return
+            case _ where ClaudeStreamTasks.tools.contains(call.name):
+                if !result.isError, tasks.take(call.name, input: call.input, result: made, text: result.text) {
+                    events.append(.plan(id: "plan:" + turn, tasks.todos))
+                }
                 return
             case "AskUserQuestion":
                 events.append(.questionResolved(id: id, result.isError ? .cancelled : .answered(Self.answers(call.input, made))))

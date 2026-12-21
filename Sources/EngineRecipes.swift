@@ -292,9 +292,10 @@ enum Recipe {
             }
         }
         // As oMLX starts it: a plan's classifier would wait longer for a local model than it may, and a language
-        // server that joins mid-chat changes the tools at the head of the prompt, which is then read again.
+        // server that joins mid-chat changes the tools at the head of the prompt, which is then read again. And AGENTS.md
+        // is read beside CLAUDE.md, as in the app's own settings (`ProjectInstructions.claudeBridge`).
         if !words.contains(where: { $0 == "--settings" || $0.hasPrefix("--settings=") }) {
-            words = ["--settings", #"{"useAutoModeDuringPlan":false}"#] + words
+            words = ["--settings", #"{"useAutoModeDuringPlan":false,"# + ProjectInstructions.claudeBridgeJSON + "}"] + words
         }
         if !words.contains(where: { $0 == "--disallowedTools" || $0 == "--disallowed-tools" }) {
             words = ["--disallowedTools", "LSP"] + words

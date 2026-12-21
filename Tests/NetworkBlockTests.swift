@@ -322,9 +322,11 @@ extension Tests {
         hub.policy = NetworkPolicy()
         third.view.send(txt: "\n")
         check(await until { third.over }, "The chat ends")
+        // Which conversation it was, as Claude Code says it: with a second chat in the folder nothing is guessed.
+        third.note(session: "third")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:blocked:quiet") }, "An ended chat that goes on runs as it ran")
+        check(await until { screen(third).contains("RAN:resume:claude:third:blocked:quiet") }, "An ended chat that goes on runs as it ran: \(screen(third).suffix(300))")
         third.view.send(txt: "\n")
         check(await until { third.over }, "It ends again")
         hub.change(third.id, blocked: false, quiet: false)

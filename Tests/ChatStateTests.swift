@@ -1871,13 +1871,13 @@ extension Tests {
         chat.note(session: "3c2b1a09-8f7e-4d6c-9b5a-493827160fe2")
         chats.add(chat)
         let moving = Task { await chat.switchToChat() }
-        check(await until { chat.surface == .chat && chat.moving }, "The move to the Chat view begins")
+        check(await until { chat.surface == .chat && chat.moving == .chat }, "The move to the Chat view begins")
         let back = await chat.switchToTerminal()
         let moved = await moving.value
         check(back == .refused("This chat is still moving. Try again in a moment.") && moved == .switched(note: ChatSurface.prefill(chat.harness))
               && log.lines.isEmpty && chat.surface == .chat,
               "Moving back while the terminal still ends is refused, and the first move goes through: \(back) \(moved)")
-        check(await until { chat.running } && log.starts.count == 1 && !chat.moving && chat.refusal(to: .terminal) == nil,
+        check(await until { chat.running } && log.starts.count == 1 && chat.moving == nil && chat.refusal(to: .terminal) == nil,
               "One program runs, in the Chat view, and the chat may move again")
         chats.close(chat)
         _ = await until { !chats.busy }

@@ -133,7 +133,8 @@ struct ChatCapabilities: Equatable, Sendable {
     var plan = true
     /// Keeps a to-do list as it works, which the view shows (`ChatEvent.plan`).
     var todo = true
-    /// Can go back to an earlier message of the conversation.
+    /// Can go back to an earlier message of the conversation: Edit on the person's messages. How far it goes back, and
+    /// whether it puts the files back too, is the engine's `ChatEngine.rewinding`.
     var rewind = false
     /// Can branch a conversation off into a new one.
     var fork = false
@@ -178,8 +179,10 @@ struct ChatCapabilities: Equatable, Sendable {
         var can = ChatCapabilities()
         switch harness {
         case "claude":
+            can.rewind = true
             return can
         case "codex":
+            can.rewind = true
             can.turnDiff = true
             can.replays = true
             // Codex compacts with its compact command (`thread/compact/start`), once its engine offers it.

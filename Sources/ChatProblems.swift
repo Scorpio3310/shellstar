@@ -17,6 +17,8 @@ enum ChatProblem: Equatable, Sendable {
     case refused
     /// The program went by itself, with what it said.
     case exited(String)
+    /// The program went with no error: it was stopped, or ended well. The next message starts it again.
+    case stopped
 
     /// The problem a turn's end says, if any.
     static func of(_ stop: ChatTurn.Stop?) -> ChatProblem? {
@@ -44,6 +46,7 @@ enum ChatProblem: Equatable, Sendable {
         case .tooLarge: "The conversation no longer fits the model’s context"
         case .refused: "The model would not answer"
         case .exited: "The harness stopped"
+        case .stopped: "The harness stopped. The next message starts it again."
         }
     }
 
@@ -55,7 +58,7 @@ enum ChatProblem: Equatable, Sendable {
         switch self {
         case .failed(let words): words
         case .tooLarge(let words), .exited(let words): words
-        case .cut, .refused: nil
+        case .cut, .refused, .stopped: nil
         }
     }
 
@@ -64,6 +67,7 @@ enum ChatProblem: Equatable, Sendable {
         case .cut: "text.append"
         case .tooLarge: "rectangle.compress.vertical"
         case .refused: "hand.raised"
+        case .stopped: "stop.circle"
         case .failed, .exited: "exclamationmark.triangle.fill"
         }
     }
@@ -71,7 +75,7 @@ enum ChatProblem: Equatable, Sendable {
     var serious: Bool {
         switch self {
         case .failed, .tooLarge, .exited: true
-        case .cut, .refused: false
+        case .cut, .refused, .stopped: false
         }
     }
 }
@@ -97,9 +101,14 @@ extension ChatBlock {
     }
 
     /// The column's blocks with the program's end: a turn that the program's going ended says so, and a program that went
-    /// with no turn open has a card of its own at the end.
+    /// with no turn open has a card of its own at the end. One that went with no error says so in a line, after a
+    /// conversation that has something in it.
     static func ending(_ placed: [Placed], phase: ChatSessionController.Phase) -> [Placed] {
-        guard case .ended(let error?) = phase else { return placed }
+        guard case .ended(let said) = phase else { return placed }
+        guard let error = said else {
+            guard !placed.isEmpty else { return placed }
+            return placed + [Placed(block: .problem(turn: ChatProblem.program, .stopped), turn: ChatProblem.program)]
+        }
         var all = placed
         if let last = all.last, case .problem(let turn, let problem) = last.block, problem.words == error {
             all[all.count - 1] = Placed(block: .problem(turn: turn, .exited(error)), turn: last.turn)
@@ -164,7 +173,7 @@ struct ChatProblemCard: View {
         switch problem {
         case .failed: return newest && conversation.prompt(of: turn) != nil
         case .cut, .tooLarge: return newest
-        case .refused: return false
+        case .refused, .stopped: return false
         case .exited: return true
         }
     }
@@ -216,7 +225,7 @@ struct ChatProblemCard: View {
             guard newest else { return nil }
             return conversation.compacts ? "Compact the conversation to make room for more, or go on in \(name)’s terminal."
                 : "Go on in \(name)’s terminal, which can compact the conversation, or begin a new chat."
-        case .refused: return nil
+        case .refused, .stopped: return nil
         case .exited: return "Restart it to go on with the conversation here, or open the conversation in \(name)’s terminal."
         }
     }
@@ -242,7 +251,7 @@ struct ChatProblemCard: View {
                         .buttonStyle(.borderedProminent)
                 }
             }
-        case .refused:
+        case .refused, .stopped:
             EmptyView()
         case .exited:
             Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }

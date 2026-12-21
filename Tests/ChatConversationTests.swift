@@ -25,6 +25,62 @@ extension Tests {
         chatConversationFiles()
         chatConversationRevert()
         chatConversationToolTabs()
+        try await chatConversationRevertNote()
+        chatConversationRewindAgrees()
+        chatConversationPlanned()
+    }
+
+    /// The next message after a revert in the Review sheet tells the harness which files it should read again; the
+    /// bubble shows that apart and quietly, and Edit leaves it out.
+    static func chatConversationRevertNote() async throws {
+        check(ChatRevert.told("Go on.", files: []) == "Go on.", "With nothing taken back the message is as it is")
+        let told = ChatRevert.told("Go on.", files: ["src/a.ts", "b.ts"])
+        check(told == "Go on.\n\n(I reverted your changes to src/a.ts and b.ts in the Review sheet.)", "The message tells the harness")
+        let parted = ChatRevert.parted(told)
+        check(parted.text == "Go on." && parted.note == "Reverted src/a.ts and b.ts in the Review sheet", "The bubble shows the note apart")
+        check(ChatRevert.parted("Just words").note == nil && ChatRevert.parted(ChatRevert.told("", files: ["a.ts"])).text.isEmpty,
+              "A message without the note has none, and a note alone leaves no words")
+        check(ChatRevert.relative("/p/src/a.ts", folder: "/p") == "src/a.ts" && ChatRevert.relative("b.ts", folder: "/p") == "b.ts"
+              && ChatRevert.relative("/elsewhere/c.ts", folder: "/p") == "/elsewhere/c.ts", "Files are named by their paths in the project")
+
+        let engine = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+        conversation.untold = ["src/a.ts"]
+        conversation.draft = "Run the tests"
+        try await conversation.submit()
+        _ = await waitFor { conversation.status == .working }
+        let asked = await engine.asked
+        check(asked.contains("send Run the tests\n\n(I reverted your changes to src/a.ts in the Review sheet.)") && conversation.untold.isEmpty,
+              "The next message carries the note, once")
+        check(conversation.unanswered?.text == "Run the tests", "What goes back to the composer is the person's words alone")
+        await conversation.end()
+    }
+
+    /// Edit shows where the harness says it can go back, and its engine says how.
+    static func chatConversationRewindAgrees() {
+        for harness in ["claude", "codex", "pi", "copilot", "qwen", "vibe", "omp", "goose", "opencode", "hermes", "openclaw"] {
+            check(ChatCapabilities.standard(harness).rewind == !ChatRewinding.standard(harness).isEmpty,
+                  "What \(harness) can take back agrees with its capabilities")
+        }
+    }
+
+    /// Codex's plan in plan mode is a plan in the column, not a reply.
+    static func chatConversationPlanned() {
+        var chat = ChatTranscript(session: ChatSession(id: "s", harness: "codex", folder: "/p", model: large, permission: .ask))
+        chat.apply(.turnStarted(id: "t1"))
+        chat.apply(.user(id: "u1", ChatUserMessage(text: "Plan the cart fix")))
+        chat.apply(.textDelta(id: ChatText.planID("p1"), "# Fix"))
+        guard case .planned(let item, let text)? = ChatBlock.of(chat.turns).last else { return check(false, "A plan being written is a plan") }
+        check(item.id == ChatText.planID("p1") && text.streaming && ChatText.isPlan(item.id) && !ChatText.isPlan("p1"), "as it is written")
+        chat.apply(.text(id: ChatText.planID("p1"), "# Fix the cart\n\n1. Round the total"))
+        chat.apply(.text(id: "m1", "That is the plan."))
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        let blocks = ChatBlock.of(chat.turns)
+        check(blocks.contains { if case .planned(_, let text) = $0 { !text.streaming && text.text.hasPrefix("# Fix the cart") } else { false } }
+              && blocks.contains { if case .text(let item, _) = $0 { item.id == "m1" } else { false } },
+              "and once it is whole, beside the reply")
+        check(ChatFinding.texts(blocks.first { if case .planned = $0 { true } else { false } }!).joined().contains("Round the total"),
+              "Find looks through it")
     }
 
     private static func waitFor(_ limit: Duration = .seconds(5), _ done: () async -> Bool) async -> Bool {
@@ -334,8 +390,11 @@ extension Tests {
               "A reply cut at its longest keeps the notes of other things")
 
         let placed = ChatBlock.placed(chat.turns)
-        check(ChatBlock.ending(placed, phase: .running) == placed && ChatBlock.ending(placed, phase: .ended(error: nil)) == placed,
-              "A program that runs, or that was ended, has no card")
+        check(ChatBlock.ending(placed, phase: .running) == placed, "A program that runs has no card")
+        let stopped = ChatBlock.ending(placed, phase: .ended(error: nil))
+        check(stopped.count == placed.count + 1 && stopped.last?.block == .problem(turn: ChatProblem.program, .stopped)
+              && ChatProblem.stopped.words == nil && ChatBlock.ending([], phase: .ended(error: nil)).isEmpty,
+              "One that went with no error says so in a line, after a conversation that has something in it")
         let gone = ChatBlock.ending(placed, phase: .ended(error: "Codex exited with status 1"))
         check(gone.count == placed.count + 1 && gone.last?.block == .problem(turn: ChatProblem.program, .exited("Codex exited with status 1")),
               "A program that went with no turn open has a card of its own at the end")
@@ -717,6 +776,19 @@ extension Tests {
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         try render(window, "ChatView-Problems-" + suffix, Self.chatViewSize)
         terminals.close(failing)
+
+        // Codex's plan in plan mode, and the next message after a revert in the Review sheet.
+        let (codexPlanning, _, _) = chat("codex", permission: .ask, turns: [
+            ("Plan how to fix the cart total with discount codes.", [
+                .text(id: ChatText.planID("p1"), Self.cartPlan),
+                .text(id: "m1", "Say the word and I will start on it."), ended]),
+            (ChatRevert.told("Start on it, but leave the tests as they are.", files: ["src/lib/cart.test.ts"]), [
+                .text(id: "m2", "Starting with `src/lib/cart.ts`."), ended]),
+        ])
+        state.show(codexPlanning)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        try render(window, "ChatView-Planned-" + suffix, Self.chatViewSize)
+        terminals.close(codexPlanning)
         state.recent = [:]
         state.select(state.projects[0])
     }

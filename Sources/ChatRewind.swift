@@ -69,10 +69,11 @@ extension ChatSessionController {
     /// No turn runs and nothing is on its way: the conversation can go back.
     var still: Bool { transcript.openTurn == nil && queued.isEmpty && phase != .starting }
 
-    /// Whether the person's message `id` can be written again: the harness can go back, and no turn runs. A harness
-    /// that goes back by turns takes only a message that begins its turn, not one sent into a turn that ran.
+    /// Whether the person's message `id` can be written again: the harness can go back (`ChatCapabilities.rewind`), and
+    /// no turn runs. A harness that goes back by turns takes only a message that begins its turn, not one sent into a
+    /// turn that ran.
     func editable(_ id: String) -> Bool {
-        guard rewinding.contains(.conversation), still, let found = messages.first(where: { $0.item.id == id }) else { return false }
+        guard capabilities.rewind, still, let found = messages.first(where: { $0.item.id == id }) else { return false }
         guard rewinding.contains(.turns) else { return true }
         let turn = turns.first { $0.id == found.turn }
         let first = turn?.items.first { item in
@@ -101,7 +102,8 @@ extension ChatSessionController {
             edit.heldFiles = attachments
         }
         editing = edit
-        draft = message.text
+        // The note of files taken back went with the message once; what it said is the harness's now.
+        draft = ChatRevert.parted(message.text).text
         attachments = message.attachments
         guard rewinding.contains(.files) else { return }
         Task { [weak self] in

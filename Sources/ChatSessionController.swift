@@ -79,6 +79,9 @@ final class ChatSessionController {
     @ObservationIgnored var unanswered: ChatUserMessage?
     /// The parts of the chat's changes the person took back, by `ChatRevert.key`: they are left out of its changes.
     var reverted: Set<String> = []
+    /// The files the person took changes back from since the last message, by their paths in the project: the next
+    /// message tells the harness, which would otherwise go on from the files as it left them (see `ChatRevert.told`).
+    var untold: [String] = []
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
@@ -305,7 +308,9 @@ final class ChatSessionController {
 
     /// Sends the person's message. A chat with nothing running starts its harness first.
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
-        try await ready().send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: sight)))
+        let files = untold
+        try await ready().send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
+        untold.removeAll { files.contains($0) }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
     }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's

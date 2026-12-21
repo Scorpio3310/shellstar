@@ -600,10 +600,14 @@ actor CodexAppServerEngine: ChatEngine {
             guard ours(event.threadId) else { return }
             join(event.turnId)
             finished(event.item, turn: event.turnId)
-        case .agentMessageDelta(let delta), .planDelta(let delta):
+        case .agentMessageDelta(let delta):
             guard ours(delta.threadId) else { return }
             join(delta.turnId)
             emit(.textDelta(id: delta.itemId, delta.delta))
+        case .planDelta(let delta):
+            guard ours(delta.threadId) else { return }
+            join(delta.turnId)
+            emit(.textDelta(id: ChatText.planID(delta.itemId), delta.delta))
         case .reasoningSummaryTextDelta(let delta):
             guard ours(delta.threadId) else { return }
             join(delta.turnId)
@@ -777,7 +781,8 @@ actor CodexAppServerEngine: ChatEngine {
         case .agentMessage(let message):
             if !message.text.isEmpty { emit(.text(id: message.id, message.text)) }
         case .plan(let plan):
-            if !plan.text.isEmpty { emit(.text(id: plan.id, plan.text)) }
+            // A plan of plan mode, which the column shows as a plan rather than as a reply.
+            if !plan.text.isEmpty { emit(.text(id: ChatText.planID(plan.id), plan.text)) }
         case .reasoning(let whole):
             let came = reasoning.removeValue(forKey: whole.id)
             let content = whole.content ?? [], parts = whole.summary ?? []

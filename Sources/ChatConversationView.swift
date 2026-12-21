@@ -306,6 +306,8 @@ struct ChatBlockView: View {
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):
             ChatChangesCard(conversation: conversation, id: "changes:" + turn, files: files)
+        case .planned(let item, let text):
+            ChatPlannedCard(conversation: conversation, id: item.id, text: text)
         case .proposal(let item, let plan, let call):
             ChatPlanLine(conversation: conversation, id: item.id, words: ChatApprovalWords.planned(call),
                          accepted: call.status == .done, plan: plan)
@@ -337,9 +339,11 @@ struct ChatUserBubble: View {
     }
 
     var body: some View {
-        let long = Self.long(message.text)
+        // What the app said after the person's words, of files taken back in the Review sheet, shows apart and quietly.
+        let (said, note) = ChatRevert.parted(message.text)
+        let long = Self.long(said)
         // A match of find inside it opens it.
-        let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: message.text).isEmpty } ?? false)
+        let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: said).isEmpty } ?? false)
         let editable = conversation?.editable(id) ?? false, editing = !id.isEmpty && edited == id
         HStack(alignment: .bottom, spacing: 6) {
             Spacer(minLength: 80)
@@ -348,7 +352,7 @@ struct ChatUserBubble: View {
                     Text(ChatTimes.short(time)).font(.caption).foregroundStyle(.tertiary).padding(.trailing, 4)
                         .help(time.formatted(date: .complete, time: .shortened))
                 }
-                ChatCopyButton(text: message.text, label: "Copy Message")
+                ChatCopyButton(text: said, label: "Copy Message")
                 if editable {
                     ChatIconButton(symbol: "pencil", label: "Edit Message") { conversation?.edit(id) }
                 }
@@ -357,9 +361,9 @@ struct ChatUserBubble: View {
             .padding(.bottom, 4)
             VStack(alignment: .trailing, spacing: 6) {
                 if !message.attachments.isEmpty { ChatSentAttachments(attachments: message.attachments) }
-                if !message.text.isEmpty {
+                if !said.isEmpty {
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(ChatFinding.marked(message.text, mark))
+                        Text(ChatFinding.marked(said, mark))
                             .textSelection(.enabled)
                             .lineLimit(open ? nil : 10)
                         if long {
@@ -376,6 +380,11 @@ struct ChatUserBubble: View {
                         }
                     }
                 }
+                if let note {
+                    Label(note, systemImage: "arrow.uturn.backward")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                        .help("The message told the harness of this, so that it reads those files again")
+                }
                 if editing {
                     Label("Editing", systemImage: "pencil").font(.caption).foregroundStyle(.tint)
                 }
@@ -384,7 +393,7 @@ struct ChatUserBubble: View {
         .padding(.top, 6)
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Copy Message") { ChatCopy.put(message.text) }
+            Button("Copy Message") { ChatCopy.put(said) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
             if let conversation {
                 Divider()
@@ -392,9 +401,9 @@ struct ChatUserBubble: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: " + message.text)
+        .accessibilityLabel("You: " + said + (note.map { ". " + $0 } ?? ""))
         .accessibilityActions {
-            Button("Copy Message") { ChatCopy.put(message.text) }
+            Button("Copy Message") { ChatCopy.put(said) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
         }
     }

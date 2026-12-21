@@ -354,6 +354,7 @@ extension Tests {
         try await acpOverwrites()
         try acpStandInFolder()
         try acpSignals()
+        acpOpenCodeAsks()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }
@@ -829,6 +830,35 @@ private extension ChatTurn {
 }
 
 extension Tests {
+    /// OpenCode's Build agent asks before it edits or runs a command in the Chat view, and so does the General one it
+    /// hands tasks to; Plan asks before a command and still refuses edits, as its own rules come before the agent's.
+    /// What the launch has in OpenCode's variable already, the app's browser among it, stays as it was.
+    static func acpOpenCodeAsks() {
+        let variable = BrowserWiring.opencodeVariable
+        let made = AcpHarness.environment("opencode", existing: [:])[variable].flatMap(OrderedJSON.parse)
+        func rules(_ config: OrderedJSON?, _ agent: String) -> [String: String] {
+            guard case .object(let members)? = config, case .object(let agents)? = members[member: "agent"],
+                  case .object(let settings)? = agents[member: agent], case .object(let rules)? = settings[member: "permission"] else { return [:] }
+            return Dictionary(rules.compactMap { if case .string(let action) = $0.value { ($0.key, action) } else { nil } }) { $1 }
+        }
+        check(rules(made, "build") == ["edit": "ask", "bash": "ask"] && rules(made, "general") == ["edit": "ask", "bash": "ask"]
+              && rules(made, "plan") == ["bash": "ask"], "acp: OpenCode's Build and General agents ask before edits and commands, Plan before commands")
+        if case .object(let members)? = made {
+            check(members[member: "permission"] == nil, "acp: OpenCode gets no rules of the top level, which would undo Plan's refusal of edits")
+        }
+        let browser = BrowserWiring.opencodeRule
+        let existing = #"{"mcp":{"shellstar-browser":{"type":"local"}},"agent":{"build":{"permission":{"\#(browser)":"allow","bash":"allow"}},"plan":{"permission":"deny"}}}"#
+        let merged = AcpHarness.environment("opencode", existing: [variable: existing])[variable].flatMap(OrderedJSON.parse)
+        check(rules(merged, "build") == [browser: "allow", "bash": "ask", "edit": "ask"] && rules(merged, "plan") == ["*": "deny", "bash": "ask"],
+              "acp: the browser's allow stays, OpenCode's short form keeps its action, and the asks come last: \(rules(merged, "build")) \(rules(merged, "plan"))")
+        if case .object(let members)? = merged {
+            check(members.first?.key == "mcp" && members[member: "mcp"] == OrderedJSON.parse(#"{"shellstar-browser":{"type":"local"}}"#),
+                  "acp: the rest of the launch's configuration stays as it was")
+        }
+        check(AcpHarness.environment("opencode", existing: [variable: "[1]"]).isEmpty && AcpHarness.environment("qwen", existing: [:]).isEmpty,
+              "acp: a configuration that is not an object, and other agents, get nothing")
+    }
+
     /// One harness's real agent, run with the canned model server: SHELLSTAR_ACP_HARNESS names it, SHELLSTAR_ACP_COMMAND
     /// is its command as a JSON array, where "{words}" stands for the engine's words, and SHELLSTAR_ACP_PROJECT the folder.
     /// Only in the VM, with a throwaway home and the canned model server (see the research's `acp-live` folder).
@@ -842,7 +872,11 @@ extension Tests {
         // NAME for the agent again.
         var values = given.filter { !$0.key.hasPrefix("SHELLSTAR_ACP_") && $0.key != "SHELLSTAR_TEST_ONLY" }
         for (key, value) in given where key.hasPrefix("SHELLSTAR_ACP_SET_") { values[String(key.dropFirst("SHELLSTAR_ACP_SET_".count))] = value }
+        // What the app gives the agent's program over the launch's environment, as the Chat view starts it.
+        values.merge(AcpHarness.environment(harness, existing: values)) { $1 }
         let environment = values.map { "\($0.key)=\($0.value)" }
+        // SHELLSTAR_ACP_MUST_ASK=1: the agent is to ask before the command, in Ask First.
+        let mustAsk = given["SHELLSTAR_ACP_MUST_ASK"] == "1"
         var failed = 0
         func say(_ step: String, _ fine: Bool, _ detail: String = "") {
             if !fine { failed += 1 }
@@ -882,7 +916,7 @@ extension Tests {
             say("asks", once != nil, "\(approval.kind) \"\(approval.summary)\" offers \(approval.choices.map { "\($0.option)=\($0.label ?? "-")" })")
             if let once { try await first.respond(to: asked.id, choosing: once.id) }
         } else {
-            say("asks", true, "no approval: it ran without asking")
+            say("asks", !mustAsk, "no approval: it ran without asking")
         }
         chat = await watch.wait(.seconds(60)) { acpEnded($0) >= 2 }
         let tool = chat.turns.last?.items.compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { call } else { nil } }.first

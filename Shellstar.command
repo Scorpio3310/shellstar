@@ -1808,7 +1808,29 @@ embedded_chat() {  # DIR ARGS… — does not return
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
   network_proxy
+  acp_stand_in "$TOOL"
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
+}
+
+# On oMLX, omlx-cli starts Mistral Vibe and Hermes Agent as their terminal programs, `vibe` and `hermes chat --tui`,
+# and has no word for their ACP agents, which the app's Chat view speaks with. A chat on pipes asks for those with the
+# word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last: then omlx-cli finds, first on the
+# PATH, a stand-in that starts the agent instead, with what omlx-cli set up for the terminal program (Vibe's variables,
+# Hermes Agent's config.yaml). Called any other way, as for its version, it is the program itself. The stand-in takes
+# its folder off the PATH and away as the agent starts, so nothing the agent runs meets it.
+acp_stand_in() {  # TOOL
+  local dir agent
+  ((PIPED)) && [ "$ENGINE" = omlx ] && [ "${LAUNCHER[0]}" = "$OMLX_CLI" ] && [ "${PIPE_WORDS[0]:-}" = acp ] || return 0
+  case $1 in
+    vibe) agent='vibe-acp' ;;
+    hermes) agent='hermes acp' ;;
+    *) return 0 ;;
+  esac
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-acp.XXXXXX") || return 0
+  printf '%s\n' '#!/bin/zsh -f' \
+    'here=${0:h}; path=(${path:#$here})' \
+    "if [ \"\${@[-1]:-}\" = acp ]; then rm -rf -- \"\$here\"; exec $agent; fi" \
+    "exec $1 \"\$@\"" > "$dir/$1" && chmod 700 "$dir/$1" && export PATH="$dir:$PATH"
 }
 
 # The tool gets the signal the script got, and a second to finish. Then it is killed: the script
@@ -2014,7 +2036,8 @@ check_native() {
     case $5 in
       claude|codex|pi|omp|qwen|vibe|copilot) [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1 ;;
       opencode) [[ $6 =~ ^ses_[0-9A-Za-z]{4,60}$ ]] || return 1 ;;
-      hermes) [[ $6 =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{4,32}$ ]] || return 1 ;;
+      # Hermes Agent 1.0 names a conversation local-<hex>, in its terminal and over ACP alike; earlier ones by the time.
+      hermes) [[ $6 =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{4,32}$ || $6 =~ ^local-[0-9a-f]{16,64}$ ]] || return 1 ;;
       goose) [[ $6 =~ ^[0-9]{8}_[0-9]{1,6}$ ]] || return 1 ;;
       *) return 1 ;;
     esac

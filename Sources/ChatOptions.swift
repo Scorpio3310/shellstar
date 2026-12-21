@@ -209,9 +209,10 @@ struct ChatCapabilities: Equatable, Sendable {
         case "vibe":
             can.plan = false
         case "omp":
-            can.diffs = false
+            // Its edits' diffs, as Goose's, are read from the calls' input and output (see `AcpHarness.diffs`).
+            break
         case "goose":
-            can.plan = false; can.todo = false; can.diffs = false; can.sessionList = false
+            can.plan = false; can.todo = false; can.sessionList = false
         case "opencode":
             break
         case "hermes":

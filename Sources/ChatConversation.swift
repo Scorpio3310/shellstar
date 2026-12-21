@@ -341,8 +341,8 @@ enum ChatRhythm {
     }
 }
 
-/// What is open in the reading column. Every tool call is a line; one that failed opens by itself, and the person opens
-/// and closes any of them. Thinking starts closed, a summary of reasoning open, and a turn's list of changes without its
+/// What is open in the reading column. Every tool call is a line; one that failed opens by itself, and so does a command
+/// that runs long and prints. The person opens and closes any of them. Thinking starts closed, a summary of reasoning open, and a turn's list of changes without its
 /// diffs. Nothing closes by itself while the person may be looking at it.
 struct ChatFolds: Equatable, Sendable {
     /// The calls the person opened or closed.
@@ -354,12 +354,13 @@ struct ChatFolds: Equatable, Sendable {
     private(set) var watched: Set<String> = []
 
     /// The calls that are open while nobody has chosen. In a turn before the person's eyes (`live`) every failure is, as
-    /// it was when it came. Afterwards only the one that still stands: a later call of its kind that went well, as a run
-    /// of the tests after the fix, put the others right.
-    static func standard(_ group: [ChatItem], live: Bool = false) -> Set<String> {
+    /// it was when it came, and every command that ran long and prints (`long`, see `ChatStepClock`). Afterwards only the
+    /// failure that still stands: a later call of its kind that went well, as a run of the tests after the fix, put the
+    /// others right.
+    static func standard(_ group: [ChatItem], live: Bool = false, long: Set<String> = []) -> Set<String> {
         guard live else { return failure(group).map { [$0] } ?? [] }
         return Set(group.compactMap { item in
-            guard case .tool(let call) = item.content, broke(call), !call.output.isEmpty else { return nil }
+            guard case .tool(let call) = item.content, broke(call) || long.contains(item.id) && !call.denied, !call.output.isEmpty else { return nil }
             return item.id
         })
     }
@@ -378,12 +379,12 @@ struct ChatFolds: Equatable, Sendable {
     /// It failed, and not because it was refused.
     private static func broke(_ call: ChatToolCall) -> Bool { call.status == .failed && !call.denied }
 
-    func opens(_ id: String, in group: [ChatItem], live: Bool = false) -> Bool {
-        chosen[id] ?? Self.standard(group, live: live).contains(id)
+    func opens(_ id: String, in group: [ChatItem], live: Bool = false, long: Set<String> = []) -> Bool {
+        chosen[id] ?? Self.standard(group, live: live, long: long).contains(id)
     }
     /// Opens the call, or closes it. The others stay as they are.
-    mutating func toggle(_ id: String, in group: [ChatItem], live: Bool = false) {
-        chosen[id] = !opens(id, in: group, live: live)
+    mutating func toggle(_ id: String, in group: [ChatItem], live: Bool = false, long: Set<String> = []) {
+        chosen[id] = !opens(id, in: group, live: live, long: long)
     }
 
     /// Has the work of a turn open under its line.

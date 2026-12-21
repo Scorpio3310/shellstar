@@ -12,15 +12,19 @@ struct ChatToolGroup: View {
     var live = false
 
     var body: some View {
+        let long = live ? conversation.meter.clock.long : []
         VStack(alignment: .leading, spacing: 0) {
             ForEach(ChatSteps.of(items)) { step in
                 ChatToolRow(conversation: conversation, id: step.id, call: step.call,
-                            open: conversation.folds.opens(step.id, in: items, live: live),
-                            children: steps(under: step.id, step.call), answers: step.answers) {
-                    withAnimation(ChatMotion.snappy) { conversation.folds.toggle(step.id, in: items, live: live) }
+                            open: conversation.folds.opens(step.id, in: items, live: live, long: long),
+                            children: steps(under: step.id, step.call), answers: step.answers,
+                            brief: step.call.kind == .execute && (step.call.status == .running || long.contains(step.id))) {
+                    withAnimation(ChatMotion.snappy) { conversation.folds.toggle(step.id, in: items, live: live, long: long) }
                 }
             }
         }
+        // A command that runs long opens by itself as one does by hand.
+        .animation(ChatMotion.snappy, value: long)
     }
 
     /// The steps of the agent that a call started. A command, a file or a search starts none, and does not ask: whoever
@@ -40,6 +44,8 @@ struct ChatToolRow: View {
     var children = 0
     /// How the person answered, where it or its agent asked.
     var answers: [ChatSteps.Answer] = []
+    /// A command that runs, or ran long before the person's eyes: it shows the newest lines it printed.
+    var brief = false
     let toggle: () -> Void
     /// What the open call shows first.
     var start = ChatToolTab.shown
@@ -79,7 +85,8 @@ struct ChatToolRow: View {
                 ForEach(Array(call.diffs.enumerated()), id: \.offset) { _, diff in ChatDiffView(diff: diff, path: true, folder: conversation.folder) }
             }
         case .shown, .output:
-            ChatOutputView(output: call.output, tail: call.kind == .execute, command: ChatToolWords.command(call, harness: conversation.harness), tabs: choice)
+            ChatOutputView(output: call.output, tail: call.kind == .execute, command: ChatToolWords.command(call, harness: conversation.harness),
+                           brief: brief, tabs: choice)
         case .input:
             ChatOutputView(output: ChatToolTab.input(call), label: "Copy Input", tabs: choice)
         }
@@ -108,7 +115,17 @@ struct ChatToolRow: View {
         if children > 0 {
             Text(children == 1 ? "1 step" : "\(children) steps").fixedSize()
         }
-        if call.status == .running || call.status == .pending && call.inputState == .streaming {
+        if call.status == .running {
+            // One clock, where the result will stand.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if let time = conversation.meter.clock.words(id, running: true, at: context.date) {
+                    Text(time).monospacedDigit().lineLimit(1)
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            .layoutPriority(1)
+        } else if call.status == .pending, call.inputState == .streaming {
             ProgressView().controlSize(.mini)
         } else if call.status == .pending {
             Text("Waiting").foregroundStyle(ChatInk.warning).fixedSize()
@@ -118,6 +135,9 @@ struct ChatToolRow: View {
         } else if let summary = ChatToolSummary.of(call) {
             Text(summary.text).monospacedDigit().fixedSize()
                 .foregroundStyle(summary.tone == .bad ? ChatColumn.removed : summary.tone == .good ? ChatColumn.added : ChatInk.secondary)
+        }
+        if call.status != .running, let time = conversation.meter.clock.words(id, running: false, at: .now) {
+            Text((ChatToolSummary.of(call) == nil ? "" : "· ") + time).monospacedDigit().fixedSize().padding(.leading, ChatToolSummary.of(call) == nil ? 0 : -3)
         }
         ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
             Text("· " + mark).lineLimit(1).truncationMode(.tail).padding(.leading, -3)
@@ -202,7 +222,8 @@ struct ChatToolTabs: View {
 
 /// A tool call's output, in a box with a header. A command's shows its end, where the result is; other output its start.
 /// Lines that a test runner marks as failed or passed are coloured. Long output opens to all of it, up to `most` lines,
-/// by the button in the header that says how many there are; Copy takes the whole.
+/// by the button in the header that says how many there are; Copy takes the whole. `brief`: only the newest few lines,
+/// for a command that prints as one looks on, so that the box stops growing and the page under it stays still.
 struct ChatOutputView: View {
     let output: String
     var tail = false
@@ -210,29 +231,27 @@ struct ChatOutputView: View {
     var command: String? = nil
     /// What Copy copies.
     var label = "Copy Output"
+    var brief = false
     /// What else the call can show.
     var tabs: ChatToolTabs? = nil
     static let lines = 40
+    static let few = 8
     /// The most lines an output shows opened. Copy takes all of it.
     static let most = 2_000
     @State private var all = false
     @Environment(\.chatType) private var type
 
     var body: some View {
+        if brief, !all { newest } else { long }
+    }
+
+    private var long: some View {
         // The line break that an output ends with is not a line of it.
         let every = (output.hasSuffix("\n") ? output.dropLast() : output[...]).split(separator: "\n", omittingEmptySubsequences: false)
         let limit = all ? Self.most : Self.lines
         let shown = tail ? every.suffix(limit) : every.prefix(limit)
         let left = every.count - shown.count
-        VStack(alignment: .leading, spacing: 0) {
-            ChatWellHeader {
-                if let tabs { tabs } else { Text("Output") }
-            } trailing: {
-                HStack(spacing: 2) {
-                    if every.count > Self.lines { ChatAllLines(count: every.count, all: $all) }
-                    ChatCopyButton(text: output, label: label)
-                }
-            }
+        return box(all || every.count > Self.lines ? every.count : nil) {
             ScrollView([.vertical, .horizontal]) {
                 VStack(alignment: .leading, spacing: 0) {
                     if tail, left > 0 { more(left) }
@@ -248,6 +267,45 @@ struct ChatOutputView: View {
             .defaultScrollAnchor(tail ? .bottomLeading : .topLeading)
             .frame(maxHeight: all ? 520 : 240)
             .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The newest lines, of an output that may be long and grows as it is drawn: only its end is gone through.
+    private var newest: some View {
+        let (lines, count) = Self.newest(output)
+        return box(count > lines.count ? count : nil) {
+            Text(Self.styled(lines.joined(separator: "\n")))
+                .font(type.outputFont)
+                .lineSpacing(2).fixedSize().textSelection(.enabled)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
+        }
+    }
+    /// The last lines printed, `few` at most, and how many there are in all. A line of progress that a tool draws over
+    /// itself, with a return and no new line, counts once, as it is now.
+    static func newest(_ output: String) -> (lines: [String], count: Int) {
+        // A return and a new line are one character in Swift, which `split` would pass over.
+        let end = String(decoding: output.utf8.suffix(6_000), as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+        var lines = end.split(separator: "\n", omittingEmptySubsequences: false).map { String($0.split(separator: "\r").last ?? "") }
+        var empty = 0
+        while lines.last?.allSatisfy(\.isWhitespace) == true { lines.removeLast(); empty += 1 }
+        let breaks = output.utf8.withContiguousStorageIfAvailable { $0.count { $0 == 0x0A } } ?? output.utf8.count { $0 == 0x0A }
+        return (lines.suffix(few).map { String($0.prefix(400)) }, max(lines.count, breaks + 1 - empty))
+    }
+
+    /// The box and its header, with the way to all lines when there are more than it shows.
+    private func box(_ count: Int?, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ChatWellHeader {
+                if let tabs { tabs } else { Text("Output") }
+            } trailing: {
+                HStack(spacing: 2) {
+                    if let count { ChatAllLines(count: count, all: $all) }
+                    ChatCopyButton(text: output, label: label)
+                }
+            }
+            content()
         }
         .chatInset()
         .contextMenu {

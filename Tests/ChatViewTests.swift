@@ -130,6 +130,7 @@ extension Tests {
         chatReadingSteps()
         chatReadingAnswers()
         chatReadingWork()
+        try await chatReadingLong()
         try await chatReadingCard(root)
         try await chatSpeed(root)
         chatViewScroll()

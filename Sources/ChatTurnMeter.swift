@@ -187,6 +187,8 @@ final class ChatTurnMeter {
     private(set) var engine: EngineTurnActivity?
     /// The figures of each finished turn of this run, by the turn's id.
     var figures: [String: ChatTurnFigures] = [:]
+    /// How long each step takes.
+    let clock = ChatStepClock()
 
     @ObservationIgnored private var turn: String?
     @ObservationIgnored private var began: Date?
@@ -211,6 +213,7 @@ final class ChatTurnMeter {
 
     /// Notes an event at `now`, with the turn it went into.
     func take(_ event: ChatEvent, turn open: String?, at now: Date = Date()) {
+        clock.take(event, at: now)
         var inner = event
         while case .child(_, let next) = inner { inner = next }
         if let open, open != turn { begin(open, at: now) }

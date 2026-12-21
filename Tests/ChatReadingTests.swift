@@ -205,6 +205,46 @@ extension Tests {
                 == ["u", "work:t", "note", "answer", "footer:t"], "A warning stays in view")
     }
 
+    /// A command that runs long: its clock on its line, its newest lines under it, and nothing that jumps when it ends.
+    @MainActor static func chatReadingLong() async throws {
+        let clock = ChatStepClock(), start = Date(timeIntervalSinceReferenceDate: 0)
+        func after(_ seconds: TimeInterval) -> Date { start + seconds }
+        clock.take(.toolStarted(id: "a", name: "Bash", kind: .execute, title: "npm test"), at: after(0))
+        clock.take(.toolUpdated(id: "a", ChatToolUpdate(status: .pending)), at: after(1))
+        clock.take(.approval(id: "ask", ChatApproval(tool: "a", kind: .execute, summary: "npm test")), at: after(1))
+        clock.take(.toolUpdated(id: "a", ChatToolUpdate(status: .running)), at: after(100))
+        check(clock.asked["ask"] == after(1) && clock.words("a", running: true, at: after(103)) == nil && clock.words("a", running: true, at: after(152)) == "0:52",
+              "A call's time counts from when it runs, and is said once it is worth it")
+        clock.take(.toolOutputDelta(id: "a", "one"), at: after(160))
+        check(clock.words("a", running: true, at: after(219)) == "1:59" && clock.words("a", running: true, at: after(234)) == "2:14 · nothing printed for 1:14",
+              "A command that has printed and is quiet for a minute says so")
+        clock.take(.toolFinished(id: "a", output: "one", failed: false), at: after(241))
+        check(clock.words("a", running: false, at: after(900)) == "2 min 21 s" && clock.words("b", running: false, at: after(900)) == nil,
+              "Over, its line says how long it took, when that was long")
+
+        let output = (1 ... 180).map { "line \($0)" }.joined(separator: "\n") + "\nfetching 10%\rfetching 90%\n\n"
+        let (lines, count) = ChatOutputView.newest(output)
+        check(lines.count == 8 && lines.last == "fetching 90%" && lines.first == "line 174" && count == 181, "The newest eight lines, one drawn over itself once, of all: \(lines), \(count)")
+        check(ChatOutputView.newest("one").count == 1 && ChatOutputView.newest("a\r\nb\r\n").lines == ["a", "b"] && ChatOutputView.newest(String(repeating: "x\n", count: 90_000)).count == 90_000,
+              "A line alone, Windows line ends, and more than is gone through")
+
+        // The box at the command's end is the box it had.
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
+        var call = ChatToolCall(name: "Bash", kind: .execute, title: "npm test", input: #"{"command":"npm test"}"#, inputState: .whole, status: .running)
+        call.output = output
+        func height(_ status: ChatToolCall.Status, live: Bool) -> CGFloat {
+            var now = call
+            now.status = status
+            let group = ChatToolGroup(conversation: conversation, items: [ChatItem(id: "a", content: .tool(now))], live: live)
+            return NSHostingController(rootView: group).sizeThatFits(in: CGSize(width: 640, height: 9_000)).height
+        }
+        let line = height(.running, live: true)
+        conversation.meter.clock.long = ["a"]
+        let running = height(.running, live: true), done = height(.done, live: true), failed = height(.failed, live: true), later = height(.done, live: false)
+        check(line < 30 && running > 150 && running == done && done == failed && later == line,
+              "It opens once it has run a while, stays as tall when it ends, and is a line again later: \(line), \(running), \(done), \(failed), \(later)")
+    }
+
     /// A change of `lines` lines, a third of them new and one wider than any card.
     static func readingChange(_ lines: Int, path: String = "/someone/cart/src/report.ts") -> DiffModel {
         DiffModel(path: path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (1 ... lines).map { line in

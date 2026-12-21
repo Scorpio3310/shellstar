@@ -1,8 +1,63 @@
 import SwiftUI
 import AppKit
 
-// How a turn shows in time: once it is over and the person has moved on, its work folded into one line over the answer.
-// The logic at the top draws nothing, so that the checks read it as it is.
+// How a turn shows in time: how long each step takes, and once the turn is over and the person has moved on, its work
+// folded into one line over the answer.
+
+// MARK: How long a step takes
+
+/// When each tool call began, how long it took and when it last printed, and since when a card asks, in this app's runs.
+/// What shows a time reads it once a second (`TimelineView`), so nothing here is observed but `long`.
+@MainActor @Observable
+final class ChatStepClock {
+    /// A command that has run this long shows what it prints; one that is over sooner stays a line.
+    static let patience: TimeInterval = 5
+    /// The commands that ran that long. What they print stays open under them after they are over, for as long as the
+    /// person may be looking (`ChatFolds.watched`).
+    var long: Set<String> = []
+    @ObservationIgnored private(set) var began: [String: Date] = [:]
+    @ObservationIgnored private(set) var took: [String: TimeInterval] = [:]
+    @ObservationIgnored private(set) var printed: [String: Date] = [:]
+    @ObservationIgnored private(set) var asked: [String: Date] = [:]
+    @ObservationIgnored private var commands: Set<String> = []
+
+    func take(_ event: ChatEvent, at now: Date = Date()) {
+        switch event {
+        case .child(_, let inner): take(inner, at: now)
+        case .toolStarted(let id, _, let kind, _): if kind == .execute { commands.insert(id) }
+        case .toolUpdated(let id, let update):
+            // A call's time counts from when it runs, not from when it was written or while it waits to be allowed.
+            if update.status == .running { begins(id, at: now) }
+            if update.status == .pending { began[id] = nil }
+        case .toolOutputDelta(let id, _):
+            begins(id, at: now)
+            printed[id] = now
+        case .toolFinished(let id, _, _): if let since = began[id], took[id] == nil { took[id] = now.timeIntervalSince(since) }
+        case .approval(let id, _), .question(let id, _): if asked[id] == nil { asked[id] = now }
+        default: break
+        }
+    }
+
+    private func begins(_ id: String, at now: Date) {
+        guard began[id] == nil, took[id] == nil else { return }
+        began[id] = now
+        guard commands.contains(id) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.patience))
+            guard let self, began[id] == now, took[id] == nil else { return }
+            long.insert(id)
+        }
+    }
+
+    /// The time on a call's line: while it runs, once that is worth saying, with how long a command that has printed has
+    /// been quiet; and afterwards, when it was long.
+    func words(_ id: String, running: Bool, at now: Date) -> String? {
+        guard running else { return took[id].flatMap { $0 >= 10 ? ChatTimes.length($0) : nil } }
+        guard let since = began[id], now.timeIntervalSince(since) >= Self.patience else { return nil }
+        let quiet = printed[id].map { now.timeIntervalSince($0) }.flatMap { $0 >= 60 ? " · nothing printed for " + ChatProgress.clock($0) : nil }
+        return ChatProgress.clock(now.timeIntervalSince(since)) + (quiet ?? "")
+    }
+}
 
 // MARK: The work of a turn, folded
 

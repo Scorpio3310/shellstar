@@ -242,6 +242,12 @@ extension PickerState {
         guard let engine = chat.engine, engine.identity == self.engine.identity else { return ModelProfile(id: id) }
         return ModelProfile.of(id, in: catalog)
     }
+
+    /// What a chat in the Chat view can do with its model now: its harness's capabilities, and pictures only for a model
+    /// that may see them. The composer asks this rather than the conversation's own `capabilities`.
+    func capabilities(of chat: OpenChat) -> ChatCapabilities {
+        (chat.conversation?.capabilities ?? .standard(chat.tool)).following(profile(of: chat))
+    }
 }
 
 /// What a model's name says of it, for engines that do not say. Names are matched in lower case, with the engine's

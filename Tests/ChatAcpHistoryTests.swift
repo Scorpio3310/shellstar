@@ -171,6 +171,76 @@ extension Tests {
         check(ChatBlock.of(read).contains { if case .problem = $0 { true } else { false } }, "acp history: the failed turn has its error card")
     }
 
+    /// A Hermes Agent conversation that was compacted reads as Hermes shows it. It compacts in place, keeping the turns it
+    /// takes out of the context and copying the last ones, or goes on in a session of its own; an undone turn stays in the
+    /// table too, and a subagent's session is a child of the one that called it.
+    static func acpHermesCompacted() throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-hermes-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        scratch.append(temp)
+        func id(_ digit: Int) -> String { "local-" + String(repeating: String(digit), count: 64) }
+        /// A row: its session, who said it, what and when, whether it is in the context, was compacted, and is the summary.
+        typealias Row = (session: Int, role: String, text: String, at: Int, active: Int, compacted: Int, summary: Int)
+        func read(_ name: String, _ session: Int, _ rows: [Row], indexed: Bool) -> [String] {
+            let url = temp.appendingPathComponent(name)
+            let more = indexed ? ", display_identity BLOB, display_order INTEGER, display_metadata TEXT" : ""
+            var first: [String: Int] = [:]
+            let values = rows.enumerated().map { index, row -> String in
+                let words = "\(row.role)-\(row.text)-\(row.at)"
+                let place = first[words] ?? index + 1
+                first[words] = place
+                let shown = indexed ? ", CAST('\(words)' AS BLOB), \(place), " + (row.text == "For the model" ? "'{\"model_only\":true}'" : "NULL") : ""
+                return "('\(id(row.session))', '\(row.role)', '\(row.text)', \(row.at), \(row.active), \(row.compacted), \(row.summary)\(shown))"
+            }
+            sqlite3_close(database(url, [
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, parent_session_id TEXT, end_reason TEXT, model_config TEXT)",
+                """
+                INSERT INTO sessions VALUES ('\(id(1))', 'local', NULL, 'compression', NULL),
+                  ('\(id(2))', 'local', '\(id(1))', NULL, '{"model":"demo-model"}'),
+                  ('\(id(3))', 'subagent', '\(id(1))', NULL, '{"_delegate_from":"\(id(1))"}'),
+                  ('\(id(4))', 'local', '\(id(1))', NULL, '{"_branched_from":"\(id(1))"}'), ('\(id(5))', 'tool', '\(id(1))', NULL, 'not json')
+                """,
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, timestamp REAL NOT NULL, "
+                    + "active INTEGER NOT NULL DEFAULT 1, compacted INTEGER NOT NULL DEFAULT 0, _compressed_summary INTEGER NOT NULL DEFAULT 0\(more))",
+                "INSERT INTO messages (session_id, role, content, timestamp, active, compacted, _compressed_summary\(indexed ? ", display_identity, display_order, display_metadata" : "")) VALUES "
+                    + values.joined(separator: ", "),
+            ]))
+            var places = AcpHistory.Places()
+            places.hermes = url
+            return (AcpHistory.read(harness: "hermes", session: id(session), places: places)?.turns ?? []).flatMap(\.items).compactMap { item in
+                switch item.content {
+                case .user(let message): message.text
+                case .assistant(let text): text.text
+                default: nil
+                }
+            }
+        }
+        // In place: the first two turns out of the context, the third copied after the summary, a fourth, and one undone.
+        let inPlace: [Row] = [
+            (2, "user", "First", 1, 0, 1, 0), (2, "assistant", "One", 2, 0, 1, 0), (2, "user", "Again", 3, 0, 1, 0), (2, "assistant", "Two", 4, 0, 1, 0),
+            (2, "user", "Third", 5, 0, 1, 0), (2, "assistant", "Three", 6, 0, 1, 0), (2, "user", "The summary", 7, 1, 0, 1),
+            (2, "user", "Third", 5, 1, 0, 0), (2, "assistant", "Three", 6, 1, 0, 0), (2, "user", "Again", 8, 1, 0, 0), (2, "assistant", "Four", 9, 1, 0, 0),
+            (2, "user", "Undone", 10, 0, 0, 0), (2, "assistant", "Never said", 11, 0, 0, 0),
+        ]
+        let wanted = ["First", "One", "Again", "Two", "Third", "Three", "Again", "Four"]
+        let indexed = read("in-place.db", 2, inPlace + [(2, "user", "For the model", 12, 1, 0, 0)], indexed: true), older = read("older.db", 2, inPlace, indexed: false)
+        check(indexed == wanted && older == wanted,
+              "acp history: Hermes's compacted turns show once, in their place, and undone ones not at all: \(indexed) | \(older)")
+        // A kept turn that was undone after the compaction does not come back by its first copy.
+        let undone = read("undone.db", 2, inPlace.map { $0.summary == 0 && $0.active == 1 && $0.at < 7 ? ($0.session, $0.role, $0.text, $0.at, 0, 0, 0) : $0 }, indexed: true)
+        check(undone == ["First", "One", "Again", "Two", "Again", "Four"], "acp history: nor does one undone later, by its first copy: \(undone)")
+        // In a session of its own, which begins with the summary and the last turn; the subagent's, a branch's and a tool's
+        // sessions are not the conversation.
+        let rotated: [Row] = [
+            (1, "user", "First", 1, 1, 0, 0), (1, "assistant", "One", 2, 1, 0, 0), (3, "user", "Look for the bug, the model wrote", 3, 1, 0, 0),
+            (3, "assistant", "Found it", 4, 1, 0, 0), (4, "user", "In a branch", 5, 1, 0, 0), (5, "user", "A tool", 6, 1, 0, 0),
+            (2, "user", "The summary", 7, 1, 0, 1), (2, "user", "First", 1, 1, 0, 0), (2, "assistant", "One", 2, 1, 0, 0), (2, "user", "Second", 8, 1, 0, 0),
+            (2, "assistant", "Two", 9, 1, 0, 0),
+        ]
+        let whole = read("rotated.db", 1, rotated, indexed: true)
+        check(whole == ["First", "One", "Second", "Two"], "acp history: one that went on in a new session has no subagent's prompt in it: \(whole)")
+    }
+
     /// An element pointed at and a picture the model couldn't see come back as their chips in a conversation opened again:
     /// from the harness's records, and as its agent says the session again.
     static func acpElementsRestored() async throws {

@@ -362,6 +362,7 @@ extension Tests {
         try await acpCompactAndWords()
         acpWriters()
         try acpHistories()
+        try acpHermesCompacted()
         try await acpElementsRestored()
         try acpListed()
         try await acpOverwrites()

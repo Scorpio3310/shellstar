@@ -54,10 +54,10 @@ extension Tests {
         meter.take(.turnEnded(.endTurn, usage: ChatUsage(input: 2000, cachedInput: 18000, output: 120)), turn: nil, at: start.addingTimeInterval(30))
         let figures = meter.figures["t1"]
         check(figures?.firstToken == 20 && figures?.output == 120 && figures?.generation == 20 && figures?.cached == 0.9
-              && figures?.prefill == 100 && meter.waiting(at: start.addingTimeInterval(40)) == nil,
-              "A turn's figures: the first token's wait, the tokens over the time spent writing, the cache's share, the new prompt over the wait")
+              && figures?.prefill == 2000.0 / 23 && meter.waiting(at: start.addingTimeInterval(40)) == nil,
+              "A turn's figures: the first token's wait, the tokens over the time spent writing, the cache's share, the new prompts over the waits")
         check(figures?.speed == "20 tok/s"
-              && figures?.detail == "First word after 20 s · read the prompt at 100 tok/s · wrote 120 tokens at 20 tok/s · 90% of the prompt from the cache"
+              && figures?.detail == "First word after 20 s · read the prompt at 87 tok/s · wrote 120 tokens at 20 tok/s · 90% of the prompt from the cache"
               && ChatTurnFigures(firstToken: 1.26).detail == "First word after 1.3 s" && ChatTurnFigures(firstToken: 1.26).speed == nil,
               "The reply's row says how fast the model wrote, and its tooltip the rest in words")
         meter.take(.turnStarted(id: "t2"), turn: "t2", at: start.addingTimeInterval(50))
@@ -68,6 +68,31 @@ extension Tests {
         check(meter.figures["t2"]?.prefill == 1450 && meter.figures["t2"]?.generation == 41 && meter.figures["t2"]?.output == 64
               && meter.figures["t2"].map { abs(($0.cached ?? 0) - 0.6) < 0.001 } == true && meter.engine == nil,
               "What the engine said during the turn wins over the guesses, and is forgotten when the turn ends")
+        // Three requests, each reading 2,000 new tokens in 1 second and writing 50 in the next one: what each harness says of them.
+        func turn(_ id: String, end: ChatUsage?) -> ChatTurnFigures? {
+            let meter = ChatTurnMeter()
+            var now = start
+            meter.take(.turnStarted(id: id), turn: id, at: now)
+            for request in 1 ... 3 {
+                now += 1
+                meter.take(.textDelta(id: "\(id)-\(request)", "a"), turn: id, at: now)
+                now += 1
+                meter.take(.textDelta(id: "\(id)-\(request)", "b"), turn: id, at: now)
+                meter.take(.usage(ChatUsage(input: 2000, cachedInput: 1000 * request, output: 20, context: 1)), turn: id, at: now)
+                meter.take(.usage(ChatUsage(input: 2000, cachedInput: 1000 * request, output: 50, context: 1)), turn: id, at: now)
+                guard request < 3 else { break }
+                meter.take(.toolStarted(id: "c\(request)", name: "Read", kind: .read, title: "a"), turn: id, at: now)
+                meter.take(.toolFinished(id: "c\(request)", output: "x", failed: false), turn: id, at: now)
+                // Told once more after its tool, as after a compaction.
+                meter.take(.usage(ChatUsage(input: 2000, cachedInput: 1000 * request, output: 50, context: 2)), turn: id, at: now)
+            }
+            meter.take(.turnEnded(.endTurn, usage: end), turn: nil, at: now)
+            return meter.figures[id]
+        }
+        let sum = turn("claude", end: ChatUsage(input: 6000, cachedInput: 6000, output: 150))
+        let last = turn("pi", end: ChatUsage(input: 2000, cachedInput: 3000, output: 50)), none = turn("codex", end: nil)
+        check(sum?.prefill == 2000 && sum?.generation == 50 && sum?.output == 150 && sum?.cached == 0.5 && last == sum && none == sum,
+              "A turn of several requests has the same figures whether its harness ends it with their sum, the last one's count or none")
 
         // MARK: Checks
         check(ChatCheck.toolAsText(#"<tool_call>{"name": "read_file", "arguments": {"path": "a.ts"}}</tool_call>"#)
@@ -171,9 +196,11 @@ extension Tests {
                   && figures.allSatisfy { ($0.firstToken ?? 0) >= 0.1 && ($0.output ?? 0) > 0 && !$0.detail.isEmpty }
                   && noted.isEmpty, "\(harness): every turn it wrote in has its figures under it, and the checks say nothing of a sound run")
             if harness == "qwen" {
-                check(counted.values.contains { $0 > 0 }
-                      && written.allSatisfy { turn in counted[turn.id].map { $0 == meter.figures[turn.id]?.output } ?? true },
-                      "qwen: a turn's tokens are Qwen Code's own count of them")
+                // What the recording says of each request, added up over a turn: 46 for the one that asks for a command,
+                // 51 for the one after it.
+                let tokens = written.filter { counted[$0.id] != nil }.compactMap { meter.figures[$0.id]?.output }
+                check(tokens == [14, 30, 46 + 51, 52 + 25, 40 + 54 + 20, 26 + 12, 76 + 28, 95, 95],
+                      "qwen: a turn's tokens are Qwen Code's own count of all its requests: \(tokens)")
             }
         }
     }

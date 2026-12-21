@@ -157,6 +157,7 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 | Change the model for the folder | M or ⌘K | M |
 | Change the harness for the folder | **Harness** in the project's details | T |
 | Extra arguments for the folder | **Launch Options** in the project's details | |
+| What every agent should know about the folder | **Instructions** in the project's details | |
 | Load or unload the model | L or ⌘L | |
 | Choose a folder | N or ⌘O | N |
 | Pin or unpin | F or ⌘D | F |
@@ -275,6 +276,19 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 - The line belongs to one harness in one folder. Switch the project to Codex and it has Codex's line, which starts empty.
 - `--cross-session` makes the chat reachable from other Claude Code sessions. For that, oMLX lets Claude Code send telemetry and feature-flag requests to Anthropic, which it otherwise keeps off. The sheet says so when you type it.
 - A tier model set with `--opus`, `--sonnet` or `--haiku` is not counted in the context window the project shows. That number still comes from the tier models in oMLX's settings.
+
+### Instructions
+
+**Instructions**, under Launch Options in a project's details, is what every agent should know about the project: how to build and test it, its rules. Write it once and every harness reads it when a chat starts there. The row says which file the project has and how long it is, `AGENTS.md · 15 lines`, and **Edit…** (or **Add…**, for a project without one) opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
+
+- **In the Project** is the folder's `AGENTS.md`, the one file ten of the eleven harnesses read, so that git keeps it and everyone who works on the project gets it. The app writes it only when you press **Save**, and never makes one from an empty sheet. If the file changed on disk while the sheet was open, Save asks first: **Use Theirs** shows the file as it is now, **Replace** writes yours over it.
+- **Just for Me** is yours alone, kept in the settings folder and never in the project or in git. The app gives it to the harness when it starts a chat there, after the project's own: as Claude Code's, Pi's, Oh My Pi's and Qwen Code's `--append-system-prompt`, Codex's developer instructions (after those in your `config.toml`), Goose's `--system`, an instructions file for OpenCode and Copilot CLI, and Hermes Agent's prompt for the run. Mistral Vibe and OpenClaw take nothing for one run.
+- **Read By** lists every harness and what it makes of what Save would leave: reads it, is given it by the app, misses it (with why), or cannot have it. OpenClaw reads its own workspace, never the project's folder.
+- Claude Code reads `AGENTS.md` beside its `CLAUDE.md` in every chat the app starts, through a setting of its built-in plugin that the app passes in its settings. A CLAUDE.md that imports `@AGENTS.md` is read once.
+- A folder with **CLAUDE.md and no AGENTS.md** gets a warning: Codex, Qwen Code, Goose and Mistral Vibe don't read it. The sheet offers **Read it in every harness that can**, which changes no file (Codex reads CLAUDE.md as its fallback name, Qwen Code and Goose are given it when a chat starts; Mistral Vibe still misses it), and **Move it to AGENTS.md**, which shows the text AGENTS.md will hold and, on Save, writes it and leaves CLAUDE.md the one line `@AGENTS.md`. Nothing happens until you choose one and press Save.
+- The sheet warns of the other traps: an `AGENTS.override.md`, which Codex, Pi and Hermes Agent read in place of AGENTS.md; Hermes Agent's own `.hermes.md`, which it reads in place of all the others; and a file longer than the 32 KB Codex reads.
+- Instructions are read at the start of every chat, before anything else, so the sheet counts what they cost: `15 lines · ~180 tokens in every chat`. With a local model, that is that much more to read each time. Changes reach new chats; a running one keeps what it started with.
+- A worktree's chats get the instructions of its repository, at the same place in it.
 
 ### Claude Code's settings
 

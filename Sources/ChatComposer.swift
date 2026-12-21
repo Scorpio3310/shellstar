@@ -9,6 +9,7 @@ struct ChatComposer: View {
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
     @FocusState private var focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
     /// The `/` menu's row that the arrows move, by its place among the rows.
     @State private var chosen = 0
     /// The draft the menu was closed at with Escape: it stays closed until the draft changes.
@@ -168,7 +169,8 @@ struct ChatComposer: View {
         }
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 9)
         .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(focused ? 0.2 : 0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(Color.primary.opacity(contrast == .increased ? (focused ? 0.75 : 0.5) : focused ? 0.2 : 0.12)))
         .shadow(color: .black.opacity(0.07), radius: 10, y: 3)
         // The `/` menu and the panels hang over the composer, left-aligned with it.
         .overlay(alignment: .topLeading) {
@@ -627,13 +629,14 @@ struct ChatProgressLine: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let speed = state.status(of: chat).first { $0.kind == .speed }?.text
             let elapsed = conversation.turnBegan.map { context.date.timeIntervalSince($0) }
             HStack(spacing: 6) {
-                Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating).foregroundStyle(.tint)
+                Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion).foregroundStyle(.tint)
                 Text(ChatProgress.line(ChatProgress.doing(conversation.transcript.openTurn), speed: speed, elapsed: elapsed))
                     .monospacedDigit()
             }

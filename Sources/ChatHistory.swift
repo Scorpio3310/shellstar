@@ -28,20 +28,21 @@ struct ChatHistory: Equatable, Sendable {
     /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, Codex's rollout
     /// where `CodexStore` does, Pi's file of it where `PiStore` does, or an ACP harness's records (`AcpHistory`). Nil for
     /// another harness, or when there is no such conversation.
+    /// The pictures of Claude Code's transcript, which keeps them only in it, are kept in `pictures` to be shown.
     static func read(harness: String, folder: String, session: String, claude: URL = Sessions.root,
-                     codex: URL = CodexStore.root, pi: URL? = nil) -> ChatHistory? {
+                     codex: URL = CodexStore.root, pi: URL? = nil, pictures: URL? = ChatAttachments.home) -> ChatHistory? {
         guard KeptChat.named(session) else { return nil }
         switch harness {
         case "claude":
             guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
                   let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),
                   let read = lines(of: url) else { return nil }
-            var history = of(ClaudeHistory.events(read.lines, folder: folder, cut: read.cut), harness: harness, folder: folder)
+            var history = of(ClaudeHistory.events(read.lines, folder: folder, cut: read.cut, pictures: pictures), harness: harness, folder: folder)
             (history.permission, history.effort) = ClaudeHistory.settings(read.lines)
             return history
         case "codex":
             guard let url = CodexStore.rollout(of: session, in: codex), let read = lines(of: url) else { return nil }
-            var history = of(CodexHistory.events(read.lines, cut: read.cut), harness: harness, folder: folder)
+            var history = of(CodexHistory.events(read.lines, cut: read.cut, pictures: pictures), harness: harness, folder: folder)
             (history.permission, history.effort) = CodexHistory.settings(read.lines)
             return history
         case "pi":
@@ -89,8 +90,9 @@ struct ChatHistory: Equatable, Sendable {
 /// chats (`Sessions.prompt`): helpers' turns, Claude Code's own notes and slash commands are left out. The transcript
 /// names its records in camelCase where the stream uses snake_case.
 enum ClaudeHistory {
-    static func events(_ lines: [Substring], folder: String, cut: Bool = false) -> [ChatEvent] {
-        var reader = Reader(folders: [folder], waiting: cut)
+    /// `pictures`: where the pictures of the person's messages are kept to be shown. Without it a message shows none.
+    static func events(_ lines: [Substring], folder: String, cut: Bool = false, pictures: URL? = nil) -> [ChatEvent] {
+        var reader = Reader(folders: [folder], waiting: cut, pictures: pictures)
         // A conversation that went back to an earlier message is read as it is now.
         for line in current(lines) { reader.take(line) }
         return reader.end()
@@ -130,6 +132,7 @@ enum ClaudeHistory {
         let folders: [String]
         /// Of a file that was cut, nothing counts before the first prompt.
         var waiting: Bool
+        let pictures: URL?
         var events: [ChatEvent] = []
         var session: String?
         var model: String?
@@ -145,9 +148,10 @@ enum ClaudeHistory {
         var tasks = ClaudeStreamTasks()
         var turn = ""
 
-        init(folders: [String], waiting: Bool) {
+        init(folders: [String], waiting: Bool, pictures: URL?) {
             self.folders = folders
             self.waiting = waiting
+            self.pictures = pictures
         }
 
         mutating func take(_ line: Substring) {
@@ -183,14 +187,16 @@ enum ClaudeHistory {
                   // its SDK does.
                   ["typed", "queued", "sdk"].contains(record["promptSource"]?.string ?? "typed"),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return }
-            let pictured = user.content.contains { if case .image = $0 { true } else { false } }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pictured else { return }
+            let images = user.content.compactMap { if case .image(let image) = $0 { image } else { nil } }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return }
             close(replied ? .endTurn : .cancelled)
             waiting = false
             let id = user.uuid ?? "prompt-\(events.count)"
             turn = id
             events.append(.turnStarted(id: id))
-            events.append(.user(id: id, ChatUserMessage(text: text)))
+            // The transcript holds each picture's bytes, and Claude Code's copy of the file is gone with its temporary folder.
+            let kept = pictures.map { folder in images.compactMap { Data(base64Encoded: $0.data).flatMap { ChatAttachments.keep($0, in: folder) } } }
+            events.append(.user(id: id, ChatUserMessage.restored(text, pictures: kept ?? [])))
             open = true
         }
 
@@ -333,8 +339,10 @@ enum ClaudeHistory {
 /// and what Codex showed the person (`event_msg`). The person's words are taken from what Codex showed, which leaves out
 /// what it adds to the prompt itself; the replies, the reasoning and the tool calls from what came from the model.
 enum CodexHistory {
-    static func events(_ lines: [Substring], cut: Bool = false) -> [ChatEvent] {
-        var reader = Reader(waiting: cut)
+    /// `pictures`: where a picture that the rollout holds only as its bytes is kept to be shown. Codex keeps the path
+    /// of a picture from a file.
+    static func events(_ lines: [Substring], cut: Bool = false, pictures: URL? = nil) -> [ChatEvent] {
+        var reader = Reader(waiting: cut, pictures: pictures)
         for line in lines { reader.take(line) }
         return reader.end()
     }
@@ -409,7 +417,12 @@ enum CodexHistory {
         /// The project's folder, for the names of the files a change makes.
         var folder = ""
 
-        init(waiting: Bool) { self.waiting = waiting }
+        let pictures: URL?
+
+        init(waiting: Bool, pictures: URL?) {
+            self.waiting = waiting
+            self.pictures = pictures
+        }
 
         mutating func take(_ line: Substring) {
             guard let record = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(line.utf8)),
@@ -437,15 +450,26 @@ enum CodexHistory {
                 // A turn that only has the person's words so far began with them.
                 if turn == nil || busy { begin(payload["turn_id"]?.string) }
             case "user_message":
-                prompt(payload["message"]?.string ?? "")
+                // A picture from a file as its path, one pasted as its bytes in a data URL.
+                let paths = (payload["local_images"]?.array ?? []).compactMap(\.string)
+                prompt(ChatUserMessage.restored(payload["message"]?.string ?? "",
+                                                pictures: paths + (payload["images"]?.array ?? []).compactMap { kept($0.string) }))
             case "item_completed":
                 // Codex 0.179 says the person's words only as a finished item of the turn, and its commands and changes
                 // as the app-server does, with what each did.
                 guard let item = payload["item"] else { return }
                 switch item["type"]?.string {
                 case "UserMessage":
-                    let words = (item["content"]?.array ?? []).compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }
-                    prompt(words.joined(separator: "\n"))
+                    let content = item["content"]?.array ?? []
+                    let texts = content.compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }
+                    let pictures = content.compactMap { part -> String? in
+                        switch part["type"]?.string {
+                        case "local_image", "localImage": part["path"]?.string
+                        case "image": kept(part["image_url"]?.string ?? part["url"]?.string)
+                        default: nil
+                        }
+                    }
+                    prompt(ChatUserMessage.restored(texts: texts, pictures: pictures))
                 case "CommandExecution": if !waiting, turn != nil { ran(item) }
                 case "FileChange": if !waiting, turn != nil { changed(item) }
                 default: break
@@ -476,13 +500,21 @@ enum CodexHistory {
             }
         }
 
+        /// A picture that the rollout holds as a data URL, kept as a file.
+        func kept(_ url: String?) -> String? {
+            guard let pictures, let url, url.hasPrefix("data:image/"), let comma = url.firstIndex(of: ","),
+                  url[..<comma].hasSuffix(";base64"), let data = Data(base64Encoded: String(url[url.index(after: comma)...])) else { return nil }
+            return ChatAttachments.keep(data, in: pictures)
+        }
+
         /// The person's words, which begin a turn unless the open one has nothing yet. A Codex that says them twice, as an
         /// event and as an item, shows them once.
-        mutating func prompt(_ text: String) {
+        mutating func prompt(_ message: ChatUserMessage) {
+            let text = message.text
             if prompted, !busy, said == text { return }
             if turn == nil || prompted || busy { begin(nil) }
             waiting = false
-            events.append(.user(id: "\(turn ?? "turn")-prompt", ChatUserMessage(text: text)))
+            events.append(.user(id: "\(turn ?? "turn")-prompt", message))
             prompted = true
             said = text
         }

@@ -17,7 +17,7 @@ struct ChatToolGroup: View {
                     ChatToolRow(conversation: conversation, id: item.id, call: call,
                                 open: conversation.folds.opens(item.id, in: items),
                                 children: conversation.items.count(where: { $0.parent == item.id })) {
-                        withAnimation(.snappy(duration: 0.2)) { conversation.folds.toggle(item.id, in: items) }
+                        withAnimation(ChatMotion.snappy) { conversation.folds.toggle(item.id, in: items) }
                     }
                 }
             }
@@ -166,7 +166,7 @@ struct ChatOutputView: View {
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 4) {
                 if every.count > Self.lines {
-                    Button(all ? "Show Less" : "Show All \(every.count) Lines") { withAnimation(.snappy(duration: 0.2)) { all.toggle() } }
+                    Button(all ? "Show Less" : "Show All \(every.count) Lines") { withAnimation(ChatMotion.snappy) { all.toggle() } }
                         .buttonStyle(ChatActionStyle(floating: true)).font(.caption)
                 }
                 ChatCopyButton(text: output, label: "Copy Output", floating: true)
@@ -236,7 +236,7 @@ struct ChatDiffView: View {
                             .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
                             .frame(width: 14, alignment: .leading)
                         // An empty line is as tall as the others.
-                        Text(line.text.isEmpty ? " " : line.text).lineLimit(1).fixedSize()
+                        Text(ChatSyntax.line(line.text.isEmpty ? " " : line.text, path: diff.path)).lineLimit(1).fixedSize()
                         Spacer(minLength: 0)
                     }
                     .padding(.vertical, 1.5)
@@ -610,7 +610,7 @@ struct ChatPlanLine: View {
         let open = conversation.folds.shows(id, standard: false) || found
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(id) }
+                withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: accepted ? "checkmark.circle" : "list.bullet.clipboard")
@@ -794,7 +794,7 @@ struct ChatChangesCard: View {
                 ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
                 Spacer()
                 Button(open ? "Hide" : "Review") {
-                    withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(id) }
+                    withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
                 }
                 .controlSize(.small)
             }

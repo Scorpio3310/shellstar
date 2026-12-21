@@ -88,8 +88,9 @@ enum ChatFinding {
 
     /// `text` with its matches on a ground of their own, the chosen one brighter. `first` is the number of the block's
     /// matches before this text.
-    static func marked(_ text: String, _ mark: ChatFindMark?, first: Int = 0) -> AttributedString {
-        var styled = AttributedString(text)
+    /// `base`: the text already styled, as code is coloured, to mark on.
+    static func marked(_ text: String, _ mark: ChatFindMark?, first: Int = 0, on base: AttributedString? = nil) -> AttributedString {
+        var styled = base ?? AttributedString(text)
         guard let mark else { return styled }
         for (number, range) in ranges(of: mark.query, in: text).enumerated() {
             guard let lower = AttributedString.Index(range.lowerBound, within: styled),

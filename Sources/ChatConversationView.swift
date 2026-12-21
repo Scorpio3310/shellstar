@@ -7,9 +7,19 @@ enum ChatColumn {
     static let width: CGFloat = 680
     static let margin: CGFloat = 24
 
-    static func tone(_ light: NSColor, _ dark: NSColor) -> Color { Color(nsColor: shade(light, dark)) }
-    static func shade(_ light: NSColor, _ dark: NSColor) -> NSColor {
-        NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
+    /// `contrast`: the colours with Increase Contrast on, where they differ.
+    static func tone(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> Color {
+        Color(nsColor: shade(light, dark, contrast: contrast))
+    }
+    static func shade(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> NSColor {
+        NSColor(name: nil) {
+            switch $0.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            case .darkAqua: dark
+            case .accessibilityHighContrastDarkAqua: contrast?.dark ?? dark
+            case .accessibilityHighContrastAqua: contrast?.light ?? light
+            default: light
+            }
+        }
     }
     private static func grey(_ white: CGFloat, _ alpha: CGFloat = 1) -> NSColor { NSColor(white: white, alpha: alpha) }
     private static func rgb(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
@@ -21,8 +31,10 @@ enum ChatColumn {
     /// A card on the page, a little lighter than the page in dark.
     static let card = tone(.white, rgb(0x232223))
     /// The thin line around cards.
-    static let line = tone(grey(0, 0.11), grey(1, 0.11))
-    static var lineColor: NSColor { shade(grey(0, 0.11), grey(1, 0.11)) }
+    static let line = tone(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55)))
+    static var lineColor: NSColor { shade(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55))) }
+    /// Around a bubble, which only Increase Contrast draws.
+    static let edge = tone(.clear, .clear, contrast: (grey(0, 0.5), grey(1, 0.55)))
     /// The ground of inline code and of a command.
     static let well = tone(grey(0, 0.055), grey(1, 0.09))
     static var wellColor: NSColor { shade(grey(0, 0.055), grey(1, 0.09)) }
@@ -119,7 +131,7 @@ struct ChatConversationView: View {
         .onChange(of: chosen) {
             guard let chosen else { return }
             pinned = false
-            withAnimation(.snappy(duration: 0.25)) { position.scrollTo(id: chosen.block, anchor: .center) }
+            withAnimation(ChatMotion.snappy) { position.scrollTo(id: chosen.block, anchor: .center) }
         }
         .onAppear { toEnd(settled: true) }
         .scrollContentBackground(.hidden)
@@ -164,7 +176,7 @@ struct ChatConversationView: View {
                 LinearGradient(colors: [ChatColumn.page.opacity(0), ChatColumn.page], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
             }
         }
-        .animation(.snappy(duration: 0.2), value: conversation.find.shown)
+        .animation(ChatMotion.snappy, value: conversation.find.shown)
         .background(ChatColumn.page)
         .dropDestination(for: URL.self) { urls, _ in
             _ = chat.drop(urls)
@@ -368,7 +380,7 @@ struct ChatUserBubble: View {
                             .textSelection(.enabled)
                             .lineLimit(open ? nil : 10)
                         if long {
-                            Button(open ? "Show Less" : "Show More") { withAnimation(.snappy(duration: 0.2)) { opened.toggle() } }
+                            Button(open ? "Show Less" : "Show More") { withAnimation(ChatMotion.snappy) { opened.toggle() } }
                                 .buttonStyle(.link).font(.caption)
                         }
                     }
@@ -378,6 +390,8 @@ struct ChatUserBubble: View {
                         if editing {
                             RoundedRectangle(cornerRadius: 17, style: .continuous)
                                 .strokeBorder(.tint, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                        } else {
+                            RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(ChatColumn.edge)
                         }
                     }
                 }
@@ -401,8 +415,9 @@ struct ChatUserBubble: View {
                 Button("Copy Conversation as Markdown") { ChatCopy.put(ChatCopy.conversation(conversation.turns)) }
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: " + said + (note.map { ". " + $0 } ?? ""))
+        // The words, which a selectable text says as they are, the note, and each attachment apart, to be opened.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Your message")
         .accessibilityActions {
             Button("Copy Message") { ChatCopy.put(said) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
@@ -537,7 +552,7 @@ struct ChatThinkingView: View {
         let open = conversation.folds.shows(id, standard: ChatFolds.opensThinking(thinking))
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(id) }
+                withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: summary == nil ? "brain" : "text.bubble").imageScale(.small)
@@ -591,7 +606,7 @@ struct ChatTodoPanel: View {
         let active = todos.first { $0.status == .active } ?? todos.first { $0.status == .pending }
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(Self.fold) }
+                withAnimation(ChatMotion.snappy) { conversation.folds.flip(Self.fold) }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "checklist").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -863,7 +878,7 @@ struct ChatMarkdownView: View {
                         folder: streaming ? nil : links?.folder),
                         markdown: text, conversation: conversation, links: links)
                 case .code(let code):
-                    ChatCodeBlock(code: code, mark: mark, first: firsts[index])
+                    ChatCodeBlock(code: code, mark: mark, first: firsts[index], markdown: text)
                 case .table(let header, let rows):
                     ChatTableView(header: header, rows: rows)
                         .foregroundStyle(secondary ? .secondary : .primary)
@@ -883,11 +898,13 @@ struct ChatCodeBlock: View {
     let code: String
     var mark: ChatFindMark? = nil
     var first = 0
+    /// The text the block is in, whose fence names the block's language.
+    var markdown = ""
     @State private var hovering = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            Text(ChatFinding.marked(code, mark, first: first))
+            Text(ChatFinding.marked(code, mark, first: first, on: ChatSyntax.code(code, in: markdown)))
                 .font(.system(size: 12, design: .monospaced)).lineSpacing(2)
                 .fixedSize().padding(10)
                 .textSelection(.enabled)

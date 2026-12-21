@@ -105,7 +105,7 @@ extension ChatSessionController {
         attachments = message.attachments
         guard rewinding.contains(.files) else { return }
         Task { [weak self] in
-            guard let self, let engine = try? await self.running(), self.editing?.message == id,
+            guard let self, let engine = try? await self.ready(), self.editing?.message == id,
                   let target = self.target(of: edit) else { return }
             let preview = (try? await engine.rewindPreview(before: target.item.id)) ?? ChatRewindPreview()
             guard self.editing?.message == id else { return }
@@ -133,7 +133,7 @@ extension ChatSessionController {
     /// Goes back to before the message being edited: the harness forgets it and what came after, and the files too
     /// where the person chose so; then the chat does. The harness starts first when it does not run.
     func rewind(_ edit: ChatEdit) async throws {
-        let engine = try await running()
+        let engine = try await ready()
         guard still else { throw ChatEngineError.refused("Wait for the turn to end, then send the message again.") }
         guard let target = target(of: edit) else {
             throw ChatEngineError.refused("The message is no longer in the conversation.")

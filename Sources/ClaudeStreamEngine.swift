@@ -270,7 +270,8 @@ actor ClaudeStreamEngine: ChatEngine {
     /// A plan's answers set the mode the work goes on in, as Claude Code's own do: accepting edits, or asking before
     /// them; keep planning refuses ExitPlanMode with what the person wrote, and the model plans on. Other refusals
     /// pass the person's words on as the reason.
-    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws {
+    @discardableResult
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool {
         guard running else { throw ChatEngineError.notRunning }
         guard let ask = asked[approval], !ask.question else { throw ChatEngineError.unknown(approval) }
         guard ask.options.contains(option) else { throw ChatEngineError.unsupported("remember this approval") }
@@ -290,6 +291,8 @@ actor ClaudeStreamEngine: ChatEngine {
         if option != .deny, let tool = ask.permission.toolUseID, let call = calls[tool], !call.hidden, !call.finished {
             item(.toolUpdated(id: tool, ChatToolUpdate(status: .running)), parent: call.parent)
         }
+        // A refusal takes its words as its reason; an allowance has none.
+        return option == .deny
     }
 
     /// Claude Code goes back to before a message of the person's (`rewind_conversation`), and, with `files`, puts the

@@ -1,0 +1,263 @@
+import SwiftUI
+import AppKit
+
+// A turn that went wrong, or a program that went, as a card with a way on: Try Again, Continue, Compact, Restart or Open
+// in Terminal, as each case has one, and Copy Error always. A message the harness never answered because its program
+// went goes back into the composer.
+
+/// What went wrong.
+enum ChatProblem: Equatable, Sendable {
+    /// The turn failed, in the program's words when it gave any.
+    case failed(String?)
+    /// The reply reached the longest the model may write.
+    case cut
+    /// The conversation no longer fits the model's context.
+    case tooLarge(String)
+    /// The model would not answer.
+    case refused
+    /// The program went by itself, with what it said.
+    case exited(String)
+
+    /// The problem a turn's end says, if any.
+    static func of(_ stop: ChatTurn.Stop?) -> ChatProblem? {
+        switch stop {
+        case .error(let words)?: words.map { tooLarge($0) ? .tooLarge($0) : .failed($0) } ?? .failed(nil)
+        case .maxTokens?: .cut
+        case .refusal?: .refused
+        default: nil
+        }
+    }
+
+    /// Whether the words say that the conversation is too long for the model: Claude Code's "Prompt is too long",
+    /// Codex's context window, an OpenAI-style server's maximum context length, llama.cpp's and oMLX's context size.
+    static func tooLarge(_ words: String) -> Bool {
+        let said = words.lowercased()
+        return ["prompt is too long", "context window", "context length", "context_length", "maximum context", "too many tokens",
+                "exceeds the context", "exceed_context", "context size", "input is too long", "contextwindowexceeded"]
+            .contains { said.contains($0) }
+    }
+
+    var title: String {
+        switch self {
+        case .failed: "The turn ended with an error"
+        case .cut: "The reply reached the longest the model may write"
+        case .tooLarge: "The conversation no longer fits the model’s context"
+        case .refused: "The model would not answer"
+        case .exited: "The harness stopped"
+        }
+    }
+
+    /// The turn of the program's end, which is no turn.
+    static let program = "program"
+
+    /// The program's words, for the card and Copy Error.
+    var words: String? {
+        switch self {
+        case .failed(let words): words
+        case .tooLarge(let words), .exited(let words): words
+        case .cut, .refused: nil
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .cut: "text.append"
+        case .tooLarge: "rectangle.compress.vertical"
+        case .refused: "hand.raised"
+        case .failed, .exited: "exclamationmark.triangle.fill"
+        }
+    }
+    /// A problem to put right, in red, or a stop to know of.
+    var serious: Bool {
+        switch self {
+        case .failed, .tooLarge, .exited: true
+        case .cut, .refused: false
+        }
+    }
+}
+
+extension ChatBlock {
+    /// A turn's problem, after what the turn said. The note of the error that the turn ended with says nothing more
+    /// than the card, which takes its place and its words.
+    static func problem(of turn: ChatTurn, after blocks: inout [ChatBlock]) {
+        guard var problem = ChatProblem.of(turn.stop) else { return }
+        if case .error(let words)? = turn.stop,
+           let index = blocks.lastIndex(where: { if case .notice(_, let note) = $0 { note.level == .error } else { false } }),
+           case .notice(_, let note) = blocks[index] {
+            let said = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let words, !said.contains(words), !words.contains(said) {
+                // A note of something else.
+            } else {
+                blocks.remove(at: index)
+                let longer = words.map { $0.count >= said.count ? $0 : said } ?? said
+                problem = ChatProblem.of(.error(longer)) ?? problem
+            }
+        }
+        blocks.append(.problem(turn: turn.id, problem))
+    }
+
+    /// The column's blocks with the program's end: a turn that the program's going ended says so, and a program that went
+    /// with no turn open has a card of its own at the end.
+    static func ending(_ placed: [Placed], phase: ChatSessionController.Phase) -> [Placed] {
+        guard case .ended(let error?) = phase else { return placed }
+        var all = placed
+        if let last = all.last, case .problem(let turn, let problem) = last.block, problem.words == error {
+            all[all.count - 1] = Placed(block: .problem(turn: turn, .exited(error)), turn: last.turn)
+            return all
+        }
+        all.append(Placed(block: .problem(turn: ChatProblem.program, .exited(error)), turn: ChatProblem.program))
+        return all
+    }
+}
+
+extension ChatSessionController {
+    /// The person's message of a turn, to send again.
+    func prompt(of turn: String) -> ChatUserMessage? {
+        guard let found = turns.first(where: { $0.id == turn }) else { return nil }
+        for item in found.items where item.parent == nil {
+            if case .user(let message) = item.content { return message }
+        }
+        return nil
+    }
+
+    /// Whether `turn` is the newest and nothing runs or waits: what its card sends goes on from it.
+    func newest(_ turn: String) -> Bool { turns.last?.id == turn && transcript.openTurn == nil && queued.isEmpty }
+
+    /// A message the harness had not answered when its program went goes back into the composer, with its files,
+    /// unless the person has written something since.
+    func giveBack() {
+        guard let message = unanswered else { return }
+        unanswered = nil
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty else { return }
+        draft = message.text
+        attachments = message.attachments
+    }
+
+}
+
+/// The card of a problem: what went wrong in a line, the program's words, and the ways on.
+struct ChatProblemCard: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+    /// The turn it is about, or `program` for the program's end.
+    let turn: String
+    let problem: ChatProblem
+    @State private var busy = false
+
+    /// The turn of a program's end, which is no turn.
+    static let program = ChatProblem.program
+
+    var body: some View {
+        if problem.words == nil, !acts {
+            // Nothing to do or to copy: a line, as a note is.
+            Label(problem.title, systemImage: problem.symbol)
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            card
+        }
+    }
+
+    /// Whether the card has a way on.
+    private var acts: Bool {
+        let newest = turn == Self.program || conversation.newest(turn)
+        switch problem {
+        case .failed: return newest && conversation.prompt(of: turn) != nil
+        case .cut, .tooLarge: return newest
+        case .refused: return false
+        case .exited: return true
+        }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: problem.symbol)
+                    .foregroundStyle(problem.serious ? AnyShapeStyle(ChatColumn.removed) : AnyShapeStyle(.secondary))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(problem.title).fontWeight(.semibold)
+                    if let advice { Text(advice).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+            if let words = problem.words?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty {
+                Text(words)
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    .lineLimit(6).textSelection(.enabled)
+                    .padding(.horizontal, 9).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            HStack(spacing: 8) {
+                if let words = problem.words, !words.isEmpty {
+                    Button("Copy Error") { ChatCopy.put(words) }
+                }
+                Spacer(minLength: 8)
+                actions
+            }
+            .disabled(busy)
+        }
+        .font(.callout)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(problem.title)
+    }
+
+    /// What can be done, in a sentence.
+    private var advice: String? {
+        let name = chat.harness.name, newest = turn == Self.program || conversation.newest(turn)
+        switch problem {
+        case .failed: return newest ? "Try again, or choose another model in the composer." : nil
+        case .cut: return newest ? "Continue asks the model to go on where it stopped." : nil
+        case .tooLarge:
+            guard newest else { return nil }
+            return conversation.compacts ? "Compact the conversation to make room for more, or go on in \(name)’s terminal."
+                : "Go on in \(name)’s terminal, which can compact the conversation, or begin a new chat."
+        case .refused: return nil
+        case .exited: return "Restart it to go on with the conversation here, or open the conversation in \(name)’s terminal."
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        let newest = turn == Self.program || conversation.newest(turn)
+        switch problem {
+        case .failed:
+            if newest, let message = conversation.prompt(of: turn) {
+                Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
+                    .buttonStyle(.borderedProminent)
+            }
+        case .cut:
+            if newest {
+                Button("Continue") { act { try await conversation.send("Continue from where you stopped.") } }
+                    .buttonStyle(.borderedProminent)
+            }
+        case .tooLarge:
+            if newest {
+                Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
+                if conversation.compacts {
+                    Button("Compact") { act { try await conversation.compact() } }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        case .refused:
+            EmptyView()
+        case .exited:
+            Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
+            Button("Restart") { conversation.begin() }
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private func act(_ work: @escaping @MainActor () async throws -> Void) {
+        busy = true
+        Task {
+            do { try await work() } catch {
+                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}

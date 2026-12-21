@@ -87,8 +87,10 @@ protocol ChatEngine: AnyObject, Sendable {
     func compact() async throws
 
     /// Answers an approval with the person's words beside it, such as what to change in a plan that is to be planned
-    /// further. An engine with no room for words answers as `respond(to:with:)` does.
-    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws
+    /// further. An engine with no room for words answers as `respond(to:with:)` does. Returns whether the harness heard
+    /// the words.
+    @discardableResult
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool
     /// What the harness can take back of the conversation (see `rewind(before:turn:files:)`). It is the same for the
     /// whole run.
     var rewinding: ChatRewinding { get }
@@ -131,8 +133,10 @@ extension ChatEngine {
         try await run(ChatCommand(name: "compact", description: "Compact the conversation", kind: .engine), arguments: "")
     }
 
-    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws {
+    @discardableResult
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool {
         try await respond(to: approval, with: option)
+        return false
     }
     /// An engine that cannot go back offers no Edit on the person's messages.
     nonisolated var rewinding: ChatRewinding { [] }

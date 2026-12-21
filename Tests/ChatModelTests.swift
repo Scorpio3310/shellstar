@@ -82,10 +82,15 @@ actor FakeChatEngine: ChatEngine {
     func rewind(before message: String, turn: String, files: Bool) async throws {
         asked.append("rewind \(message) \(turn)" + (files ? " files" : ""))
     }
-    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws {
-        guard !words.isEmpty else { return try await respond(to: approval, with: option) }
+    /// Claude Code takes words with a refusal; the others' refusal is a refusal alone.
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws -> Bool {
+        guard !words.isEmpty, harness == "claude" else {
+            try await respond(to: approval, with: option)
+            return false
+        }
         asked.append("respond \(approval) \(option.rawValue): \(words)")
         continuation.yield(.approvalResolved(id: approval, .chosen(option)))
+        return true
     }
 }
 

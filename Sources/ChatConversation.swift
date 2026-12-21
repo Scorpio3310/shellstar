@@ -23,6 +23,9 @@ enum ChatBlock: Identifiable, Equatable {
     case proposal(ChatItem, plan: String, ChatToolCall)
     /// The end of a finished turn that said something: its words, to be copied whole, and when it ended.
     case footer(turn: String, words: String)
+    /// What went wrong at the end of a turn: an error, a reply cut at its longest, a refusal. With the program's end,
+    /// the turn is `ChatProblemCard.program` (see `ending`).
+    case problem(turn: String, ChatProblem)
 
     var id: String {
         switch self {
@@ -31,6 +34,7 @@ enum ChatBlock: Identifiable, Equatable {
         case .tools(let items): "tools:" + (items.first?.id ?? "")
         case .changes(let turn, _): "changes:" + turn
         case .footer(let turn, _): "footer:" + turn
+        case .problem(let turn, _): "problem:" + turn
         }
     }
 
@@ -41,8 +45,8 @@ enum ChatBlock: Identifiable, Equatable {
         var id: String { block.id }
     }
 
-    /// The conversation's turns as blocks. What a subagent does stays inside the call that started it, and words that
-    /// are only white space are left out.
+    /// The conversation's turns as blocks. What a subagent does stays inside the call that started it, but for what it
+    /// asks the person, and words that are only white space are left out.
     static func of(_ turns: [ChatTurn]) -> [ChatBlock] { placed(turns).map(\.block) }
 
     /// The blocks, each with its turn.
@@ -70,7 +74,16 @@ enum ChatBlock: Identifiable, Equatable {
             guard case .approval(let approval) = item.content, approval.plan != nil else { return nil }
             return approval.tool
         })
-        for item in turn.items where item.parent == nil {
+        for item in turn.items {
+            if item.parent != nil {
+                // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
+                switch item.content {
+                case .approval(let approval): flush(); blocks.append(.approval(item, approval))
+                case .question(let question): flush(); blocks.append(.question(item, question))
+                default: break
+                }
+                continue
+            }
             if case .tool(let call) = item.content {
                 if carded.contains(item.id) { continue }
                 if call.name == proposing, let plan = (call.arguments?["plan"] as? String), !plan.isEmpty {
@@ -111,6 +124,7 @@ enum ChatBlock: Identifiable, Equatable {
             blocks.append(.changes(turn: turn.id, files))
         }
         if turn.stop != nil, let words = ChatCopy.reply(turn) { blocks.append(.footer(turn: turn.id, words: words)) }
+        problem(of: turn, after: &blocks)
     }
 }
 
@@ -303,8 +317,18 @@ enum ChatToolWords {
     }
 
     /// Whether the call has anything to show when opened.
+    /// Every call with something to show opens: its output, its diff, or at least its input as the model wrote it.
     static func opens(_ call: ChatToolCall) -> Bool {
-        !call.output.isEmpty || !call.diffs.isEmpty
+        !call.output.isEmpty || !call.diffs.isEmpty || call.inputState != .streaming && !call.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The file a call is about, with its line where it says one: where it read, edited or found something.
+    static func file(_ call: ChatToolCall, folder: String) -> (url: URL, line: Int?)? {
+        let arguments = call.arguments
+        let named = call.locations.first.map { ($0.path, $0.line) }
+            ?? ["file_path", "path", "notebook_path", "filePath"].lazy.compactMap { arguments?[$0] as? String }.first.map { ($0, nil as Int?) }
+        guard let (path, line) = named, let url = ChatFiles.resolve(path, folder: folder) else { return nil }
+        return (url, line)
     }
 
     /// The command of a call that runs one, as its input says it. Codex's input has it inside the shell that runs it
@@ -399,6 +423,48 @@ enum ChatApprovalWords {
         let shown = allowing(approval, harness: harness)
         return approval.options.filter { $0 != .deny && !shown.contains($0) }
     }
+
+    /// One answer of an approval's card: one of the harness's choices in its own words, or one of the app's options.
+    struct Answer: Identifiable, Equatable, Sendable {
+        /// The choice's id, by which it is answered: the option's name where the harness has no choices of its own.
+        var id: String
+        var option: ChatApproval.Option
+        var title: String
+        var help: String
+        /// Where an answer that is remembered is kept, for the menu.
+        var keeps: String?
+    }
+    /// The card's answers: Deny at the left, the buttons at the right with the one that allows least last, and the
+    /// rest in the card's menu.
+    struct Answers: Equatable, Sendable {
+        var deny: Answer?
+        var buttons: [Answer]
+        var more: [Answer]
+        /// The default, which ⌘↩ gives.
+        var once: Answer? { buttons.last { $0.option == .once } ?? (buttons.count == 1 ? buttons.first : nil) }
+        /// The answer that is remembered, which ⌥⌘↩ gives.
+        var remembered: Answer? { buttons.first { $0.option != .once && $0.id != once?.id } }
+    }
+    static func answers(_ approval: ChatApproval, harness: String) -> Answers {
+        let choices = approval.offered
+        func made(_ choice: ChatApprovalChoice) -> Answer {
+            let kept = choice.option == .deny || choice.option == .once ? nil : keeps(choice.option, harness: harness, kind: approval.kind)
+            let title = choice.label ?? title(choice.option, harness: harness)
+            let help = choice.label ?? kept ?? (choice.option == .deny ? "Don’t let it" : "Only this time")
+            return Answer(id: choice.id, option: choice.option, title: title, help: help, keeps: choice.label == nil ? kept : nil)
+        }
+        var buttons: [Answer] = [], used: Set<String> = []
+        for option in allowing(approval, harness: harness) {
+            guard let choice = choices.first(where: { $0.option == option && !used.contains($0.id) }) else { continue }
+            buttons.append(made(choice))
+            used.insert(choice.id)
+        }
+        let deny = choices.first { $0.option == .deny }.map(made)
+        if let deny { used.insert(deny.id) }
+        return Answers(deny: deny, buttons: buttons, more: choices.filter { !used.contains($0.id) }.map(made))
+    }
+    /// The harness by its name, for "tell Claude Code what to do instead".
+    static func name(_ harness: String) -> String { Harness.named(harness).name }
 
     /// A plan's answers, in the order of its card: Keep Planning at the left; Ask Before Edits, and Accept Edits last,
     /// which is the default as in Claude Code's own terminal. Each names the mode the work goes on in.
@@ -748,6 +814,37 @@ extension ChatSessionController {
         } else {
             try await approve(id, option)
         }
+    }
+
+    /// The person's answer on an approval's card: one of its choices, with the words they wrote for a refusal. A harness
+    /// that takes words with a refusal hears them as its reason; another hears them as the next message, once its turn
+    /// has ended. `own`: the choice is one of the harness's own (`ChatApproval.choices`).
+    func answer(_ id: String, choosing choice: String, option: ChatApproval.Option, saying words: String = "", own: Bool) async throws {
+        let words = option == .deny ? words.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        if own {
+            try await approve(id, choosing: choice)
+        } else if !words.isEmpty {
+            if try await respond(id, .deny, saying: words) {
+                feedback[id] = words
+                return
+            }
+        } else if option == .deny {
+            try await deny(id)
+        } else {
+            try await approve(id, option)
+        }
+        guard !words.isEmpty else { return }
+        feedback[id] = words
+        if transcript.openTurn == nil { try await send(words) } else { queued.append(ChatQueuedMessage(text: words)) }
+    }
+
+    /// The subagent that asks for an approval or a question, by what it was set to do: "Explore agent: Find the cart's
+    /// total". Nil for the model's own.
+    func asker(of id: String) -> String? {
+        guard let parent = transcript.item(id)?.parent, case .tool(let call)? = transcript.item(parent)?.content else { return nil }
+        let title = ChatToolWords.title(call, folder: folder)
+        let kind = (call.arguments?["subagent_type"] as? String).flatMap { $0.isEmpty || $0 == "general-purpose" ? nil : $0 }
+        return kind.map { "\($0) agent: \(title)" } ?? "Agent: \(title)"
     }
 
     /// The newest plan of steps while it matters: the turn that works on it runs, or steps are left. It shows over the

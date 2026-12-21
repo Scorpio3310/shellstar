@@ -152,6 +152,7 @@ extension Tests {
             case .changes(_, let files): "changes \(files.count)"
             case .proposal: "proposal"
             case .footer: "footer"
+            case .problem: "problem"
             }
         }
         check(kinds == ["user", "thinking", "tools 2", "text", "tools 2", "approval"],

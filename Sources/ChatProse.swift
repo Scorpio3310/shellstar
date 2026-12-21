@@ -72,8 +72,9 @@ enum ChatProse {
 
     /// `caret` puts a thin caret after the last word, for words that still come. `mark` puts find's matches on a ground
     /// of their own; `first` is the number of the message's matches before this text.
+    /// With `folder`, inline code that names a file there is a link to it (see `ChatFiles`).
     static func attributed(_ blocks: [ChatMarkdown.Block], style: Style, caret: Bool = false, mark: ChatFindMark? = nil,
-                           first: Int = 0) -> NSAttributedString {
+                           first: Int = 0, folder: String? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let base = NSFont.systemFont(ofSize: style.size)
         let colour: NSColor = style.secondary ? .secondaryLabelColor : .labelColor
@@ -88,11 +89,11 @@ enum ChatProse {
             if case .quote = block {} else { quote = nil }
             switch block {
             case .paragraph(let words):
-                line = inline(words, font: base, colour: colour)
+                line = inline(words, font: base, colour: colour, folder: folder)
             case .heading(let level, let words):
                 let size = style.compact ? (level <= 2 ? style.size : style.size - 1) : level == 1 ? style.size + 4 : level == 2 ? style.size + 2 : style.size
                 if index > 0 { paragraph.paragraphSpacingBefore = 4 }
-                line = inline(words, font: NSFont.systemFont(ofSize: size, weight: level <= 2 || style.compact ? .bold : .semibold), colour: colour)
+                line = inline(words, font: NSFont.systemFont(ofSize: size, weight: level <= 2 || style.compact ? .bold : .semibold), colour: colour, folder: folder)
             case .bullet(let words, let depth):
                 let indent = CGFloat(depth) * 16 + 2, text = indent + 14
                 paragraph.firstLineHeadIndent = indent
@@ -100,7 +101,7 @@ enum ChatProse {
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: text)]
                 line = NSMutableAttributedString(string: (depth == 0 ? "•" : "◦") + "\t",
                                                  attributes: [.font: base, .foregroundColor: NSColor.secondaryLabelColor])
-                line.append(inline(words, font: base, colour: colour))
+                line.append(inline(words, font: base, colour: colour, folder: folder))
             case .numbered(let number, let words):
                 let label = number + "."
                 let width = (label as NSString).size(withAttributes: [.font: base.withMonospacedDigits]).width
@@ -109,7 +110,7 @@ enum ChatProse {
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: text)]
                 line = NSMutableAttributedString(string: label + "\t",
                                                  attributes: [.font: base.withMonospacedDigits, .foregroundColor: NSColor.secondaryLabelColor])
-                line.append(inline(words, font: base, colour: colour))
+                line.append(inline(words, font: base, colour: colour, folder: folder))
             case .quote(let words):
                 // Quotes one after another share their bar.
                 let bar = quote ?? {
@@ -121,7 +122,7 @@ enum ChatProse {
                 }()
                 quote = bar
                 paragraph.textBlocks = [bar]
-                line = inline(words, font: base, colour: .secondaryLabelColor)
+                line = inline(words, font: base, colour: .secondaryLabelColor, folder: folder)
             case .code, .table, .rule:
                 continue
             }
@@ -144,8 +145,8 @@ enum ChatProse {
     }
 
     /// A paragraph's inline Markdown in fonts and colours: bold and italics in the font's own, code in the monospaced
-    /// font on a well, links as links.
-    static func inline(_ words: String, font: NSFont, colour: NSColor) -> NSMutableAttributedString {
+    /// font on a well, links as links. Code that names a file in `folder` links to it.
+    static func inline(_ words: String, font: NSFont, colour: NSColor, folder: String? = nil) -> NSMutableAttributedString {
         let parsed = ChatMarkdown.parsed(words)
         let out = NSMutableAttributedString()
         for run in parsed.runs {
@@ -166,10 +167,25 @@ enum ChatProse {
             }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link { attributes[.link] = link }
+            if intent.contains(.code), run.link == nil, let url = ChatProse.address(text) {
+                attributes[.link] = url
+            } else if intent.contains(.code), run.link == nil, let folder, ChatFiles.looksLikePath(text) {
+                let (path, line) = ChatFiles.located(text)
+                if let url = ChatFiles.resolve(path, folder: folder) { attributes[.link] = ChatFiles.link(url, line: line) }
+            }
             attributes[.font] = used
             out.append(NSAttributedString(string: text, attributes: attributes))
         }
         return out
+    }
+
+    /// A web address that is the whole of the text, as code that names one is. One in the words is a link already: the
+    /// Markdown reader links addresses as it reads them.
+    static func address(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"), !trimmed.contains(" "),
+              let url = URL(string: trimmed), url.host() != nil else { return nil }
+        return url
     }
 
     /// Find's matches on the system's find colour, the chosen one brighter and in black.
@@ -199,12 +215,28 @@ struct ChatProseText: NSViewRepresentable {
         var caret = false
         var mark: ChatFindMark?
         var first = 0
+        /// The project's folder, for code that names its files.
+        var folder: String?
     }
     let content: Content
     /// The whole message as the model wrote it, for Copy as Markdown.
     let markdown: String
     /// The whole conversation, for Copy Conversation, when the column offers it.
     var conversation: (@MainActor () -> String)? = nil
+    /// What a click on a link does.
+    var links: ChatLinks? = nil
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// Opens the column's links as the conversation does, and the rest as any text view does.
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var links: ChatLinks?
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+            guard let url, let links else { return false }
+            return MainActor.assumeIsolated { links.open(url) }
+        }
+    }
 
     func makeNSView(context: Context) -> ChatProseTextView {
         let storage = NSTextStorage(), layout = NSLayoutManager()
@@ -223,17 +255,20 @@ struct ChatProseText: NSViewRepresentable {
         view.isHorizontallyResizable = false
         view.usesFindBar = false
         view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
+        view.delegate = context.coordinator
         return view
     }
 
     func updateNSView(_ view: ChatProseTextView, context: Context) {
         view.markdown = markdown
         view.conversation = conversation
+        view.links = links
+        context.coordinator.links = links
         guard view.content != content, let storage = view.textStorage else { return }
         view.content = content
         let selected = view.selectedRanges
         storage.setAttributedString(ChatProse.attributed(content.blocks, style: content.style, caret: content.caret,
-                                                         mark: content.mark, first: content.first))
+                                                         mark: content.mark, first: content.first, folder: content.folder))
         view.measured = nil
         // A selection outlives words that keep coming, where it still fits.
         if selected.allSatisfy({ NSMaxRange($0.rangeValue) <= storage.length }) { view.selectedRanges = selected }
@@ -255,6 +290,7 @@ final class ChatProseTextView: NSTextView {
     var content: ChatProseText.Content?
     var markdown = ""
     var conversation: (@MainActor () -> String)?
+    var links: ChatLinks?
     /// The height for the width it was last laid out at.
     var measured: CGSize?
 
@@ -267,10 +303,37 @@ final class ChatProseTextView: NSTextView {
             menu.insertItem(item, at: place)
             place += 1
         }
+        // A file's own items come first, over a link to it.
+        if let links, let found = file(at: event) {
+            for item in links.items(found.0, line: found.1) {
+                menu.insertItem(item, at: place)
+                place += 1
+            }
+            menu.insertItem(.separator(), at: place)
+            place += 1
+        }
         add("Copy Message as Markdown", #selector(copyMarkdown(_:)))
         if conversation != nil { add("Copy Conversation as Markdown", #selector(copyConversation(_:))) }
         menu.insertItem(.separator(), at: place)
         return menu
+    }
+
+    /// The file of the link under the pointer.
+    private func file(at event: NSEvent) -> (URL, Int?)? {
+        guard let storage = textStorage, let links, storage.length > 0 else { return nil }
+        let index = character(at: convert(event.locationInWindow, from: nil))
+        guard index >= 0, index < storage.length, let link = storage.attribute(.link, at: index, effectiveRange: nil) else { return nil }
+        let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+        return url.flatMap { ChatFiles.file($0, folder: links.folder) }.map { ($0.url, $0.line) }
+    }
+
+    /// The character under a point of the view, or -1 where there is none.
+    private func character(at point: NSPoint) -> Int {
+        guard let layout = layoutManager, let container = textContainer else { return -1 }
+        var fraction: CGFloat = 0
+        let glyph = layout.glyphIndex(for: point, in: container, fractionOfDistanceThroughGlyph: &fraction)
+        guard layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(point) else { return -1 }
+        return layout.characterIndexForGlyph(at: glyph)
     }
 
     @objc func copyMarkdown(_ sender: Any?) { ChatCopy.put(markdown) }

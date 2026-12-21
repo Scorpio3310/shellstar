@@ -58,7 +58,7 @@ struct ChatConversationView: View {
     var body: some View {
         let pinnedPlan = conversation.pinnedPlan
         // The plan of steps that shows over the composer is not shown in the column too.
-        let placed = ChatBlock.placed(conversation.turns).filter { $0.id != pinnedPlan?.id }
+        let placed = ChatBlock.ending(ChatBlock.placed(conversation.turns).filter { $0.id != pinnedPlan?.id }, phase: conversation.phase)
         let blocks = placed.map(\.block)
         let looking = conversation.find.looking
         let matches = looking.map { ChatFinding.matches(blocks, $0) } ?? []
@@ -137,6 +137,10 @@ struct ChatConversationView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 if let pinnedPlan { ChatTodoPanel(conversation: conversation, todos: pinnedPlan.todos) }
+                let standing = conversation.standing
+                if !standing.isEmpty, conversation.editing == nil {
+                    ChatChangesStrip(state: state, conversation: conversation, files: standing)
+                }
                 if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
                 if let notice = conversation.notice {
                     // On a ground of its own: the column's last lines pass under it.
@@ -164,6 +168,18 @@ struct ChatConversationView: View {
         .dropDestination(for: URL.self) { urls, _ in
             _ = chat.drop(urls)
         }
+        .environment(\.chatLinks, links)
+    }
+
+    /// Files open in the person's editor; a page of a server on this Mac in the browser beside the chat, where the
+    /// browser is on.
+    private var links: ChatLinks {
+        ChatLinks(folder: conversation.folder, editor: state.editor, local: { [state, chat] url in
+            guard state.browsers.policy.enabled, state.terminals.shown?.id == chat.id else { return false }
+            if !state.browserShown { state.toggleBrowser() }
+            Task { if let refused = await state.browsers.navigate(chat, to: url.absoluteString) { state.notice = refused } }
+            return true
+        }, attach: { [conversation] url in Task { await conversation.attach([url]) } })
     }
 
     /// The pointer went into a turn's block, or out of it. Out of one, the actions stay a moment, in case it goes into
@@ -295,6 +311,8 @@ struct ChatBlockView: View {
                          accepted: call.status == .done, plan: plan)
         case .footer(let turn, let words):
             ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown)
+        case .problem(let turn, let problem):
+            ChatProblemCard(state: state, chat: chat, conversation: conversation, turn: turn, problem: problem)
         }
     }
 }
@@ -816,6 +834,7 @@ struct ChatMarkdownView: View {
     /// The whole conversation, for the text's Copy Conversation.
     var conversation: (@MainActor () -> String)? = nil
     @Environment(\.chatFindMark) private var mark
+    @Environment(\.chatLinks) private var links
 
     var body: some View {
         let segments = ChatMarkdown.segments(text)
@@ -829,8 +848,10 @@ struct ChatMarkdownView: View {
                 case .prose(let blocks):
                     ChatProseText(content: ChatProseText.Content(
                         blocks: blocks, style: ChatProse.Style(size: size, secondary: secondary, compact: compact),
-                        caret: streaming && index == segments.count - 1, mark: mark, first: firsts[index]),
-                        markdown: text, conversation: conversation)
+                        caret: streaming && index == segments.count - 1, mark: mark, first: firsts[index],
+                        // Words that still come link their files once they have come.
+                        folder: streaming ? nil : links?.folder),
+                        markdown: text, conversation: conversation, links: links)
                 case .code(let code):
                     ChatCodeBlock(code: code, mark: mark, first: firsts[index])
                 case .table(let header, let rows):

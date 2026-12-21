@@ -72,7 +72,8 @@ enum EngineRun {
     /// The plan for one launch. `context` is the model's context window, when it is known, and `models` every
     /// model of the engine with its own. Files a recipe needs go in `folder`, the app's own.
     static func plan(_ launch: Launch, on engine: any Engine, context: Int?, models: [(id: String, limit: Int?)] = [],
-                     folder: URL, environment: [String: String], benchmark: Bool = false) -> Result<Plan, Refusal> {
+                     folder: URL, environment: [String: String], benchmark: Bool = false, profiles: [ModelProfile] = [],
+                     codex: String? = nil) -> Result<Plan, Refusal> {
         if let why = refusal(launch.tool, on: engine, benchmark: benchmark) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
         case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true:
@@ -94,7 +95,7 @@ enum EngineRun {
             }
             do {
                 return .success(try Recipe.plan(launch, target: target, context: context, models: models, folder: folder,
-                                                environment: environment, benchmark: benchmark))
+                                                environment: environment, benchmark: benchmark, profiles: profiles, codex: codex))
             } catch let refusal as Refusal {
                 return .failure(refusal)
             } catch {
@@ -193,8 +194,14 @@ enum EngineRun {
             guard find(launch.tool, in: environment) != nil else {
                 return .say("\(Harness.named(launch.tool).name) is not installed.", 127)
             }
+            // Codex learns of the engine's models from a catalog, which needs its own instructions: read once for each
+            // Codex, and kept in the app's folder (see `CodexCatalog`). Not for a benchmark run, which writes its own.
+            var codex: String?
+            if launch.tool == "codex", !benchmark, let program = find("codex", in: environment) {
+                codex = await CodexCatalog.instructions(program: program, folder: store.dir, environment: environment)
+            }
             switch plan(launch, on: engine, context: model?.limit, models: catalog.models.map { ($0.id, $0.limit) },
-                        folder: store.dir, environment: environment, benchmark: benchmark) {
+                        folder: store.dir, environment: environment, benchmark: benchmark, profiles: ModelProfile.all(catalog), codex: codex) {
             case .failure(let refusal): return .say(refusal.text, 1)
             case .success(let plan):
                 guard let program = find(plan.program, in: environment) else { return .say("\(plan.program) isn't on the PATH.", 127) }

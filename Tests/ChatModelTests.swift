@@ -116,6 +116,7 @@ extension Tests {
         chatStatus()
         chatDiffs()
         chatLines()
+        chatLocal()
         try await chatEngine()
         try await chatPipes(root)
         try await chatLaunch(root)

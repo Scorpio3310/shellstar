@@ -71,6 +71,7 @@ struct Services: Sendable {
         case "claude": LiveSession.id(of: leader)
         case "codex": CodexStore.session(of: leader)
         case "opencode": folder.flatMap { OpenCodeStore.session(in: $0, since: leader.started) }
+        case "pi": folder.flatMap { PiStore.pi.session(in: $0, since: leader.started) }
         default: nil
         }
     }
@@ -1819,9 +1820,10 @@ final class PickerState {
         for chat in terminals.chats { await identify(chat) }
     }
     /// Which conversation runs in the chat's terminal now, as its harness says it, noted with the chat.
-    /// In the Chat view the engine says it.
+    /// In the Chat view the engine says it. Pi's is its folder's newest conversation since the chat began, for a move
+    /// to the Chat view; the status bar has no figures of Pi's, so Pi is not among the harnesses that report one.
     func identify(_ chat: OpenChat) async {
-        guard !chat.over, chat.mode != .update, chat.conversation == nil, chat.harness.reportsSession, let leader = chat.process else { return }
+        guard !chat.over, chat.mode != .update, chat.conversation == nil, chat.harness.reportsSession || chat.tool == "pi", let leader = chat.process else { return }
         let services = services, tool = chat.tool, place = sole(chat)
         let found = await Task.detached { services.identify(leader, tool, place) }.value
         if let found, chat.process == leader { chat.note(session: found) }
@@ -1858,7 +1860,7 @@ final class PickerState {
         frozen = true
         terminals.leaving = true
         guard restoresChats, keptChats != nil else { return }
-        for chat in terminals.chats where !chat.over && chat.mode != .update && chat.conversation == nil && chat.harness.reportsSession {
+        for chat in terminals.chats where !chat.over && chat.mode != .update && chat.conversation == nil && (chat.harness.reportsSession || chat.tool == "pi") {
             if let leader = chat.process, let found = services.identify(leader, chat.tool, sole(chat)) { chat.note(session: found) }
         }
         write(keepable())

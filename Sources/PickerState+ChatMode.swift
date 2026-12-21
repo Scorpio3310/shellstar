@@ -56,6 +56,8 @@ extension PickerState {
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat) throws -> any ChatEngine {
         let runs = chat.engine ?? engine, switches = network.switches(of: chat.id), setup = self.setup
+        // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
+        let files = setup.hooks()?.files ?? store.file("hooks").path
         switch chat.tool {
         case "claude":
             let run = chat.pipeRun()
@@ -77,6 +79,14 @@ extension PickerState {
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
             return AcpEngine(harness: tool, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
+                                                 switches: switches, setup: setup)
+                return .pipe(try run.start(launch, words: words))
+            })
+        case "pi":
+            let run = chat.pipeRun()
+            // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.
+            return PiRpcEngine(files: files, connect: { start, words in
+                let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
                                                  switches: switches, setup: setup)
                 return .pipe(try run.start(launch, words: words))
             })

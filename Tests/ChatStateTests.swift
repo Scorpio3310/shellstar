@@ -149,9 +149,9 @@ extension Tests {
         let old = try JSONDecoder().decode(KeptChat.self, from: Data(#"{"folder":"/p","harness":"claude","model":"m"}"#.utf8))
         let later = try JSONDecoder().decode(KeptChat.self, from: Data(#"{"folder":"/p","harness":"claude","model":"m","surface":"split"}"#.utf8))
         check(old.surface == nil && later.surface == .terminal, "A chat kept before there was a Chat view, or by a later version, is in its terminal")
-        check(chat.sound && !KeptChat(folder: "/p", harness: "pi", model: "m", session: "s", surface: .chat).sound
+        check(chat.sound && !KeptChat(folder: "/p", harness: "openclaw", model: "m", session: "s", surface: .chat).sound
               && !KeptChat(folder: "/p", harness: "claude", model: "m", surface: .chat).sound,
-              "Only a Claude Code or Codex chat with a known conversation is kept in Chat mode")
+              "Only a chat of a harness with a Chat view and a known conversation is kept in Chat mode")
         let store = Store(root.appendingPathComponent("chat-state-store"))
         try store.keep(chats: [chat, KeptChat(folder: "/q", harness: "codex", model: "m", session: id)])
         check(store.openChats() == [chat, KeptChat(folder: "/q", harness: "codex", model: "m", session: id)],
@@ -282,7 +282,7 @@ extension Tests {
         try fm.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("{}\n".utf8).write(to: rollout)
         check(ChatSurface.recorded(harness: "codex", folder: folder, session: id, codex: codex)
-              && ChatSurface.recorded(harness: "pi", folder: folder, session: id, claude: home, codex: codex),
+              && ChatSurface.recorded(harness: "openclaw", folder: folder, session: id, claude: home, codex: codex),
               "A Codex thread is written down once it has its rollout; another harness's is taken to be")
         try Data().write(to: transcript)
         check(!ChatSurface.recorded(harness: "claude", folder: folder, session: id, claude: home), "Nor is one with an empty transcript")
@@ -374,10 +374,10 @@ extension Tests {
         check(refused == .refused("Claude Code has not said which conversation runs in this chat yet, so it could not go on in the Chat view. Try again once it has replied.")
               && unknown.running && unknown.surface == .terminal && unknown.activity == .working,
               "A chat whose conversation is not known yet does not move, and its terminal runs on")
-        let pi = OpenChat.still(folder: "/p", model: "m", tool: "pi", phase: .running)
-        pi.note(session: "s1")
-        chats.add(pi)
-        check(await pi.switchToChat() == .refused("Pi has no Chat view yet. Its chats stay in their terminal.") && pi.running,
+        let other = OpenChat.still(folder: "/p", model: "m", tool: "openclaw", phase: .running)
+        other.note(session: "s1")
+        chats.add(other)
+        check(await other.switchToChat() == .refused("OpenClaw has no Chat view yet. Its chats stay in their terminal.") && other.running,
               "A harness without a Chat view does not move")
         let update = OpenChat.still(folder: "/p", model: "", tool: "claude", mode: .update, phase: .running)
         check(update.refusal(to: .chat)?.hasPrefix("An update of Claude Code") == true, "An update does not move")
@@ -467,7 +467,7 @@ extension Tests {
             return false
         }, "A helper's turn, Claude Code's own notes and a slash command are left out")
         check(ChatHistory.read(harness: "claude", folder: project, session: "6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a", claude: home) == nil
-              && ChatHistory.read(harness: "pi", folder: project, session: id, claude: home) == nil,
+              && ChatHistory.read(harness: "openclaw", folder: project, session: id, claude: home) == nil,
               "Another conversation, or another harness, has nothing to read")
     }
 
@@ -1103,7 +1103,7 @@ extension Tests {
               && codex("/opt/homebrew/bin/codex", files: [base.path + "/sessions/2026/12/21/rollout-2026-12-21T01-00-00-\(other).jsonl"]) == nil
               && codex("/opt/homebrew/bin/codex", files: ["/tmp/rollout-2026-12-21T01-00-00-\(session).jsonl"]) == nil,
               "Codex has the conversation open while it keeps its rollout open; another program, rollout or folder is no one")
-        check(ChatWriters.outside("pi", session: session, own: [], table: table, registry: registry) == nil,
+        check(ChatWriters.outside("openclaw", session: session, own: [], table: table, registry: registry) == nil,
               "Of another harness nothing is known")
     }
 
@@ -1168,10 +1168,11 @@ extension Tests {
     /// context fills; an ACP agent compacts when it offers the command. And New Chat from Summary goes on in a new chat.
     static func chatStateCompacts(_ root: URL) async throws {
         check(ChatCapabilities.standard("claude").compacts && !ChatCapabilities.standard("codex").compacts
-              && !ChatCapabilities.standard("pi").compacts && !ChatCapabilities.standard("gemini").compacts
-              && ChatCapabilities.standard("claude").begins && ChatSurface.begins("codex") && !ChatSurface.begins("pi"),
-              "Claude Code takes /compact as a message; Codex and the ACP agents compact with a command their engine offers, "
-              + "and Pi does not. Claude Code and Codex begin a chat in the Chat view")
+              && ChatCapabilities.standard("pi").compacts && !ChatCapabilities.standard("gemini").compacts
+              && ChatCapabilities.standard("claude").begins && ChatSurface.begins("codex") && ChatSurface.begins("pi")
+              && !ChatSurface.begins("openclaw"),
+              "Claude Code takes /compact as a message, as Pi's engine does /compact; Codex and the ACP agents compact with a "
+              + "command their engine offers. Claude Code, Codex and Pi begin a chat in the Chat view, a harness without one does not")
         // Codex compacts once its engine offers the command, as its engine runs it.
         let threads = FakeChatEngine(harness: "codex")
         let codex = ChatSessionController(harness: "codex", folder: "/p", model: "m") { _ in threads }

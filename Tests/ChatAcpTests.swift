@@ -416,7 +416,7 @@ extension Tests {
               && !HermesStore.names("local-9621635FD7A3F19D") && !HermesStore.names("local-0123") && !HermesStore.names(local + "0")
               && !HermesStore.names("local-0123456789abcdef;id") && KeptChat.named(local),
               "acp: Hermes Agent 1.0's ids, its terminal's and its ACP agent's, go on in the other")
-        check(ChatSurface.offered("copilot") && ChatSurface.offered("hermes") && !ChatSurface.offered("openclaw") && !ChatSurface.offered("pi"),
+        check(ChatSurface.offered("copilot") && ChatSurface.offered("hermes") && !ChatSurface.offered("openclaw") && ChatSurface.offered("pi"),
               "acp: the harnesses in the Chat view")
         let commands = Acp.commands(.array([.object(["name": .string("model"), "description": .string("Pick")]),
                                             .object(["name": .string("/review"), "input": .object(["hint": .string("[pr]")])]),
@@ -783,8 +783,8 @@ extension Tests {
               "acp: the folder's words left out are said once, as a notice: \(notes.map(\.text))")
         await engine.stop()
         check(ChatSurface.begins("copilot") && AcpHarness.harnesses.allSatisfy(ChatSurface.begins)
-              && !ChatSurface.begins("openclaw") && !ChatSurface.begins("pi"),
-              "acp: a new chat of every ACP harness can begin in the Chat view")
+              && !ChatSurface.begins("openclaw") && ChatSurface.begins("pi"),
+              "acp: a new chat of every ACP harness, and of Pi, can begin in the Chat view")
         check(AcpEngine.compactCommand(Acp.commands(AcpJSON.parse(#"[{"name":"review"},{"name":"init"}]"#)))  == nil
               && AcpEngine.compactCommand(Acp.commands(AcpJSON.parse(#"[{"name":"compress"},{"name":"compact"}]"#)))?.name == "compact",
               "acp: OpenCode offers no compact command over ACP; /compact comes before /compress")

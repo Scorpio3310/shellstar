@@ -9,7 +9,10 @@ enum ChatWriters {
     /// Claude Code lists each running session in its registry, a file to a process (`LiveSession.registry`); Codex keeps
     /// a conversation's rollout open while it runs it. Only names are read: no transcript and no rollout is opened.
     /// An ACP harness's terminal program is found by its words, as one that went on with the conversation by its id
-    /// (`qwen --resume <id>`): one that opened it from its own list, or an editor's agent on it, is not.
+    /// (`qwen --resume <id>`): one that opened it from its own list, or an editor's agent on it, is not. So is Pi's
+    /// (`pi --session <id>`), which keeps no file open between its writes. Pi 1.10.0 names its process "pi" as it
+    /// starts, over its words, so the process table no longer says which conversation it has: one of those is not
+    /// found (checked in the VM).
     static func outside(_ harness: String, session: String, own: Set<pid_t>, table: [ProcessEntry] = ProcessTree.table(),
                         registry: URL = LiveSession.registry, codex: URL = CodexStore.root,
                         executable: (pid_t) -> String? = ProcessTree.executable(of:),
@@ -32,6 +35,11 @@ enum ChatWriters {
             })
             return others.first { process in
                 listed.contains(process.pid) && LiveSession.entry(for: [process], in: registry)?.id.lowercased() == wanted
+            }?.pid
+        case "pi":
+            return others.first { process in
+                guard let path = executable(process.pid), ["node", "bun", "pi"].contains(URL(fileURLWithPath: path).lastPathComponent) else { return false }
+                return opens(arguments(process.pid), harness: harness, session: session)
             }?.pid
         case "codex":
             return others.first { process in

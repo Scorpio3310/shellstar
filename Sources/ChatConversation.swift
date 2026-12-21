@@ -373,7 +373,11 @@ enum ChatApprovalWords {
 
     /// Where an answer that is remembered is kept, and for how long. Nil for one that is not.
     static func keeps(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String? {
-        switch (option, harness == "codex") {
+        // Pi's for this chat is the app's extension letting the whole tool through from then on (`PiChat`).
+        if harness == "pi", option == .session {
+            return kind == .execute ? "Every command, until this chat ends." : "Every call of this tool, until this chat ends."
+        }
+        return switch (option, harness == "codex") {
         // Codex remembers a change's files, and a command as it is written.
         case (.session, true): kind == .edit ? "Changes to these files, until this chat ends." : "Only this exact command, until this chat ends."
         // Claude Code's for an edit is its own "allow all edits during this session".

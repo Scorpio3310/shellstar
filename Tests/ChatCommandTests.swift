@@ -640,12 +640,13 @@ extension Tests {
 }
 
 extension Tests {
-    /// The app's panels for a harness are the ones it can use: an ACP agent's modes are its own, and Pi has none.
+    /// The app's panels for a harness are the ones it can use: an ACP agent's modes are its own, and Pi's are those of
+    /// the app's extension for it (PiChat).
     static func chatCommandCapabilities() {
         func names(_ harness: String, skills: Bool = false) -> [String] { ChatCommand.app(harness, skills: skills).map(\.name) }
         check(names("claude") == ["model", "permissions", "mcp", "skills", "status", "context", "resume", "rename"]
               && names("codex").first == "review", "Claude Code and Codex have every panel, and Codex has Review")
-        check(names("pi") == ["model", "status", "context", "resume", "rename"] && names("goose") == ["model", "permissions", "status", "context", "rename"]
+        check(names("pi") == ["model", "permissions", "status", "context", "resume", "rename"] && names("goose") == ["model", "permissions", "status", "context", "rename"]
               && names("qwen", skills: true).contains("skills") && !names("qwen").contains("mcp"),
               "Another harness has the panels it can use: \(names("pi")) \(names("goose"))")
         let qwen = ChatSessionController(harness: "qwen", folder: "/Users/person/project", model: "m", permission: ChatPermission(rawValue: "auto-edit")) { _ in FakeChatEngine(harness: "qwen") }

@@ -15,10 +15,13 @@ actor FakeChatEngine: ChatEngine {
     private let levels: [String], atStart: Bool
     private let offered: Mutex<[String]>
     nonisolated var efforts: [String] { offered.withLock { $0 } }
+    /// The harness's own modes, as an engine that has them says them.
+    nonisolated let modes: [ChatModeOption]
 
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
-    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false) {
+    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, modes: [ChatModeOption] = []) {
         self.harness = harness
+        self.modes = modes
         levels = efforts
         atStart = offeredAtStart
         offered = Mutex(offeredAtStart ? [] : efforts)

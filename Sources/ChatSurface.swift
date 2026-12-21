@@ -9,8 +9,8 @@ enum ChatSurface: String, Codable, Sendable {
     case chat
 
     /// The harnesses the app drives with structured events: Claude Code over stream-json, Codex over its app-server,
-    /// and the ones that speak the Agent Client Protocol (`AcpHarness.harnesses`).
-    static let harnesses: Set<String> = Set(["claude", "codex"]).union(AcpHarness.harnesses)
+    /// and the ones that speak the Agent Client Protocol (`AcpHarness.harnesses`), and Pi over its RPC mode (`PiRpcEngine`).
+    static let harnesses: Set<String> = Set(["claude", "codex", "pi"]).union(AcpHarness.harnesses)
     static func offered(_ harness: String) -> Bool { harnesses.contains(harness) }
     /// Whether a new chat of the harness can begin in the Chat view: the app drives it there, and its engine begins a
     /// conversation of its own (`ChatCapabilities.begins`).
@@ -75,6 +75,9 @@ enum ChatSurface: String, Codable, Sendable {
                 words += ["-a", policy.approval.rawValue, "-s", policy.sandbox.rawValue]
             }
             if let effort { words += ["-c", "model_reasoning_effort=\"\(effort)\""] }
+        case "pi":
+            // Pi's terminal has no modes and asks nothing: only the thinking level goes with it.
+            if let effort { words += ["--thinking", effort] }
         default:
             words += AcpHarness.terminalWords(harness, permission: permission)
         }
@@ -94,10 +97,17 @@ enum ChatSurface: String, Codable, Sendable {
     /// Code says a new conversation's id as it starts, but writes its transcript only with the first message, and
     /// refuses to go on with one it has not: "No conversation found with session ID". Codex's `thread/start` names a
     /// thread whose rollout comes only with its first turn, and `thread/resume` refuses one without: "no rollout found
-    /// for thread id". Codex 0.179.0, checked in the VM. Any other harness's is taken to be.
+    /// for thread id". Codex 0.179.0, checked in the VM. Pi writes a new conversation down with its first reply too, and
+    /// goes on with one by `--session` only from its file. Pi 1.10.0, checked in the VM.
+    /// Any other harness's is taken to be.
     static func recorded(harness: String, folder: String, session: String, claude: URL = Sessions.root,
-                         codex: URL = CodexStore.root) -> Bool {
+                         codex: URL = CodexStore.root, pi: URL? = nil) -> Bool {
         if harness == "codex" { return CodexStore.rollout(of: session, in: codex) != nil }
+        if harness == "pi" {
+            guard folder.hasPrefix("/"), let url = PiStore.pi.file(of: session, folder: folder, in: pi),
+                  let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int else { return false }
+            return size > 0
+        }
         guard harness == "claude" else { return true }
         guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
               let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),

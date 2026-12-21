@@ -189,10 +189,11 @@ struct ChatCapabilities: Equatable, Sendable {
             can.compacts = false
             return can
         case "pi":
-            // Pi's RPC: no modes, no approvals, no plan and no questions of its own.
-            can.plan = false; can.todo = false; can.questions = false; can.modes = false; can.approvals = false
-            can.compaction = false
-            can.compacts = false
+            // Pi's RPC (see `PiRpcEngine`): no plan and no to-do list. Its modes and approvals are the app's extension's
+            // (`PiChat`), its questions other extensions' dialogs; it says its past turns again, and compacts when asked.
+            can.plan = false; can.todo = false
+            can.replays = true
+            can.compacts = true
             return can
         default:
             break

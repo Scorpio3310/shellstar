@@ -15,6 +15,8 @@ enum Acp {
     static let protocolVersion = 1
     /// The JSON-RPC code for a method the app does not have.
     static let notFound = -32601
+    /// The answer to a request the agent no longer waits on (`$/cancel_request`).
+    static let requestCancelled = -32800
     /// The protocol's `auth_required`: the agent is not signed in, and says so to `session/new`, `session/load` or a prompt.
     static let authRequired = -32000
 
@@ -148,7 +150,9 @@ enum Acp {
             name = value["name"]?.string ?? id
             category = value["category"]?.string
             current = value["currentValue"]?.string
-            choices = (value["options"]?.array ?? []).compactMap { choice in
+            // The values may come in groups, each with its own `options`.
+            let listed = (value["options"]?.array ?? []).flatMap { $0["value"] == nil ? $0["options"]?.array ?? [] : [$0] }
+            choices = listed.compactMap { choice in
                 guard let value = choice["value"]?.string else { return nil }
                 return Choice(value: value, name: choice["name"]?.string ?? value, description: choice["description"]?.string)
             }

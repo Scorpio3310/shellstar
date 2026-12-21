@@ -39,14 +39,15 @@ actor AcpEngine: ChatEngine {
     static let leftOutMark = "shellstar-left-out:"
     /// The helper's line on the agent's output for an agent it did not start (see `OpenCodeRules.refusalMark`).
     static let refusalMark = Data(OpenCodeRules.refusalMark.utf8)
-    /// The largest picture sent with a message.
-    static let imageLimit = 20 << 20
 
     nonisolated let harness: String
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
-    private let patience: Duration, grace: Duration
+    private let patience: Duration, grace: Duration, lull: Duration
+    private let names: @Sendable () async -> [String: String]
+    /// The engine's ids of its models by their other names, as the program started.
+    private var aliases: [String: String] = [:]
     /// What the ids of the person's messages, turns and texts begin with: each engine has its own, so that a chat
     /// that goes on in a new program gives none of them an id of an earlier one.
     private let tag: String
@@ -86,10 +87,13 @@ actor AcpEngine: ChatEngine {
     private var mode: String?
     private var model: String?
     private var effort: String?
-    /// The model on the chat's engine the session runs on, by the engine's id for it.
-    private var engineModel = ""
-    /// The turn that runs.
+    /// The chat has been told that the agent doesn't say which model it runs.
+    private var unsaid = false
+    /// The turn that runs, and the last one the person stopped.
     private var turn: String?
+    private var stopped: String?
+    /// When the agent last said something of a turn.
+    private var heardAt = ContinuousClock.now
     private var turns = 0, messages = 0, texts = 0
     /// The requests to the model of the turn that runs that failed, which the agent tries again by itself.
     private var failedRequests = 0
@@ -118,6 +122,8 @@ actor AcpEngine: ChatEngine {
         /// The output said so far, while the call runs.
         var output = ""
         var done = false
+        /// The turn the agent last said something of the call in.
+        var turn: String?
         /// The agent sent a diff of what it changed.
         var diffed = false
         /// Whether each file the call is about was there when the call was first heard of: what tells a file it
@@ -151,14 +157,20 @@ actor AcpEngine: ChatEngine {
 
     /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
-    /// `patience` is how long a request other than a prompt waits for its answer, and `grace` how long a stopped turn
-    /// waits for the agent to say it has stopped, before the program is ended.
-    init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5),
+    /// `patience` is how long a request other than a prompt waits for its answer, `grace` how long a stopped turn
+    /// waits for the agent to say it has stopped, before the program is ended, and `lull` how long the agent says
+    /// nothing before a turn it opened by itself is over (see `attend`). `aliases` says the engine's ids of its models
+    /// by their other names, under which a recipe may register them, as oMLX's does for Copilot CLI: it is asked once
+    /// the program has answered, as the app may still be reading the engine's list when a chat goes on.
+    init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
+         aliases: @escaping @Sendable () async -> [String: String] = { [:] },
          connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
+        names = aliases
         self.connect = connect
         self.patience = patience
         self.grace = grace
+        self.lull = lull
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
         offered = Mutex(Offered(modes: AcpHarness.modes(harness), capabilities: .standard(harness)))
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -175,7 +187,6 @@ actor AcpEngine: ChatEngine {
     func start(_ start: ChatStart) async throws {
         guard connection == nil, !ended else { throw ChatEngineError.refused("This chat has started already.") }
         begun = start
-        engineModel = start.model
         do {
             try await open(start)
         } catch {
@@ -194,10 +205,16 @@ actor AcpEngine: ChatEngine {
         let output = connection.output, generation = generation
         reader = Task { for await piece in output { take(piece, of: generation) } }
         let hello = try await request("initialize", Acp.initialize(name: Self.client, title: appName, version: version))
+        if let said = hello["protocolVersion"]?.int, said != Acp.protocolVersion {
+            throw ChatEngineError.setup(AcpHarness.versionRefused(harness, said: said))
+        }
         agent = Acp.Agent(hello)
+        aliases = await names()
         let cwd = AcpJSON.string(start.folder), servers = AcpJSON.array([])
-        // A program started again on the session is in the mode it says, not in the last one's.
+        // A program started again on the session is in the mode and on the model it says, not in the last one's.
         mode = nil
+        model = nil
+        offer = Acp.Offer()
         let result: AcpJSON
         if let id = start.resume {
             if agent.load {
@@ -222,12 +239,38 @@ actor AcpEngine: ChatEngine {
         take(offer: Acp.Offer(result))
         // The chat's mode, model and effort, set where the session has another.
         let note = try await enter(start.permission)
-        if let option = localModel(start.model), option.id != model { try? await choose(model: option.id) }
+        let doubt = try await settle(on: start.model)
         if let effort = start.effort, efforts.contains(effort), effort != self.effort { try? await choose(effort: effort) }
-        emit(.session(id: session, model: start.model, permission: mode.map(ChatPermission.init(rawValue:)) ?? start.permission))
+        emit(.session(id: session, model: runs(start.model) ? start.model : nil, permission: mode.map(ChatPermission.init(rawValue:)) ?? start.permission))
         introduced = true
         if start.resume == nil, let caveat = AcpHarness.caveat(harness) { emit(.notice(id: nil, ChatNote(level: .info, text: caveat))) }
-        if let note { emit(.notice(id: nil, note)) }
+        for note in [note, doubt] { if let note { emit(.notice(id: nil, note)) } }
+    }
+
+    /// Puts the session on the chat's model as it begins, where the agent says it runs another, as a session gone on
+    /// with keeps the one it had: by the agent's own id for it, or by one made as its ids are. The agent has the last
+    /// word: when it does not say it runs the model then, the chat does not start (`AcpHarness.modelRefused`), its
+    /// program is ended, and nothing is sent. An agent that says no model at all runs on, with the note returned, once.
+    private func settle(on chosen: String) async throws -> ChatNote? {
+        if chosen.isEmpty || runs(chosen) { return nil }
+        guard model != nil || !offer.models.isEmpty || offer.option("model") != nil else {
+            defer { unsaid = true }
+            return unsaid ? nil : ChatNote(level: .info, text: AcpHarness.modelUnsaid(harness))
+        }
+        let before = shownModel
+        var why: String?
+        do {
+            if let wanted = AcpHarness.engineProviders(harness)?.first, !onEngine { try await choose(option: Self.providerOption, wanted) }
+            if !runs(chosen) {
+                if let id = localModel(chosen)?.id ?? AcpHarness.modelID(chosen, like: model, harness: harness) { try await choose(model: id) }
+                else { why = "it doesn’t offer it" }
+            }
+        } catch {
+            if ended { throw error }
+            why = Self.describe(error)
+        }
+        if runs(chosen) { return nil }
+        throw ChatEngineError.setup(AcpHarness.modelRefused(harness, chosen: chosen, running: shownModel ?? before, why: why))
     }
 
     /// Puts the session in the chat's mode as it begins, where it is in another: Qwen Code begins in its Auto and
@@ -268,6 +311,8 @@ actor AcpEngine: ChatEngine {
         guard let connection, !ended, let session else { throw ChatEngineError.notRunning }
         let prompt = try Self.prompt(message, agent: agent)
         let turn = self.turn ?? open()
+        // What the agent asks from now on may be about this message.
+        stopped = nil
         messages += 1
         emit(.user(id: "\(tag)-\(messages)", message))
         let id = nextID
@@ -281,6 +326,7 @@ actor AcpEngine: ChatEngine {
 
     func interrupt() async {
         guard connection != nil, !ended, let session, let turn else { return }
+        stopped = turn
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
@@ -318,6 +364,7 @@ actor AcpEngine: ChatEngine {
         let outcome = AcpJSON.object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(chosen.id)])])
         guard write(Acp.result(asked.request, outcome)) else { throw ChatEngineError.notRunning }
         approvals[approval] = nil
+        heardAt = .now
         offered.picked = chosen.id
         emit(.approval(id: approval, offered))
         emit(.approvalResolved(id: approval, .chosen(chosen.option)))
@@ -338,6 +385,7 @@ actor AcpEngine: ChatEngine {
             : .object(["outcome": .object(["outcome": .string("selected"), "optionId": .string("proceed_once")]), "answers": .object(said)])
         guard write(Acp.result(asked.request, answer)) else { throw ChatEngineError.notRunning }
         questions[question] = nil
+        heardAt = .now
         emit(.questionResolved(id: question, said.isEmpty ? .cancelled : .answered(answers)))
     }
 
@@ -347,8 +395,13 @@ actor AcpEngine: ChatEngine {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
         guard capabilities.modelSwitch else { throw ChatEngineError.unsupported("change the model while it runs") }
         if let option = localModel(next) {
-            if option.id != model { try await choose(model: option.id) }
-            engineModel = next
+            if !runs(next) {
+                try await choose(model: option.id)
+                guard runs(next) else {
+                    let name = Harness.named(harness).name
+                    throw ChatEngineError.refused("\(name) didn’t change to \(next)" + (shownModel.map { ": it says it runs \($0)." } ?? "."))
+                }
+            }
         } else {
             try await relaunch(model: next)
         }
@@ -408,15 +461,23 @@ actor AcpEngine: ChatEngine {
 
     private func choose(model id: String) async throws {
         guard let session else { throw ChatEngineError.notRunning }
+        let answer: AcpJSON, before = model
         if !offer.models.isEmpty {
-            try await settled(request("session/set_model", .object(["sessionId": .string(session), "modelId": .string(id)])))
+            answer = try await request("session/set_model", .object(["sessionId": .string(session), "modelId": .string(id)]))
         } else if let option = offer.option("model") {
-            try await settled(request("session/set_config_option", .object(["sessionId": .string(session), "configId": .string(option.id),
-                                                                            "value": .string(id)])))
+            answer = try await request("session/set_config_option", .object(["sessionId": .string(session), "configId": .string(option.id),
+                                                                              "value": .string(id)]))
         } else {
             throw ChatEngineError.unsupported("change the model")
         }
-        model = id
+        // The answer is the agent's yes, but for one that says which model it runs, in its options here or before it.
+        if model == before { model = id }
+        settled(answer)
+    }
+
+    private func choose(option id: String, _ value: String) async throws {
+        guard let session else { throw ChatEngineError.notRunning }
+        try await settled(request("session/set_config_option", .object(["sessionId": .string(session), "configId": .string(id), "value": .string(value)])))
     }
 
     private func choose(effort next: String) async throws {
@@ -433,7 +494,36 @@ actor AcpEngine: ChatEngine {
 
     /// The agent's model that runs `model` of the chat's engine.
     private func localModel(_ model: String) -> ChatModelOption? {
-        models.first { $0.engineModel == model }
+        models.first { $0.engineModel == model } ?? models.first { $0.engineModel.map { same($0, model) } ?? false }
+    }
+    private func same(_ said: String, _ model: String) -> Bool { AcpHarness.same(aliases[said] ?? said, aliases[model] ?? model) }
+
+    /// Goose's option for a session's provider.
+    private static let providerOption = "provider"
+    /// Whether the session's provider is the chat's engine, for a harness that has an option for it.
+    private var onEngine: Bool {
+        guard let engines = AcpHarness.engineProviders(harness),
+              let current = offer.options.first(where: { $0.id == Self.providerOption })?.current else { return true }
+        return engines.contains(current)
+    }
+    /// The agent's words for the model it says it runs, nil where it says none.
+    private var said: Acp.Option.Choice? {
+        guard let model else { return nil }
+        return (offer.models.isEmpty ? offer.option("model")?.choices ?? [] : offer.models).first { $0.value == model }
+            ?? Acp.Option.Choice(value: model, name: "")
+    }
+    /// The model the agent says it runs, by the engine's id for it: nil for one of another engine's, and where it says none.
+    private var running: String? {
+        guard onEngine, let said else { return nil }
+        return AcpHarness.engineModel(said.value, name: said.name, harness: harness, current: said.value).map { aliases[$0] ?? $0 }
+    }
+    private func runs(_ model: String) -> Bool { running.map { same($0, model) } ?? false }
+    /// The model the agent says it runs, for the person: another engine's with its provider.
+    private var shownModel: String? {
+        guard let said else { return nil }
+        if let running { return running }
+        let provider = onEngine ? nil : offer.options.first { $0.id == Self.providerOption }?.current
+        return provider.map { "\(said.value) (\($0))" } ?? said.value
     }
 
     /// What a session's answer or a `config_option_update` says of its modes, models and efforts.
@@ -443,7 +533,8 @@ actor AcpEngine: ChatEngine {
             // An update of the options alone keeps the modes and models the session said, and the ones it runs in
             // now: Hermes Agent says its options after every turn and change, with its edit policy's own words.
             if next.modes.isEmpty { next.modes = offer.modes; next.mode = next.mode ?? mode ?? offer.mode }
-            if next.models.isEmpty { next.models = offer.models; next.model = next.model ?? model ?? offer.model }
+            // The model as the option says it now, for an agent that says its models apart as well.
+            if next.models.isEmpty { next.models = offer.models; next.model = next.model ?? next.option("model")?.current ?? model ?? offer.model }
         }
         offer = next
         let modeOption = next.option("mode"), modelOption = next.option("model"), effortOption = next.option("thought_level")
@@ -477,7 +568,7 @@ actor AcpEngine: ChatEngine {
     /// registers: what it says of the session's turns again is not said, the chat has them.
     private func relaunch(model next: String) async throws {
         guard var start = begun, let session else { throw ChatEngineError.notRunning }
-        guard prompts.isEmpty else { throw ChatEngineError.refused("The model changes once the turn has ended.") }
+        guard turn == nil, prompts.isEmpty else { throw ChatEngineError.refused("The model changes once the turn has ended.") }
         start.model = next
         start.resume = session
         start.permission = mode.map(ChatPermission.init(rawValue:)) ?? start.permission
@@ -485,6 +576,8 @@ actor AcpEngine: ChatEngine {
         let old = connection
         reader?.cancel()
         connection = nil
+        // The end of the program before is not heard: one that ends from here on is the new one's, and says why.
+        generation += 1
         quiet = true
         defer { quiet = false }
         stopping = true
@@ -494,6 +587,7 @@ actor AcpEngine: ChatEngine {
         waiters = [:]
         tools = [:]
         segment = nil
+        errors = []
         do {
             try await open(start)
         } catch {
@@ -503,7 +597,6 @@ actor AcpEngine: ChatEngine {
             await connection?.stop()
             throw error
         }
-        engineModel = next
         begun = start
     }
 
@@ -541,9 +634,11 @@ actor AcpEngine: ChatEngine {
     }
 
     /// A stopped turn that the agent has not ended in time: the program is ended, as closing its terminal would, and
-    /// the next message goes on with the session in a new one.
+    /// the next message goes on with the session in a new one. A turn the agent opened by itself has no answer that
+    /// ends it, so one that has gone quiet is over.
     private func overdue(_ stopped: String) async {
         guard turn == stopped, !ended, !stopping else { return }
+        if !prompts.values.contains(stopped), !busy(stopped), ContinuousClock.now - heardAt >= grace / 2 { return close(.cancelled) }
         let name = Harness.named(harness).name
         emit(.notice(id: nil, ChatNote(level: .warning, text: "\(name) did not stop the turn, so its program was ended. The next message goes on with the conversation.")))
         await stop()
@@ -569,6 +664,21 @@ actor AcpEngine: ChatEngine {
             else { emit(.toolUpdated(id: tool, ChatToolUpdate(status: .cancelled))) }
         } else if allowed {
             emit(.toolUpdated(id: tool, ChatToolUpdate(status: .running)))
+        }
+    }
+
+    /// The agent no longer waits for what it asked, which then leaves the chat: it withdrew the request, or the call it
+    /// was about has ended, as Hermes Agent's does five minutes after it asked (`approvals.timeout`). An answer now would
+    /// say something was allowed that never ran. `ended`: the call says its own end.
+    private func withdraw(ended: Bool = false, where gone: (Asked) -> Bool) {
+        for (id, asked) in (approvals.merging(questions) { one, _ in one }).sorted(by: { $0.value.number < $1.value.number }) where gone(asked) {
+            write(Acp.error(asked.request, code: Acp.requestCancelled, "Request cancelled"))
+            if approvals.removeValue(forKey: id) != nil {
+                emit(.approvalResolved(id: id, .cancelled))
+                if !ended { settle(asked.tool, allowed: false) }
+            } else if questions.removeValue(forKey: id) != nil {
+                emit(.questionResolved(id: id, .cancelled))
+            }
         }
     }
 
@@ -631,9 +741,20 @@ actor AcpEngine: ChatEngine {
             case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.said))
             }
         case .notification(let method, let params):
-            guard method == "session/update", params["sessionId"]?.string.map({ session == nil || $0 == session }) ?? true,
-                  let update = params["update"] else { return }
-            self.update(update)
+            guard params["sessionId"]?.string.map({ session == nil || $0 == session }) ?? true else { return }
+            switch method {
+            case "session/update":
+                guard let update = params["update"] else { return }
+                heardAt = .now
+                self.update(update)
+            case "$/cancel_request":
+                if let request = params["requestId"] { withdraw { $0.request == request } }
+            case "_qwencode/end_turn":
+                // Qwen Code's word that a turn it began by itself is over, as after a task in the background: no prompt's
+                // answer ends it. A turn a prompt is in ends with that prompt's answer.
+                if let turn, !prompts.values.contains(turn) { close(turn == stopped ? .cancelled : Acp.stop(params["reason"]?.string)) }
+            default: break
+            }
         case .request(let id, let method, let params):
             switch method {
             case "session/request_permission": permission(id, params)
@@ -670,6 +791,15 @@ actor AcpEngine: ChatEngine {
             let before = (mode, model, effort)
             take(offer: Acp.Offer(update), merge: true)
             if before.0 != mode { emit(.session(id: nil, model: nil, permission: mode.map(ChatPermission.init(rawValue:)))) }
+            // The agent changed its model by itself: the chat says the one it runs, or that it is none of its engine's.
+            if introduced, !loading, !quiet, before.1 != nil, before.1 != model {
+                if let running {
+                    emit(.session(id: nil, model: running, permission: nil))
+                } else if let shownModel {
+                    emit(.notice(id: nil, ChatNote(level: .warning, text: "\(Harness.named(harness).name) changed to \(shownModel), "
+                        + "which is not a model of this chat’s engine.")))
+                }
+            }
         case "usage_update":
             if let used = update["used"]?.int { usage.context = used }
             if let size = update["size"]?.int, size > 0, AcpHarness.sizeIsWindow(harness) { usage.window = size }
@@ -764,14 +894,14 @@ actor AcpEngine: ChatEngine {
             said.message.text += piece.text
             said.message.attachments += piece.attachments
             replayed = said
-            emit(.user(id: said.id, said.message))
+            emit(.user(id: said.id, Self.restored(said.message)))
             return
         }
         if turn != nil { close(.endTurn) }
         open()
         messages += 1
         replayed = ("\(tag)-\(messages)", piece, agentID)
-        emit(.user(id: "\(tag)-\(messages)", piece))
+        emit(.user(id: "\(tag)-\(messages)", Self.restored(piece)))
     }
 
     /// A tool call, or more of one.
@@ -803,6 +933,7 @@ actor AcpEngine: ChatEngine {
             tools[id] = Tool(name: name ?? given, kind: kind ?? .other, title: shown)
             emit(.toolStarted(id: id, name: name ?? given, kind: kind ?? .other, title: shown))
         }
+        tools[id]?.turn = turn
         if let input = update["rawInput"], input != .null, input != .object([:]), tools[id]?.input != input {
             tools[id]?.input = input
             emit(.toolInput(id: id, Acp.plain(input)))
@@ -834,6 +965,7 @@ actor AcpEngine: ChatEngine {
                 emit(.approval(id: asked, approval))
             }
         }
+        if status == .done || status == .failed { withdraw(ended: true) { $0.tool == id } }
         // An edit that ends without a diff of its own has one from what it wrote, where that says it.
         if status == .done, tools[id]?.diffed == false, tools[id]?.kind == .edit {
             diffs = AcpHarness.diffs(input: tools[id]?.input, output: update["rawOutput"]) { existed[$0] }
@@ -884,6 +1016,14 @@ actor AcpEngine: ChatEngine {
 
     /// A permission request: an approval, with the agent's own options, or a question that Qwen Code asks this way.
     private func permission(_ request: AcpJSON, _ params: AcpJSON) {
+        // One that was on its way as the person stopped the turn, or comes once it is over about a call of it: nobody is
+        // asked, and the call is not allowed.
+        let about = params["toolCall"]?["toolCallId"]?.string.flatMap { tools[$0]?.turn }
+        if let stopped, turn == stopped || about == stopped {
+            write(Acp.result(request, .object(["outcome": .object(["outcome": .string("cancelled")])])))
+            return
+        }
+        heardAt = .now
         let call = params["toolCall"] ?? .object([:])
         let toolID = call["toolCallId"]?.string ?? "permission-\(asking + 1)"
         if turn == nil { open() }
@@ -1029,7 +1169,28 @@ actor AcpEngine: ChatEngine {
         turn = id
         failedRequests = 0
         emit(.turnStarted(id: id))
+        if !loading { attend(id) }
         return id
+    }
+
+    /// Sees to it that a turn the agent opened by itself ends, as when it goes on after a task in the background: no
+    /// prompt is in it, whose answer would end it. It is over once the agent has said nothing for a while (`lull`) with
+    /// no call of it running and nothing asked. Qwen Code says when one ends (`_qwencode/end_turn`).
+    private func attend(_ id: String) {
+        let step = lull / 4
+        Task { [weak self] in
+            repeat { try? await Task.sleep(for: step) } while await self?.goesOn(id) == true
+        }
+    }
+    private func goesOn(_ id: String) -> Bool {
+        guard turn == id, !ended, !prompts.values.contains(id) else { return false }
+        if busy(id) || ContinuousClock.now - heardAt < lull { return true }
+        close(id == stopped ? .cancelled : .endTurn)
+        return false
+    }
+    /// A turn in which something is asked, or a call has not ended.
+    private func busy(_ id: String) -> Bool {
+        !approvals.isEmpty || !questions.isEmpty || tools.values.contains { $0.turn == id && !$0.done }
     }
 
     private func close(_ stop: ChatTurn.Stop) {
@@ -1054,7 +1215,6 @@ actor AcpEngine: ChatEngine {
     }
 
     private func exited(_ status: Int32) {
-        guard !quiet else { return }
         if let refused, !stopping { return finish(error: refused.words, failure: .setup(refused)) }
         guard !stopping, status != 0 else { return finish(error: nil) }
         if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
@@ -1092,36 +1252,33 @@ actor AcpEngine: ChatEngine {
 
     // MARK: Words
 
-    /// The person's message as the prompt's content: its text, its pictures where the agent takes them, and its files
-    /// as links, which every agent takes.
+    /// The person's message as the prompt's content, from the parts every harness's input is made of (`ChatInputPart`):
+    /// the words, with a line for each element pointed at and the path of each picture the model can't see, its pictures
+    /// where the agent takes them, and its files as links, which every agent takes.
     static func prompt(_ message: ChatUserMessage, agent: Acp.Agent) throws -> [AcpJSON] {
-        var blocks: [AcpJSON] = message.text.isEmpty ? [] : [.object(["type": .string("text"), "text": .string(message.text)])]
-        for attachment in message.attachments {
-            let url = URL(fileURLWithPath: attachment.path)
-            if attachment.kind == .image, agent.images, let type = mime(url),
-               let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size <= imageLimit,
-               let data = try? Data(contentsOf: url) {
-                blocks.append(.object(["type": .string("image"), "mimeType": .string(type), "data": .string(data.base64EncodedString()),
-                                       "uri": .string(url.absoluteString)]))
-            } else {
-                blocks.append(.object(["type": .string("resource_link"), "uri": .string(url.absoluteString),
-                                       "name": .string(url.lastPathComponent)]))
+        func link(_ path: String) -> AcpJSON {
+            let url = URL(fileURLWithPath: path)
+            return .object(["type": .string("resource_link"), "uri": .string(url.absoluteString), "name": .string(url.lastPathComponent)])
+        }
+        let blocks: [AcpJSON] = try message.parts.map { part in
+            switch part {
+            case .text(let text): return .object(["type": .string("text"), "text": .string(text)])
+            case .image(let path):
+                guard agent.images, let picture = try ChatPicture.read(path) else { return link(path) }
+                return .object(["type": .string("image"), "mimeType": .string(picture.mediaType),
+                                "data": .string(picture.data.base64EncodedString()), "uri": .string(URL(fileURLWithPath: path).absoluteString)])
+            case .file(let path): return link(path)
             }
         }
         guard !blocks.isEmpty else { throw ChatEngineError.refused("The message is empty.") }
         return blocks
     }
 
-    /// A picture's type, by its name.
-    static func mime(_ url: URL) -> String? {
-        switch url.pathExtension.lowercased() {
-        case "png": "image/png"
-        case "jpg", "jpeg": "image/jpeg"
-        case "gif": "image/gif"
-        case "webp": "image/webp"
-        case "heic": "image/heic"
-        default: nil
-        }
+    /// A message the agent says again as a session loads, its words and attachments as they came: with what `parts` added
+    /// to the words as what it stood for, an element pointed at as its chip.
+    static func restored(_ message: ChatUserMessage) -> ChatUserMessage {
+        ChatUserMessage.restored(message.text, pictures: message.attachments.filter { $0.kind == .image }.map(\.path),
+                                 files: message.attachments.filter { $0.kind == .file }.map(\.path))
     }
 
     static func describe(_ error: any Error) -> String {

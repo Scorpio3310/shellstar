@@ -217,6 +217,30 @@ extension Tests {
         }
         conversation.draft = ""
 
+        // A chat that goes in circles says so over the composer, and no longer over the conversation.
+        func fail(_ chat: OpenChat) {
+            for _ in 0 ..< 3 { chat.hookReported(HookReport(step: HookStep(name: "Bash", command: "npm test", call: "c1", failed: true, error: "e"))) }
+        }
+        _ = await soon { chat.activity == .working }
+        check(ChatDock.notice(state, chat, conversation) == nil, "Nothing to know of, no notice")
+        fail(chat)
+        check(chat.stuck != nil && ChatDock.notice(state, chat, conversation) == .stuck && StuckBar.finding(chat) == nil,
+              "A chat that may be stuck says so over the composer in the Chat view, not under the toolbar")
+        await fake.say(.approval(id: "ask", ChatApproval(tool: nil, kind: .execute, summary: "Run it", options: [.once, .deny])))
+        _ = await soon { conversation.pendingApproval != nil }
+        check(ChatDock.notice(state, chat, conversation) == nil, "While a card asks, the notice waits")
+        try await conversation.approve("ask")
+        _ = await soon { conversation.status == .working && chat.activity == .working }
+        fail(chat)
+        check(ChatDock.notice(state, chat, conversation) == .stuck, "and comes back with the turn")
+        chat.dismissStuck()
+        check(chat.stuck == nil && ChatDock.notice(state, chat, conversation) == nil, "Put away, it is gone for the turn")
+        let terminal = OpenChat.still(folder: folder, model: name, tool: "codex", phase: .running, activity: .working)
+        state.terminals.add(terminal)
+        fail(terminal)
+        check(terminal.stuck != nil && StuckBar.finding(terminal) == terminal.stuck, "Over a terminal it stays a bar")
+        state.terminals.close(terminal)
+
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 560), styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -413,6 +437,18 @@ extension Tests {
         try alone(fresh, freshly, "Composer-Slash", CGSize(width: 720, height: 520))
         freshly.draft = ""
         terminals.close(fresh)
+        // A chat that goes in circles.
+        let (circling, circles) = chat("Fix the contrast of the buttons.", events: testing)
+        spin { circling.activity == .working }
+        for _ in 0 ..< 5 {
+            circling.hookReported(HookReport(step: HookStep(name: "Bash", command: "npm run test:contrast", call: "contrast", failed: true, error: "e")))
+        }
+        state.show(circling)
+        rest()
+        try render(window, "ChatView-CmpStuck-" + suffix, Self.chatViewSize)
+        try alone(circling, circles, "Composer-StuckNarrow", CGSize(width: 440, height: 520))
+        try alone(circling, circles, "Composer-StuckLeast", CGSize(width: 360, height: 520))
+        terminals.close(circling)
         // A folder that waits for the person's trust.
         let asking = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .starting, title: "")
         terminals.add(asking)

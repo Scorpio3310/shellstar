@@ -61,7 +61,7 @@ struct ChatDock: View {
         let todos = conversation.pinnedPlan?.todos
         // What the turn that runs has changed so far. Once it is over, its card in the column says it instead.
         let changed = ChatChangesStrip.files(of: conversation)
-        let notice = notice
+        let notice = Self.notice(state, chat, conversation, putAway: putAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
             if empty, ChatOpening.shows(conversation) {
@@ -91,13 +91,14 @@ struct ChatDock: View {
 
     private var hairline: some View { Rectangle().fill(ChatColumn.line).frame(height: 1).accessibilityHidden(true) }
 
-    private var notice: ChatDockNotice? {
+    /// The notice that shows over the chat's composer now.
+    static func notice(_ state: PickerState, _ chat: OpenChat, _ conversation: ChatSessionController, putAway: Double? = nil) -> ChatDockNotice? {
         ChatDockNotice.first(at: .of(conversation)) { notice in
             switch notice {
             case .folder: conversation.folderTrust != nil
             case .edit: conversation.editing != nil
             case .hooks: conversation.hookTrust != nil
-            case .stuck: false
+            case .stuck: chat.stuck != nil
             case .context: ChatContextStrip.shown(state.contextPanel(chat), putAway: putAway)
             case .note: conversation.notice != nil
             }
@@ -109,7 +110,7 @@ struct ChatDock: View {
         case .folder: ChatFolderTrustCard(conversation: conversation)
         case .edit: if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
         case .hooks: ChatHookTrustCard(conversation: conversation)
-        case .stuck: EmptyView()
+        case .stuck: if let stuck = chat.stuck { StuckStrip(state: state, chat: chat, finding: stuck) }
         case .context: ChatContextStrip(state: state, chat: chat, conversation: conversation) { putAway = $0 }
         case .note: ChatBanner(symbol: "info.circle", text: conversation.notice, close: { conversation.note(nil) })
         }

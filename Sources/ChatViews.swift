@@ -118,7 +118,7 @@ struct ChatDetail: View {
             if chat.running, let trouble = chat.trouble {
                 ChatStopBar(state: state, chat: chat, trouble: trouble)
                 Divider()
-            } else if let stuck = chat.stuck {
+            } else if let stuck = StuckBar.finding(chat) {
                 StuckBar(state: state, chat: chat, finding: stuck)
                 Divider()
             }

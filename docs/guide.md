@@ -68,7 +68,7 @@ Pinned projects come first, then the others by when you last started a chat in t
 - **New Chat** (Return) starts an empty conversation; it sits under the recent chats, with **Continue**, or at the window's foot when the window is too short for the page. **Continue** (C) reopens the folder's most recent one of the project's harness, with its full history. **Recent Chats** in a project's details lists the earlier ones of every harness, newest first, and R shows them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
 - The chats that were open when you quit are listed again at the next start, each one click away from going on.
 - **Worktree…** (⌥⌘N) starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
-- **The toolbar** names the chat's folder, with its harness and its path under it, such as `Claude Code · ~/Sites/shop`. At its end are **Chat | Terminal**, for a Claude Code or Codex chat, and the chat's switches in one group: **Keep Mac Awake** (the cup, filled and blue while it is on), **Network** and the browser's globe. While the engine is stopped, not installed or not answering, a capsule in the middle of the toolbar says so with an orange dot, and offers **Start** or **Reload**, which says **Checking…** while the engine is asked again; while it runs the toolbar has no capsule. In a narrow window Chat | Terminal shows symbols, and gives way altogether while the capsule needs the room; **View › Show in Chat View** (⌘J) moves the chat at any width. **Open Terminal Menu** is in the File menu.
+- **The toolbar** names the chat's folder, with its harness and its path under it, such as `Claude Code · ~/Sites/shop`. At its end are **Chat | Terminal**, for every harness but Pi and OpenClaw (which stay in their terminal), and the chat's switches in one group: **Keep Mac Awake** (the cup, filled and blue while it is on), **Network** and the browser's globe. While the engine is stopped, not installed or not answering, a capsule in the middle of the toolbar says so with an orange dot, and offers **Start** or **Reload**, which says **Checking…** while the engine is asked again; while it runs the toolbar has no capsule. In a narrow window Chat | Terminal shows symbols, and gives way altogether while the capsule needs the room; **View › Show in Chat View** (⌘J) moves the chat at any width. **Open Terminal Menu** is in the File menu.
 - Terminal.app is still there if you prefer it, and so is a keyboard-driven Terminal menu with the same launcher.
 
 ### New Chat, Continue and Resume
@@ -81,7 +81,7 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 - The list covers chats started from a terminal in the selected folder. **Claude Code Picker**, and the picker of the other harnesses that have one, opens the harness's own list, which can also reach other folders.
 - A chat keeps its history when you resume it with a different model.
 - Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
-- One conversation is open in one program at a time: two would each write their own turns into it and lose the other's. A chat that another chat here runs, or that Claude Code or Codex has open outside the app, in Terminal.app say, does not open a second time, in its terminal or the Chat view: the app says where it runs, and it goes on once that one has closed.
+- One conversation is open in one program at a time: two would each write their own turns into it and lose the other's. A chat that another chat here runs, or that its harness has open outside the app, in Terminal.app say, does not open a second time, in its terminal or the Chat view: the app says where it runs, and it goes on once that one has closed.
 
 ### Waiting chats and notifications
 
@@ -170,7 +170,7 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 | Fold or open the selected project's chats in the sidebar, or every project's with ⌥ | ← or → | |
 | Bigger, smaller or default text in chats | ⌘+, ⌘− or ⌘0 | |
 | Show or hide the status bar under a chat | ⌘/ | |
-| Show a Claude Code or Codex chat in the Chat view, or in its terminal again | ⌘J | |
+| Show a chat in the Chat view, or in its terminal again | ⌘J | |
 | Show or hide the browser beside a chat | ⌥⌘B | |
 | Point at an element in the browser, for the agent | ⇧⌘C | |
 | New tab in the chat's browser | ⌘T | |

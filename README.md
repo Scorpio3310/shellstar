@@ -167,7 +167,7 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 ### Network
 
-The Network button shows what the chat has reached: the hosts off your Mac, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover Hermes Agent's tools, which run outside the chat, and [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. **Window › Network History…** sums it up over days and months.
+The Network button shows what the chat has reached: the hosts off your Mac, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover Hermes Agent's tools, which run outside the chat, or a proxy or tunnel that already runs on this Mac, and [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. **Window › Network History…** sums it up over days and months.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
@@ -187,7 +187,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 
 ## What stays on your Mac
 
-- The app talks to oMLX and Ollama on this Mac alone. A custom endpoint on another computer gets nothing until you agree that chats go there. Its key is kept in the Keychain and given only to that server and to the harnesses whose chats run on it.
+- The app talks to oMLX and Ollama on this Mac alone. Ollama's cloud models are marked **Cloud** and never chosen for you, as their prompts go to ollama.com. A custom endpoint on another computer gets nothing until you agree that chats go there. Its key is kept in the Keychain and given only to that server and to the harnesses whose chats run on it.
 - It reads the harnesses' records of conversations and oMLX's usage history read-only, and takes of a conversation only what it shows, such as its title, size, model and token counts.
 - Its own state is in `~/.config/shellstar`: your projects and their settings, the open chats with what each Chat view's composer holds (words you have not sent and queued messages) and its last few turns that were stopped or failed, the titles of Chat-view conversations, and the pictures you paste or drop into a chat, kept in `attachments` for 30 days and readable by you alone.
 - For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off, so that looking at a folder runs no code from it.

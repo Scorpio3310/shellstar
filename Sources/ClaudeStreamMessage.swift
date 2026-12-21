@@ -60,7 +60,7 @@ enum ClaudeStreamJSON: Sendable, Hashable, Codable {
 
     /// The value of a JSON text, or nil when the text is not JSON.
     static func parse(_ text: some StringProtocol) -> ClaudeStreamJSON? {
-        try? JSONDecoder().decode(ClaudeStreamJSON.self, from: Data(text.utf8))
+        try? JSONDecoder().decode(ClaudeStreamJSON.self, from: ChatJSON.mended(text))
     }
 
     /// Compact JSON with the keys in order, so that the same value is always the same text.
@@ -189,8 +189,7 @@ enum ClaudeStreamMessage: Sendable, Equatable, Decodable {
     static func decode(line: some StringProtocol) -> ClaudeStreamMessage? {
         let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        let data = Data(text.utf8)
-        if let message = try? JSONDecoder().decode(ClaudeStreamMessage.self, from: data) { return message }
+        if let message = try? JSONDecoder().decode(ClaudeStreamMessage.self, from: ChatJSON.mended(text)) { return message }
         guard let raw = ClaudeStreamJSON.parse(text) else { return .notJSON(text) }
         return .unknown(type: raw["type"]?.string ?? "", raw: raw)
     }

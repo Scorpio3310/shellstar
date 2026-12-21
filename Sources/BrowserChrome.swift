@@ -435,7 +435,7 @@ struct BrowserMoreMenu: View {
 
 /// The chat's tabs under the toolbar, from the second tab on, as Safari's separate tab bar: rounded tabs with the
 /// page's icon and title, the front one raised. The agent's tab has its mark on its icon, and a rim, a tint or a
-/// pause; a tab that asks the person about a site has a question mark.
+/// pause; a tab that asks the person about a site, or whose page shows a dialog, has a question mark.
 struct BrowserTabStrip: View {
     let hub: BrowserHub
     let chat: OpenChat
@@ -463,6 +463,8 @@ struct BrowserTabStrip: View {
         let agents: Bool
         /// It asks the person about a site.
         let asking: Bool
+        /// Its page shows a dialog that waits for the person.
+        var speaking = false
         /// The agent acted in it a moment ago.
         let live: Bool
         /// The agent's tab while the person has the browser: the agent waits.
@@ -513,8 +515,8 @@ struct BrowserTabStrip: View {
 
     /// What the strip shows, apart from drawing it. `owner` is who has the browser; `waiting`, that the agent is paused
     /// while the person answers whether to take over.
-    static func items(group: BrowserTabGroup, approvals: [BrowserApproval], steps: [BrowserStep], owner: BrowserOwner = .agent,
-                      waiting: Bool = false, now: Date = .now) -> [Item] {
+    static func items(group: BrowserTabGroup, approvals: [BrowserApproval], dialogs: [BrowserDialog] = [], steps: [BrowserStep],
+                      owner: BrowserOwner = .agent, waiting: Bool = false, now: Date = .now) -> [Item] {
         group.order.map { record in
             let page = record.page
             let host = page.url.flatMap { $0.isFileURL ? $0.lastPathComponent : $0.host(percentEncoded: false) } ?? ""
@@ -523,7 +525,7 @@ struct BrowserTabStrip: View {
             let latest = steps.last { $0.tab == record.name }?.time
             let agents = record.name == group.agent
             return Item(name: record.name, title: title, address: BrowserPane.display(page.url), site: site, front: record.name == group.front,
-                        agents: agents, asking: approvals.contains { $0.tab == record.name },
+                        agents: agents, asking: approvals.contains { $0.tab == record.name }, speaking: dialogs.contains { $0.tab == record.name },
                         live: BrowserTurn.live(since: latest, now: now), paused: agents && (owner == .user || waiting),
                         loading: page.loading, icon: record.tab.icon)
         }
@@ -535,8 +537,8 @@ struct BrowserTabStrip: View {
         let _ = tick
         if let group = hub.groups[chat.id], group.order.count > 1 {
             let steps = hub.steps[chat.id] ?? []
-            let items = Self.items(group: group, approvals: hub.questions[chat.id] ?? [], steps: steps, owner: hub.owner(of: chat.id),
-                                   waiting: hub.paused.contains(chat.id))
+            let items = Self.items(group: group, approvals: hub.questions[chat.id] ?? [], dialogs: hub.dialogs[chat.id] ?? [], steps: steps,
+                                   owner: hub.owner(of: chat.id), waiting: hub.paused.contains(chat.id))
             GeometryReader { geometry in
                 let room = geometry.size.width - Self.inset * 2 - Self.spacing * CGFloat(items.count - 1)
                 let width = max(Self.narrowest, (room / CGFloat(items.count)).rounded(.down))
@@ -549,7 +551,7 @@ struct BrowserTabStrip: View {
                                                      select: { hub.select(chat.id, item.name) },
                                                      close: { hub.closeTab(chat.id, item.name) },
                                                      closeOthers: { for other in items where other.name != item.name { hub.closeTab(chat.id, other.name) } },
-                                                     reload: { hub.groups[chat.id]?.record(item.name)?.tab.webView.reload() })
+                                                     reload: { hub.reload(chat.id, item.name) })
                                         .frame(width: width)
                                         .id(item.name)
                                 }
@@ -613,7 +615,7 @@ struct BrowserTabButton: View {
                 .help("Close \(item.name)")
                 .accessibilityLabel("Close \(item.name)")
                 Spacer(minLength: 0)
-                if item.asking {
+                if item.asking || item.speaking {
                     // A question mark keeps it apart from the agent's colour by its shape too.
                     Image(systemName: "questionmark").font(.system(size: 7.5, weight: .heavy)).foregroundStyle(.white)
                         .frame(width: 13, height: 13)
@@ -662,7 +664,7 @@ struct BrowserTabButton: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.name), \(item.title), tab \(place) of \(count)" + (item.agents ? ", the agent's tab" : "")
-                            + (item.asking ? ", asks you about a site" : ""))
+                            + (item.asking ? ", asks you about a site" : item.speaking ? ", shows a dialog" : ""))
         .accessibilityAddTraits(item.front ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: "Close Tab", close)
     }

@@ -76,7 +76,7 @@ extension PickerState {
         guard switches.blocked else { return begin() }
         // A chat that is kept off the internet starts only once the sandbox is known to hold here, as a new one does.
         enqueue {
-            if let problem = await NetworkBlock.ready() { self.notice = problem; return }
+            if let problem = await self.blockProblem(chat.engine ?? self.engine, [model]) { self.notice = problem; return }
             begin()
         }
     }

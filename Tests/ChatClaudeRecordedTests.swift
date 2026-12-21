@@ -155,7 +155,13 @@ private final class ClaudeRecording: Sendable {
             same = line["type"] == wanted["type"] && line["message"] == wanted["message"] && line["parent_tool_use_id"] == wanted["parent_tool_use_id"]
             if let recorded = wanted["uuid"]?.string, let given = line["uuid"]?.string { ids.append((recorded, given)) }
         case "control_request":
-            same = line["type"] == wanted["type"] && line["request"] == wanted["request"]
+            // The recordings are from before the app's Stop took the messages back that Claude Code had not read.
+            var request = line["request"]
+            if case .object(var members)? = request, members["subtype"] == .string("interrupt"), wanted["request"]?["cancel_queued"] == nil {
+                members["cancel_queued"] = nil
+                request = .object(members)
+            }
+            same = line["type"] == wanted["type"] && request == wanted["request"]
             if let recorded = wanted["request_id"]?.string, let given = line["request_id"]?.string, recorded != given { ids.append((recorded, given)) }
         default:
             same = line == wanted

@@ -570,6 +570,8 @@ extension Tests {
         try await piNested()
         try await piUnguarded()
         try await piOverwrite(temp)
+        try await piAgent()
+        try piPaths(temp)
         piWriters()
     }
 
@@ -663,10 +665,10 @@ extension Tests {
               && PiChat.approval("Which colour?") == nil && PiChat.approval(#"shellstar-approval {"tool":"bash"}"#) == nil,
               "pi: the extension's own dialog is known by its title, which names the call and the call that made it")
         // The extension asks about calls that other tools make as it does about the model's, and in Accept Edits lets
-        // through only changes in the chat's folder, out of its .git folder.
+        // through only changes in the chat's folder, out of its .git and .pi folders (see `piPaths`).
         check(!PiChat.source.contains("parentToolCallId) return") && PiChat.source.contains("asked.parent = event.parentToolCallId")
               && PiChat.source.contains(#"mode === "acceptEdits" && inside(event.input, ctx.cwd)"#)
-              && PiChat.source.contains(#"part.toLowerCase() === ".git""#)
+              && PiChat.source.contains(#"[".git", ".pi"].includes(part.toLowerCase())"#)
               && PiChat.source.contains(#"if (!ctx.hasUI || ctx.mode !== "rpc") return { block: true"#),
               "pi: the extension's rules cover nested calls, Accept Edits only in the folder, and nothing runs unasked when it cannot ask")
         check(PiChat.modes.map(\.id) == ["ask", "acceptEdits", "plan", "bypass"] && PiChat.mode(.auto) == "acceptEdits" && PiChat.mode(.plan) == "plan"
@@ -893,7 +895,7 @@ extension Tests {
             .pi(#"{"id":"made-req-2","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off","minimal","low","medium","high"]}}"#),
             .app(#"{"id":"made-req-3","type":"get_available_models"}"#),
             .pi(#"{"id":"made-req-3","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shellstar","id":"demo","name":"Demo"},{"provider":"shellstar","id":"other","name":"Other"},{"provider":"openai","id":"gpt"}]}}"#),
-            .app(#"{"id":"made-req-4","type":"get_commands"}"#), .pi(#"{"id":"made-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[]}}"#),
+            .app(#"{"id":"made-req-4","type":"get_commands"}"#), .pi(#"{"id":"made-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"shellstar-mode","source":"extension"}]}}"#),
         ]
         let steps: [PiScript.Step] = begin + [
             .app(#"{"id":"made-req-5","level":"high","type":"set_thinking_level"}"#), .pi(#"{"id":"made-req-5","type":"response","command":"set_thinking_level","success":true}"#),
@@ -1051,7 +1053,7 @@ extension Tests {
             .pi(#"{"id":"nest-req-2","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off"]}}"#),
             .app(#"{"id":"nest-req-3","type":"get_available_models"}"#),
             .pi(#"{"id":"nest-req-3","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shellstar","id":"demo"}]}}"#),
-            .app(#"{"id":"nest-req-4","type":"get_commands"}"#), .pi(#"{"id":"nest-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[]}}"#),
+            .app(#"{"id":"nest-req-4","type":"get_commands"}"#), .pi(#"{"id":"nest-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"shellstar-mode","source":"extension"}]}}"#),
             .app(#"{"id":"nest-req-5","message":"/shellstar-mode acceptEdits","type":"prompt"}"#),
             .pi(#"{"id":"nest-req-5","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}"#),
             .app(#"{"id":"nest-req-6","message":"Go","type":"prompt"}"#),
@@ -1129,7 +1131,7 @@ extension Tests {
             .pi(#"{"id":"over-req-2","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off"]}}"#),
             .app(#"{"id":"over-req-3","type":"get_available_models"}"#),
             .pi(#"{"id":"over-req-3","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shellstar","id":"demo"}]}}"#),
-            .app(#"{"id":"over-req-4","type":"get_commands"}"#), .pi(#"{"id":"over-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[]}}"#),
+            .app(#"{"id":"over-req-4","type":"get_commands"}"#), .pi(#"{"id":"over-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"shellstar-mode","source":"extension"}]}}"#),
             .app(#"{"id":"over-req-5","message":"Go","type":"prompt"}"#),
             .pi(#"{"id":"over-req-5","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#),
             .pi(#"{"type":"agent_start"}"#),

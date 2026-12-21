@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 import Synchronization
 
 // What the recordings of the ACP agents and of Pi do not have: an agent on another model than the chat's, a program that
@@ -415,5 +416,185 @@ extension Tests {
               && program.answer(to: 10)?["error"]?["code"]?.int == Acp.requestCancelled,
               "acp: a request the agent withdraws is gone, and answered as the protocol asks: \(gone.acpApprovals.map(\.resolution)) \(gone.acpCalls.map(\.status))")
         await engine.stop()
+    }
+
+    // MARK: Pi
+
+    /// The same of Pi: the model it says, a program that ends as it starts again, a question after Stop, and a Pi that
+    /// runs without the extension that asks.
+    static func piAgent() async throws {
+        func begin(_ program: MadeProgram, _ permission: ChatPermission = .ask) async -> (failure: ChatEngineError?, watch: PiWatch, engine: PiRpcEngine) {
+            let engine = PiRpcEngine(extensionFile: "/x/pi-chat.js", grace: .seconds(20)) { _, _ in program.program }
+            let watch = PiWatch(engine, folder: "/p", permission: permission)
+            let failure = await madeFailure { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: permission)) }
+            await watch.quiet()
+            return (failure, watch, engine)
+        }
+        func models(_ watch: PiWatch) -> [String?] {
+            watch.events.compactMap { event -> String?? in if case .session(let id?, let model, _) = event, !id.isEmpty { model } else { nil } }
+        }
+        func notes(_ watch: PiWatch) -> [String] { watch.events.compactMap { if case .notice(_, let note) = $0 { note.text } else { nil } } }
+
+        let moving = MadeProgram.pi(model: "anthropic/demo-model") { program, type, said in
+            guard type == "set_model" else { return false }
+            program.done(said, #"{"provider":"\#(said["provider"]?.string ?? "")","id":"\#(said["modelId"]?.string ?? "")","input":["text"]}"#)
+            return true
+        }
+        let moved = await begin(moving)
+        check(moved.failure == nil && moving.log.contains { $0.contains(#""provider":"shellstar""#) && $0.contains("set_model") } && models(moved.watch) == ["demo-model"],
+              "pi: a conversation on another provider's model is put on the chat's as it opens: \(models(moved.watch))")
+        await moved.engine.stop()
+        let away = MadeProgram.pi(model: "anthropic/big", listed: ["anthropic/big"])
+        let refused = await begin(away)
+        check(refused.failure == .setup(AcpHarness.modelRefused("pi", chosen: "demo-model", running: "anthropic/big", why: "it doesn’t offer it"))
+              && models(refused.watch).isEmpty && away.stops == 1,
+              "pi: one that can't be does not start, with a setup problem: \(refused.failure.map { "\($0)" } ?? "-")")
+        let silent = await begin(MadeProgram.pi(model: nil, listed: []))
+        check(silent.failure == nil && models(silent.watch) == [nil] && notes(silent.watch) == [AcpHarness.modelUnsaid("pi")],
+              "pi: one that says no model starts, with a notice: \(notes(silent.watch))")
+        await silent.engine.stop()
+
+        // Without the extension nothing asks, and its mode's command would go to the model.
+        for permission in [ChatPermission.ask, .acceptEdits, .plan] {
+            let bare = MadeProgram.pi(guarded: false), chat = await begin(bare, permission)
+            check(chat.failure == .setup(PiChat.missing(PiChat.mode(permission))) && bare.stops == 1 && !bare.log.contains { $0.contains(#""type":"prompt""#) },
+                  "pi: a Pi without the app's extension does not start in \(permission.rawValue): \(chat.failure.map { "\($0)" } ?? "-")")
+        }
+        let bare = MadeProgram.pi(guarded: false), free = await begin(bare, .bypass)
+        let change = await madeFailure { try await free.engine.setPermission(.ask) }
+        check(free.failure == nil && change != nil && !bare.log.contains { $0.contains(#""type":"prompt""#) },
+              "pi: in Never Ask it starts, and can't be put in a mode that asks: \(change.map { "\($0)" } ?? "-")")
+        await free.engine.stop()
+
+        let first = MadeProgram.pi(), second = MadeProgram { program, _ in program.end(1, "pi: extension failed") }
+        let starts = Mutex(0)
+        let engine = PiRpcEngine(extensionFile: "/x/pi-chat.js", patience: .seconds(60)) { _, _ in starts.withLock { $0 += 1; return $0 } == 1 ? first.program : second.program }
+        let watch = PiWatch(engine, folder: "/p")
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        let clock = ContinuousClock(), since = clock.now
+        let failure = await madeFailure { try await engine.setModel("big") }
+        let took = clock.now - since
+        let ended = await watch.ended()
+        check(failure == .refused("Pi stopped (exit code 1).") && took < .seconds(20) && ended && notes(watch) == ["pi: extension failed"],
+              "pi: a program that ends as it starts again on another model says why at once, and the chat has ended: \(took) \(failure.map { "\($0)" } ?? "-") \(notes(watch))")
+
+        let asking = MadeProgram.pi { program, type, said in
+            switch type {
+            case "prompt" where said["message"]?.string == "Go": program.done(said, #"{"disposition":"started"}"#); program.say(#"{"type":"agent_start"}"#)
+            case "abort":
+                program.say(#"{"type":"extension_ui_request","id":"d1","method":"select","title":"shellstar-approval {\"id\":\"c1\",\"tool\":\"bash\"}","options":["allow_once","allow_always","reject_once"]}"#)
+                program.say(#"{"type":"extension_ui_request","id":"d2","method":"confirm","title":"Deploy?","message":"Now?"}"#)
+            case "extension_ui_response" where said["id"]?.string == "d2":
+                program.say(#"{"type":"agent_end","messages":[]}"#)
+                program.say(#"{"type":"agent_settled","aborted":true}"#)
+            default: return false
+            }
+            return true
+        }
+        let chat = await begin(asking)
+        try await chat.engine.send(ChatUserMessage(text: "Go"))
+        await chat.watch.quiet()
+        await chat.engine.interrupt()
+        let over = await chat.watch.wait(.seconds(5)) { $0.turns.last?.stop != nil }
+        let answers = asking.log.filter { $0.contains("extension_ui_response") }
+        check(answers.count == 2 && answers.allSatisfy { $0.contains(#""cancelled":true"#) } && over.turns.last?.stop != nil && asking.stops == 0
+              && !chat.watch.events.contains { event in switch event { case .approval, .question: true; default: false } },
+              "pi: what is asked after Stop is cancelled and leaves no card, and Pi stops: \(answers)")
+        await chat.engine.stop()
+    }
+
+    /// The paths Accept Edits lets through are the same in the extension, which decides, and in the app, which shows it:
+    /// the extension's own code runs here, with small stand-ins for Node's modules.
+    static func piPaths(_ temp: URL) throws {
+        let root = temp.appendingPathComponent("pi-paths").path, folder = root + "/proj", home = root + "/home"
+        for dir in [folder + "/src", folder + "/.git/hooks", folder + "/.pi/extensions", home, root + "/elsewhere"] {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(atPath: folder + "/out", withDestinationPath: root + "/elsewhere")
+        // Its name has a plain space: Pi goes through it for a path with any other space there.
+        try fm.createSymbolicLink(atPath: folder + "/my notes", withDestinationPath: root + "/elsewhere")
+        guard let node = PiExtension(home: home) else { return check(false, "pi: the extension's code runs") }
+        let through = ["notes.txt", "src/new/a.swift", folder + "/src/b.swift", "@src/c.swift", "./src/../d.txt", "with space.txt", "src/a:b.txt", "čšž.md"]
+        let asked = ["file://\(home)/.zshrc", "@file://\(home)/.zshrc", "FILE://\(home)/.zshrc", "file://localhost\(home)/.zshrc", "file://\(folder)/src/a.txt", "file:x",
+                     "https://example.com/a", "vscode://file\(home)/.zshrc", "c:notes.txt",
+                     "my\u{00A0}notes/a.txt", "my\u{2003}notes/a.txt", "my\u{202F}notes/a.txt", "my\u{3000}notes/a.txt", "my notes/a.txt", "a\u{205F}b.txt",
+                     "../other/x", "~/.zshrc", "~", "@~/.zshrc", home + "/.ssh/authorized_keys", ".git/hooks/pre-commit", ".GIT/config", "src/../.git/hooks/post-merge",
+                     ".pi/extensions/more.js", ".PI/settings.json", "out/x.txt", ".", ""]
+        for (paths, asks) in [(through, false), (asked, true)] {
+            let extensions = paths.filter { node.asks("write", $0, folder: folder) != asks }
+            let app = paths.filter { PiChat.editsInside(.object(["path": .string($0)]), folder: folder, home: home) == asks }
+            check(extensions.isEmpty && app.isEmpty && node.problem == nil,
+                  "pi: Accept Edits \(asks ? "asks about" : "lets through") the same paths in the extension and in the app: wrong in the extension \(extensions), in the app \(app) \(node.problem ?? "")")
+        }
+        check(PiRpc.file("file://\(home)/a%20b.txt", folder: folder) == home + "/a b.txt" && PiRpc.file("@file://\(home)/x", folder: folder) == home + "/x"
+              && PiRpc.file("file://elsewhere/x", folder: folder) == nil && PiRpc.file("my\u{00A0}notes/a", folder: "/p") == "/p/my notes/a"
+              && PiRpc.file("src/a:b.txt", folder: "/p") == "/p/src/a:b.txt",
+              "pi: the file a call names is the one Pi opens, by a file:// address too")
+    }
+}
+
+/// The app's extension for Pi (`PiChat.source`) in Accept Edits, run by JavaScriptCore.
+private final class PiExtension {
+    private let context: JSContext
+    private(set) var problem: String?
+
+    init?(home: String) {
+        guard let context = JSContext() else { return nil }
+        self.context = context
+        let followed: @convention(block) (String) -> Any = { file in
+            guard let real = realpath(file, nil) else { return NSNull() }
+            defer { free(real) }
+            return String(cString: real)
+        }
+        let linked: @convention(block) (String) -> Any = { (try? FileManager.default.destinationOfSymbolicLink(atPath: $0)) ?? NSNull() }
+        context.setObject(followed, forKeyedSubscript: "followed" as NSString)
+        context.setObject(linked, forKeyedSubscript: "linked" as NSString)
+        context.setObject(home, forKeyedSubscript: "home" as NSString)
+        context.evaluateScript(#"""
+        const module = { exports: null }
+        function require(name) {
+          const plain = (file) => {
+            const parts = []
+            for (const part of file.split("/")) { if (part === "..") parts.pop(); else if (part && part !== ".") parts.push(part) }
+            return "/" + parts.join("/")
+          }
+          const resolve = (...parts) => plain(parts.reduce((whole, part) => part.startsWith("/") ? part : whole + "/" + part, ""))
+          const found = (value) => { if (value === null) throw new Error("ENOENT"); return value }
+          return {
+            os: { homedir: () => home },
+            fs: { realpathSync: { native: (file) => found(followed(file)) }, readlinkSync: (file) => found(linked(file)),
+                  lstatSync: (file) => ({ isSymbolicLink: () => linked(file) !== null }) },
+            path: {
+              sep: "/", resolve, join: (...parts) => plain(parts.join("/")), isAbsolute: (file) => file.startsWith("/"),
+              dirname: (file) => file.slice(0, file.lastIndexOf("/")) || "/", basename: (file) => file.slice(file.lastIndexOf("/") + 1),
+              relative: (from, to) => {
+                const a = from.split("/").filter(Boolean), b = to.split("/").filter(Boolean)
+                let same = 0
+                while (same < a.length && same < b.length && a[same] === b[same]) same += 1
+                return [...a.slice(same).map(() => ".."), ...b.slice(same)].join("/")
+              },
+            },
+          }[name]
+        }
+        """#)
+        context.evaluateScript(PiChat.source)
+        context.evaluateScript(#"""
+        let onCall, asked = 0
+        module.exports({ registerCommand: (name, command) => { if (name === "shellstar-mode") command.handler("acceptEdits") },
+                         on: (name, handler) => { if (name === "tool_call") onCall = handler } })
+        function asks(tool, path, cwd) {
+          asked = 0
+          onCall({ toolName: tool, toolCallId: "c1", input: { path } },
+                 { hasUI: true, mode: "rpc", cwd, ui: { select: () => { asked += 1; return Promise.resolve("reject_once") } } })
+          return asked > 0
+        }
+        """#)
+        if let exception = context.exception { problem = exception.toString() }
+    }
+
+    func asks(_ tool: String, _ path: String, folder: String) -> Bool {
+        let answer = context.objectForKeyedSubscript("asks")?.call(withArguments: [tool, path, folder])
+        if let exception = context.exception { problem = exception.toString(); context.exception = nil }
+        return answer?.toBool() ?? false
     }
 }

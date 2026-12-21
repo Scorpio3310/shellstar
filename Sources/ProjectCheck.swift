@@ -715,13 +715,16 @@ struct CheckRunner: Sendable {
 
 /// What a check prints: a file without a name, so that nothing of it stays on the disk, of which the end is read.
 ///
-/// A check that never stops printing would fill the disk. Once the file is larger than `floods` its end is kept and the
-/// file is begun again. Between the two a line may be lost, which only a command that prints gigabytes meets.
+/// A check that never stops printing would fill the disk. Once more than `floods` of the file is of no use, the disk gets
+/// its room back, and nothing of the end is ever lost.
 final class CheckOutput: Sendable {
     let descriptor: Int32
     private let keeps: Int, floods: Int
-    private struct Early { var reached = false, begun = false, end: [UInt8] = [] }
+    /// What is gone from the file's beginning, and whether the command had been reached there.
+    private struct Early { var freed = 0, reached = false }
     private let early = Mutex(Early())
+    /// The disk gives room back in whole blocks.
+    private static let block = 4096
 
     init?(keeps: Int, floods: Int) {
         let path = fm.temporaryDirectory.path + "/Shellstar-check-" + UUID().uuidString
@@ -754,28 +757,26 @@ final class CheckOutput: Sendable {
         Data(read(from: 0, count: min(size, 1024 * 1024))).range(of: Data("\n\(mark)\n".utf8))?.upperBound
     }
 
-    /// Keeps the file from growing without end. Asked now and then while the check runs.
+    /// Keeps the file from filling the disk. Asked now and then while the check runs. The room of what is not needed any
+    /// more goes back to the disk, and the file stays as long as it is: were it cut, what the command prints at that very
+    /// moment would be lost, and that may be the line that says what failed.
     func tidy(_ mark: String) {
-        let size = size
-        guard size > floods else { return }
         early.withLock { early in
-            if !early.begun { early.reached = beginning(mark) != nil }
-            early.begun = true
-            early.end = read(from: max(0, size - keeps), count: keeps)
-            ftruncate(descriptor, 0)
+            let end = (size - keeps) / Self.block * Self.block
+            guard end - early.freed > floods else { return }
+            if early.freed == 0 { early.reached = beginning(mark) != nil }
+            var hole = fpunchhole_t(fp_flags: 0, reserved: 0, fp_offset: off_t(early.freed), fp_length: off_t(end - early.freed))
+            if fcntl(descriptor, F_PUNCHHOLE, &hole) == 0 { early.freed = end }
         }
     }
 
     /// Whether the command was reached, and the end of what it printed as plain text. Of one that was not reached, the
     /// end of what the shell printed.
     func end(_ mark: String) -> (reached: Bool, text: String) {
-        let size = size, early = early.withLock { $0 }
-        if early.begun {
-            let bytes = (early.end + read(from: max(0, size - keeps), count: min(size, keeps))).suffix(keeps)
-            return (early.reached, Self.text(Array(bytes), cut: true))
-        }
-        let beginning = beginning(mark), start = max(beginning ?? 0, size - keeps)
-        return (beginning != nil, Self.text(read(from: start, count: size - start), cut: start > beginning ?? 0))
+        let early = early.withLock { $0 }, size = size
+        let beginning = early.freed == 0 ? beginning(mark) : nil, first = beginning ?? early.freed, start = max(first, size - keeps)
+        return (beginning != nil || early.freed > 0 && early.reached,
+                Self.text(read(from: start, count: size - start), cut: early.freed > 0 || start > first))
     }
 
     /// Any bytes as text that can be shown and sent: whole lines and whole characters, a line that was written over

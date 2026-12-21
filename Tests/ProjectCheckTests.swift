@@ -207,7 +207,8 @@ extension Tests {
     private static func checkOutputFile() throws {
         guard let output = CheckOutput(keeps: 64, floods: 1_000) else { fatalError("FAILED: The output's file") }
         func put(_ text: String) { check(write(output.descriptor, text, text.utf8.count) == text.utf8.count, "Written") }
-        func size() -> Int { var info = stat(); fstat(output.descriptor, &info); return Int(info.st_size) }
+        /// What the file takes of the disk, which is not how long it is.
+        func room(_ output: CheckOutput) -> Int { var info = stat(); fstat(output.descriptor, &info); return Int(info.st_blocks) * 512 }
         check(!output.end("mark").reached, "Nothing written: the command was not reached")
         put("Welcome, and + printf mark\nmark: not yet")
         check(output.end("mark") == (false, "Welcome, and + printf mark\nmark: not yet"), "The mark counts only on a line of its own")
@@ -215,18 +216,41 @@ extension Tests {
         output.tidy("mark")
         check(output.end("mark") == (true, "first"), "The mark is the proof, and what stands before it is not shown: \(output.end("mark"))")
         check(!output.end("other").reached, "Another run's mark proves nothing")
-        put(String(repeating: "line\n", count: 400))
+        put(String(repeating: "line\n", count: 20_000))
         put("last before\n")
+        let before = room(output)
         output.tidy("mark")
-        check(size() == 0, "A file that grows too large is begun again: \(size())")
+        check(before >= 100_000 && room(output) <= 8_192, "A file that grows too large gives its room back: \(before), \(room(output))")
         put("last\n")
         let end = output.end("mark")
         check(end.reached && end.text.hasSuffix("line\nlast before\nlast") && !end.text.contains("first") && end.text.utf8.count <= 64,
               "Its end is kept, and that the command was reached: \(end)")
-        guard let silent = CheckOutput(keeps: 64, floods: 10) else { fatalError("FAILED: The output's file") }
-        check(write(silent.descriptor, "no mark here at all", 19) == 19, "Written")
+        // The command prints on while the room is given back: every line is there, whenever that happens.
+        guard let busy = CheckOutput(keeps: 2_000, floods: 10_000) else { fatalError("FAILED: The output's file") }
+        let printed = 400_000, over = Mutex(false)
+        Thread.detachNewThread {
+            _ = write(busy.descriptor, "\nmark\n", 6)
+            for first in stride(from: 0, to: printed, by: 5) {
+                let lines = (first ..< first + 5).map { "\($0)\n" }.joined()
+                _ = write(busy.descriptor, lines, lines.utf8.count)
+            }
+            over.withLock { $0 = true }
+        }
+        var gaps: [String] = [], done = false
+        repeat {
+            done = over.withLock { $0 }
+            busy.tidy("mark")
+            let lines = busy.end("mark").text.split(separator: "\n").compactMap { Int($0) }
+            // The last one may be half written.
+            for (one, next) in zip(lines, lines.dropFirst().dropLast(done ? 0 : 1)) where next != one + 1 { gaps.append("\(one), \(next)") }
+            if done, lines.last != printed - 1 { gaps.append("the last is \(lines.last ?? -1)") }
+        } while !done
+        check(gaps.isEmpty && busy.end("mark").reached, "No line is lost while the file gives its room back: \(gaps.prefix(3))")
+        guard let silent = CheckOutput(keeps: 64, floods: 1_000) else { fatalError("FAILED: The output's file") }
+        let much = String(repeating: "no mark here at all\n", count: 1_000)
+        check(write(silent.descriptor, much, much.utf8.count) == much.utf8.count, "Written")
         silent.tidy("mark")
-        check(!silent.end("mark").reached, "A flood without the mark does not count as reached")
+        check(room(silent) <= 8_192 && !silent.end("mark").reached, "A flood without the mark does not count as reached")
     }
 
     // MARK: What a run came to

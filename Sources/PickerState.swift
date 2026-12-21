@@ -444,6 +444,8 @@ final class PickerState {
     private(set) var installedVersions: [String: String] = [:]
     /// The newest version of each, as the registry last said.
     private(set) var newestVersions: [String: String] = [:]
+    /// The harnesses that the Chat view could not follow: their new chats begin in the terminal.
+    @ObservationIgnored private(set) lazy var unreadHarnesses = HarnessUnread(store: store)
     /// When each was last read and asked, so that neither happens more often than it is worth.
     @ObservationIgnored private var versionRead: [String: Date] = [:]
     @ObservationIgnored private var newestAsked: [String: Int] = [:]
@@ -2511,7 +2513,9 @@ final class PickerState {
         }
         // A new chat of a harness with a Chat view begins where Settings says, or with ⌥ in the other place. One that
         // takes another's place, or goes back to the terminal from the Chat view, begins in its terminal.
-        let surface = kind == .new && replacing == nil && words.isEmpty && ChatSurface.begins(harness.id)
+        // So does one of a harness whose version the Chat view could not follow; ⌥ goes by the person.
+        let held = !optionHeld() && unreadHarnesses.holds(harness.id, installed: installedVersions[harness.id])
+        let surface = kind == .new && replacing == nil && words.isEmpty && !held && ChatSurface.begins(harness.id)
             ? (optionHeld() ? newChats.other : newChats) : ChatSurface.terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil

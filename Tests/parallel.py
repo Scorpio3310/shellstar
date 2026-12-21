@@ -45,7 +45,7 @@ GROUPS = {
     "chatClaude": "chatclaude", "network": "network",
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
-    "chatOnce": "chatonce", "instructions": "instructions", "security": "security",
+    "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates", "instructions": "instructions", "security": "security",
     "harnessTables": "tables",
 }
 # The groups that run the helpers that the app's build compiles, or the app itself: they wait for it too.

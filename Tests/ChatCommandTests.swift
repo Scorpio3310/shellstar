@@ -622,10 +622,27 @@ extension Tests {
         let renamed = await commandSoon { conversation.transcript.title == "Cart fix" }
         check(renamed && conversation.draft.isEmpty, "/rename with a name renames the conversation")
 
-        // Up in an empty field brings back the last message.
+        // Up in an empty field writes the last message again, as Edit on it does, where the harness can go back: the
+        // field has it, and Escape leaves it as it was.
         await typed("")
         await press(up)
-        check(conversation.draft == "/hel", "Up in an empty field brings back the last message: \(conversation.draft)")
+        let editing = await commandSoon { conversation.editing != nil }
+        check(editing && conversation.draft == "/hel" && conversation.editing?.text == "/hel",
+              "Up in an empty field edits the last message: \(conversation.draft), \(String(describing: conversation.editing?.message))")
+        await press(escape)
+        let first = "\(conversation.draft.debugDescription) \(conversation.editing != nil)"
+        // A new event: SwiftUI takes the same one only once.
+        await press(key("\u{1B}", 53))
+        check(conversation.editing == nil && conversation.draft.isEmpty,
+              "Escape closes the menu, then leaves the message as it was: after one \(first), after two \(conversation.draft.debugDescription) \(conversation.editing != nil)")
+        // Edit clicked on the message, with the keys elsewhere: the field takes them.
+        window.makeFirstResponder(nil)
+        if let last = conversation.messages.last { conversation.edit(last.item.id) }
+        let focused = await commandSoon {
+            window.firstResponder.map { responder in editable(composer).contains { $0 === responder || ($0 as? NSTextField)?.currentEditor() === responder } } ?? false
+        }
+        check(conversation.editing != nil && focused, "Edit on a message puts the keys in the composer: \(String(describing: window.firstResponder))")
+        conversation.cancelEdit()
 
         // @ lists the project's files; Return puts the chosen one in the text.
         await typed("Look at @cart")
@@ -645,6 +662,12 @@ extension Tests {
         await press(enter)
         let handle = await commandSoon { await sent().last == "send Ask @nobody" }
         check(handle, "An @ that matches no file shows no list, and Return sends: \(await sent())")
+        // While a turn runs nothing can be written again: Up brings back the last message's words.
+        _ = await commandSoon { conversation.status == .working }
+        await typed("")
+        await press(up)
+        check(conversation.editing == nil && conversation.draft == "Ask @nobody", "Up while a turn runs brings back the last message's words: \(conversation.draft)")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
         window.contentView = nil
         terminals.close(chat)
         ChatSessionController.remembered["claude\u{0}" + folder] = nil

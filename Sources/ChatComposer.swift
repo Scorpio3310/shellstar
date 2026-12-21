@@ -83,25 +83,32 @@ struct ChatComposer: View {
                     return .handled
                 }
                 // The arrows choose in the `/` menu. Up in an empty field brings back the last message, to change it.
+                // The keys read the lists as they are when pressed (`self.menu`), not as this body drew them.
                 .onKeyPress(.upArrow, phases: [.down, .repeat]) { _ in
-                    if let count = menu?.rows.count ?? mentions?.rows.count {
+                    if let count = self.menu?.rows.count ?? self.mentions?.rows.count {
                         chosen = ChatComposerKeys.moved(chosen, by: -1, count: count)
                         return .handled
                     }
-                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing(),
-                          let last = conversation.lastMessage else { return .ignored }
+                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing() else { return .ignored }
+                    // Up in an empty field writes the last message again (Edit, where the harness can go back to
+                    // before it); elsewhere it brings back its words, to send as a new message.
+                    if let last = conversation.messages.last, conversation.editable(last.item.id) {
+                        conversation.edit(last.item.id)
+                        return .handled
+                    }
+                    guard let last = conversation.lastMessage else { return .ignored }
                     conversation.draft = last
                     return .handled
                 }
                 .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in
-                    guard let count = menu?.rows.count ?? mentions?.rows.count else { return .ignored }
+                    guard let count = self.menu?.rows.count ?? self.mentions?.rows.count else { return .ignored }
                     chosen = ChatComposerKeys.moved(chosen, by: 1, count: count)
                     return .handled
                 }
                 // Tab puts the chosen command's name in the field, for the words that follow it.
                 .onKeyPress(.tab, phases: .down) { _ in
-                    if let file = mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
-                    guard let row = menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
+                    if let file = self.mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
+                    guard let row = self.menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
                     insert(row.command)
                     return .handled
                 }
@@ -109,7 +116,9 @@ struct ChatComposer: View {
                 // and as ⌘. does here.
                 .onKeyPress(.escape, phases: .down) { _ in
                     if panel != nil { panel = nil; return .handled }
-                    if menu != nil || mentions != nil { closedAt = conversation.draft; return .handled }
+                    if self.menu != nil || self.mentions != nil { closedAt = conversation.draft; return .handled }
+                    // A message written again is left as it was, as the banner's Cancel leaves it.
+                    if conversation.editing != nil { conversation.cancelEdit(); return .handled }
                     guard ChatComposerAction.of(conversation.status, draft: "") == .stop, !ChatComposerKeys.composing() else { return .ignored }
                     chat.interrupt()
                     return .handled
@@ -194,6 +203,10 @@ struct ChatComposer: View {
         .onChange(of: mentions?.query) { before, now in
             chosen = 0
             if before == nil, now != nil { readFiles() }
+        }
+        // Edit on a message of the person's puts it here: the field takes the keys.
+        .onChange(of: conversation.editing?.message) { _, now in
+            if now != nil { focused = true }
         }
         .onChange(of: conversation.draft) { _, now in
             if closedAt != nil, closedAt != now { closedAt = nil }

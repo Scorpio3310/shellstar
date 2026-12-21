@@ -20,10 +20,62 @@ enum ChatSyntax {
 
     // MARK: Colour
 
-    /// A block's code in colour, its language as the block's fence in `markdown` names it.
-    @MainActor static func code(_ code: String, in markdown: String) -> AttributedString {
-        highlighted(code, language: fenced(markdown)[code] ?? guess(code))
+    /// A block's code in colour for a text view, read on from where it was as more of the block comes: a line that is
+    /// over, and every comment and string begun before its end, keeps its colours whatever comes after it.
+    struct Ink {
+        private var code = "", language: String?
+        /// Where the first line begins whose colours may still change, in bytes and as a text view counts.
+        private var bytes = 0, units = 0
+
+        /// The block's end in colour, and where in the block it goes. What is before it is as it was.
+        @MainActor mutating func take(_ new: String, language: String?) -> (place: Int, text: NSMutableAttributedString) {
+            if language != self.language || !Self.goesOn(code, new) { (bytes, units) = (0, 0) }
+            (code, self.language) = (new, language)
+            let place = units, end = String(new[new.utf8.index(new.startIndex, offsetBy: bytes)...])
+            let text = NSMutableAttributedString(string: end, attributes: ChatSyntax.plain)
+            let read = Array(end.utf8.prefix(max(0, ChatSyntax.most - bytes)))
+            var settled = 0, at = 0, unit = 0
+            // A text view counts in UTF-16.
+            func count(to offset: Int) -> Int {
+                while at < offset {
+                    if read[at] & 0xC0 != 0x80 { unit += read[at] >= 0xF0 ? 2 : 1 }
+                    at += 1
+                }
+                return unit
+            }
+            var over: Int?
+            if let rules = language.flatMap(Rules.named) {
+                let tokens = ChatSyntax.tokens(read, rules, settled: &settled)
+                for token in tokens {
+                    if over == nil, token.start >= settled { over = count(to: settled) }
+                    let start = count(to: token.start), end = min(count(to: token.end), text.length)
+                    if end > start, let colour = ChatSyntax.inks[token.kind] {
+                        text.addAttribute(.foregroundColor, value: colour, range: NSRange(location: start, length: end - start))
+                    }
+                }
+            } else {
+                settled = read.lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
+            }
+            units += over ?? count(to: settled)
+            bytes += settled
+            return (place, text)
+        }
+
+        /// Whether `new` begins with all of `old`, as a block does that is still being written.
+        private static func goesOn(_ old: String, _ new: String) -> Bool {
+            var old = old, new = new
+            return old.withUTF8 { old in new.withUTF8 { new in old.count <= new.count && (old.isEmpty || memcmp(old.baseAddress!, new.baseAddress!, old.count) == 0) } }
+        }
     }
+
+    /// Code without a colour of its own. Its lines are left to right, whatever a comment is written in.
+    @MainActor private static let plain: [NSAttributedString.Key: Any] = {
+        let lines = NSMutableParagraphStyle()
+        lines.lineSpacing = 2
+        lines.alignment = .left
+        lines.baseWritingDirection = .leftToRight
+        return [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: lines]
+    }()
 
     /// A line of a diff of the file at `path`.
     @MainActor static func line(_ line: String, path: String) -> AttributedString {
@@ -38,7 +90,8 @@ enum ChatSyntax {
         var text = AttributedString(code)
         let bytes = Array(code.utf8.prefix(most))
         var at = text.utf8.startIndex, offset = 0
-        for token in tokens(bytes, rules) {
+        var settled = 0
+        for token in tokens(bytes, rules, settled: &settled) {
             // The tokens come in order, so each index is a step on from the last.
             let start = text.utf8.index(at, offsetBy: token.start - offset)
             let end = text.utf8.index(start, offsetBy: token.end - token.start)
@@ -46,7 +99,8 @@ enum ChatSyntax {
             at = end
             offset = token.end
         }
-        cache.setObject(Kept(text), forKey: key, cost: code.utf8.count)
+        // The coloured text takes far more than the letters do.
+        cache.setObject(Kept(text), forKey: key, cost: 1_024 + 8 * code.utf8.count)
         return text
     }
 
@@ -60,10 +114,11 @@ enum ChatSyntax {
         return cache
     }()
 
-    @MainActor static let colors: [Kind: Color] = Dictionary(uniqueKeysWithValues: Kind.allCases.map { ($0, color($0)) })
+    @MainActor static let inks: [Kind: NSColor] = Dictionary(uniqueKeysWithValues: Kind.allCases.map { ($0, ink($0)) })
+    @MainActor static let colors: [Kind: Color] = inks.mapValues { Color(nsColor: $0) }
 
     /// Xcode's colours for the kind, in a light and a dark window, and darker or lighter still with Increase Contrast.
-    static func color(_ kind: Kind) -> Color {
+    private static func ink(_ kind: Kind) -> NSColor {
         let (light, dark): (Int, Int) = switch kind {
         case .keyword: (0x9B2393, 0xFF7AB2)
         case .type: (0x3900A0, 0xDABAFF)
@@ -82,14 +137,14 @@ enum ChatSyntax {
             NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
         }
         let (paper, night) = (rgb(light), rgb(dark))
-        return Color(nsColor: NSColor(name: nil) { appearance in
+        return NSColor(name: nil) { appearance in
             switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
             case .darkAqua: night
             case .accessibilityHighContrastDarkAqua: night.blended(withFraction: 0.35, of: .white) ?? night
             case .accessibilityHighContrastAqua: paper.blended(withFraction: 0.35, of: .black) ?? paper
             default: paper
             }
-        })
+        }
     }
 
     // MARK: Which language
@@ -102,16 +157,17 @@ enum ChatSyntax {
         if let kept = fences.object(forKey: key) { return kept.languages }
         var languages: [String: String] = [:], open: [String]?, fence = "", language = ""
         func close() {
-            if let open, !language.isEmpty { languages[open.joined(separator: "\n")] = languages[open.joined(separator: "\n")] ?? language }
+            guard let code = open?.joined(separator: "\n"), !language.isEmpty, languages[code] == nil else { return }
+            languages[code] = language
         }
         for raw in markdown.components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
-            if let lines = open {
+            if open != nil {
                 if line.hasPrefix(fence) && line.drop(while: { $0 == fence.first }).isEmpty {
                     close()
                     open = nil
                 } else {
-                    open = lines + [raw]
+                    open?.append(raw)
                 }
             } else if line.hasPrefix("```") || line.hasPrefix("~~~") {
                 fence = String(line.prefix(3))
@@ -132,6 +188,8 @@ enum ChatSyntax {
     @MainActor private static let fences: NSCache<NSString, Languages> = {
         let cache = NSCache<NSString, Languages>()
         cache.totalCostLimit = 4 << 20
+        // A message that is still being written is a new one at every word.
+        cache.countLimit = 64
         return cache
     }()
 
@@ -324,10 +382,11 @@ enum ChatSyntax {
 
     // MARK: The tokens
 
-    /// The coloured stretches of the code, in order: what is between them is plain.
-    static func tokens(_ b: [UInt8], _ rules: Rules) -> [Token] {
-        if rules.diff { return diffTokens(b) }
-        if rules.markup { return markupTokens(b) }
+    /// The coloured stretches of the code, in order: what is between them is plain. `settled` is where the last line
+    /// begins that begins outside every one of them: whatever is written on, those before it stay as they are.
+    static func tokens(_ b: [UInt8], _ rules: Rules, settled: inout Int) -> [Token] {
+        if rules.diff { return diffTokens(b, &settled) }
+        if rules.markup { return markupTokens(b, &settled) }
         var tokens: [Token] = [], i = 0
         let n = b.count
         func letter(_ c: UInt8) -> Bool { (0x41 ... 0x5A).contains(c) || (0x61 ... 0x7A).contains(c) }
@@ -341,7 +400,7 @@ enum ChatSyntax {
         var lineStart = true
         scan: while i < n {
             let c = b[i]
-            if c == 0x0A { lineStart = true; i += 1; continue }
+            if c == 0x0A { lineStart = true; i += 1; settled = i; continue }
             if c == 0x20 || c == 0x09 { i += 1; continue }
             let previous: UInt8 = i > 0 ? b[i - 1] : 0x0A
             defer { lineStart = false }
@@ -415,9 +474,10 @@ enum ChatSyntax {
 
     /// A diff's lines by their first character: what was added, what was taken out, where each part begins, and the
     /// lines that name the files.
-    private static func diffTokens(_ b: [UInt8]) -> [Token] {
+    private static func diffTokens(_ b: [UInt8], _ settled: inout Int) -> [Token] {
         var tokens: [Token] = [], start = 0
         while start < b.count {
+            settled = start
             var end = start
             while end < b.count, b[end] != 0x0A { end += 1 }
             let line = b[start ..< end]
@@ -430,11 +490,12 @@ enum ChatSyntax {
             if let kind, end > start { tokens.append(Token(start: start, end: end, kind: kind)) }
             start = end + 1
         }
+        if b.last == 0x0A { settled = b.count }
         return tokens
     }
 
     /// HTML and XML: comments, tags' names, their attributes' names and their values.
-    private static func markupTokens(_ b: [UInt8]) -> [Token] {
+    private static func markupTokens(_ b: [UInt8], _ settled: inout Int) -> [Token] {
         var tokens: [Token] = [], i = 0
         let n = b.count
         func at(_ text: String, _ k: Int) -> Bool { let t = Array(text.utf8); return k + t.count <= n && b[k ..< k + t.count].elementsEqual(t) }
@@ -450,7 +511,11 @@ enum ChatSyntax {
                 tokens.append(Token(start: i, end: end, kind: .comment)); i = end; continue
             }
             guard b[i] == UInt8(ascii: "<"), i + 1 < n, name(b[i + 1]) || b[i + 1] == UInt8(ascii: "/") || b[i + 1] == UInt8(ascii: "!")
-                    || b[i + 1] == UInt8(ascii: "?") else { i += 1; continue }
+                    || b[i + 1] == UInt8(ascii: "?") else {
+                i += 1
+                if b[i - 1] == 0x0A { settled = i }
+                continue
+            }
             var k = i + 1
             while k < n, b[k] == UInt8(ascii: "/") || b[k] == UInt8(ascii: "!") || b[k] == UInt8(ascii: "?") { k += 1 }
             let start = k

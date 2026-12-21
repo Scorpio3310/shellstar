@@ -44,12 +44,25 @@ extension ChatMarkdown {
     }
 
     /// A paragraph's inline Markdown as it was read: bold, italics, code, links and struck-out words as presentation
-    /// intents and links, without fonts.
+    /// intents and links, without fonts. A reply's paragraphs are asked for again at every word that comes after them.
     static func parsed(_ text: String) -> AttributedString {
+        if let known = read.object(forKey: text as NSString) { return known.text }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace,
                                                               failurePolicy: .returnPartiallyParsedIfPossible)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        let parsed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        read.setObject(Read(parsed), forKey: text as NSString)
+        return parsed
     }
+    private final class Read {
+        let text: AttributedString
+        init(_ text: AttributedString) { self.text = text }
+    }
+    /// NSCache takes care of threads itself.
+    nonisolated(unsafe) private static let read: NSCache<NSString, Read> = {
+        let cache = NSCache<NSString, Read>()
+        cache.countLimit = 512
+        return cache
+    }()
 }
 
 /// Running text as one attributed string, with the paragraph styles of a document: room between paragraphs, lists with
@@ -78,7 +91,7 @@ enum ChatProse {
         let out = NSMutableAttributedString()
         let base = NSFont.systemFont(ofSize: style.size)
         let colour: NSColor = style.secondary ? .secondaryLabelColor : .labelColor
-        var quote: NSTextBlock?
+        var quote: NSTextBlock?, quotes = 0
         for (index, block) in blocks.enumerated() {
             let last = index == blocks.count - 1
             let paragraph = NSMutableParagraphStyle()
@@ -113,13 +126,8 @@ enum ChatProse {
                 line.append(inline(words, font: base, colour: colour, folder: folder))
             case .quote(let words):
                 // Quotes one after another share their bar.
-                let bar = quote ?? {
-                    let made = NSTextBlock()
-                    made.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
-                    made.setBorderColor(ChatColumn.lineColor, for: .minX)
-                    made.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
-                    return made
-                }()
+                let bar = quote ?? bars[quotes % bars.count]
+                if quote == nil { quotes += 1 }
                 quote = bar
                 paragraph.textBlocks = [bar]
                 line = inline(words, font: base, colour: .secondaryLabelColor, folder: folder)
@@ -133,8 +141,18 @@ enum ChatProse {
         if caret {
             out.append(NSAttributedString(string: "\u{2060}▏", attributes: [.font: base, .foregroundColor: NSColor.controlAccentColor]))
         }
-        if let mark { self.mark(out, mark, first: first) }
+        ChatFinding.mark(out, mark, first: first)
         return out
+    }
+
+    /// The bars of a text's quotes, by their order. The same ones each time: a quote behind a bar of its own would be
+    /// another one at every word that comes after it (see `ChatShownText`).
+    nonisolated(unsafe) private static let bars: [NSTextBlock] = (0 ..< 8).map { _ in
+        let bar = NSTextBlock()
+        bar.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
+        bar.setBorderColor(ChatColumn.lineColor, for: .minX)
+        bar.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
+        return bar
     }
 
     private static func isItem(_ block: ChatMarkdown.Block) -> Bool {
@@ -186,17 +204,6 @@ enum ChatProse {
         guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"), !trimmed.contains(" "),
               let url = URL(string: trimmed), url.host() != nil else { return nil }
         return url
-    }
-
-    /// Find's matches on the system's find colour, the chosen one brighter and in black.
-    private static func mark(_ text: NSMutableAttributedString, _ mark: ChatFindMark, first: Int) {
-        let plain = text.string
-        for (number, range) in ChatFinding.ranges(of: mark.query, in: plain).enumerated() {
-            let found = NSRange(range, in: plain)
-            let chosen = mark.current == first + number
-            text.addAttribute(.backgroundColor, value: chosen ? ChatFinding.chosenGround : ChatFinding.ground, range: found)
-            if chosen { text.addAttribute(.foregroundColor, value: NSColor.black, range: found) }
-        }
     }
 }
 
@@ -264,14 +271,11 @@ struct ChatProseText: NSViewRepresentable {
         view.conversation = conversation
         view.links = links
         context.coordinator.links = links
-        guard view.content != content, let storage = view.textStorage else { return }
+        guard view.content != content else { return }
         view.content = content
-        let selected = view.selectedRanges
-        storage.setAttributedString(ChatProse.attributed(content.blocks, style: content.style, caret: content.caret,
-                                                         mark: content.mark, first: content.first, folder: content.folder))
+        view.shown.show(ChatProse.attributed(content.blocks, style: content.style, caret: content.caret, mark: content.mark,
+                                             first: content.first, folder: content.folder), in: view)
         view.measured = nil
-        // A selection outlives words that keep coming, where it still fits.
-        if selected.allSatisfy({ NSMaxRange($0.rangeValue) <= storage.length }) { view.selectedRanges = selected }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: ChatProseTextView, context: Context) -> CGSize? {
@@ -288,6 +292,7 @@ struct ChatProseText: NSViewRepresentable {
 
 final class ChatProseTextView: NSTextView {
     var content: ChatProseText.Content?
+    var shown = ChatShownText()
     var markdown = ""
     var conversation: (@MainActor () -> String)?
     var links: ChatLinks?

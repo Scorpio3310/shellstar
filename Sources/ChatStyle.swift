@@ -18,12 +18,27 @@ enum ChatRadius {
     static let row: CGFloat = 6
 }
 
-/// The ink of quiet text: hints, notes, descriptions and meta lines. The system's secondary label is lighter than
-/// 4.5:1 on white; this one is at least that on the page, a card and a popover, in light and in dark.
+/// The inks of what is not the model's or the person's own words: one grey, one warning colour, one red, for the whole
+/// window. Each reads as text (4.5:1) on the page, a card, a well and a popover, in light and in dark; the system's
+/// secondary label, orange and red do not in light. With Increase Contrast each is stronger.
 enum ChatInk {
-    /// Black at 58% in light (about 5.3:1 on white); white at 62% in dark (about 6:1 on a popover's ground).
-    static let secondary = ChatColumn.tone(NSColor(white: 0, alpha: 0.58), NSColor(white: 1, alpha: 0.62),
-                                           contrast: (NSColor(white: 0, alpha: 0.75), NSColor(white: 1, alpha: 0.8)))
+    /// Quiet text: hints, notes, descriptions and meta lines. Black at 58% in light (about 5.3:1 on white); white at 62%
+    /// in dark (about 6:1 on a popover's ground).
+    static let secondary = Color(nsColor: secondaryColor)
+    static let secondaryColor = ChatColumn.shade(NSColor(white: 0, alpha: 0.58), NSColor(white: 1, alpha: 0.62),
+                                                 contrast: (NSColor(white: 0, alpha: 0.75), NSColor(white: 1, alpha: 0.8)))
+    /// The words of a warning and the sign beside them: a deep orange in light (5.4:1 on white, where the system's has
+    /// 2.2:1), the system's bright one in dark. A bar or a wash, which nobody reads, keeps `Color.orange`.
+    static let warning = Color(nsColor: warningColor)
+    static let warningColor = ChatColumn.shade(NSColor(srgbRed: 0.66, green: 0.32, blue: 0, alpha: 1), NSColor(srgbRed: 1, green: 0.62, blue: 0.04, alpha: 1),
+                                               contrast: (NSColor(srgbRed: 0.52, green: 0.24, blue: 0, alpha: 1), NSColor(srgbRed: 1, green: 0.7, blue: 0.25, alpha: 1)))
+    /// The words of what has failed or run out, and the sign beside them.
+    static let critical = Color(nsColor: criticalColor)
+    static let criticalColor = ChatColumn.shade(NSColor(srgbRed: 0.8, green: 0.13, blue: 0.1, alpha: 1), NSColor(srgbRed: 1, green: 0.42, blue: 0.39, alpha: 1),
+                                                contrast: (NSColor(srgbRed: 0.65, green: 0.08, blue: 0.06, alpha: 1), NSColor(srgbRed: 1, green: 0.55, blue: 0.52, alpha: 1)))
+    /// The numbers beside a diff's lines, which are looked up and not read: 3:1, as a sign.
+    static let number = ChatColumn.tone(NSColor(white: 0, alpha: 0.48), NSColor(white: 1, alpha: 0.45),
+                                        contrast: (NSColor(white: 0, alpha: 0.7), NSColor(white: 1, alpha: 0.75)))
 }
 
 /// How a popover, a panel or the composer stands off the page: in dark a lighter ground, a light edge and a deeper
@@ -57,4 +72,32 @@ extension View {
     func chatLifted(radius: CGFloat = ChatRadius.card, edge: Color? = nil) -> some View {
         modifier(ChatLifted(radius: radius, edge: edge))
     }
+}
+
+/// The sizes of the Chat view's text, in one place: what is said, what was done, and figures and hints. Steps and hints
+/// are smaller than the words, so that the eye finds the answer between them. The conversation and the composer grow and
+/// shrink together, with the terminal's text: ⌘+, ⌘− and ⌘0, and the size in Settings, are of both views of a chat.
+struct ChatType: Equatable, Sendable {
+    /// The size of what is said: the model's words, the person's bubbles, and the composer's field, which becomes one.
+    var words: CGFloat = 14
+    /// A step, a card's text, a message that waits.
+    var step: CGFloat { max(10, words - 2) }
+    var code: CGFloat { max(10, words - 2) }
+    /// Figures, times and hints.
+    var meta: CGFloat { max(9, words - 3) }
+
+    static let standard = ChatType()
+    /// A line of what is said is this many times its size.
+    static let leading: CGFloat = 1.45
+
+    /// The sizes that go with a terminal's text of `points`: the standard ones with the terminal's standard size, and a
+    /// point more or less for each of the terminal's.
+    static func beside(terminal points: Int) -> ChatType {
+        ChatType(words: standard.words + CGFloat(TerminalFont.clamped(points) - TerminalFont.standard))
+    }
+}
+
+extension EnvironmentValues {
+    /// The sizes the Chat view is drawn at (`ChatType.beside`).
+    @Entry var chatType = ChatType.standard
 }

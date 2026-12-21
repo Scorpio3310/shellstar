@@ -16,7 +16,7 @@ struct ChatToolGroup: View {
                     if index > 0 { Divider().padding(.leading, 12) }
                     ChatToolRow(conversation: conversation, id: item.id, call: call,
                                 open: conversation.folds.opens(item.id, in: items),
-                                children: conversation.items.count(where: { $0.parent == item.id })) {
+                                children: steps(under: item.id, call)) {
                         withAnimation(ChatMotion.snappy) { conversation.folds.toggle(item.id, in: items) }
                     }
                 }
@@ -24,6 +24,12 @@ struct ChatToolGroup: View {
         }
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
+    }
+
+    /// The steps of the agent that a call started. A command, a file or a search starts none, and does not ask: whoever
+    /// asks for the conversation's items is drawn again at every word that comes.
+    private func steps(under id: String, _ call: ChatToolCall) -> Int {
+        call.kind == .other ? conversation.items.count { $0.parent == id } : 0
     }
 }
 
@@ -1012,7 +1018,9 @@ struct ChatChangesCard: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(open ? "Hides the changes" : "Shows the changes")
                 Spacer()
-                if !conversation.standing.isEmpty {
+                // With nothing taken back, what this turn changed stands. The whole chat's changes are not worked out for
+                // that: they are other ones at every word that comes.
+                if conversation.reverted.isEmpty || !conversation.standing.isEmpty {
                     Button("Review") { reviewing = true }
                         .controlSize(.small)
                         .help("Read what the chat changed, and take back what you don’t want")

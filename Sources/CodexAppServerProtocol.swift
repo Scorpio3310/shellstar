@@ -377,7 +377,8 @@ extension CodexAppServer {
             case .turnStart: self = read(Reply.turnStart)
             case .turnInterrupt: self = .turnInterrupt
             case .modelList: self = read(Reply.modelList)
-            case .other: self = .unknown(result)
+            // `{"turnId": …}`: the turn that runs, which the app knows.
+            case .turnSteer, .other: self = .unknown(result)
             }
         }
     }

@@ -13,12 +13,15 @@ actor FakeChatEngine: ChatEngine {
     /// How it was started, each time.
     private(set) var starts: [ChatStart] = []
     private let levels: [String], atStart: Bool
+    /// Takes a message mid-turn (`ChatEngine.steer`), as Codex and Claude Code do.
+    private let steers: Bool
     private let offered: Mutex<[String]>
     nonisolated var efforts: [String] { offered.withLock { $0 } }
 
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
-    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false) {
+    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, steers: Bool = false) {
         self.harness = harness
+        self.steers = steers
         levels = efforts
         atStart = offeredAtStart
         offered = Mutex(offeredAtStart ? [] : efforts)
@@ -39,6 +42,12 @@ actor FakeChatEngine: ChatEngine {
         asked.append("send \(message.text)")
         continuation.yield(.turnStarted(id: "turn-\(turns)"))
         continuation.yield(.user(id: "user-\(turns)", message))
+    }
+    func steer(_ message: ChatUserMessage) async throws -> Bool {
+        guard steers, running else { return false }
+        asked.append("steer \(message.text)")
+        continuation.yield(.user(id: "steer-\(turns)", message))
+        return true
     }
     func interrupt() async {
         asked.append("interrupt")

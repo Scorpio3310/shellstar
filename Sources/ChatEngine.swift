@@ -85,6 +85,10 @@ protocol ChatEngine: AnyObject, Sendable {
     /// Has the harness compact the conversation now, as its /compact does in the terminal: a summary of the turns so far
     /// takes their place in the model's context. It shows as a compaction the person asked for.
     func compact() async throws
+    /// Puts the person's message into the turn that runs, without stopping it: Send Now on a queued message. True when
+    /// it went (the engine shows it as it shows a message sent); false when the harness can't take one mid-turn, or no
+    /// turn runs, and the caller sends it its own way.
+    func steer(_ message: ChatUserMessage) async throws -> Bool
 }
 
 extension ChatEngine {
@@ -116,4 +120,6 @@ extension ChatEngine {
         guard capabilities.compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
         try await run(ChatCommand(name: "compact", description: "Compact the conversation", kind: .engine), arguments: "")
     }
+    /// An engine that says nothing of it takes no message mid-turn: Send Now stops the turn and sends it after.
+    func steer(_ message: ChatUserMessage) async throws -> Bool { false }
 }

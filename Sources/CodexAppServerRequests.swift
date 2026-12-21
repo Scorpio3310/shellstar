@@ -20,6 +20,8 @@ extension CodexAppServer {
         case turnStart(TurnStartParams)
         /// Stops a turn that runs. The turn ends with `turn/completed` and the status `interrupted`.
         case turnInterrupt(TurnInterruptParams)
+        /// More of the person's input for the turn that runs, which goes on with it. The response names the turn.
+        case turnSteer(TurnSteerParams)
         /// The models the server can use, with the reasoning efforts of each.
         case modelList(ModelListParams)
         /// Any other request, by its method, whose result the app reads as it comes: `skills/list`, `review/start`,
@@ -33,6 +35,7 @@ extension CodexAppServer {
             case threadResume = "thread/resume"
             case turnStart = "turn/start"
             case turnInterrupt = "turn/interrupt"
+            case turnSteer = "turn/steer"
             case modelList = "model/list"
             /// A `call`, whose method is its own.
             case other
@@ -45,6 +48,7 @@ extension CodexAppServer {
             case .threadResume: .threadResume
             case .turnStart: .turnStart
             case .turnInterrupt: .turnInterrupt
+            case .turnSteer: .turnSteer
             case .modelList: .modelList
             case .call: .other
             }
@@ -61,6 +65,7 @@ extension CodexAppServer {
             case .threadResume(let params): params
             case .turnStart(let params): params
             case .turnInterrupt(let params): params
+            case .turnSteer(let params): params
             case .modelList(let params): params
             case .call(_, let params): params
             }
@@ -306,6 +311,16 @@ extension CodexAppServer {
         var approvalPolicy: JSON?
         /// An object such as `{"type": "workspaceWrite", …}`.
         var sandbox: JSON?
+    }
+
+    /// `expectedTurnId` must be the turn that runs: the server refuses the request otherwise (-32600), and when no turn
+    /// runs, or the one that runs is a review or a compaction.
+    struct TurnSteerParams: Encodable, Sendable {
+        var threadId: String
+        var expectedTurnId: String
+        var input: [UserInput]
+        /// The app's own id for the message, which the user message item carries back as `clientId`.
+        var clientUserMessageId: String?
     }
 
     struct TurnStartResponse: Decodable, Equatable, Sendable {

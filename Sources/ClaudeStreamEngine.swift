@@ -236,6 +236,15 @@ actor ClaudeStreamEngine: ChatEngine {
         item(.user(id: uuid, message))
     }
 
+    /// Claude Code takes a message while a turn runs: it goes into the turn with the next tool result ("The user sent a
+    /// new message while you were working"), or, when the turn has no tool call left, as the turn right after it.
+    /// Seen with Claude Code 2.1.353 in stream-json.
+    func steer(_ message: ChatUserMessage) async throws -> Bool {
+        guard running, turn != nil else { return false }
+        try await send(message)
+        return true
+    }
+
     func interrupt() async {
         guard running, let turn else { return }
         // What waits for the person now will not be answered: Claude Code is told so, and the turn ends.

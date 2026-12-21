@@ -50,6 +50,9 @@ struct ChatComposer: View {
             // taken out.
             if !conversation.queued.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
+                    Text(ChatQueuedRow.header(conversation.queued.count, harness: chat.harness.name))
+                        .font(.system(size: 11)).foregroundStyle(ChatInk.secondary)
+                        .frame(height: 18)
                     ForEach(Array(conversation.queued.enumerated()), id: \.element.id) { place, message in
                         ChatQueuedRow(message: message, place: place, count: conversation.queued.count,
                                       edit: { conversation.editQueued(message.id); focused = true },
@@ -168,10 +171,9 @@ struct ChatComposer: View {
             .font(.callout)
         }
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 9)
-        .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(Color.primary.opacity(contrast == .increased ? (focused ? 0.75 : 0.5) : focused ? 0.2 : 0.12)))
-        .shadow(color: .black.opacity(0.07), radius: 10, y: 3)
+        // Lifted off the conversation as the popovers over it are; its edge darker where the keys go.
+        .chatLifted(radius: ChatRadius.composer,
+                    edge: contrast == .increased || focused ? Color.primary.opacity(contrast == .increased ? (focused ? 0.75 : 0.5) : 0.2) : nil)
         // The `/` menu and the panels hang over the composer, left-aligned with it.
         .overlay(alignment: .topLeading) {
             Group {
@@ -349,8 +351,8 @@ struct ChatComposer: View {
     }
 }
 
-/// A message that waits for the turn to end, over the composer: a handle to drag it elsewhere in the queue, its words,
-/// and Edit, Send Now and Remove.
+/// A message that waits for the turn to end, over the composer: its words, and on hover Edit, Send Now and Remove,
+/// all in one quiet outline style. With more than one, a handle on the left drags it elsewhere in the queue.
 struct ChatQueuedRow: View {
     let message: ChatQueuedMessage
     let place: Int
@@ -360,47 +362,77 @@ struct ChatQueuedRow: View {
     let move: (Int) -> Void
     let remove: () -> Void
     @State private var dragged: CGFloat = 0
+    @State private var hovered = false
 
-    static let height: CGFloat = 24
+    static let height: CGFloat = 28
+
+    /// The line over the queue: "2 queued · sent when Claude Code finishes".
+    static func header(_ count: Int, harness: String) -> String {
+        "\(count) queued · sent when \(harness) finishes"
+    }
 
     var body: some View {
+        let ground: AnyShapeStyle = dragged != 0 || hovered ? AnyShapeStyle(ChatColumn.well) : AnyShapeStyle(.clear)
+        let words: String = ChatComposerKeys.line(message)
         HStack(spacing: 6) {
-            Image(systemName: count > 1 ? "line.3.horizontal" : "clock")
-                .foregroundStyle(.tertiary)
-                .frame(width: 14, height: Self.height)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 2)
-                    .onChanged { dragged = $0.translation.height }
-                    .onEnded { value in
-                        dragged = 0
-                        let steps = Int((value.translation.height / Self.height).rounded())
-                        if steps != 0 { move(place + steps) }
-                    }, including: count > 1 ? .all : .none)
-                .help(count > 1 ? "Drag to send it earlier or later" : "Waits for the turn to end")
-            Text(ChatComposerKeys.line(message)).lineLimit(1).truncationMode(.tail)
+            if count > 1 { handle }
+            Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(.primary)
             Spacer(minLength: 4)
-            Text("Queued").foregroundStyle(.tertiary)
-            Button("Edit", systemImage: "pencil", action: edit).help("Take it back into the field to change it")
-            Button("Send Now", systemImage: "arrow.up.circle", action: sendNow).help("Stop the turn and send this now")
-            Button("Remove", systemImage: "xmark.circle.fill", action: remove).help("Don't send this message")
+            buttons
         }
         .labelStyle(.iconOnly).buttonStyle(.borderless)
-        .font(.callout).foregroundStyle(.secondary)
+        .font(.callout).foregroundStyle(ChatInk.secondary)
         .frame(height: Self.height)
-        .background(dragged == 0 ? AnyShapeStyle(.clear) : AnyShapeStyle(ChatColumn.well), in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 4)
+        .background(ground, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
+        .onHover { hovered = $0 }
         .offset(y: dragged)
         .zIndex(dragged == 0 ? 0 : 1)
-        .contextMenu {
-            Button("Edit", action: edit)
-            Button("Send Now", action: sendNow)
-            Divider()
-            Button("Move Up") { move(place - 1) }.disabled(place == 0)
-            Button("Move Down") { move(place + 1) }.disabled(place >= count - 1)
-            Divider()
-            Button("Remove", action: remove)
-        }
+        .contextMenu { menu }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Queued: " + ChatComposerKeys.line(message))
+        .accessibilityLabel("Queued: " + words)
+        .accessibilityAction(named: "Edit", edit)
+        .accessibilityAction(named: "Send Now", sendNow)
+        .accessibilityAction(named: "Remove", remove)
+    }
+
+    /// Drags the message elsewhere in the queue.
+    private var handle: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 11))
+            .foregroundStyle(ChatInk.secondary)
+            .frame(width: 14, height: Self.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2)
+                .onChanged { dragged = $0.translation.height }
+                .onEnded { value in
+                    dragged = 0
+                    let steps = Int((value.translation.height / Self.height).rounded())
+                    if steps != 0 { move(place + steps) }
+                })
+            .help("Drag to send it earlier or later")
+    }
+
+    /// Edit, Send Now and Remove: shown while the pointer is over the row.
+    private var buttons: some View {
+        HStack(spacing: 2) {
+            Button("Edit", systemImage: "pencil", action: edit).help("Take it back into the field to change it")
+            Button("Send Now", systemImage: "arrow.up", action: sendNow).help("Send Now")
+            Button("Remove", systemImage: "xmark", action: remove).help("Don't send this message")
+        }
+        .font(.system(size: 12))
+        .opacity(hovered ? 1 : 0)
+        .accessibilityHidden(!hovered)
+    }
+
+    @ViewBuilder private var menu: some View {
+        Button("Edit", action: edit)
+        Button("Send Now", action: sendNow)
+        Divider()
+        Button("Move Up") { move(place - 1) }.disabled(place == 0)
+        Button("Move Down") { move(place + 1) }.disabled(place >= count - 1)
+        Divider()
+        Button("Remove", action: remove)
     }
 }
 
@@ -454,6 +486,9 @@ struct ChatModelMenu: View {
         let current = conversation.model, models = Self.models(state, conversation)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
+        // Beside the name only what tells: a model that can't see pictures, one that reasons, and its window. The menu
+        // has them all.
+        let telling: [ModelProfile.Badge] = badges.filter { [.blind, .thinking, .window].contains($0.kind) }
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
@@ -467,7 +502,7 @@ struct ChatModelMenu: View {
             // that one click chooses.
             if conversation.capabilities.effort, !conversation.efforts.isEmpty { efforts }
         } label: {
-            ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube", badges: badges)
+            ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube", badges: telling)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize()
@@ -579,7 +614,7 @@ struct ChatMenuLabel: View {
             if !badges.isEmpty { ChatModelBadges(badges: badges) }
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
         }
-        .font(.callout).foregroundStyle(.secondary)
+        .font(.callout).foregroundStyle(ChatInk.secondary)
         .padding(.horizontal, 6).frame(height: 24)
         .contentShape(Rectangle())
     }
@@ -599,14 +634,14 @@ struct ChatModelBadges: View {
                     } else {
                         Text(badge.text).font(.system(size: 10, weight: .medium)).monospacedDigit()
                             .padding(.horizontal, 3).frame(height: 14)
-                            .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                            .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
                     }
                 }
                 .help(badge.help)
                 .accessibilityLabel(badge.text)
             }
         }
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(ChatInk.secondary)
         .fixedSize()
     }
 

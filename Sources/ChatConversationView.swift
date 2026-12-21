@@ -140,8 +140,8 @@ struct ChatConversationView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if conversation.find.shown {
                 ChatFindBar(conversation: conversation, matches: matches)
-                    .frame(maxWidth: ChatColumn.width + 16)
-                    .padding(.horizontal, ChatColumn.margin - 8).padding(.top, 8).padding(.bottom, 4)
+                    .frame(maxWidth: ChatColumn.width)
+                    .padding(.horizontal, ChatColumn.margin).padding(.top, 8).padding(.bottom, 4)
                     .frame(maxWidth: .infinity)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -168,8 +168,9 @@ struct ChatConversationView: View {
                 ChatContextStrip(state: state, chat: chat, conversation: conversation)
                 ChatComposer(state: state, chat: chat, conversation: conversation)
             }
-            .frame(maxWidth: ChatColumn.width + 16)
-            .padding(.horizontal, ChatColumn.margin - 8).padding(.top, 4).padding(.bottom, 14)
+            // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
+            .frame(maxWidth: ChatColumn.width)
+            .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
             .frame(maxWidth: .infinity)
             .background(alignment: .top) {
                 // The column's text goes under the composer, and fades out before it.

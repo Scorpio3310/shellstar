@@ -9,6 +9,7 @@ extension Tests {
     static func chatConversation() async throws {
         chatConversationForget()
         chatConversationBlocks()
+        chatConversationMCP()
         chatConversationCopy()
         chatConversationFind()
         chatConversationProse()
@@ -132,6 +133,38 @@ extension Tests {
         check(within.turns.last?.items.map(\.id) == ["u4", "a4"], "A message inside a turn keeps what came before it in the turn")
         within.forget(from: nil)
         check(within.turns.isEmpty, "Forgetting from nothing forgets all")
+    }
+
+    /// An MCP server's tool in a row: the app's own browser as the browser pane's steps say it, any other by its name once, its
+    /// server and what it is about (`ChatMCPTool`).
+    static func chatConversationMCP() {
+        func row(_ name: String, _ input: String = "{}", _ output: String = "", _ status: ChatToolCall.Status = .done) -> String {
+            var call = ChatToolCall(name: name, kind: .other, title: "x (y)", input: input, inputState: .whole, status: status)
+            call.output = output
+            return ChatToolWords.verb(call) + " | " + ChatToolWords.title(call, folder: "/p")
+        }
+        let clicked = "Clicked: button \"Add Mug to Cart\" [e12]\nThe page: Products"
+        for name in ["mcp__shellstar-browser__browser_click", "mcp__shellstar_browser__browser_click", "shellstar-browser_browser_click"] {
+            check(row(name, #"{"ref":"@e12"}"#, clicked) == "Clicked | Add Mug to Cart", "\(name) reads as the browser's step: \(row(name, #"{"ref":"@e12"}"#, clicked))")
+        }
+        let browser = "mcp__shellstar-browser__browser_"
+        check(row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#) == "Opened | 127.0.0.1:5173/products"
+              && row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#, "", .running) == "Opening | 127.0.0.1:5173/products"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "", .running) == "Clicking | e12"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "", .pending) == "Click | e12"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "No such element", .failed) == "Click | e12",
+              "A step that runs, waits or failed is not said as done")
+        let typed = row(browser + "type", #"{"ref":"e3","text":"hunter2"}"#), filled = row(browser + "fill", #"{"ref":"e3","text":"hunter2"}"#)
+        check(typed == "Typed | 7 characters into e3" && filled == "Filled | e3", "What is typed is not in the row: it may be a password: \(typed), \(filled)")
+
+        check(row("mcp__github__create_issue", #"{"title":"Broken cart","body":"…"}"#) == "create_issue | github · Broken cart"
+              && row("mcp__github__list") == "list | github" && row("mcp__a__b__c") == "b__c | a",
+              "Another server's tool says its name once, its server and its most telling argument")
+        let secret = row("mcp__vault__open", #"{"api_key":"sk-1"}"#)
+        check(secret == "open | vault" && row("mcp__x__y", #"{"one":"1","two":"2"}"#) == "y | x", "A value that may be a secret is never it, nor one of several unknown ones: \(secret)")
+        check(row("mcp__x__y", #"{"title":"a\nb\u001b[31mc"}"#).unicodeScalars.allSatisfy { $0.value >= 0x20 }, "An argument stays on its line, without control characters")
+        check(ChatMCPTool.words("Bash", input: nil) == nil && ChatMCPTool.browser("mcp__other__browser_click") == nil && ChatMCPTool.browser("browser_click") == nil,
+              "Only a server's tool is one, and only the app's own server is the browser")
     }
 
     static func chatConversationBlocks() {

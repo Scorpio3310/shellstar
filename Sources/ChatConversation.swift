@@ -378,15 +378,21 @@ enum ChatToolWords {
 /// through and for how long, as each harness keeps it: Claude Code a rule for calls like this one, for this chat or in the
 /// project's `.claude/settings.local.json`; Codex this exact command for this chat, and a rule for commands that start
 /// like this one in `~/.codex/rules/default.rules`, which every project follows; Pi every command until the chat ends.
+/// The ACP agents name their own answers; one they leave unnamed is said plainly, with no claim about where it is kept.
 enum ChatApprovalWords {
     static func title(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String {
+        let what = what(option, harness: harness, kind: kind)
         switch option {
-        case .once: "Allow Once"
-        case .session: "Allow \(what(option, harness: harness, kind: kind)) for This Chat"
-        case .always: "Allow \(what(option, harness: harness, kind: kind)) " + (harness == "codex" ? "in All Projects" : "in This Project")
-        case .deny: "Deny"
+        case .once: return "Allow Once"
+        case .deny: return "Deny"
+        case _ where !own(harness): return "Always Allow \(what)"
+        case .session: return "Allow \(what) for This Chat"
+        case .always: return "Allow \(what) " + (harness == "codex" ? "in All Projects" : "in This Project")
         }
     }
+
+    /// Whether the app knows how the harness keeps an answer that is remembered: Claude Code's, Codex's and Pi's.
+    private static func own(_ harness: String) -> Bool { ["claude", "codex", "pi"].contains(harness) }
 
     /// What an answer that is remembered lets through, in a title's words: "This Command", "All Commands".
     static func what(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind) -> String {
@@ -398,7 +404,7 @@ enum ChatApprovalWords {
         case ("codex", .session, .execute): "This Command"
         case ("codex", .session, .edit): "Edits to These Files"
         // Claude Code's for an edit is its own "allow all edits during this session".
-        case (_, .session, .edit): "All Edits"
+        case ("claude", .session, .edit): "All Edits"
         case (_, _, .execute): "Commands Like This"
         case (_, _, .edit): "Edits Like This"
         default: "Calls Like This"
@@ -408,10 +414,12 @@ enum ChatApprovalWords {
     /// Where an answer that is remembered is kept, and for how long, for its help. Nil for one that is not.
     static func keeps(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String? {
         switch (option, harness) {
+        case (.once, _), (.deny, _): nil
+        case _ where !own(harness): "\(name(harness)) remembers this answer from now on."
         case (.session, _): "Until this chat ends."
         case (.always, "codex"): "Saves a rule in ~/.codex/rules/default.rules, which every project follows."
-        case (.always, _): "Saves a rule in .claude/settings.local.json."
-        default: nil
+        case (.always, "claude"): "Saves a rule in .claude/settings.local.json."
+        default: "\(name(harness)) remembers this answer from now on."
         }
     }
 
@@ -584,7 +592,9 @@ enum ChatApprovalWords {
         switch approval.resolution {
         case .chosen(.once): "Allowed once"
         case .chosen(let option) where option != .deny:
-            "Allowed" + title(option, harness: harness, kind: approval.kind).dropFirst("Allow".count).lowercased()
+            title(option, harness: harness, kind: approval.kind).hasPrefix("Always Allow ")
+                ? "Always allowed" + title(option, harness: harness, kind: approval.kind).dropFirst("Always Allow".count).lowercased()
+                : "Allowed" + title(option, harness: harness, kind: approval.kind).dropFirst("Allow".count).lowercased()
         case .chosen: "Denied"
         case .cancelled: "Not answered"
         case nil: "Waiting"

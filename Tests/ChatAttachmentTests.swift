@@ -581,6 +581,11 @@ extension Tests {
               "A reopened Claude chat shows its element with its picture, kept from the transcript where only this user can read it, and its file")
         check(read.count == 2 && read[1].attachments.map(\.path) == [picture] && read[1].attachments.first?.title == "Image 1",
               "A message of a picture alone shows it, by a name of its own")
+        // QA round 3: a picture in a restored Claude chat showed as a file's icon. It is a picture, and draws as itself.
+        let drawn = ChatThumbnails.image(picture, edge: 640)
+        check(read[1].attachments.first?.kind == .image && (picture as NSString).pathExtension == "png" && drawn?.size == CGSize(width: 64, height: 48)
+              && ChatSentAttachments.fit(drawn?.size ?? .zero, in: ChatSentAttachments.one) == CGSize(width: 64, height: 48),
+              "The restored picture's bubble draws the picture the transcript holds, in its own size: \(String(describing: drawn?.size))")
         let again = users(ClaudeHistory.events(lines, folder: root.path, pictures: kept))
         check(again.first?.attachments.first?.path == picture
               && (try? FileManager.default.contentsOfDirectory(atPath: kept.path))?.count == 1,

@@ -551,6 +551,16 @@ extension Tests {
         check(ChatFiles.lineLink("Cursor", path: "/a b/c.ts", line: 4)?.absoluteString == "cursor://file/a%20b/c.ts:4"
               && ChatFiles.lineLink("/Applications/Zed.app", path: "/c.ts", line: 9)?.absoluteString == "zed://file/c.ts:9"
               && ChatFiles.lineLink("TextEdit", path: "/c.ts", line: 1) == nil, "Editors that take a line are opened at it")
+        // QA round 3: a Codex link to src/price.ts opened in QuickTime Player, as an MPEG transport stream.
+        func file(_ name: String) -> URL { URL(fileURLWithPath: "/p/src/" + name) }
+        check(["price.ts", "a.mts", "b.cts", "test.exs", "main.go", "lib.rs", "App.vue", "Makefile"].allSatisfy { ChatFiles.written(file($0)) && !ChatFiles.viewed(file($0)) }
+              && ["logo.png", "spec.pdf", "clip.mov"].allSatisfy { ChatFiles.viewed(file($0)) && !ChatFiles.written(file($0)) }
+              && !ChatFiles.written(file("notes.md")) && !ChatFiles.viewed(file("app.swift")),
+              "Code goes to the editor, also code the system takes for a movie; pictures, PDFs and movies to their own apps")
+        let text = ChatFiles.textApp()
+        let movies = NSWorkspace.shared.urlForApplication(toOpen: file("clip.mov"))
+        check(text.pathExtension == "app" && text != movies && !text.lastPathComponent.contains("QuickTime"),
+              "With no editor, code opens in the Mac's app for source code or text, never the one for movies: \(text.path)")
     }
 
     /// Taking a change back: the lines it made are found where it says or nearest, and put back as they were.

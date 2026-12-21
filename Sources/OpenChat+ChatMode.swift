@@ -56,7 +56,7 @@ extension OpenChat {
         moving = true
         defer { moving = false }
         await controller.end()
-        leftChatView = (id, controller.permission)
+        leftChatView = (id, controller.permission, controller.reverted, controller.untold)
         let written = await recorded(id)
         chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
         return .switched(note: written ? ChatSurface.prefill(harness) : nil)
@@ -96,10 +96,11 @@ extension OpenChat {
     }
 
     /// A controller for the conversation, whose engines the app makes. One back from its terminal begins in the mode it
-    /// left the Chat view in, until its records say another: an ACP agent's records are read by the agent alone.
+    /// left the Chat view in, until its records say another: an ACP agent's records are read by the agent alone. What
+    /// the person took back in the Review sheet stays taken back, and the harness is still told of it.
     private func conversation(_ id: String?) -> ChatSessionController {
-        let left = leftChatView.flatMap { $0.session == id ? $0.permission : nil }
-        let controller = ChatSessionController(harness: tool, folder: folder, model: model, permission: left, session: id) { [weak self] start in
+        let left = leftChatView.flatMap { $0.session == id ? $0 : nil }
+        let controller = ChatSessionController(harness: tool, folder: folder, model: model, permission: left?.permission, session: id) { [weak self] start in
             guard let self else { throw ChatEngineError.notRunning }
             // A conversation that another program has open since, here or outside the app, is not opened a second time.
             if let resumed = start.resume, let writer = self.chatMode.writing?(self, resumed) { throw ChatEngineError.refused(writer) }
@@ -109,6 +110,10 @@ extension OpenChat {
         controller.writers = { [weak self] session in
             guard let self else { return nil }
             return self.chatMode.writing?(self, session)
+        }
+        if let left {
+            controller.reverted = left.reverted
+            controller.untold = left.untold
         }
         return controller
     }

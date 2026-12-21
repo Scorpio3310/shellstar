@@ -13,7 +13,10 @@ enum ChatColumn {
     }
     static func shade(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> NSColor {
         NSColor(name: nil) {
-            switch $0.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            #if TESTING
+            if strong, let contrast { return $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? contrast.dark : contrast.light }
+            #endif
+            return switch $0.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
             case .darkAqua: dark
             case .accessibilityHighContrastDarkAqua: contrast?.dark ?? dark
             case .accessibilityHighContrastAqua: contrast?.light ?? light
@@ -21,6 +24,11 @@ enum ChatColumn {
             }
         }
     }
+    #if TESTING
+    /// The colours of Increase Contrast, for a check and a picture: macOS hands out its appearances only while the
+    /// setting is on.
+    nonisolated(unsafe) static var strong = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_CONTRAST"] != nil
+    #endif
     private static func grey(_ white: CGFloat, _ alpha: CGFloat = 1) -> NSColor { NSColor(white: white, alpha: alpha) }
     private static func rgb(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)

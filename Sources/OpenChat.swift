@@ -678,6 +678,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// reported something since, or the run is over.
     func conclude(_ call: ChatCall, after count: Int) {
         guard running, count == reports else { return }
+        let call = call.on(engine?.name)
         trouble = call.stopped ? call.said(of: harness.name) : nil
         signal(call)
     }

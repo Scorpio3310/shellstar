@@ -47,12 +47,12 @@ private enum Drawn {
     static func png(_ width: Int, _ height: Int, _ draw: (CGRect) -> Void) -> Data {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let cg = NSGraphicsContext(bitmapImageRep: rep)!.cgContext
+        cg.translateBy(x: 0, y: CGFloat(height))
+        cg.scaleBy(x: 1, y: -1)
         NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        let flip = NSAffineTransform()
-        flip.translateX(by: 0, yBy: CGFloat(height))
-        flip.scaleX(by: 1, yBy: -1)
-        flip.concat()
+        // Flipped, so that words are drawn the right way up too.
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         draw(CGRect(x: 0, y: 0, width: width, height: height))
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .png, properties: [:])!
@@ -704,7 +704,7 @@ extension Tests {
             while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         }
         let index = state.catalog.models.firstIndex { $0.id == large }
-        func chat(_ message: String, _ attachments: [ChatAttachment], reply: String) -> (OpenChat, ChatSessionController) {
+        func chat(_ message: String, _ attachments: [ChatAttachment], vision: ChatVision, reply: String) -> (OpenChat, ChatSessionController) {
             let engine = FakeChatEngine(harness: "claude")
             let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, title: message)
             chat.note(session: "5e2a7c1d-3b4f-4c6d-8e9f-0a1b2c3d4e5f")
@@ -712,6 +712,7 @@ extension Tests {
             let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, permission: .acceptEdits, session: chat.session) { _ in engine }
             chat.enterChat(conversation, resting: false)
             conversation.load(nil)
+            conversation.vision = vision
             Task { try? await conversation.send(message, attachments: attachments) }
             spin { conversation.status == .working }
             Task {
@@ -725,12 +726,14 @@ extension Tests {
 
         if let index { state.catalog.models[index].vision = true }
         let (seeing, sees) = chat("This is how the landing page looks now. The hero feels heavy.", [ChatAttachment(path: landing.path, kind: .image)],
-                                  reply: "The hero's headline is 72 pt on a busy gradient, so the two fight for attention. I'd drop the headline to 56 pt, give the picture more room and keep one call to action.")
-        sees.draft = "Make the hero calmer like this photo, and give every button the style of the one I pointed at."
+                                  vision: .sees, reply: "The hero's headline is 72 pt on a busy gradient, so the two fight for attention. I'd drop the headline to 56 pt, give the picture more room and keep one call to action.")
         sees.add([ChatAttachment(path: evening.path, kind: .image), ChatAttachment(path: landing.path, kind: .image, name: "Landing page.png"),
                   ChatAttachment(path: brief.path, kind: .file), element])
         state.show(seeing)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        // Words typed once the field has the keyboard, which would select words it had as it took it.
+        sees.draft = "Make the hero calmer like this photo, and give every button the style of the one I pointed at."
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         try render(window, "ChatView-Attachments-" + suffix, chatViewSize)
         check(sees.vision == .sees && sees.attachments.count == 4 && seeing.surface == .chat,
               "The composer holds two pictures, a file and an element, for a model that sees · " + suffix)
@@ -739,13 +742,14 @@ extension Tests {
         if let index { state.catalog.models[index].vision = false }
         let (blindChat, blind) = chat("Here's the brief, the page and the button I mean.", ChatSessionController.seen([
             ChatAttachment(path: landing.path, kind: .image), ChatAttachment(path: evening.path, kind: .image), element,
-            ChatAttachment(path: brief.path, kind: .file)], by: .blind),
+            ChatAttachment(path: brief.path, kind: .file)], by: .blind), vision: .blind,
                                       reply: "I can't see pictures with this model, but I have their paths. From the brief: warm colours, one call to action, and the button as the page has it.")
-        blind.draft = "Use the photo for the hero."
         blind.add([ChatAttachment(path: evening.path, kind: .image)])
         blind.attachmentNote = nil
         state.show(blindChat)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        blind.draft = "Use the photo for the hero."
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         try render(window, "ChatView-AttachmentsBlind-" + suffix, chatViewSize)
         check(blind.vision == .blind, "A model that can't see pictures is known as one · " + suffix)
         terminals.close(blindChat)

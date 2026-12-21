@@ -20,8 +20,11 @@ struct ClaudeStreamPrompt: Sendable, Equatable {
 enum ClaudeStreamControl: Sendable, Equatable {
     /// The first request of a session, before any message: Claude Code answers with its commands, models and account.
     case initialize
-    /// Ends the turn that runs. The turn ends with an `error_during_execution` result.
-    case interrupt
+    /// Ends the turn that runs. The turn ends with an `error_during_execution` result. With `cancelQueued` the messages
+    /// that wait to go into the turn, or to be the next one, go too, and the answer lists them (`cancelled`): without it
+    /// Claude Code starts on them as soon as the turn has stopped. Only where `system/init` lists the capability
+    /// `interrupt_cancel_queued_v1`.
+    case interrupt(cancelQueued: Bool)
     /// Nil goes back to the default model.
     case setModel(String?)
     case setPermissionMode(ClaudeStreamPermissionMode)
@@ -128,7 +131,8 @@ enum ClaudeStreamInput: Sendable, Equatable {
             let request: [String: ClaudeStreamJSON] = switch control {
             // The Python SDK sends `hooks` as null when it has none.
             case .initialize: ["subtype": .string("initialize"), "hooks": .null]
-            case .interrupt: ["subtype": .string("interrupt")]
+            case .interrupt(false): ["subtype": .string("interrupt")]
+            case .interrupt(true): ["subtype": .string("interrupt"), "cancel_queued": .bool(true)]
             case .setModel(let model): ["subtype": .string("set_model"), "model": model.map { .string($0) } ?? .null]
             case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
             case .contextUsage: ["subtype": .string("get_context_usage")]

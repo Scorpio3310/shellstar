@@ -482,6 +482,8 @@ enum ChatToolWords {
 
     /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.
     static func verb(_ call: ChatToolCall) -> String {
+        // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
+        if let words = ChatMCPTool.words(call) { return words.verb }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         // Nor did one the person denied: it says what it would have done, as a card asks it.
@@ -531,7 +533,7 @@ enum ChatToolWords {
     }
 
     /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
+    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name) != nil }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -542,7 +544,8 @@ enum ChatToolWords {
 
     /// What it was about, with the project's folder left off a path in it, and characters that do not show marked.
     static func title(_ call: ChatToolCall, folder: String) -> String {
-        ChatMarks.shown(short(call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title, folder: folder))
+        let title = ChatMCPTool.words(call)?.title ?? (call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title)
+        return ChatMarks.shown(short(title, folder: folder))
     }
 
     /// The text with the project's folder left off the paths in it. Only where a path begins: in `/backup/Users/me/app/x`
@@ -664,6 +667,7 @@ enum ChatApprovalWords {
         case (.once, _), (.deny, _): nil
         case _ where !own(harness): "\(name(harness)) remembers this answer from now on."
         case (.session, _): "Until this chat ends."
+        case (.always, "codex") where kind == .other: "Saves the tool in ~/.codex/config.toml, which every project follows."
         case (.always, "codex"): "Saves a rule in ~/.codex/rules/default.rules, which every project follows."
         case (.always, "claude"): "Saves a rule in .claude/settings.local.json."
         default: "\(name(harness)) remembers this answer from now on."

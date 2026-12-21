@@ -106,8 +106,8 @@ extension NetworkHistoryChat {
     @MainActor init(_ chat: OpenChat) { self.init(id: chat.id, name: chat.name, harness: chat.tool, folder: chat.folder) }
 }
 
-/// What the history's lines come to: the line of totals, the bars by cause, the local model apart, and the busiest
-/// hosts.
+/// What the history's lines come to: the line of totals, the bars by cause, the models on this Mac apart, and the
+/// busiest hosts.
 struct NetworkHistorySums: Equatable {
     /// One bar: what one cause sent and got, and its busiest words: "telemetry, update, plugin marketplace".
     struct Bar: Equatable, Identifiable {
@@ -126,6 +126,8 @@ struct NetworkHistorySums: Equatable {
         var sent: Int64
         var received: Int64
         var id: String { name }
+        /// Its cause as the chip says it. No model on this Mac is among the hosts.
+        var why: String { cause == .model ? NetCause.modelElsewhere : cause.label }
     }
 
     /// The chats the lines are of. A day the history keeps only as sums counts as one.
@@ -135,8 +137,10 @@ struct NetworkHistorySums: Equatable {
     /// Online, both ways.
     var sent: Int64 = 0
     var received: Int64 = 0
-    /// Harness, Tool and Command always, in that order; MCP and Unknown after them when they have anything.
+    /// Harness, Tool and Command always, in that order; MCP, Unknown and models on other computers after them when they
+    /// have anything.
     var bars: [Bar] = []
+    /// To and from the models on this Mac.
     var modelSent: Int64 = 0
     var modelReceived: Int64 = 0
     /// The busiest hosts off the Mac, first the one with most bytes.
@@ -150,19 +154,20 @@ struct NetworkHistorySums: Equatable {
         var hosts: [String: (cause: NetCause, weight: Int64, runs: Set<String>, sent: Int64, received: Int64)] = [:]
         for entry in entries {
             runs.insert(run(entry))
-            if entry.cause == .model {
-                modelSent += entry.sent
-                modelReceived += entry.received
+            // A server on this Mac did not go online: the model's, or a project's dev server.
+            guard !NetFlow.local(entry.host) else {
+                if entry.cause == .model {
+                    modelSent += entry.sent
+                    modelReceived += entry.received
+                }
                 continue
             }
-            // A server on this Mac, such as a project's dev server, did not go online.
-            guard !NetFlow.local(entry.host) else { continue }
             sent += entry.sent
             received += entry.received
             let kind = entry.cause.kind, bytes = entry.sent + entry.received
             bars[kind, default: Bar(kind: kind)].sent += entry.sent
             bars[kind, default: Bar(kind: kind)].received += entry.received
-            if let word = Self.word(entry.cause) { words[kind, default: [:]][word, default: 0] += bytes }
+            if let word = entry.cause == .model ? entry.host : Self.word(entry.cause) { words[kind, default: [:]][word, default: 0] += bytes }
             var host = hosts[entry.host] ?? (entry.cause, -1, [], 0, 0)
             if host.cause == .unknown && entry.cause != .unknown || entry.cause != .unknown && bytes > host.weight {
                 (host.cause, host.weight) = (entry.cause, bytes)
@@ -174,7 +179,7 @@ struct NetworkHistorySums: Equatable {
         }
         chats = runs.count
         self.hosts = hosts.count
-        self.bars = [NetCause.Kind.harness, .tool, .command, .mcp, .unknown].compactMap { kind in
+        self.bars = [NetCause.Kind.harness, .tool, .command, .mcp, .unknown, .model].compactMap { kind in
             guard var bar = bars[kind] ?? ([.harness, .tool, .command].contains(kind) ? Bar(kind: kind) : nil) else { return nil }
             bar.words = (words[kind] ?? [:]).sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(3).map(\.key)
             return bar
@@ -195,7 +200,8 @@ struct NetworkHistorySums: Equatable {
     }
     static func title(_ kind: NetCause.Kind) -> String {
         switch kind {
-        case .model: "Model"
+        // The models on this Mac have a line of their own.
+        case .model: NetCause.modelElsewhere
         case .harness: "Harness"
         case .tool: "Tool"
         case .command: "Command"
@@ -229,7 +235,7 @@ struct NetworkHistorySums: Equatable {
     private(set) var empty = true
     /// Why the history could not be read, when it could not.
     private(set) var problem: String?
-    /// The engine's name, for the model's line.
+    /// The engine's name, for the line of the models on this Mac. Empty when the one in use is elsewhere.
     var engine = "oMLX"
     @ObservationIgnored var now: () -> Date = { Date() }
     /// The reading under way. A newer one takes its place.
@@ -389,13 +395,13 @@ struct NetworkHistoryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// The bars by cause, as long as their share of the busiest, and the local model apart: it never left the Mac.
+    /// The bars by cause, as long as their share of the busiest, and the models on this Mac apart: that never left it.
     private func causes(_ sums: NetworkHistorySums) -> some View {
         let most = max(1, sums.bars.map(\.bytes).max() ?? 1)
         return Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
             ForEach(sums.bars) { bar in
                 GridRow {
-                    NetCauseChip(cause: Self.chip(bar.kind), words: NetworkHistorySums.title(bar.kind))
+                    NetCauseChip(cause: Self.chip(bar.kind), words: NetworkHistorySums.title(bar.kind), elsewhere: bar.kind == .model)
                         .accessibilityHidden(true)
                     GeometryReader { space in
                         Capsule().fill(NetCauseChip.colour(bar.kind).opacity(bar.bytes > 0 ? 0.85 : 0))
@@ -415,11 +421,11 @@ struct NetworkHistoryView: View {
             GridRow {
                 NetCauseChip(cause: .model)
                 Text(sums.modelSent + sums.modelReceived > 0
-                     ? "\(NetBytes.text(sums.modelSent + sums.modelReceived)), local only (\(model.engine)), never left the Mac"
+                     ? "\(NetBytes.text(sums.modelSent + sums.modelReceived)), local only\(model.engine.isEmpty ? "" : " (\(model.engine))"), never left the Mac"
                      : "Nothing, or not counted")
                     .foregroundStyle(NetTone.green).monospacedDigit().lineLimit(1)
                     .gridCellColumns(2)
-                    .help(NetBytes.both(sent: sums.modelSent, received: sums.modelReceived) + " to and from the chats' model on this Mac")
+                    .help(NetBytes.both(sent: sums.modelSent, received: sums.modelReceived) + " to and from the chats' models on this Mac")
             }
         }
     }
@@ -446,7 +452,7 @@ struct NetworkHistoryView: View {
                     GridRow {
                         Text(host.name).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        NetCauseChip(cause: host.cause)
+                        NetCauseChip(cause: host.cause, words: host.why, elsewhere: host.cause == .model)
                         Text(host.runs == 1 ? "1 run" : "\(host.runs) runs").foregroundStyle(.secondary).monospacedDigit()
                             .help("The chats that reached it")
                         Group {
@@ -459,7 +465,7 @@ struct NetworkHistoryView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityAddTraits(.isStaticText)
                     .accessibilityLabel(host.name)
-                    .accessibilityValue("\(host.cause.label), \(host.runs == 1 ? "1 run" : "\(host.runs) runs"), "
+                    .accessibilityValue("\(host.why), \(host.runs == 1 ? "1 run" : "\(host.runs) runs"), "
                                         + NetBytes.spoken(sent: host.sent, received: host.received))
                 }
             }

@@ -56,7 +56,15 @@ struct NetworkStatus: Equatable {
 
     init(summary: NetSummary, blocked: Bool, watched: Bool, problem: String? = nil) {
         let totals = NetBytes.both(sent: summary.sent, received: summary.received)
-        if blocked {
+        if blocked, let host = summary.modelHost {
+            // A model of the engine's own on this Mac that it passes on elsewhere: no sandbox of the chat's holds that engine.
+            // A chat does not start so, but its harness can be told to go on with such a model.
+            mode = .online
+            words = "Online · remote model"
+            count = summary.hosts
+            symbol = Self.symbol
+            help = "Block Internet is on, but this chat's model is at \(host), not on this Mac: what the chat reads and writes goes there. \(totals) so far."
+        } else if blocked {
             // Only what the proxy refused is counted. What the sandbox stopped is not seen, so "0 blocked" is never said.
             mode = .offline
             words = summary.blocked > 0 ? "Offline · \(summary.blocked) blocked" : "Offline"
@@ -72,10 +80,16 @@ struct NetworkStatus: Equatable {
             help = "Shellstar does not see this chat's connections" + (problem.map { ": " + Self.sentence($0) } ?? ". Settings turns watching on.")
         } else if summary.hosts > 0 {
             mode = .online
-            words = "Online · \(summary.hosts) \(summary.hosts == 1 ? "host" : "hosts")"
+            // A model on another computer is said as that, also where nothing else went out.
+            let alone = summary.hosts == 1 && summary.modelHost != nil
+            let said = alone ? "Online · remote model" : "Online · \(summary.hosts) \(summary.hosts == 1 ? "host" : "hosts")"
+            words = said
             count = summary.hosts
             symbol = Self.symbol
-            help = "\(words). \(totals) so far."
+            help = summary.modelHost.map { host in
+                alone ? "This chat's model is at \(host), not on this Mac. Nothing else has gone online. \(totals) so far."
+                    : "\(said), with this chat's model at \(host), not on this Mac. \(totals) so far."
+            } ?? "\(said). \(totals) so far."
         } else {
             mode = .local
             words = "Local only"
@@ -89,7 +103,7 @@ struct NetworkStatus: Equatable {
         // A chat keeps the proxy it started with, or its lack of one, whatever the setting says since.
         let unwatched = hub.unwatched.contains(chat)
         self.init(summary: hub.summary(chat), blocked: hub.blocked.contains(chat), watched: !unwatched,
-                  problem: unwatched && hub.policy.watch ? hub.problem : nil)
+                  problem: unwatched && hub.policy.watch ? hub.reasons[chat] ?? hub.problem : nil)
     }
 
     /// Green while online, orange while blocked, the toolbar's own colour otherwise.
@@ -111,8 +125,10 @@ struct NetworkStatus: Equatable {
 /// MCP teal. The colour is never all that says it: the words lead with the cause.
 struct NetCauseChip: View {
     let cause: NetCause
-    /// Other words than the cause's own, as the popover has for the local model: "Model · oMLX, local".
+    /// Other words than the cause's own: "Model · remote".
     var words: String? = nil
+    /// The model is on another computer.
+    var elsewhere = false
 
     var body: some View {
         let colour = Self.colour(cause.kind)
@@ -126,7 +142,7 @@ struct NetCauseChip: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel(words ?? cause.label)
-        .help(Self.help(cause))
+        .help(elsewhere ? Self.elsewhereHelp : Self.help(cause))
     }
 
     static func colour(_ kind: NetCause.Kind) -> Color {
@@ -140,6 +156,7 @@ struct NetCauseChip: View {
         case .unknown: .gray
         }
     }
+    static let elsewhereHelp = "To the chat's model, which is not on this Mac: what the chat reads and writes goes there"
     /// What each cause means, for the tooltip.
     static func help(_ cause: NetCause) -> String {
         switch cause {
@@ -229,10 +246,12 @@ struct NetworkHeader: View {
     static func quietWords(_ harness: String) -> String {
         [quietLine, NetworkHub.quietGaps[harness]].compactMap { $0 }.joined(separator: " ")
     }
-    /// What being on means, under the buttons, with what each leaves out for the harness. Nil while both are off.
-    static func line(blocked: Bool, quiet: Bool, harness: String, name: String) -> String? {
+    /// Under the buttons: where the model is when it is not on this Mac, and what being on means, with what each leaves out
+    /// for the harness. Nil while there is nothing to say.
+    static func line(blocked: Bool, quiet: Bool, harness: String, name: String, model: String? = nil) -> String? {
         var parts: [String?] = []
-        if blocked { parts += ["Only this Mac and the local model can be reached.", NetworkHub.blockGaps[harness], NetworkHub.gap(of: harness)] }
+        if let model { parts.append("This chat's model is at \(model), not on this Mac.") }
+        if blocked { parts += [model == nil ? "Only this Mac and the local model can be reached." : "Block Internet keeps only the chat's programs on it.", NetworkHub.blockGaps[harness], NetworkHub.gap(of: harness)] }
         if quiet { parts += ["\(name) is asked not to send telemetry or look for updates.", NetworkHub.quietGaps[harness]] }
         let words = parts.compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: " ")
@@ -266,7 +285,7 @@ struct NetworkHeader: View {
                     }
                 }
             }
-            if let line = Self.line(blocked: blocked, quiet: quiet, harness: chat.tool, name: chat.harness.name) {
+            if let line = Self.line(blocked: blocked, quiet: quiet, harness: chat.tool, name: chat.harness.name, model: hub.summary(chat.id).modelHost) {
                 Text(line).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

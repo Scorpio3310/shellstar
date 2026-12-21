@@ -24,6 +24,9 @@ extension PickerState {
             networkRestarts[id] = NetworkRestart(switches: switches)
             return
         }
+        // It could not reach its model, so it goes on as it runs.
+        if blocked, let outside = NetEngine.outside(chat.engine ?? engine, running: true)
+            ?? modelPlace(id).map({ NetEngine.outside(host: $0.host, running: true) }) { notice = outside; return }
         // In Chat mode the program starts again in the Chat view, on the same conversation, made with the new switches.
         if chat.conversation != nil {
             Task { await switchInChat(chat, switches) }
@@ -51,11 +54,39 @@ extension PickerState {
     /// stays in the Chat view. A chat that is to be kept off the internet starts again only once the sandbox is known
     /// to hold here.
     private func switchInChat(_ chat: OpenChat, _ switches: NetSwitches) async {
-        if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
+        if switches.blocked, let problem = await blockProblem(chat.engine ?? engine, modelNames(chat)) { notice = problem; return }
         guard chat.conversation != nil, terminals.chats.contains(where: { $0 === chat }) else { return }
         network.set(chat.id, switches)
         networkRestarts[chat.id] = nil
         await chat.restartChat()
+    }
+    /// Why a chat can't run with Block Internet, in a sentence, and is not started: its model is not on this Mac, or the
+    /// sandbox does not hold here. Nil when it can. `names`: the chat's model, as `modelNames` has it.
+    func blockProblem(_ engine: any Engine, _ names: [String] = []) async -> String? {
+        if let outside = NetEngine.outside(engine) ?? modelHost(names, on: engine).map({ NetEngine.outside(host: $0) }) { return outside }
+        return await NetworkBlock.ready()
+    }
+    /// What a chat's model may be called, the surest first: as its conversation or its newest reply says, then as the chat
+    /// was started. A harness can be told to go on with another model.
+    func modelNames(_ chat: OpenChat) -> [String] {
+        [chat.conversation?.model, chatFacts[chat.id]?.model, chat.model].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+    /// The host a model runs at when the engine only passes requests on to it, by the first of its names that says so.
+    /// Nil for one that runs on the engine itself. Ollama takes a name without its tag for the latest, and runs a cloud
+    /// model that its list does not have yet, by the tag they all carry.
+    func modelHost(_ names: [String], on engine: any Engine) -> String? {
+        let known = modelHosts[engine.identity] ?? [:]
+        for name in names {
+            if let host = known[name] ?? known[name + ":latest"] { return host.isEmpty ? nil : host }
+            if engine.kind == .ollama, name.wholeMatch(of: /[A-Za-z0-9][\w.\/-]*:([\w.]+-)*cloud/) != nil { return "ollama.com" }
+        }
+        return nil
+    }
+    /// The same for a chat, with the engine's name (see `NetworkHub.modelPlace`).
+    func modelPlace(_ id: UUID) -> (host: String, engine: String)? {
+        guard let chat = terminals.chats.first(where: { $0.id == id }) else { return nil }
+        let engine = chat.engine ?? self.engine
+        return modelHost(modelNames(chat), on: engine).map { ($0, engine.name) }
     }
     /// The switches asked for a running chat no longer wait for its next start.
     func unswitch(_ id: UUID?) {

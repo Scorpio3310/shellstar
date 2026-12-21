@@ -40,7 +40,7 @@ GROUPS = {
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
     "instructions": "instructions", "security": "security",
-    "harnessTables": "tables",
+    "harnessTables": "tables", "turnUndo": "undo",
 }
 # The groups that run the helpers that the app's build compiles: they wait for it too.
 NEEDS_APP = {"browser", "hooks"}

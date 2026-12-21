@@ -285,6 +285,8 @@ struct Tests {
         setenv("SHELLSTAR_UPDATE_FEED", "http://127.0.0.1:1/releases", 1)
         // The benchmark's run folders: a benchmark window of the checks measures and deletes its own, never this Mac's.
         setenv("SHELLSTAR_BENCH_DIR", temp.appendingPathComponent("bench-runs").path, 1)
+        // The copies kept for Undo. The chats of the other checks take none: the checks of Undo have a keeper of their own.
+        setenv("SHELLSTAR_UNDO_DIR", temp.appendingPathComponent("undo-copies").path, 1)
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
         // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
         setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
@@ -292,6 +294,8 @@ struct Tests {
         setenv("SHELLSTAR_NEW_CHATS", "terminal", 1)
         // Whether a program outside the app has a conversation open is asked of the checks' own stand-ins only.
         setenv("SHELLSTAR_OTHER_WRITERS", "none", 1)
+        // Only now: the environment is read once, by the first who asks.
+        UndoKeeper.shared.keeps = false
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))
@@ -351,6 +355,8 @@ struct Tests {
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
+        // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
+        if only == "undo" { try renderUndo(); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -871,6 +877,7 @@ struct Tests {
         try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
         try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures")))
         try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures")))
+        try renderUndo()
     }
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.
@@ -946,6 +953,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
+        // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1780,6 +1789,7 @@ struct Tests {
         try await instructions(temp)
         try await security(temp)
         try harnessTables(temp)
+        try await turnUndo(temp)
     }
 
     // MARK: Which version a harness is, and its update

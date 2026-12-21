@@ -61,9 +61,8 @@ extension PickerState {
         return report
     }
 
-    /// The count a chat's hooks said in its terminal, while it is the newest there is after the chat has come to the Chat
-    /// view: the engine has said none, and no turn has ended there (`terminals.turned` lets it go). Copilot CLI's engine
-    /// says its count a while after it has started, and the status bar had none until then (QA round 5, R11).
+    /// The count carried across the chat's moves to its terminal and back, while it is the newest there is in the Chat
+    /// view: the engine has said none, and no turn has ended since (`terminals.turned` lets it go; see `carry`).
     func terminalCount(_ chat: OpenChat) -> ContextReport? {
         guard let conversation = chat.conversation, conversation.usage == nil else { return nil }
         return carriedContext[chat.id]

@@ -242,8 +242,8 @@ final class PickerState {
         // A turn that ended in the project on show may have changed its files and saved its conversation. Any chat's
         // context is read again then, and once more a moment later: a harness may write the turn down after it says so.
         terminals.turned = { [weak self] chat in
-            // A turn the Chat view ran says the count from here on, or none (see `terminalCount`).
-            if chat.conversation != nil, self?.carriedContext[chat.id] != nil { self?.carriedContext[chat.id] = nil }
+            // After a turn, in either mode, the count carried across a move is out of date (see `terminalCount`).
+            if self?.carriedContext[chat.id] != nil { self?.carriedContext[chat.id] = nil }
             self?.measureContext(chat)
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
@@ -1843,7 +1843,7 @@ final class PickerState {
     /// Chat mode: its program ending is no end of the chat, which goes on with the next message. One the launcher could
     /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`).
     private func keepable() -> [KeptChat] {
-        terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil) && !Self.untouched($0) }
+        terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil) && !Self.untouched($0) && !Self.unstarted($0) }
             .prefix(Store.mostChats).map {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
@@ -1868,6 +1868,15 @@ final class PickerState {
     static func untouched(_ chat: OpenChat) -> Bool {
         guard chat.mode == .new, chat.surface == .chat, let conversation = chat.conversation else { return false }
         return conversation.turns.isEmpty && conversation.queued.isEmpty && conversation.attachments.isEmpty
+            && conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    /// A chat in the Chat view whose program never started, and whose conversation its harness never wrote down, with
+    /// nothing to bring back: without the conversation's id nothing of it is kept, its composer neither, and with one
+    /// only what is typed would be. It came back as an empty "From last time" row (QA round 6, S7).
+    static func unstarted(_ chat: OpenChat) -> Bool {
+        guard chat.surface == .chat, let conversation = chat.conversation, !conversation.everStarted, !conversation.recorded else { return false }
+        guard chat.session != nil else { return true }
+        return conversation.queued.isEmpty && conversation.attachments.isEmpty
             && conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     /// Which conversation each running chat is. A harness can begin another one in the same process,

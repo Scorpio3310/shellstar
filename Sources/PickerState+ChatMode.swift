@@ -28,16 +28,27 @@ extension PickerState {
         // The conversation that runs in the terminal at this moment: the harness may have begun another in the same
         // process since it was last asked, as after /clear.
         if surface == .chat, chat.surface == .terminal { await identify(chat) }
-        // What the terminal's hooks counted last stands in the Chat view until the engine counts (see `terminalCount`).
-        // Claude Code's and Codex's come from their records, read again there.
-        carriedContext[chat.id] = nil
-        if surface == .chat, chat.surface == .terminal, !measures(chat), let tokens = chat.usage?.context, tokens > 0 {
-            carriedContext[chat.id] = ContextReport.total(tokens, window: chat.limit ?? listedWindow(chat), harnessWindow: chat.limit != nil, at: Date())
-        }
+        carry(chat, to: surface)
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
         switch outcome {
         case .refused(let reason): notice = reason
         case .switched(let note): if let note, surface == .terminal { notice = note }
+        }
+    }
+
+    /// The count the status bar said stands across a move until the engine counts again in the Chat view, or a turn
+    /// ends (see `terminalCount`): the Chat view's own as the chat goes to its terminal, where Mistral Vibe's and Qwen
+    /// Code's say none and Copilot CLI's hooks say one only after a turn; the hooks' as it comes back, when they have
+    /// counted since. Without it Copilot CLI's, Qwen Code's and Mistral Vibe's figure was gone after the terminal and
+    /// back, until a turn ended (QA rounds 5 and 6, R11). Claude Code's and Codex's come from their records, read again.
+    private func carry(_ chat: OpenChat, to surface: ChatSurface) {
+        guard !measures(chat), surface != chat.surface else { return }
+        if surface == .terminal {
+            carriedContext[chat.id] = shownContext(chat)
+        } else if let tokens = chat.usage?.context, tokens > 0 {
+            let before = carriedContext[chat.id]
+            carriedContext[chat.id] = ContextReport.total(tokens, window: chat.limit ?? before?.window ?? listedWindow(chat),
+                                                          harnessWindow: chat.limit != nil || before?.harnessWindow == true, at: Date())
         }
     }
 

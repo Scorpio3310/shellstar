@@ -518,6 +518,8 @@ extension Tests {
             open=""; fd=3; while [ $fd -le 40 ]; do [ -e /dev/fd/$fd ] && open="$open $fd"; fd=$((fd + 1)); done
             printf '{"dir":"%s","mark":"%s","open":"%s"}\\n' "$(pwd -P)" "$CHAT_MARK" "$open"
             echo 'something went wrong' >&2
+            printf '\\033[?1000l\\033[?1006l\\033[?7h\\033[?12l\\033[?25h\\033[K\\n' >&2
+            printf '\\033[38;5;209m\\342\\200\\272\\033[0m \\033[1m\\033[39mopencode-app\\033[0m starts\\n' >&2
             printf '{"t":"\\304'; sleep 0.2; printf '\\215"}\\n'
             """)
         let placed = try ChatPipe.start(["/bin/sh", place], environment: base + ["CHAT_MARK=Črna"], directory: folder.path)
@@ -527,6 +529,11 @@ extension Tests {
         check(facts["dir"] as? String == real(folder.path) && facts["mark"] as? String == "Črna" && said.objects.last?["t"] as? String == "č"
               && said.all.contains(.errorLine("something went wrong")) && said.ended == 0 && facts["open"] as? String == "",
               "It starts in its folder with its environment, nothing else of the app's open, and says its errors apart")
+        let errorLines = said.all.compactMap { if case .errorLine(let text) = $0 { text } else { nil } }
+        check(errorLines == ["something went wrong", "› opencode-app starts"],
+              "Its errors come as plain text: the launcher's colours and modes go, and a line of nothing else with them (QA round 6, S6): \(errorLines)")
+        check(TerminalText.output("\u{1B}]0;title\u{07}a\u{202E}b\u{1B}(Bc\td") == "abc d" && TerminalText.output(String(repeating: "x", count: 600)).count == 500,
+              "A title, a direction mark and a character set go too; a tab is a space; a long line is cut")
 
         // Ctrl+C: SIGINT to the program's group, which a harness takes as the end of its turn.
         let caught = try script("interrupt.sh", """

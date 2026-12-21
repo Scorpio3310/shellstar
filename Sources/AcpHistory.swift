@@ -1,0 +1,185 @@
+import Foundation
+
+/// The conversations of the harnesses whose Chat view speaks ACP, read from their own records without starting them:
+/// what a chat restored in the Chat view shows at once, before its program has started and said its turns again
+/// (`session/load`), and the first prompt a list can call it by. Each harness keeps them its own way, and a reader
+/// beside this file knows each (`AcpHistory+<Harness>.swift`): a JSONL file of records (Copilot CLI, Qwen Code, Oh My
+/// Pi), a store of JSON files (Mistral Vibe) or a database (Hermes Agent, Goose, OpenCode). A reader turns them into
+/// the events a run gives, as `ChatHistory` does for Claude Code and Codex, and `ChatHistory.of` adds those up.
+///
+/// The records are the harnesses' own and are only read: of a file its newest part (`ChatHistory.most`), of a
+/// database its newest rows. What the turns said is kept as it was; what a harness adds to a prompt for its model,
+/// such as Goose's turn context or Copilot's reminders, is left out.
+enum AcpHistory {
+    /// Where the harnesses keep their records: where each one's store finds them, or folders of the checks' own.
+    struct Places: Sendable {
+        var copilot = CopilotStore.root
+        var qwen = QwenStore.root
+        var vibe = VibeStore.root
+        var omp = PiStore.omp.root
+        var hermes = HermesStore.database
+        var goose = GooseStore.database
+        var opencode = OpenCodeStore.database
+    }
+
+    /// The harnesses with a reader: every one the Chat view speaks ACP with.
+    static let harnesses: Set<String> = ["copilot", "qwen", "vibe", "omp", "hermes", "goose", "opencode"]
+    /// The most rows of a database that are read, newest first, and the largest JSON file of a store.
+    static let rows = 4000, largest = 8 << 20
+
+    /// The conversation `session` of `harness`. `folder`, where the chat knows it, is where to look first for a
+    /// harness that keeps a folder's conversations apart. Nil for a harness without a reader, an id that is none of
+    /// the harness's, or a conversation that is not there or has no prompt.
+    static func read(harness: String, session: String, folder: String? = nil, places: Places = Places()) -> ChatHistory? {
+        guard KeptChat.named(session), harnesses.contains(harness) else { return nil }
+        let events: [ChatEvent]? = switch harness {
+        case "copilot": copilot(session, in: places.copilot)
+        case "qwen": qwen(session, folder: folder, in: places.qwen)
+        case "vibe": vibe(session, in: places.vibe)
+        case "omp": omp(session, folder: folder, in: places.omp)
+        case "hermes": hermes(session, at: places.hermes)
+        case "goose": goose(session, at: places.goose)
+        case "opencode": opencode(session, at: places.opencode)
+        default: nil
+        }
+        guard let events, events.contains(where: { if case .user = $0 { true } else { false } }) else { return nil }
+        return ChatHistory.of(events, harness: harness, folder: folder ?? "")
+    }
+
+    /// The first prompt of a conversation as read, in one line: what a list can call a chat by when the harness's
+    /// own list leaves it out, as Goose's does the conversations its agent began (`session_type` "acp") and Hermes
+    /// Agent's those of its agent ("local", where its list reads "cli" and "tui").
+    static func title(_ history: ChatHistory) -> String? {
+        for turn in history.turns {
+            for item in turn.items {
+                if case .user(let message) = item.content, let line = Sessions.tidy(message.text) { return line }
+            }
+        }
+        return nil
+    }
+
+    // MARK: Events
+
+    /// A conversation's events in the order its records say them. A prompt begins a turn, and what comes before the
+    /// first one, the end of a piece that was cut, is left out. A turn ends as the next begins, cancelled when the
+    /// records say it was stopped; a call that never got its result ends with it.
+    struct Builder {
+        let tag: String
+        /// The model of the newest reply, where the records say.
+        var model: String?
+        private(set) var events: [ChatEvent] = []
+        private var turns = 0, items = 0
+        private var open = false
+        private var stop = ChatTurn.Stop.endTurn
+        /// The calls that have begun and not ended, by the harness's ids, in the order they began.
+        private var calls: [String] = []
+
+        init(_ harness: String) { tag = "history-" + harness }
+
+        /// A prompt someone wrote, which begins a turn.
+        mutating func prompt(_ text: String) {
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            close()
+            turns += 1
+            events.append(.turnStarted(id: "\(tag)-turn-\(turns)"))
+            open = true
+            events.append(.user(id: next(), ChatUserMessage(text: text)))
+        }
+        mutating func text(_ text: String?) {
+            guard open, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            events.append(.text(id: next(), text))
+        }
+        mutating func thinking(_ text: String?) {
+            guard open, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            events.append(.thinking(id: next(), text: text, summary: nil))
+        }
+        /// A call of a tool, with what it was given: a JSON object, or its text.
+        mutating func call(_ id: String, name: String, input: Any?) {
+            guard open, !id.isEmpty, !calls.contains(id) else { return }
+            let arguments = input as? [String: Any] ?? (input as? String).flatMap(AcpHistory.object)
+            let kind = Acp.kind(named: name)
+            let key = "\(tag)-tool-\(id)"
+            events.append(.toolStarted(id: key, name: name, kind: kind, title: AcpHistory.title(name: name, arguments)))
+            events.append(.toolInput(id: key, arguments.flatMap(AcpHistory.json) ?? (input as? String)))
+            calls.append(id)
+        }
+        /// A call's result, once it ran.
+        mutating func result(_ id: String, output: String?, failed: Bool) {
+            guard open, let index = calls.firstIndex(of: id) else { return }
+            calls.remove(at: index)
+            let output = output.flatMap { $0.isEmpty ? nil : $0 }
+            events.append(.toolFinished(id: "\(tag)-tool-\(id)", output: output, failed: failed))
+        }
+        /// The turn was stopped before it ended.
+        mutating func stopped() { if open { stop = .cancelled } }
+
+        mutating func close() {
+            guard open else { return }
+            for id in calls { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
+            calls = []
+            events.append(.turnEnded(stop, usage: nil))
+            open = false
+            stop = .endTurn
+        }
+        /// The events, with the model first where the records said one.
+        mutating func end() -> [ChatEvent] {
+            close()
+            if let model, !model.isEmpty { return [.session(id: nil, model: model, permission: nil)] + events }
+            return events
+        }
+
+        private mutating func next() -> String {
+            items += 1
+            return "\(tag)-\(items)"
+        }
+    }
+
+    // MARK: Reading records
+
+    /// A call's title as its card shows it: the command it runs, the file or the address it is about, else the
+    /// tool's name. One line of it.
+    static func title(name: String, _ input: [String: Any]?) -> String {
+        let keys = ["command", "cmd", "file_path", "filePath", "path", "file", "url", "pattern", "query"]
+        for key in keys {
+            let value = input?[key]
+            let text = value as? String ?? (value as? [String])?.joined(separator: " ")
+            if let text, let line = text.split(whereSeparator: \.isNewline).first.flatMap({ AcpHarness.title(String($0)) }) {
+                return String(line.prefix(300))
+            }
+        }
+        return name
+    }
+
+    /// A JSON object from a line or a text, nil for anything else.
+    static func object(_ text: some StringProtocol) -> [String: Any]? {
+        guard let data = String(text).data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+    /// A JSON array of objects from a text.
+    static func list(_ text: String?) -> [[String: Any]]? {
+        guard let data = text?.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+    }
+    /// A JSON file of a store that is an array of objects, no larger than `largest`.
+    static func list(at url: URL) -> [[String: Any]]? {
+        guard let stamp = Histories.stamp(url), stamp.size <= largest, let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+    }
+    /// JSON text of an object, as a call's input is kept.
+    static func json(_ object: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+    /// The text of a message's parts: those of type `type` (or of none), by their `key`, one after another.
+    static func texts(_ parts: Any?, type: String = "text", key: String = "text") -> String? {
+        if let plain = parts as? String { return plain }
+        guard let parts = parts as? [[String: Any]] else { return nil }
+        let found = parts.compactMap { part -> String? in
+            guard part["type"] == nil || part["type"] as? String == type else { return nil }
+            return part[key] as? String
+        }
+        return found.isEmpty ? nil : found.joined(separator: "\n")
+    }
+}

@@ -322,7 +322,7 @@ struct Tests {
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
-        /// bar and of its popover.
+        /// bar and of its popover, and =attachments only those of what goes with a message in the Chat view.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -650,6 +650,10 @@ struct Tests {
                 try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "attachments" {
+                try renderChatAttachments(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "context" {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -877,6 +881,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=chatcommands runs the checks of the composer's / menu alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcommands" { try await chatCommands(temp); return }
+        // SHELLSTAR_TEST_ONLY=attach runs the checks of what goes with a message in the Chat view alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "attach" { try await chatAttachments(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1658,6 +1664,7 @@ struct Tests {
         try await chatModel(temp)
         try await chatCodex()
         try await chatCommands(temp)
+        try await chatAttachments(temp)
     }
 
     // MARK: Which version a harness is, and its update

@@ -212,6 +212,7 @@ struct ProjectDetail: View {
                     }
                     modelChoice
                     launchOptions
+                    InstructionsRow(state: state)
                     TierIssue(text: state.catalog.issue)
                 } header: {
                     projectIdentity(project)

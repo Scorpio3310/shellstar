@@ -59,6 +59,9 @@ struct Model: Identifiable {
     var since: Date? = nil
     /// Served by an engine that says nothing of loading: it answers with it whenever it is asked.
     var served = false
+    /// Whether it takes pictures, as its engine's list says: oMLX's `vlm`, Ollama's and LM Studio's `vision`. Nil when
+    /// the list does not say.
+    var vision: Bool? = nil
     var memory: Int? { loaded ? footprint ?? size : size }
     var context: String { limit.map(Catalog.size) ?? "Unknown" }
     var availability: String { loading ? "Loading" : loaded ? "Loaded" : served ? "Available" : "On disk" }
@@ -331,7 +334,8 @@ struct Catalog {
                 // What this process will hold is what oMLX checks against its limit.
                 size: entry.resident_estimated_size?.bytes ?? entry.estimated_size?.bytes,
                 footprint: entry.loaded == true ? entry.actual_size?.bytes : nil,
-                since: entry.is_loading == true ? started(entry.loading_started_at?.value, uptime: uptime, now: now) : nil))
+                since: entry.is_loading == true ? started(entry.loading_started_at?.value, uptime: uptime, now: now) : nil,
+                vision: entry.model_type.map { $0 == "vlm" }))
         }
         func priority(_ model: Model) -> Int {
             (model.blocked ? 0 : 8) + (model.loaded ? 4 : 0) + (model.favorite ? 2 : 0)

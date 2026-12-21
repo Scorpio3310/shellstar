@@ -8,7 +8,8 @@ import Synchronization
 // requests go back as lines of the app's (ClaudeStreamInput).
 //
 // How the app's commands go on the wire:
-// - send: a `user` line with the text, the pictures in base64 and other files as @-mentions, and an id of the app's,
+// - send: a `user` line with the text (a line for each element pointed at in the browser first), the pictures in
+//   base64 and other files as @-mentions, and an id of the app's,
 //   which Claude Code's echo (`--replay-user-messages`) carries back, so that the message is shown once.
 // - respond: the answer to Claude Code's `can_use_tool` request (`--permission-prompt-tool stdio`, as the Agent SDKs
 //   ask for it). Once allows the call with its input; for this session and always send the request's own suggestions
@@ -200,11 +201,15 @@ actor ClaudeStreamEngine: ChatEngine {
 
     func send(_ message: ChatUserMessage) async throws {
         guard running else { throw ChatEngineError.notRunning }
-        var images: [ClaudeStreamImage] = [], files: [String] = []
-        for attachment in message.attachments {
-            if attachment.kind == .image, let image = try Self.picture(at: attachment.path) { images.append(image) } else { files.append(attachment.path) }
+        var words = "", images: [ClaudeStreamImage] = [], files: [String] = []
+        for part in message.parts {
+            switch part {
+            case .text(let text): words = text
+            case .image(let path): if let image = try Self.picture(at: path) { images.append(image) } else { files.append(path) }
+            case .file(let path): files.append(path)
+            }
         }
-        let text = Self.prompt(message.text, mentioning: files)
+        let text = Self.prompt(words, mentioning: files)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else {
             throw ChatEngineError.refused("A message needs words or something attached.")
         }
@@ -1125,15 +1130,6 @@ extension ClaudeStreamEngine {
     /// A picture to send, or nil for a file that is not one of the kinds the model reads. One that cannot be read is
     /// refused.
     static func picture(at path: String) throws -> ClaudeStreamImage? {
-        guard let data = FileManager.default.contents(atPath: path) else {
-            throw ChatEngineError.refused("Can't read \((path as NSString).lastPathComponent).")
-        }
-        let head = [UInt8](data.prefix(12))
-        let type: String? = if head.starts(with: [0x89, 0x50, 0x4E, 0x47]) { "image/png" }
-            else if head.starts(with: [0xFF, 0xD8, 0xFF]) { "image/jpeg" }
-            else if head.starts(with: Array("GIF8".utf8)) { "image/gif" }
-            else if head.count == 12, head.starts(with: Array("RIFF".utf8)), head[8...].elementsEqual("WEBP".utf8) { "image/webp" }
-            else { nil }
-        return type.map { ClaudeStreamImage(mediaType: $0, bytes: data) }
+        try ChatPicture.read(path).map { ClaudeStreamImage(mediaType: $0.mediaType, bytes: $0.data) }
     }
 }

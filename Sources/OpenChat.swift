@@ -558,11 +558,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 
     func setFont(_ font: NSFont) { view.font = font }
     func setTheme(_ theme: TerminalTheme) { theme.apply(to: view) }
-    /// Types dropped files and folders as paths, through the paste path and its safety rules.
+    /// Types dropped files and folders as paths, through the paste path and its safety rules. In the Chat view they
+    /// go with the next message instead, pictures as pictures (ChatAttachment.swift).
     func drop(_ urls: [URL]) -> Bool {
         let text = DroppedPaths.text(urls)
         guard !text.isEmpty, running else { return false }
-        if let conversation { conversation.draft += text; return true }
+        if let conversation { Task { await conversation.attach(urls) }; return true }
         view.pasteText(text)
         return true
     }

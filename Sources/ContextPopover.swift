@@ -209,10 +209,10 @@ extension ContextPanel {
         let mcp = Action(title: "MCP Settings…", enabled: chat.mcpFile != nil, help: chat.mcpFile.map {
             "Opens \(Self.name($0, in: chat.folder)), where \(harness.name) keeps the MCP servers it starts"
         } ?? "\(harness.name) has no file of MCP servers for this project")
-        let file = ContextFiles.memoryName(chat.tool)
-        let memory = Action(title: "Open \(file)", enabled: chat.memoryFile != nil, help: chat.memoryFile.map {
-            "Opens \(Self.name($0, in: chat.folder)), the instructions \(harness.name) reads in every conversation here"
-        } ?? "This project has no \(file)")
+        // The project's instructions: the same sheet as the project page's, with what each harness reads of them.
+        let memory = Action(title: "Instructions…", enabled: chat.folder.hasPrefix("/"), help: chat.memoryFile.map {
+            "Shows \(Self.name($0, in: chat.folder)) and what each harness reads in this project. New chats get the changes."
+        } ?? "Write what every agent should know about this project, once. New chats get it.")
         return ContextPanel(subtitle: [harness.name, chat.model].filter { !$0.isEmpty }.joined(separator: " · "), total: total, window: window,
                             crowded: StatusItem.crowded(tokens: total, limit: window),
                             totalTag: report.map { !$0.exact && $0.source != .total } ?? false,
@@ -227,14 +227,15 @@ extension ContextPanel {
     }
 }
 
-/// The files the popover's buttons open: a project's memory file and the file a harness keeps its MCP servers in.
+/// The files the popover speaks of: a project's instructions and the file a harness keeps its MCP servers in.
 enum ContextFiles {
-    /// CLAUDE.md for Claude Code, AGENTS.md for Codex.
-    static func memoryName(_ tool: String) -> String { tool == "codex" ? "AGENTS.md" : "CLAUDE.md" }
-    /// The project's own memory file, where it is there: Claude Code's CLAUDE.md or `.claude/CLAUDE.md`, Codex's AGENTS.md.
+    /// CLAUDE.md for Claude Code, AGENTS.md for the others.
+    static func memoryName(_ tool: String) -> String { tool == "claude" ? "CLAUDE.md" : "AGENTS.md" }
+    /// The project's own instructions, where they are there: Claude Code's CLAUDE.md or `.claude/CLAUDE.md`, else the
+    /// AGENTS.md that it and every other harness read in the app's chats (see `ProjectInstructions`).
     static func memory(_ tool: String, folder: String) -> String? {
         let base = URL(fileURLWithPath: folder, isDirectory: true)
-        let names = tool == "codex" ? ["AGENTS.md"] : ["CLAUDE.md", ".claude/CLAUDE.md"]
+        let names = tool == "claude" ? ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"] : ["AGENTS.md"]
         return names.map { base.appendingPathComponent($0).path }.first(where: regular)
     }
     /// Where the harness keeps the MCP servers it starts in this project: for Claude Code the project's `.mcp.json`, else

@@ -33,6 +33,40 @@ enum AcpHarness {
         return nil
     }
 
+    // MARK: How far a mode goes
+
+    /// The app's modes from the one that goes least far without asking to the one that goes furthest.
+    static let reaches: [ChatPermission] = [.plan, .ask, .acceptEdits, .auto, .bypass]
+
+    /// How far a mode goes without asking, as its place in `reaches`: one of the agent's, by the app's mode it is
+    /// nearest to, or one of the app's. Nil for a mode the app can't place, which may go as far as any.
+    static func reach(_ permission: ChatPermission, in modes: [ChatModeOption]) -> Int? {
+        let nearest: ChatPermission?
+        if let known = modes.first(where: { $0.id == permission.rawValue }) {
+            nearest = known.nearest
+        } else {
+            nearest = reaches.contains(permission) ? permission : Self.nearest(permission.rawValue)
+        }
+        return nearest.flatMap { reaches.firstIndex(of: $0) }
+    }
+
+    /// A mode by the name the composer's menu gives it.
+    static func modeName(_ permission: ChatPermission, in modes: [ChatModeOption], harness: String) -> String {
+        modes.first { $0.id == permission.rawValue }?.name ?? ChatPermissionMode.named(permission, harness: harness).title
+    }
+
+    /// Why a chat does not start when its agent can't be put in the chat's mode, and runs in one that may ask less:
+    /// as the person's own settings for the harness may begin it in one that never asks.
+    static func modeRefused(_ harness: String, chosen: String, running: String?, why: String?) -> ChatSetupProblem {
+        let name = Harness.named(harness).name
+        let said = why.map { ": " + $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))) } ?? ""
+        return ChatSetupProblem(
+            title: "\(name) can’t start in \(chosen)",
+            words: (running.map { "\(name) runs in \($0)" } ?? "\(name) doesn’t say which mode it runs in") + " and couldn’t be put "
+                + "in \(chosen)\(said). Shellstar doesn’t start a chat in a mode that may ask less than the one you chose.",
+            advice: "Choose another mode for the chat, or change the mode \(name)’s own settings start it in, then send the message again.")
+    }
+
     // MARK: Starting it
 
     /// The harnesses the app drives over ACP in the Chat view.

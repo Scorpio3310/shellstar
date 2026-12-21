@@ -269,7 +269,7 @@ extension Tests {
         let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
         let script = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
-            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("goose"))}}"#),
             .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Go"}]}}"#),
             update("w1", "pending", #","rawInput":{"path":"\#(kept)","file_text":"New\n"}"#),
             update("w1", "completed", ""),
@@ -390,7 +390,7 @@ extension Tests {
     static func acpCaveatsAndCancel() async throws {
         let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
         for resume in [nil, "ses_1"] as [String?] {
-            let opened = resume == nil ? #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"# : #"{"jsonrpc":"2.0","id":2,"result":{}}"#
+            let opened = resume == nil ? #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("hermes"))}}"# : #"{"jsonrpc":"2.0","id":2,"result":{\#(AcpScript.asking("hermes"))}}"#
             let script = AcpScript([
                 .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
                 .app(resume == nil ? #"{"jsonrpc":"2.0","id":2,"method":"session/new"}"# : #"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
@@ -410,7 +410,7 @@ extension Tests {
             let cancel = #"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#
             var steps: [AcpScript.Step] = [
                 .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
-                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking(harness))}}"#),
                 .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Go"}]}}"#),
                 .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}}}"#),
                 .app(cancel),
@@ -431,7 +431,7 @@ extension Tests {
         // A turn that ends after the first cancel is not cancelled again.
         let script = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
-            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("opencode"))}}"#),
             .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Go"}]}}"#),
             .app(#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#),
             .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#),

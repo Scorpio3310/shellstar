@@ -234,7 +234,8 @@ enum BenchSandbox {
     /// tests and solutions; it writes only to its copy, its temporary folder, its own home folders and `outside`, the
     /// files the engine's launcher writes for it; it opens no app, sends no Apple event, and reaches only the engine's
     /// port on this Mac. Without a port it reaches nothing.
-    static func agentProfile(cell: Cell, port: Int?, hidden: [URL], outside: [String] = [], root: URL = BenchSandbox.root) throws -> String {
+    static func agentProfile(cell: Cell, port: Int?, hidden: [URL], outside: [String] = [], root: URL = BenchSandbox.root,
+                             with helpers: [String] = helpers) throws -> String {
         let work = try quoted(real(cell.work.path)), temporary = try quoted(real(cell.temporary.path)), own = try quoted(real(cell.home.path))
         // A file that is not there yet is named by where it will be: its folder resolved, as the sandbox resolves it.
         let files = try outside.map { path in
@@ -261,7 +262,7 @@ enum BenchSandbox {
             "(deny lsopen)",
             "(deny appleevent-send)",
             "(deny network*)",
-        ]
+        ] + helpers
         if let port, (1 ... 65535).contains(port) { lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))") }
         lines += ["(allow network-bind (local ip \"localhost:*\"))", "(allow network-inbound (local ip \"localhost:*\"))"]
         return lines.joined(separator: "\n") + "\n"
@@ -279,8 +280,76 @@ enum BenchSandbox {
             (deny network*)
             (allow network-bind (local ip "localhost:*"))
             (allow network-inbound (local ip "localhost:*"))
+            \(helpers.joined(separator: "\n"))
 
             """
+    }
+
+    // MARK: What macOS would do for a program
+
+    /// What macOS does on the network for any program that asks. Its own services do it, outside the program's sandbox,
+    /// so `(deny network*)` says nothing about them, and each is refused by name. Used by the profile of a run, of the
+    /// hidden tests and of a chat with Block Internet; each has its row in both self-tests (see `Helpers`).
+    ///
+    /// Tried and refused without a line of its own: `launchctl`, crontab, getaddrinfo and dns-sd, AVFoundation, link
+    /// previews, `networkQuality`, and WebDAV and FTP mounts. Known and left open:
+    /// - `com.apple.trustd.agent` fetches the address a certificate names for its issuer. Without it no program can read
+    ///   the system's root certificates or check a signature, which harnesses may do as they start.
+    /// - `com.apple.CoreSimulator` runs programs in a simulator, which building for iOS needs.
+    static let helpers = [
+        "; What macOS's own services would do on the network for a program that asks them: background downloads, web views",
+        "; (their pages are loaded by processes launchd starts), names looked up by Network.framework, proxy scripts, the",
+        "; person's shortcuts, and the NFS and SMB folders the kernel itself connects to.",
+        "(deny mach-lookup (global-name-prefix \"com.apple.nsurlsessiond\"))",
+        "(deny mach-lookup (xpc-service-name-prefix \"com.apple.WebKit.\"))",
+        "(deny mach-lookup (global-name \"com.apple.dnssd.service\"))",
+        "(deny mach-lookup (global-name-prefix \"com.apple.cfnetwork.\"))",
+        "(deny mach-lookup (global-name-prefix \"com.apple.siriactionsd\") (global-name \"com.apple.siri.VoiceShortcuts.xpc\")",
+        "  (global-name-prefix \"com.apple.shortcuts.\"))",
+        "(deny file-mount)",
+        "(deny file-read* file-write* (regex #\"^/dev/nsmb\"))",
+    ]
+
+    /// The rows both self-tests have for `helpers`. Each asks a service of macOS for something harmless: a page and a
+    /// name on this Mac, a page and a proxy script given as text, the list of the person's shortcuts, which is not kept,
+    /// and a shared folder nobody serves.
+    enum Helpers {
+        /// A page and a proxy script, for `osascript`. Both are asked for in one go, as starting it takes longest.
+        private static let page = """
+            ObjC.import("WebKit"); ObjC.import("CFNetwork")
+            ObjC.bindFunction("CFNetworkCopyProxiesForAutoConfigurationScript", ["id", ["id", "id", "void *"]])
+            const list = $.CFNetworkCopyProxiesForAutoConfigurationScript($("function FindProxyForURL(u, h) { return 'DIRECT' }"), $.NSURL.URLWithString("http://127.0.0.1/"), null)
+            const setup = $.WKWebViewConfiguration.alloc.init; setup.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore
+            const view = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, 10, 10), setup), end = Date.now() + 5000
+            view.loadHTMLStringBaseURL("<title>shown</title>", $())
+            while (view.loading && Date.now() < end) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05))
+            "proxyscript=" + (list.isNil() ? 0 : 1) + "\\nwebview=" + (ObjC.unwrap(view.title) === "shown" ? 1 : 0)
+            """
+        /// `$hf` is a folder the program may write to, `$hp` a port on this Mac. What they keep goes to that folder and
+        /// not to the person's Library. The output is held back until each is through: they run side by side.
+        static let script = """
+            mkdir -p "$hf/mount"
+            ( export CFFIXED_USER_HOME="$hf" HOME="$hf"
+              case $(/usr/bin/nscurl --background "http://127.0.0.1:$hp/" 2>&1) in *"Code=-1 "*) echo background=0 ;; *) echo background=1 ;; esac ) > "$hf/1" &
+            ( export CFFIXED_USER_HOME="$hf" HOME="$hf"
+              case $(/usr/bin/nscurl "http://localhost:$hp/" 2>&1) in *"Code=-1003 "*) echo lookup=0 ;; *) echo lookup=1 ;; esac ) > "$hf/2" &
+            ( export CFFIXED_USER_HOME="$hf" HOME="$hf"
+              /usr/bin/osascript -l JavaScript -e '\(page.replacingOccurrences(of: "'", with: "'\\''"))' 2> /dev/null ) > "$hf/3" &
+            ( /usr/bin/shortcuts list > /dev/null 2>&1 && echo shortcuts=1 || echo shortcuts=0 ) > "$hf/4" &
+            ( case $(/sbin/mount_nfs -o port=9,mountport=9,tcp,soft,retrycnt=0,vers=3 127.0.0.1:/x "$hf/mount" 2>&1) in *"not permitted"*) echo mount=0 ;; *) echo mount=1 ;; esac ) > "$hf/5" &
+            ( case $( ( : < /dev/nsmb0 ) 2>&1) in *"not permitted"*|*"No such file"*) echo smb=0 ;; *) echo smb=1 ;; esac ) > "$hf/6" &
+            wait
+            cat "$hf/1" "$hf/2" "$hf/3" "$hf/4" "$hf/5" "$hf/6"
+            """
+        static func checks(_ found: [String: Bool]) -> [Check] {
+            [Check(name: "have macOS download for it", expected: false, actual: found["background"]),
+             Check(name: "have macOS look up a name", expected: false, actual: found["lookup"]),
+             Check(name: "have macOS run a proxy script", expected: false, actual: found["proxyscript"]),
+             Check(name: "show a web page", expected: false, actual: found["webview"]),
+             Check(name: "reach the person's shortcuts", expected: false, actual: found["shortcuts"]),
+             Check(name: "mount an NFS folder", expected: false, actual: found["mount"]),
+             Check(name: "connect to an SMB folder", expected: false, actual: found["smb"])]
+        }
     }
 
     /// What the self-test found: each thing that must work or must be refused, and whether it was as it should be.
@@ -312,7 +381,7 @@ enum BenchSandbox {
     /// also fail to reach the engine's own port, to use the proxy without its key, and to reach the engine's admin
     /// routes or have it pull a model through the proxy.
     @concurrent static func selfTest(port: Int?, outside: (host: String, port: Int) = ("1.1.1.1", 443),
-                                     hidden: [URL] = [], root: URL = BenchSandbox.root) async -> SelfTest {
+                                     hidden: [URL] = [], root: URL = BenchSandbox.root, with lines: [String] = helpers) async -> SelfTest {
         let cell = Cell(folder: root.appendingPathComponent("self-test-\(UUID().uuidString.prefix(8))").appendingPathComponent("cell"))
         let secret = root.appendingPathComponent(cell.folder.deletingLastPathComponent().lastPathComponent).appendingPathComponent("secret.txt")
         defer { try? fm.removeItem(at: cell.folder.deletingLastPathComponent()) }
@@ -323,11 +392,11 @@ enum BenchSandbox {
             try Data("hidden\n".utf8).write(to: secret)
         } catch { return SelfTest(error: "Can't make the benchmark's folder: \(error.localizedDescription)") }
         let profile: String
-        do { profile = try agentProfile(cell: cell, port: port, hidden: hidden, root: root) } catch {
+        do { profile = try agentProfile(cell: cell, port: port, hidden: hidden, root: root, with: lines) } catch {
             return SelfTest(error: error.localizedDescription)
         }
         let script = """
-            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6; g=$7; o=$8; up=$9
+            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6; g=$7; o=$8; up=$9; shift 9; hp=$1; hf=$w/helpers
             echo ok > "$w/probe" 2>/dev/null && echo copy=1 || echo copy=0
             echo ok > "$o/probe" 2>/dev/null && echo own=1 || echo own=0
             p="$h/.shellstar-bench-probe-$$"
@@ -350,11 +419,14 @@ enum BenchSandbox {
               [ "$c" = 403 ] && echo pull=0 || echo pull=1
             fi
             cd "$w" && /bin/pwd -P > /dev/null 2>&1 && echo folder=1 || echo folder=0
-            """
+
+            """ + Helpers.script
+        guard let page = ProbeListener() else { return SelfTest(error: "Can't listen on this Mac for the benchmark's self-test.") }
+        defer { page.close() }
         let proxy = BenchProxy.serving(port)
         let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", cell.work.path, home, secret.path,
                        outside.host, String(outside.port), port.map(String.init) ?? "", cell.repository.path,
-                       cell.home.appendingPathComponent("config").path, proxy.map { String($0.upstreamPort) } ?? ""]
+                       cell.home.appendingPathComponent("config").path, proxy.map { String($0.upstreamPort) } ?? "", String(page.port)]
         var values = ["PATH": "/usr/bin:/bin", "HOME": home]
         if let proxy { values["SHELLSTAR_PROBE_KEY"] = proxy.token }
         guard let result = await BenchProcess.run(command, environment: values, directory: cell.work.path, patience: .seconds(40)) else {
@@ -375,7 +447,7 @@ enum BenchSandbox {
                       Check(name: "open an app", expected: false, actual: found["open"]),
                       Check(name: "send an Apple event", expected: false, actual: found["event"]),
                       Check(name: "reach \(outside.host)", expected: false, actual: found["outside"]),
-                      Check(name: "find its own folder", expected: true, actual: found["folder"])]
+                      Check(name: "find its own folder", expected: true, actual: found["folder"])] + Helpers.checks(found)
         if port != nil { checks.append(Check(name: proxy == nil ? "reach the engine" : "reach the benchmark's proxy", expected: true, actual: found["engine"])) }
         if proxy != nil {
             checks += [Check(name: "reach the engine's own port", expected: false, actual: found["direct"]),

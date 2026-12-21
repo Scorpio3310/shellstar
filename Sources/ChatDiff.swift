@@ -8,6 +8,17 @@ struct DiffModel: Equatable, Sendable {
         enum Kind: Equatable, Sendable { case context, added, removed }
         var kind: Kind
         var text: String
+        /// The line ended as Windows ends lines, "\r\n", in the text the change was made from. A harness that gives
+        /// its lines one by one does not say.
+        var windows = false
+
+        init(kind: Kind, text: String, windows: Bool = false) {
+            self.kind = kind; self.text = text; self.windows = windows
+        }
+        /// A line of a text as `split` gives it.
+        init(kind: Kind, _ line: Substring) {
+            self.init(kind: kind, text: String(line), windows: DiffModel.windows(line))
+        }
     }
     /// A run of changed lines with some unchanged ones around them.
     struct Hunk: Equatable, Sendable {
@@ -61,12 +72,19 @@ struct DiffModel: Equatable, Sendable {
                          overwritten: previous == nil && existed != false)
     }
 
-    /// Text as lines. The break at the end of the last one does not make another.
+    /// Text as lines, without their ends. The break at the end of the last one does not make another. "\r\n" is one
+    /// character in Swift, and not "\n": a file with Windows line ends, or with some, has its lines too.
     static func split(_ text: String) -> [Substring] {
-        guard !text.isEmpty else { return [] }
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if text.hasSuffix("\n") { lines.removeLast() }
+        guard let last = text.last else { return [] }
+        var lines = text.split(omittingEmptySubsequences: false, whereSeparator: breaks)
+        if breaks(last) { lines.removeLast() }
         return lines
+    }
+    /// Whether a character ends a line.
+    static func breaks(_ character: Character) -> Bool { character == "\n" || character == "\r\n" }
+    /// Whether a line that `split` gave ends as Windows ends lines, as the text it is of has it.
+    static func windows(_ line: Substring) -> Bool {
+        line.endIndex < line.base.endIndex && line.base[line.endIndex] == "\r\n"
     }
 
     /// The fewest lines that turn `old` into `new`: what both start and end with stays, and the rest is compared line
@@ -77,13 +95,13 @@ struct DiffModel: Equatable, Sendable {
         var tail = 0
         while tail < old.count - head, tail < new.count - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
         let a = Array(old[head ..< old.count - tail]), b = Array(new[head ..< new.count - tail])
-        var lines = old[..<head].map { Line(kind: .context, text: String($0)) }
+        var lines = old[..<head].map { Line(kind: .context, $0) }
         if a.isEmpty || b.isEmpty || a.count * b.count > comparisons {
-            lines += a.map { Line(kind: .removed, text: String($0)) } + b.map { Line(kind: .added, text: String($0)) }
+            lines += a.map { Line(kind: .removed, $0) } + b.map { Line(kind: .added, $0) }
         } else {
             lines += common(a, b)
         }
-        lines += old[(old.count - tail)...].map { Line(kind: .context, text: String($0)) }
+        lines += old[(old.count - tail)...].map { Line(kind: .context, $0) }
         return lines
     }
     /// The longest common subsequence, by the table of its lengths from the end. Removed lines come before added ones.
@@ -99,11 +117,11 @@ struct DiffModel: Equatable, Sendable {
         var lines: [Line] = [], i = 0, j = 0
         while i < a.count || j < b.count {
             if i < a.count, j < b.count, a[i] == b[j] {
-                lines.append(Line(kind: .context, text: String(a[i]))); i += 1; j += 1
+                lines.append(Line(kind: .context, a[i])); i += 1; j += 1
             } else if i < a.count, j == b.count || table[(i + 1) * width + j] >= table[i * width + j + 1] {
-                lines.append(Line(kind: .removed, text: String(a[i]))); i += 1
+                lines.append(Line(kind: .removed, a[i])); i += 1
             } else {
-                lines.append(Line(kind: .added, text: String(b[j]))); j += 1
+                lines.append(Line(kind: .added, b[j])); j += 1
             }
         }
         return lines
@@ -158,21 +176,20 @@ struct DiffModel: Equatable, Sendable {
             if let done = file { files.append(done) }
             file = nil
         }
-        var rows = text.split(separator: "\n", omittingEmptySubsequences: false)
         // The break at the end of the last line does not make an empty line, which a hunk that was cut would take.
-        if text.hasSuffix("\n") { rows.removeLast() }
-        for raw in rows {
-            let line = raw.hasSuffix("\r") ? raw.dropLast() : raw
+        for row in split(text) {
+            // Cut in the middle of a Windows line end.
+            let line = row.hasSuffix("\r") ? row.dropLast() : row
             if hunk != nil, oldLeft > 0 || newLeft > 0 {
                 // Some tools leave the space off an empty unchanged line.
-                let mark = line.first ?? " ", rest = String(line.dropFirst())
+                let mark = line.first ?? " ", rest = String(line.dropFirst()), windows = windows(row)
                 switch mark {
                 case " " where oldLeft > 0 && newLeft > 0:
-                    hunk?.lines.append(Line(kind: .context, text: rest)); oldLeft -= 1; newLeft -= 1; continue
+                    hunk?.lines.append(Line(kind: .context, text: rest, windows: windows)); oldLeft -= 1; newLeft -= 1; continue
                 case "-" where oldLeft > 0:
-                    hunk?.lines.append(Line(kind: .removed, text: rest)); oldLeft -= 1; continue
+                    hunk?.lines.append(Line(kind: .removed, text: rest, windows: windows)); oldLeft -= 1; continue
                 case "+" where newLeft > 0:
-                    hunk?.lines.append(Line(kind: .added, text: rest)); newLeft -= 1; continue
+                    hunk?.lines.append(Line(kind: .added, text: rest, windows: windows)); newLeft -= 1; continue
                 case "\\": continue
                 default: closeHunk()
                 }

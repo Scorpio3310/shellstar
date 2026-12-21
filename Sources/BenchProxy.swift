@@ -504,7 +504,8 @@ final class BenchProxy: Sendable {
             let outgoing = Array(BenchProxy.forwarded(head, host: host, port: port, key: key, length: methodTakesBody ? body.count : nil).utf8)
             state.withLock { $0.working += 1 }
             defer { state.withLock { $0.working -= 1 } }
-            let clock = ContinuousClock(), began = clock.now
+            // Time awake: a Mac that sleeps in the middle of a reply has neither a silent engine nor a slow one.
+            let clock = SuspendingClock(), began = clock.now
             func since() -> Double { BenchRunner.seconds(clock.now - began) }
             guard Wire.send(upstream, outgoing + body, within: limits.request) else {
                 return refuse(502, "The engine did not take the request.")

@@ -269,7 +269,7 @@ struct ChatPanelView: View {
                                actions: ContextActions(compact: { close(); state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
                                                        memory: { state.openMemoryFile(chat) }), close: close)
                     .chatPopoverCard()
-            case .model: ChatModelPanel(state: state, conversation: conversation, close: close)
+            case .model: ChatModelPanel(state: state, chat: chat, conversation: conversation, close: close)
             case .resume: ChatResumePanel(state: state, chat: chat, conversation: conversation, close: close)
             case .rename: ChatRenamePanel(state: state, chat: chat, conversation: conversation, close: close)
             case .review: ChatReviewPanel(state: state, conversation: conversation, close: close)
@@ -579,11 +579,12 @@ struct ChatStatusPanel: View {
 /// /model: the composer's model menu, as a list.
 struct ChatModelPanel: View {
     let state: PickerState
+    let chat: OpenChat
     let conversation: ChatSessionController
     let close: () -> Void
 
     var body: some View {
-        let models = ChatModelMenu.models(state, conversation)
+        let models = ChatModelMenu.models(state, chat, conversation)
         ChatPanelCard(symbol: "cube", title: "Model") {
             Text(state.engine.name)
         } content: {
@@ -687,7 +688,7 @@ struct ChatRenamePanel: View {
                 .onSubmit(save)
                 .padding(.vertical, 6)
         } foot: {
-            Text("\(chat.harness.name) keeps the name").font(.caption).foregroundStyle(ChatInk.secondary)
+            Text(["claude", "codex", "pi"].contains(chat.tool) ? "\(chat.harness.name) keeps the name" : "The name shows in \(appName) only").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Cancel", action: close)
             Button("Rename", action: save).keyboardShortcut(.defaultAction)

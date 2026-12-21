@@ -433,9 +433,13 @@ extension Tests {
             return nil
         }
         check(card([]) == [inside, other, "/etc/hosts"], "The turn's card lists the file outside the project with the rest: \(String(describing: card([])))")
-        check(card([ChatRevert.whole(other)]) == [inside, "/etc/hosts"]
-              && card([ChatRevert.whole(other), ChatRevert.whole(inside), ChatRevert.whole("/etc/hosts")]) == nil,
-              "A file taken back in Review leaves the card, and a card left with none goes: \(String(describing: card([ChatRevert.whole(other)])))")
+        // Every part of the files, as Revert File takes them back.
+        func parts(_ paths: String...) -> Set<String> {
+            Set(ChatChanges.merged(chat.turns.flatMap { ChatChanges.of($0, in: folder) }).filter { paths.contains($0.path) }
+                .flatMap { ChatRevert.keyed($0).map(\.key) })
+        }
+        check(card(parts(other)) == [inside, "/etc/hosts"] && card(parts(other, inside, "/etc/hosts")) == nil,
+              "A file taken back in Review leaves the card, and a card left with none goes: \(String(describing: card(parts(other))))")
         let part = ChatRevert.keyed(ChatChanges.of(turn, in: folder)[0])[0].key
         check(card([part]) == [other, "/etc/hosts"], "So does a file whose every part was taken back")
         let files = ChatChanges.of(turn, in: folder), parted = ChatReviewSheet.parted(files, folder: folder)

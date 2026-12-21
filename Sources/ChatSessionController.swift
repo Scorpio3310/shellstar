@@ -144,7 +144,7 @@ final class ChatSessionController {
     /// card over the composer asks, and nothing runs until Trust and Continue. Nil while nothing waits.
     private(set) var folderTrust: ChatFolderTrust?
     /// Says whether to ask about the folder before the harness starts, and keeps a yes: the app's (`ChatFolderGate`).
-    /// Nil asks nothing, as for the checks' chats, and once the folder is trusted.
+    /// Nil asks nothing, as for the checks' chats.
     @ObservationIgnored var gate: ChatFolderGate?
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
@@ -489,13 +489,11 @@ final class ChatSessionController {
     /// Starts the harness on the conversation, resumed by its id when it has one. Nothing happens while a run is on.
     func begin() {
         guard engine == nil, !left else { return }
-        // A folder the person has not trusted yet: the card asks first, and nothing of it runs before the answer.
-        if let gate {
-            if let asked = gate.ask(harness, folder) {
-                folderTrust = asked
-                return
-            }
-            self.gate = nil
+        // A folder the person has not trusted yet: the card asks first, and nothing of it runs before the answer. Asked at
+        // every start, as a folder that brought nothing to run at the first can bring a plugin by the next.
+        if let asked = gate?.ask(harness, folder) {
+            folderTrust = asked
+            return
         }
         folderTrust = nil
         runs += 1
@@ -631,7 +629,6 @@ final class ChatSessionController {
     func trustFolder() {
         guard let folderTrust else { return }
         gate?.keep(folderTrust)
-        gate = nil
         self.folderTrust = nil
         begin()
     }

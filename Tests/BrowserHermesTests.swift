@@ -402,7 +402,7 @@ extension Tests {
         check(hub.hermesSkill == .absent && !fm.fileExists(atPath: HermesBrowser.skillFolder(home: home.path)), "Turned off, the hub removes it")
 
         check(BrowserPane.emptyLine(Harness.named("hermes")).hasPrefix("Hermes Agent uses the browser once Settings › Browser for Agents › Browser Skill for Hermes Agent is on.")
-              && BrowserPane.emptyLine(Harness.named("hermes"), hermesSkill: true) == "Hermes Agent opens pages here with shellstar-browser open, or type an address above.",
+              && BrowserPane.emptyLine(Harness.named("hermes"), hermesSkill: true) == "Hermes Agent opens pages here, with the shellstar-browser command. You can also type an address above.",
               "Before any page, a Hermes chat's pane says where its skill is turned on, or how Hermes opens pages once it has it")
         check(SettingsCatalog.row("browser-hermes").title == BrowserSettings.hermesTitle && SettingsCatalog.row("browser-hermes").pane == .browser
               && BrowserSettings.hermesHelp.contains("~/.hermes/skills") && BrowserSettings.hermesHelp.contains("Off removes the skill again")

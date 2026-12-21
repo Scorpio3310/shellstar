@@ -509,8 +509,8 @@ extension View {
         guard focused, let conversation, shown(conversation), ChatAttachments.pastes(event),
               Self.meant(pressed: event.window, composer: window), let paste = ChatAttachments.paste(from: pasteboard()) else { return false }
         switch paste {
-        case .files(let urls): Task { await conversation.attach(urls) }
-        case .picture(let data): Task { await conversation.attach(picture: data) }
+        case .files(let urls): ChatAdding.add(to: conversation) { await conversation.attach(urls) }
+        case .picture(let data): ChatAdding.add(to: conversation) { await conversation.attach(picture: data) }
         }
         return true
     }
@@ -560,7 +560,7 @@ extension ChatAttachments {
         let promised = files.isEmpty ? pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver] ?? [] : []
         let picture = files.isEmpty && promised.isEmpty ? pasteboard.availableType(from: pictures).flatMap { pasteboard.data(forType: $0) } : nil
         guard !files.isEmpty || !promised.isEmpty || picture != nil else { return false }
-        Task {
+        ChatAdding.add(to: conversation) {
             if !files.isEmpty { await conversation.attach(files) }
             if !promised.isEmpty { await conversation.attach(await received(promised)) }
             if let picture { await conversation.attach(picture: picture, named: "Dropped Image") }

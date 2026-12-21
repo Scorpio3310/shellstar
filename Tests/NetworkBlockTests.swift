@@ -53,8 +53,13 @@ extension Tests {
 
     static func blockSelfTest() async {
         let test = await NetworkBlock.selfTest()
-        check(test.ok && test.checks.count == 8 && test.problem.isEmpty,
-              "The self-test finds the sandbox holding on this Mac: the port and socket of its own reached, the outside, names, other sockets, apps and Apple events not")
+        check(test.ok && test.checks.count == 15 && test.problem.isEmpty,
+              "The self-test finds the sandbox holding on this Mac: the port and socket of its own reached, the outside, names, other sockets, "
+              + "apps, Apple events and macOS's own services not" + (test.ok ? "" : ": " + test.problem))
+        // Without the lines for macOS's own services each of them is found open, so each row tells one from the other.
+        let helped = await NetworkBlock.selfTest(with: [])
+        check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
+              "The self-test's rows for downloads, names, proxy scripts, web pages, shortcuts and mounts each notice a sandbox that lets them through: " + helped.problem)
         // A sandbox that does not hold, as far as the test can tell: the address it takes for the outside is one on this Mac.
         let server = try? StubServer()
         defer { server?.stop() }

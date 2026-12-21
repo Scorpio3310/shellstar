@@ -228,6 +228,7 @@ extension Tests {
         attachmentVision()
         try await attachmentComposer(root)
         try await attachmentEngines(root)
+        try await attachmentEveryEngine(root)
         try await attachmentRecorded(root)
         try await attachmentPointing(root)
         try attachmentRestored(root)
@@ -455,16 +456,21 @@ extension Tests {
         // ACP's content blocks.
         let acp = ChatUserMessage(text: "Make it blue", attachments: [
             ChatAttachment(path: picture, kind: .image), ChatAttachment(path: notes, kind: .file), ChatAttachment(path: picture, kind: .element, element: element)])
-        let blocks = try acp.acpBlocks(images: true)
+        var agent = Acp.Agent()
+        agent.images = true
+        let blocks = try AcpEngine.prompt(acp, agent: agent)
         let base64 = try Data(contentsOf: URL(fileURLWithPath: picture)).base64EncodedString()
-        check(blocks == [["type": "text", "text": element.line + "\nMake it blue"], ["type": "image", "mimeType": "image/png", "data": base64],
-                         ["type": "image", "mimeType": "image/png", "data": base64],
-                         ["type": "resource_link", "uri": URL(fileURLWithPath: notes).absoluteString, "name": "notes.md", "mimeType": "text/markdown"]],
-              "For ACP: words as text, each picture in base64 with its media type, the element's first, and files as links: \(blocks.map { $0["type"] ?? "" })")
-        check(try acp.acpBlocks(images: false)[1] == ["type": "resource_link", "uri": URL(fileURLWithPath: picture).absoluteString, "name": "small.png", "mimeType": "image/png"],
+        func block(_ members: [String: String]) -> AcpJSON { .object(members.mapValues { .string($0) }) }
+        let shown = block(["type": "image", "mimeType": "image/png", "data": base64, "uri": URL(fileURLWithPath: picture).absoluteString])
+        check(blocks == [block(["type": "text", "text": element.line + "\nMake it blue"]), shown, shown,
+                         block(["type": "resource_link", "uri": URL(fileURLWithPath: notes).absoluteString, "name": "notes.md"])],
+              "For ACP: words as text, each picture in base64 with its media type, the element's first, and files as links: \(blocks.map { $0["type"]?.string ?? "" })")
+        agent.images = false
+        check(try AcpEngine.prompt(acp, agent: agent)[1] == block(["type": "resource_link", "uri": URL(fileURLWithPath: picture).absoluteString, "name": "small.png"]),
               "An agent that takes no pictures gets a link to the file")
+        agent.images = true
         do {
-            _ = try message.acpBlocks(images: true)
+            _ = try AcpEngine.prompt(message, agent: agent)
             check(false, "A picture that has gone since it was added stops the message, and says so")
         } catch {
             check(error as? ChatEngineError == .refused("Can't read e.png."), "A picture that has gone since it was added stops the message, and says so")
@@ -675,6 +681,7 @@ extension Tests {
         check(!monitor.takes(key("v", [.command, .shift])) && !monitor.takes(key("c", .command)) && !monitor.takes(key("v", [])),
               "Only ⌘V is a paste")
         check(monitor.takes(key("v", .command)), "⌘V with a picture on the pasteboard is the attachments' paste")
+        check(ChatAdding.busy(conversation), "Until the picture is ready it is on its way, and Return waits for it")
         check(await until { conversation.attachments.count == 1 } && conversation.attachments.first?.name == "Pasted Image", "And it adds the picture")
         board.clearContents()
         board.setString("words", forType: .string)
@@ -934,6 +941,93 @@ extension Tests {
             .object(["type": .string("image"), "source": .object(["type": .string("base64"), "media_type": .string("image/png"), "data": .string(bytes)])]),
         ]), "Claude Code gets the element's line before the words and its picture as an image block, a picture the model can't see as its path, and a file as a mention")
         await engine.stop()
+    }
+
+    /// The same message by the message builder of every engine: each kind of attachment, as the model sees it and as one
+    /// that can't, says as much to Claude Code, Codex, the ACP agents and Pi. A kind that is added has to be added here.
+    static func attachmentEveryEngine(_ root: URL) async throws {
+        let picture = root.appendingPathComponent("small.png").path, notes = root.appendingPathComponent("notes.md").path
+        let element = ChatElement(line: #"[Browser: button "Sign In" [t1:e7] · #signin · localhost:5173/login]"#, label: #"button "Sign In""#, host: "localhost:5173")
+        /// What a model is told: the words, how many pictures it is shown, and the files that are named to it.
+        struct Told: Equatable { var words = "", pictures = 0, files: [String] = [] }
+        func samples(_ kind: ChatAttachment.Kind) -> [(name: String, attachment: ChatAttachment, told: Told)] {
+            switch kind {
+            case .image:
+                [("a picture", ChatAttachment(path: picture, kind: .image), Told(words: "Look", pictures: 1)),
+                 ("a picture the model can't see", ChatAttachment(path: picture, kind: .image, blind: true), Told(words: "Look\n[Image: \(picture)]"))]
+            case .file:
+                [("a file", ChatAttachment(path: notes, kind: .file), Told(words: "Look", files: [notes]))]
+            case .element:
+                [("an element", ChatAttachment(path: picture, kind: .element, element: element), Told(words: element.line + "\nLook", pictures: 1)),
+                 ("an element for a model that can't see", ChatAttachment(path: picture, kind: .element, element: element, blind: true),
+                  Told(words: ChatElement.line(element.line, picture: picture) + "\nLook")),
+                 ("an element without a picture", ChatAttachment(path: "", kind: .element, element: element), Told(words: element.line + "\nLook"))]
+            }
+        }
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: picture)).base64EncodedString()
+        /// The words without the mentions of files after them, `@` and a path, which go with the files.
+        func split(_ text: String) -> Told {
+            var lines = text.components(separatedBy: "\n"), told = Told()
+            while let last = lines.last, last.hasPrefix("@") || last.isEmpty {
+                if !last.isEmpty { told.files.insert(URL(fileURLWithPath: String(last.dropFirst()), relativeTo: root).path, at: 0) }
+                lines.removeLast()
+            }
+            told.words = lines.joined(separator: "\n")
+            return told
+        }
+        let wire = ClaudeWire()
+        let claude = ClaudeStreamEngine { _, _ in wire.link() }
+        try await claude.start(ChatStart(folder: root.path, model: "m", permission: .ask))
+        var agent = Acp.Agent()
+        agent.images = true
+        let engines: [(name: String, told: (ChatUserMessage) async throws -> Told)] = [
+            ("Claude Code", { message in
+                try await claude.send(message)
+                let content = wire.written.last { $0["type"]?.string == "user" }?["message"]?["content"]
+                var told = split(content?.string ?? content?.array?.first { $0["type"]?.string == "text" }?["text"]?.string ?? "")
+                told.pictures = (content?.array ?? []).count { $0["source"]?["data"]?.string == bytes }
+                return told
+            }),
+            ("Codex", { message in
+                var told = Told(), texts: [String] = []
+                for part in CodexAppServerEngine.input(message) {
+                    switch part {
+                    case .text(let text): texts.append(text)
+                    case .localImage(let path): told.pictures += path == picture ? 1 : 0
+                    default: texts.append("\(part)")
+                    }
+                }
+                told.words = texts.first ?? ""
+                told.files = Array(texts.dropFirst())
+                return told
+            }),
+            ("ACP", { message in
+                var told = Told()
+                for block in try AcpEngine.prompt(message, agent: agent) {
+                    switch block["type"]?.string {
+                    case "text"?: told.words += block["text"]?.string ?? ""
+                    case "image"?: told.pictures += block["data"]?.string == bytes ? 1 : 0
+                    default: told.files.append(block["uri"]?.string.flatMap(URL.init(string:))?.path ?? "-")
+                    }
+                }
+                return told
+            }),
+            ("Pi", { message in
+                let fields = try PiRpcEngine.prompt(message, folder: root.path)
+                var told = split(fields["message"]?.string ?? "")
+                told.pictures = (fields["images"]?.array ?? []).count { $0["data"]?.string == bytes }
+                return told
+            }),
+        ]
+        for kind in [ChatAttachment.Kind.image, .file, .element] {
+            for sample in samples(kind) {
+                for engine in engines {
+                    let told = try await engine.told(ChatUserMessage(text: "Look", attachments: [sample.attachment]))
+                    check(told == sample.told, "\(engine.name) is told of \(sample.name) as every harness is: \(told)")
+                }
+            }
+        }
+        await claude.stop()
     }
 
     // MARK: Point at Element in the Chat view

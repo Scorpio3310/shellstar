@@ -39,13 +39,15 @@ enum NetChain {
         if let owner = members.first(where: { owns($0.pid) }) {
             return origin(owner.pid, leader: leader.pid, table: table, tool: tool)
         }
-        // A process that left the chat's tree, such as a server started through launchd, still has the chat's
-        // variables. Only the chat's own proxy is in them.
+        // A process that left the chat's tree, such as a server that went to the background, still has the chat's
+        // variables. Only the chat's own proxy is in them. But a program can start another with any variables it likes,
+        // so a program of a chat with Block Internet could pass for one of a chat without it: what no program can take
+        // off is its sandbox, and one that a sandbox keeps off the network gets nothing here either.
         let others = Set(members.map(\.pid))
         let own = getuid(), app = getpid()
         for entry in table where entry.user == own && entry.pid != app && entry.pid > 1 && !entry.zombie && !others.contains(entry.pid) {
             guard owns(entry.pid) else { continue }
-            guard ProcessTree.environment(of: entry.pid).contains(mark) else { return nil }
+            guard ProcessTree.environment(of: entry.pid).contains(mark), !NetworkBlock.fenced(entry.pid) else { return nil }
             return origin(entry.pid, leader: leader.pid, table: table, tool: tool)
         }
         return nil

@@ -106,18 +106,53 @@ enum ChatFiles {
             ?? URL(fileURLWithPath: "/System/Applications/TextEdit.app")
     }
 
-    /// Opens a file of code in the text app, or any other file in the app that opens it.
+    /// How a file opens where the person's editor does not take it. An agent writes the files a click opens, and what
+    /// their names say in the conversation is the model's word, so a click never runs, installs or unpacks anything: that
+    /// takes a second step of the person's, in Finder.
+    enum Opening: Equatable {
+        /// In the app the Mac opens its kind with: a document, a picture, a page.
+        case app(UTType)
+        /// As text: code, a script, a file of a kind the system does not know.
+        case text
+        /// Shown in Finder: a program, an installer, an archive, a profile, a link to elsewhere, or anything else.
+        case finder
+    }
+    /// Kinds of documents that open in their own apps. Text does too, but for what is named below.
+    private static let documents: [UTType] = [.image, .pdf, .audiovisualContent, .compositeContent, .spreadsheet, .presentation, .font,
+                                              .database, .text]
+    static func opening(_ url: URL) -> Opening {
+        // An alias is a small file that opens another one. A link has been followed before (`open`).
+        if (try? url.resourceValues(forKeys: [.isAliasFileKey]))?.isAliasFile == true { return .finder }
+        if written(url) { return .text }
+        guard let type = UTType(filenameExtension: url.pathExtension.lowercased()) else { return .text }
+        // The Terminal app runs a script it is given, and Script Editor a compiled one, which is no text.
+        if type.conforms(to: .script) { return url.pathExtension.lowercased() == "scpt" ? .finder : .text }
+        if type.conforms(to: .executable) || type.conforms(to: .archive) || type.conforms(to: .internetLocation) { return .finder }
+        // Text to the system, but opening one asks to install it, or to run it as a shortcut.
+        if ["com.apple.mobileconfig", "com.apple.shortcuts.workflow-file"].contains(type.identifier) { return .finder }
+        if type.conforms(to: .propertyList) { return .text }
+        return documents.contains { type.conforms(to: $0) } ? .app(type) : .finder
+    }
+
+    /// Opens a file as `opening` says. The app is named, by the file's kind: a file can carry a note of its own about
+    /// which app is to open it (`com.apple.LaunchServices.OpenWith`), which the system would follow.
     @MainActor private static func fallback(_ url: URL) {
-        guard written(url) else {
-            NSWorkspace.shared.open(url)
-            return
+        var app = textApp()
+        switch opening(url) {
+        case .finder: return reveal(url)
+        case .text: break
+        case .app(let type):
+            guard let own = NSWorkspace.shared.urlForApplication(toOpen: type) else { return reveal(url) }
+            app = own
         }
-        NSWorkspace.shared.open([url], withApplicationAt: textApp(), configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
     /// Opens the file in the person's editor, at the line where it takes one, or in the app that opens it. Code goes
-    /// to the editor, or to the text app where there is none (`written`).
+    /// to the editor, or to the text app where there is none (`written`). A link in the project opens as the file it
+    /// leads to: `notes.md` may lead to a script.
     @MainActor static func open(_ url: URL, line: Int? = nil, editor: String?) {
+        let url = url.resolvingSymlinksInPath()
         var directory: ObjCBool = false
         let folder = FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) && directory.boolValue
         guard let editor, !viewed(url), !folder else {
@@ -178,17 +213,49 @@ struct ChatLinks {
     /// Puts a file with the next message. Nil where there is no composer.
     var attach: (@MainActor (URL) -> Void)? = nil
 
-    /// Opens what a link names. Returns whether it was one the conversation knows: a file, or an address.
+    /// Asks before an address opens in the app that takes its kind.
+    var ask: @MainActor (URL) -> Bool = { ChatLinks.confirm($0) }
+    /// Opens an address in the app that takes its kind.
+    var leave: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Opens a file, at a line, in the person's editor or the app that opens it.
+    var show: @MainActor (URL, Int?, String?) -> Void = { ChatFiles.open($0, line: $1, editor: $2) }
+
+    /// Opens what a link names: a file, a page, an address to write to. Any other address, which an app would act on, is
+    /// asked about first. Always takes the link: what it leaves, the text view would open itself, whatever it is.
     @MainActor @discardableResult
     func open(_ link: URL) -> Bool {
         if let found = ChatFiles.file(link, folder: folder) {
-            ChatFiles.open(found.url, line: found.line, editor: editor)
+            show(found.url, found.line, editor)
             return true
         }
-        guard let scheme = link.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
-        if ChatFiles.local(link), local(link) { return true }
-        NSWorkspace.shared.open(link)
+        // A file that is not there, or a path in words that name none.
+        guard let scheme = link.scheme?.lowercased(), !link.isFileURL, scheme != ChatFiles.scheme else { return true }
+        if scheme == "http" || scheme == "https" {
+            if !(ChatFiles.local(link) && local(link)) { leave(link) }
+        } else if scheme == "mailto" || ask(link) {
+            leave(link)
+        }
         return true
+    }
+
+    /// "Open this address in Terminal?", with the whole of it: what the link is called is the model's word.
+    @MainActor static func confirm(_ link: URL) -> Bool {
+        let app = NSWorkspace.shared.urlForApplication(toOpen: link)
+        let alert = NSAlert()
+        alert.messageText = question(app: app.map { FileManager.default.displayName(atPath: $0.path) })
+        alert.informativeText = ChatMarks.shown(link.absoluteString)
+        guard app != nil else {
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return false
+        }
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Open")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+    static func question(app: String?) -> String {
+        guard let app else { return "No app on this Mac opens this address." }
+        return "Open this address in \(app.hasSuffix(".app") ? String(app.dropLast(4)) : app)?"
     }
 
     /// The menu's items for a file, for a text view's menu.

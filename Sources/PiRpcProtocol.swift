@@ -133,14 +133,29 @@ enum PiRpc {
         }
     }
 
-    /// The file a call's path names, as Pi takes it: an "@" before it dropped, "~" for the home folder, relative to
-    /// the chat's folder. Nil for a relative path with no folder.
+    /// The file a call's path names, as Pi takes it (1.10.0, `dist/utils/paths.js`): odd spaces read as plain ones, an
+    /// "@" before it dropped, "~" for the home folder, a file:// address by its path, and relative to the chat's
+    /// folder. Nil for a relative path with no folder, and for an address Pi can't read.
     static func file(_ path: String, folder: String, home: String = NSHomeDirectory()) -> String? {
-        var given = path
+        var given = ""
+        for scalar in path.unicodeScalars { given.unicodeScalars.append(oddSpace(scalar) ? " " : scalar) }
         if given.hasPrefix("@") { given.removeFirst() }
-        if given == "~" || given.hasPrefix("~/") { given = home + given.dropFirst() }
+        if given == "~" || given.hasPrefix("~/") {
+            given = home + given.dropFirst()
+        } else if given.hasPrefix("file://") {
+            guard let url = URL(string: given), ["", "localhost"].contains(url.host() ?? ""), url.path.hasPrefix("/") else { return nil }
+            given = url.path
+        }
         guard !given.isEmpty, given.hasPrefix("/") || folder.hasPrefix("/") else { return nil }
         return given.hasPrefix("/") ? given : (folder as NSString).appendingPathComponent(given)
+    }
+
+    /// The spaces that Pi reads as plain ones in a path (`UNICODE_SPACES`).
+    static func oddSpace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0xA0, 0x2000 ... 0x200A, 0x202F, 0x205F, 0x3000: true
+        default: false
+        }
     }
 
     /// What an edit or a write is to change, from its input, before it runs: each of an edit's replacements, or the
@@ -249,6 +264,13 @@ enum PiChat {
     static let modeCommand = "shellstar-mode"
     /// What the title of the extension's own dialog begins with: the rest is the call's id and tool, as JSON.
     static let approvalTitle = "shellstar-approval "
+    /// Why a chat that should ask does not start when Pi runs without the extension: nothing would ask.
+    static func missing(_ mode: String) -> ChatSetupProblem {
+        ChatSetupProblem(
+            title: "Pi can’t start in \(PiChat.modes.first { $0.id == mode }?.name ?? "its mode")",
+            words: "Pi started without Shellstar’s extension, which asks before commands and changes in the Chat view, so nothing would ask.",
+            advice: "Update Pi and send the message again, open the conversation in Pi’s terminal, or start the chat in Never Ask.")
+    }
     /// The answers its dialog offers, by their ids (ACP's kinds of answer).
     static let choices: [ChatApprovalChoice] = [
         ChatApprovalChoice(id: ChatApprovalChoice.Kind.allowOnce.rawValue, label: nil, kind: .allowOnce, option: .once),
@@ -280,13 +302,27 @@ enum PiChat {
     }
 
     /// Whether Accept Edits lets an edit or write of `input` through without asking, as the extension decides it: the
-    /// file, with links followed, is in the chat's folder and not in a `.git` folder there, where a change of a hook
-    /// would run later. A path as Pi takes it: an "@" before it dropped, "~" for the home folder, relative to the folder.
+    /// file, with links followed, is in the chat's folder and none of what runs later there (`kept`). A path as Pi takes
+    /// it: an "@" before it dropped, "~" for the home folder, relative to the folder. One that Pi reads in a way of its
+    /// own is asked about, wherever it leads (`peculiar`).
     static func editsInside(_ input: PiJSON?, folder: String, home: String = NSHomeDirectory()) -> Bool {
-        guard let given = input?["path"]?.string, folder.hasPrefix("/"), let whole = PiRpc.file(given, folder: folder, home: home) else { return false }
+        guard let given = input?["path"]?.string, !peculiar(given), folder.hasPrefix("/"),
+              let whole = PiRpc.file(given, folder: folder, home: home) else { return false }
         let file = real(lexical(whole)), top = real(lexical(folder))
         guard file.hasPrefix(top + "/") else { return false }
-        return !file.dropFirst(top.count + 1).split(separator: "/").contains { $0.lowercased() == ".git" }
+        let inner = "/" + file.dropFirst(top.count + 1).uppercased().lowercased() + "/"
+        return !kept.contains { inner.range(of: "/\($0)/", options: .literal) != nil }
+    }
+    /// What in a project runs later, or says what may run without asking, so that Accept Edits asks before a change to
+    /// it, in any folder of the project: git's hooks, the harnesses' own settings, extensions and skills, among them all
+    /// that a folder is not trusted for (`ChatFolderTrust.found`), and an editor's tasks. In small letters: the disk
+    /// takes `.GIT` for it, and `ſ` for an s, which only the way over the capitals shows.
+    static let kept = [".git", ".husky", ".pi", ".claude", ".codex", ".opencode", ".omp", ".qwen", ".vibe", ".goose", ".hermes", ".agents",
+                       ".github/hooks", ".github/copilot", ".github/skills", ".vscode", ".mcp.json", "opencode.json", "opencode.jsonc"]
+    /// A path that begins with a scheme, as `file://` does, which Pi follows out of the folder while it looks like a name
+    /// in it, or that has a space in it Pi reads as another. The extension has the same rule (`peculiar` there).
+    static func peculiar(_ path: String) -> Bool {
+        path.range(of: "^@?[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression) != nil || path.unicodeScalars.contains(where: PiRpc.oddSpace)
     }
     /// A path with its "." and ".." taken away, as Node's `path.resolve` does, without looking at the disk.
     private static func lexical(_ path: String) -> String {
@@ -311,10 +347,10 @@ enum PiChat {
     static let source = #"""
     // Shellstar's extension for Pi in its Chat view. Before Pi runs a command or changes a file, it asks you in the Chat
     // view, as the chat's mode says: Ask First asks before both, Accept Edits only before commands and changes outside
-    // the chat's folder (or in its .git folder), Read Only lets Pi read and asks before commands but changes no file,
-    // and Never Ask is Pi's own way. Calls that another tool makes (a codemode script's, a subagent's) are asked about
-    // the same way. Only the question goes to Shellstar, on this Mac, and your answer comes back the same way. Pi's
-    // terminal does not load it.
+    // the chat's folder (or to git's hooks and the harnesses' settings in it), Read Only lets Pi read and asks before
+    // commands but changes no file, and Never Ask is Pi's own way. Calls that another tool makes (a codemode script's,
+    // a subagent's) are asked about the same way. Only the question goes to Shellstar, on this Mac, and your answer
+    // comes back the same way. Pi's terminal does not load it.
     const fs = require("fs"), os = require("os"), path = require("path")
     // A path with its links followed: the whole of it where it exists, else its nearest folder that does, a link to
     // nowhere by where it points.
@@ -327,16 +363,22 @@ enum PiChat {
       } catch {}
       return path.join(real(up, depth + 1), path.basename(file))
     }
-    // Whether an edit or write changes a file in the chat's folder, not in a .git folder there: the path as Pi takes
-    // it, with an "@" before it dropped and "~" for the home folder.
+    // A path Pi reads in a way of its own: one that begins with a scheme (file:// leads out of the folder while it looks
+    // like a name in it), or with a space in it that Pi takes for another. It is asked about, wherever it leads.
+    const peculiar = /^@?[a-z][a-z0-9+.-]*:|[\u00A0\u2000-\u200A\u202F\u205F\u3000]/i
+    // What runs later in a project, or says what may run without asking: a change to it is asked about as well.
+    const kept = [\#(kept.map { "\"\($0)\"" }.joined(separator: ", "))]
+    // Whether an edit or write changes a file in the chat's folder that is none of those: the path as Pi takes it, with
+    // an "@" before it dropped and "~" for the home folder.
     function inside(input, cwd) {
       let given = input && typeof input.path === "string" ? input.path : ""
-      if (!given || !cwd) return false
+      if (!given || !cwd || peculiar.test(given)) return false
       if (given.startsWith("@")) given = given.slice(1)
       if (given === "~" || given.startsWith("~/")) given = os.homedir() + given.slice(1)
       const rel = path.relative(real(path.resolve(cwd)), real(path.resolve(cwd, given)))
       if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return false
-      return !rel.split(path.sep).some((part) => part.toLowerCase() === ".git")
+      const inner = "/" + rel.split(path.sep).join("/").toUpperCase().toLowerCase() + "/"
+      return !kept.some((name) => inner.includes("/" + name + "/"))
     }
     module.exports = function (pi) {
       const modes = ["ask", "acceptEdits", "plan", "bypass"]

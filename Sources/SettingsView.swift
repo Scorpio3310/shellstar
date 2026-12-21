@@ -402,8 +402,12 @@ struct SettingsRow: View {
             SettingLine(text: text) {
                 Picker(text.title, selection: Binding(get: { state.fallbackTool }, set: state.setDefaultHarness)) {
                     let all = state.harnesses, standard = state.harness(state.fallbackTool)
-                    ForEach(all.filter(\.installed)) { Text($0.name).tag($0.id) }
-                    if !standard.installed { Text(standard.name + " (not installed)").tag(standard.id) }
+                    ForEach(all.filter(\.usable)) { Text($0.name).tag($0.id) }
+                    if !standard.usable {
+                        Text(standard.name + (standard.unavailable.isEmpty ? " (not installed)" : " (not available)")).tag(standard.id)
+                    }
+                    // Those the engine can't run are named, as on the welcome screen, so that none seems to be missing.
+                    HarnessesUnavailable(state: state, except: standard.id)
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
@@ -600,6 +604,7 @@ struct ResetControl: View {
 
     static let question = "Reset Settings to Their Defaults?"
     static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first, and so does Update Channel. "
+        + "Among them, Block Internet and Quiet are off again for new chats. "
         + "Your projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, the website data of each project, allowed sites and open chats stay as they are."
 
     var body: some View {

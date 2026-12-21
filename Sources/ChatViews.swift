@@ -577,7 +577,9 @@ struct InstallNote: ViewModifier {
         } message: { harness in
             Text(harness.install.isEmpty
                  ? "\(state.engine.name) does not find it. Install it, then choose it here again."
-                 : "\(state.engine.name) does not find it. To install it, run this in Terminal, then choose it here again:\n\n\(harness.install)")
+                 : "\(state.engine.name) does not find it. To install it, run this in Terminal, then choose it here again:\n\n\(harness.install)"
+                   + (harness.install.hasPrefix("npm ") ? "\n\nnpm comes with Node.js, from nodejs.org."
+                      : harness.install.hasPrefix("uv ") ? "\n\nuv is from docs.astral.sh/uv." : ""))
         }
     }
 }

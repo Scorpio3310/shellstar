@@ -27,8 +27,7 @@ struct ChatHistory: Equatable, Sendable {
 
     /// The conversation `session` in `folder`: Claude Code's transcript where `LiveSession` finds it, Codex's rollout
     /// where `CodexStore` does, Pi's file of it where `PiStore` does, or an ACP harness's records (`AcpHistory`). Nil for
-    /// another harness, or when there is no
-    /// such conversation.
+    /// another harness, or when there is no such conversation.
     static func read(harness: String, folder: String, session: String, claude: URL = Sessions.root,
                      codex: URL = CodexStore.root, pi: URL? = nil) -> ChatHistory? {
         guard KeptChat.named(session) else { return nil }

@@ -21,8 +21,8 @@ struct ChatRules: Equatable, Sendable {
         var tint: Color {
             switch self {
             case .allow: .green
-            case .ask: .orange
-            case .deny: .red
+            case .ask: ChatInk.warning
+            case .deny: ChatInk.critical
             }
         }
     }
@@ -130,9 +130,9 @@ struct ChatServer: Identifiable, Equatable, Sendable {
     var tint: Color {
         switch status {
         case "connected": .green
-        case "failed": .red
-        case "needs-auth": .orange
-        default: .secondary
+        case "failed": ChatInk.critical
+        case "needs-auth": ChatInk.warning
+        default: ChatInk.secondary
         }
     }
     var state: String {

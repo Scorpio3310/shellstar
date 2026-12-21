@@ -1081,7 +1081,8 @@ final class PickerState {
         // In the Chat view the context's window is the one its report has, as the context's popover has it: Claude Code's
         // own, and for Codex the model's (see `ContextReport.codexWindow`). In the terminal it is the engine's for the model,
         // as ever. Its tokens are Claude Code's own count while that is newer than the engine's (see `newestExact`).
-        let window = chat.conversation == nil ? nil : chatContext[chat.id]?.window
+        // Another harness's in the Chat view is the one it says, else its model's profile's (see `harnessWindow`).
+        let window = chat.conversation == nil ? nil : chatContext[chat.id]?.window ?? harnessWindow(chat)?.size
         var usage = chat.usage
         if let exact = newestExact(chat) {
             var counted = usage ?? HookUsage()

@@ -745,6 +745,30 @@ extension Tests {
               && state.contextPanel(codex).footer.first?.hasSuffix("; Codex uses 124,518.") == true,
               "Codex's 124,518 is its part of the model's 131,072: the status bar says 128K, as in its terminal, and the popover Codex's part")
         state.terminals.close(codex)
+
+        // Pi and an ACP agent count against the window they say their model has, which the app gave them, rather than the
+        // most the engine's list says the model takes; before they say one, against the list's.
+        state.catalog = try Catalog.parse(contextList, tool: "pi", settings: LocalSettings(), defaultID: "Qwen4-35B-A3B")
+        for (tool, name) in [("pi", "Pi"), ("goose", "Goose")] {
+            let other = FakeChatEngine(harness: tool)
+            state.terminals.chatMode.engine = { _, _ in other }
+            let chat = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: tool, mode: .resume, phase: .running, activity: .idle)
+            chat.note(session: tool == "pi" ? "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" : "20261221_1")
+            state.terminals.add(chat)
+            _ = await chat.switchToChat()
+            check(await until { chat.running } && chat.conversation != nil, "A \(name) chat in the Chat view")
+            func line() -> String? { state.status(of: chat).first { $0.kind == .context }?.text }
+            await other.say(.usage(ChatUsage(context: 8 * 1024)))
+            check(await until { line() == "8K of 128K" } && state.contextPanel(chat).window == 131_072,
+                  "\(name) has not said its window: the engine's list's, 128K: \(line() ?? "-")")
+            await other.say(.usage(ChatUsage(context: 8 * 1024, window: 32_768)))
+            check(await until { line() == "8K of 32K" } && state.chatContext[chat.id] == nil
+                  && state.contextPanel(chat).window == 32_768 && state.contextPanel(chat).percent == "25%"
+                  && state.contextPanel(chat).footer.first?.hasPrefix("Window 32,768 tokens from \(name); ") == true
+                  && state.contextPanel(chat).footer.first?.hasSuffix(" lists 131,072.") == true,
+                  "\(name)'s window is the one it says, 32K, in the status bar and the popover: \(line() ?? "-") \(state.contextPanel(chat).footer)")
+            state.terminals.close(chat)
+        }
         state.catalog = Catalog(state: .offline)
     }
 

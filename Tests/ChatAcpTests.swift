@@ -357,6 +357,7 @@ extension Tests {
         acpOpenCodeAsks()
         try await acpQwenRetries()
         try await acpProposedEdits()
+        try await acpWordsAndStates()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }
@@ -409,7 +410,8 @@ extension Tests {
         check(AcpHarness.mode("turbo", name: "turbo", description: "", harness: "copilot").description == nil, "acp: an unknown mode")
         check(ChatApprovalChoice.options(for: [.allowOnce, .allowAlways, .allowAlways, .rejectOnce]) == [.once, .session, .always, .deny],
               "acp: two kinds of always are the session and from now on")
-        check(AcpHarness.label("allow_once", id: "allow_once") == nil && AcpHarness.label(" Deny ", id: "reject_once") == "Deny",
+        check(AcpHarness.label("allow_once", id: "allow_once", kind: .allowOnce) == nil
+              && AcpHarness.label("Allow for remainder of this session", id: "s", kind: .allowAlways) == "Allow for This Chat",
               "acp: an option named by its id gets the app's words")
         check(AcpHarness.terminalWords("qwen", permission: ChatPermission(rawValue: "auto-edit")) == ["--approval-mode", "auto-edit"]
               && AcpHarness.terminalWords("copilot", permission: .plan) == ["--mode", "plan"]
@@ -497,7 +499,7 @@ extension Tests {
         let edit = chat.acpCalls.first { $0.kind == .edit && !$0.diffs.isEmpty }
         check(edit != nil, "copilot: an edit with its diff")
         let approvals = chat.acpApprovals
-        check(approvals.count == 3 && approvals[0].offered.map(\.label) == ["Allow once", "Deny"]
+        check(approvals.count == 3 && approvals[0].offered.map(\.label) == [nil, nil]
               && approvals[0].taken?.id == "allow_once" && approvals[0].resolution == .chosen(.once), "copilot: the first approval")
         check(approvals[1].offered.map(\.id) == ["allow_once", "allow_always", "reject_once"] && approvals[1].options == [.once, .session, .deny],
               "copilot: Always allow is for the session")
@@ -510,7 +512,8 @@ extension Tests {
         check(chat.title == "Say hello", "copilot: the conversation's name")
         check(run.watch.events.contains(.session(id: nil, model: nil, permission: ChatPermission(rawValue: "https://agentclientprotocol.com/protocol/session-modes#plan"))),
               "copilot: the plan mode was set")
-        check(chat.usage?.context != nil && chat.usage?.window != nil, "copilot: the context it takes")
+        check(chat.usage?.context != nil && chat.usage?.window == nil,
+              "copilot: the context it takes, against the model's window: its size leaves out the reply's room")
         await run.engine.stop()
 
         let loaded = try await acpReplayed("copilot", "copilot", program: 1)
@@ -593,7 +596,8 @@ extension Tests {
         let chat = run.chat
         check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "goose: the person's messages: \(chat.acpUsers)")
         let approvals = chat.acpApprovals
-        check(approvals.count == 5 && approvals[0].offered.allSatisfy { $0.label == nil } && approvals[0].kind == .execute
+        check(approvals.count == 5 && approvals[0].offered.map(\.label) == approvals[0].offered.map { $0.kind == .rejectAlways ? "Always Deny" : nil }
+              && approvals[0].kind == .execute
               && approvals[0].summary == "Run echo made-by-the-harness > made.txt && echo made",
               "goose: its approvals in the app's words: \(approvals.first.map(\.summary) ?? "")")
         check(chat.acpCalls.contains { $0.kind == .execute } && chat.acpCalls.contains { $0.kind == .edit && !$0.diffs.isEmpty },
@@ -630,7 +634,7 @@ extension Tests {
         let chat = run.chat
         check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "hermes: the person's messages: \(chat.acpUsers)")
         let approval = chat.acpApprovals.first
-        check(chat.acpApprovals.count == 1 && approval?.kind == .edit && approval?.offered.map(\.label) == ["Allow once", "Deny"],
+        check(chat.acpApprovals.count == 1 && approval?.kind == .edit && approval?.offered.map(\.label) == [nil, nil],
               "hermes: its edit approval")
         let asked = chat.acpCalls.first { $0.title.hasPrefix("Approve edit") }
         check(asked?.status == .done && asked?.diffs.isEmpty == false, "hermes: the approval's card shows the diff, and ends")
@@ -953,6 +957,116 @@ extension Tests {
         await engine.stop()
     }
 
+    /// The agents' words as the app says them: their options in Title Case, a row's title without the tool's name its
+    /// verb says, and an error in the words its data gives; a call that comes with no status runs, and waits only while
+    /// it is asked about (Goose's); the size of the usage is the window only where it is the model's.
+    static func acpWordsAndStates() async throws {
+        func label(_ name: String?, _ id: String, _ kind: ChatApprovalChoice.Kind) -> String? { AcpHarness.label(name, id: id, kind: kind) }
+        check(label("Allow once", "allow_once", .allowOnce) == nil && label("Always allow", "allow_always", .allowAlways) == nil
+              && label("Deny", "reject_once", .rejectOnce) == nil && label("Reject", "reject", .rejectOnce) == nil
+              && label("Allow", "proceed_once", .allowOnce) == nil,
+              "acp: Copilot's, OpenCode's, Hermes's and Qwen's plain options take the app's words")
+        check(label("Allow for remainder of this session (this exact command)", "allow_session", .allowAlways) == "Allow This Command for This Chat"
+              && label("Always allow (this exact command)", "allow_always", .allowAlways) == "Always Allow This Command",
+              "acp: Mistral Vibe's options in the app's words")
+        check(label("Always allow in this session", "allow_session", .allowAlways) == "Always Allow for This Chat"
+              && label("Always reject", "reject_always", .rejectAlways) == "Always Deny",
+              "acp: Oh My Pi's options in the app's words")
+        check(label("Always Allow in project: echo *", "proceed_always_project", .allowAlways) == "Always Allow in This Project: echo *"
+              && label("Always Allow for user: echo *", "proceed_always_user", .allowAlways) == "Always Allow in All Projects: echo *"
+              && label("Allow All Edits", "proceed_always", .allowAlways) == "Allow All Edits"
+              && label("Switch to Default Mode and allow once (recommended)", "proceed_once", .allowOnce)
+                == "Switch to Default Mode and Allow Once (Recommended)",
+              "acp: Qwen Code's options in Title Case, with what follows the colon as it wrote it")
+        check(label("allow_once", "allow_once", .allowOnce) == nil && label("reject_always", "reject_always", .rejectAlways) == "Always Deny"
+              && label(" Deny ", "reject_once", .rejectOnce) == nil,
+              "acp: options named by their ids take the app's words, and a remembered refusal is apart from Deny")
+
+        let shell: AcpJSON = .object(["command": .string("echo made"), "description": .string("A canned call")])
+        check(AcpHarness.title("ReadFile: edit-me.txt", harness: "qwen", tool: "read_file", input: nil) == "edit-me.txt"
+              && AcpHarness.title("WriteFile: Writing to written.txt", harness: "qwen", tool: "write_file", input: nil) == "written.txt"
+              && AcpHarness.title("Shell: echo made (A canned call)", harness: "qwen", tool: "run_shell_command", input: shell) == "echo made"
+              && AcpHarness.title("ReadFile", harness: "qwen", tool: nil, input: nil) == "ReadFile"
+              && AcpHarness.title("shell · echo made", harness: "goose", tool: "shell", input: nil) == "echo made"
+              && AcpHarness.title("Note: keep this", harness: "copilot", tool: nil, input: nil) == "Note: keep this",
+              "acp: a row's title without the tool's name that its verb says")
+
+        func failure(_ line: String) -> Acp.Failure? {
+            if case .response(_, .failure(let failure)) = Acp.read(Data(line.utf8)) { return failure }
+            return nil
+        }
+        let generic = failure(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"details":"502 Bad Gateway"}}}"#)
+        let body = failure(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"error":{"message":"The upstream is down"}}}}"#)
+        let own = failure(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Connection error.","data":{"details":"ECONNREFUSED"}}}"#)
+        let bare = failure(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error"}}"#)
+        check(generic?.words == "502 Bad Gateway" && body?.words == "The upstream is down" && own?.words == "Connection error."
+              && bare?.words == "Internal error",
+              "acp: an error in the words its data gives where its message is only Internal error: \(String(describing: generic?.words)) \(String(describing: body?.words))")
+
+        // Goose runs a command it may run with no status, says nothing until it ends, and asks about another.
+        let options = #"[{"optionId":"allow_always","name":"allow_always","kind":"allow_always"},{"optionId":"allow_once","name":"allow_once","kind":"allow_once"},{"optionId":"reject_once","name":"reject_once","kind":"reject_once"},{"optionId":"reject_always","name":"reject_always","kind":"reject_always"}]"#
+        func call(_ id: String, _ command: String) -> String {
+            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call","toolCallId":"\#(id)","title":"shell · \#(command)","rawInput":{"command":"\#(command)"},"_meta":{"goose":{"toolCall":{"toolName":"shell","extensionName":"developer"}}}}}}"#
+        }
+        func ended(_ id: String) -> String {
+            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","toolCallId":"\#(id)","status":"completed","content":[{"type":"content","content":{"type":"text","text":"done"}}]}}}"#
+        }
+        let asked = #"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"sessionId":"ses_1","options":\#(options),"toolCall":{"toolCallId":"call_2","kind":"other","status":"pending","title":"shell · rm x","rawInput":{"command":"rm x"}}}}"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Run it"}]}}"#),
+            .agent(call("call_1", "sleep 5")), .agent(call("call_2", "rm x")), .agent(asked),
+            .app(#"{"jsonrpc":"2.0","id":"p1","result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}"#),
+            .agent(ended("call_2")), .agent(ended("call_1")),
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"usage_update","used":1200,"size":32768}}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"details":"502 Bad Gateway"}}}"#),
+        ])
+        let engine = AcpEngine(harness: "goose") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Run it"))
+        var chat = await watch.wait { $0.pendingApproval != nil }
+        let calls = chat.acpCalls
+        check(calls.map(\.status) == [.running, .pending] && calls.map(\.title) == ["sleep 5", "rm x"]
+              && ChatToolWords.verb(calls[0]) == "Running",
+              "acp: Goose's command that runs with no status reads running, the one it asks about waits: \(calls.map { "\($0.status) \($0.title)" })")
+        check(chat.pendingApproval?.approval.offered.map(\.label) == [nil, nil, nil, "Always Deny"],
+              "acp: Goose's options: \(chat.pendingApproval?.approval.offered.map { $0.label ?? "-" } ?? [])")
+        if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
+        chat = await watch.wait { $0.turns.last?.stop != nil }
+        let second = watch.events.compactMap { event -> ChatToolCall.Status? in
+            if case .toolUpdated(let id, let update) = event, id == "call_2" { return update.status }
+            return nil
+        }
+        check(second == [.running, .pending, .running] && chat.acpCalls.allSatisfy { $0.status == .done },
+              "acp: the call runs once it is allowed: \(second)")
+        check(chat.turns.last?.stop == .error("502 Bad Gateway") && chat.usage?.window == 32768 && script.mismatches.isEmpty,
+              "acp: the turn's error in the data's words, and Goose's size is the window: \(chat.turns.last?.stop.map { "\($0)" } ?? "-") \(script.mismatches)")
+        await engine.stop()
+
+        // Mistral Vibe's size is where it compacts, Copilot CLI's what the reply leaves: the line keeps the model's window.
+        for harness in ["vibe", "copilot"] {
+            let sized = AcpScript([
+                .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+                .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+                .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Hello"}]}}"#),
+                .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"usage_update","used":5000,"size":70656}}}"#),
+                .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
+            ])
+            let engine = AcpEngine(harness: harness) { _, _ in sized.connection }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Hello"))
+            let chat = await watch.wait { $0.turns.last?.stop != nil }
+            check(chat.usage?.context == 5000 && chat.usage?.window == nil,
+                  "acp: \(harness)'s size is not the model's window: \(String(describing: chat.usage))")
+            await engine.stop()
+        }
+    }
+
     /// One harness's real agent, run with the canned model server: SHELLSTAR_ACP_HARNESS names it, SHELLSTAR_ACP_COMMAND
     /// is its command as a JSON array, where "{words}" stands for the engine's words, and SHELLSTAR_ACP_PROJECT the folder.
     /// Only in the VM, with a throwaway home and the canned model server (see the research's `acp-live` folder).
@@ -1004,6 +1118,22 @@ extension Tests {
             let stop = over.turns.last?.stop
             say("failed", { if case .error(let words)? = stop { words?.isEmpty == false } else { false } }(),
                 "stop \(stop.map { "\($0)" } ?? "-") notices \(over.acpNotices.map(\.text))")
+            await first.stop()
+            print("LIVE \(harness) done, \(failed) failed")
+            exit(failed == 0 ? 0 : 1)
+        }
+        // SHELLSTAR_ACP_RUNNING=<mode>: in the agent's mode that runs commands without asking (Goose's auto), a
+        // command reads running while it runs, not waiting.
+        if let mode = given["SHELLSTAR_ACP_RUNNING"] {
+            try await first.setMode(mode)
+            try await first.send(ChatUserMessage(text: "[cmd sleep 4 && echo slept] please"))
+            let seen = await watch.wait(.seconds(60)) { chat in chat.acpCalls.contains { $0.kind == .execute } || acpEnded(chat) >= 1 }
+            let call = seen.acpCalls.first { $0.kind == .execute }
+            say("running", call?.status == .running && seen.pendingApproval == nil,
+                "status \(call.map { "\($0.status)" } ?? "-") row \(call.map { ChatToolWords.verb($0) + " " + $0.title } ?? "-")")
+            let over = await watch.wait(.seconds(90)) { acpEnded($0) >= 1 }
+            let ran = over.acpCalls.first { $0.kind == .execute }
+            say("ran", ran?.status == .done, "status \(ran.map { "\($0.status)" } ?? "-") stop \(over.turns.last?.stop.map { "\($0)" } ?? "-")")
             await first.stop()
             print("LIVE \(harness) done, \(failed) failed")
             exit(failed == 0 ? 0 : 1)

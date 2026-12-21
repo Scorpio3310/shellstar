@@ -29,6 +29,24 @@ enum Acp {
     struct Failure: Error, Equatable, Sendable {
         var code: Int
         var message: String
+        /// What the error's data says, in words: its `details`, `message` or `error.message`, or the data itself.
+        var details: String? = nil
+
+        /// What went wrong, in words: the message, or the data's words where the message is only JSON-RPC's "Internal
+        /// error", as the ACP library answers an error it did not expect, with the error's own words in the data
+        /// (Qwen Code's when the model's server fails).
+        var words: String? {
+            let said = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let details, !details.isEmpty, said.isEmpty || said.caseInsensitiveCompare("Internal error") == .orderedSame { return details }
+            return said.isEmpty ? details : said
+        }
+
+        static func details(_ data: AcpJSON?) -> String? {
+            guard let data, data != .null else { return nil }
+            let said = data["details"]?.string ?? data["message"]?.string ?? data["error"]?["message"]?.string ?? data["error"]?.string
+            let words = (said ?? Acp.plain(data))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return words?.isEmpty == false ? words : nil
+        }
     }
 
     static func read(_ line: Data) -> Incoming {
@@ -40,7 +58,8 @@ enum Acp {
         }
         guard let id = value["id"]?.int else { return .unreadable }
         if let error = value["error"] {
-            return .response(id: id, .failure(Failure(code: error["code"]?.int ?? 0, message: error["message"]?.string ?? "")))
+            return .response(id: id, .failure(Failure(code: error["code"]?.int ?? 0, message: error["message"]?.string ?? "",
+                                                      details: Failure.details(error["data"]))))
         }
         return .response(id: id, .success(value["result"] ?? .null))
     }

@@ -1731,6 +1731,7 @@ struct Tests {
         try await chatPi(temp)
         try await chatAttachments(temp)
         chatSyntax()
+        try await instructions(temp)
     }
 
     // MARK: Which version a harness is, and its update

@@ -221,6 +221,17 @@ actor ClaudeStreamEngine: ChatEngine {
         let id = requestIDs.next()
         controls[id] = .initialize
         if !write(.control(requestID: id, .initialize)) { controls[id] = nil }
+        let patience = patience * 8
+        Task {
+            try? await Task.sleep(for: patience)
+            silent(id)
+        }
+    }
+
+    /// The first request has had no answer, while the program runs. One that has begun its session all the same is there.
+    private func silent(_ id: String) {
+        guard case .initialize? = controls[id], running, !stopping, session == nil else { return }
+        say(.unfollowed(.silent))
     }
 
     func send(_ message: ChatUserMessage) async throws {
@@ -563,6 +574,7 @@ actor ClaudeStreamEngine: ChatEngine {
     }
 
     private func take(_ message: ClaudeStreamMessage) {
+        for name in message.unread { say(.unread(name)) }
         for change in assembler.take(message) { take(change) }
         switch message {
         case .initialized(let start):
@@ -926,6 +938,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private func take(_ response: ClaudeStreamControlResponse) {
         guard let control = controls.removeValue(forKey: response.requestID) else { return }
         switch (control, response.outcome) {
+        case (.initialize, .success(let answer)) where answer?["commands"]?.array == nil && answer?["models"]?.array == nil:
+            say(.unfollowed(.shape))
         case (.initialize, .success(let answer)):
             // The first thing the program says: it is there, and waits for a message.
             models = answer?["models"]?.array?.compactMap(ClaudeStreamModel.init) ?? []
@@ -933,9 +947,12 @@ actor ClaudeStreamEngine: ChatEngine {
             listed = answer?["commands"]?.array ?? []
             offerCommands()
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
-        case (.initialize, .error(let words)):
+        // A Claude Code that is not signed in says so again as the turn's error, which has a card of its own.
+        case (.initialize, .error(let words)) where ChatProblem.signsIn(words):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
+        case (.initialize, .error):
+            say(.unfollowed(.refused))
         case (.interrupt, .success(let answer)):
             takenBack(answer)
         case (.interrupt, .error):

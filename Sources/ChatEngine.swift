@@ -31,6 +31,9 @@ enum ChatEngineError: LocalizedError, Equatable {
     case unknown(String)
     /// The chat's setup keeps the program from starting, and starting it again cannot help until that is put right.
     case setup(ChatSetupProblem)
+    /// The program did not take the app's first request, or answered it in a form the app does not know: the Chat view
+    /// can't follow it (see `ChatUnfollowed`).
+    case unread(ChatUnread.Loss)
 
     var errorDescription: String? {
         switch self {
@@ -39,6 +42,7 @@ enum ChatEngineError: LocalizedError, Equatable {
         case .refused(let words): words
         case .unknown(let id): "Nothing waits for an answer to \(id)."
         case .setup(let problem): problem.words
+        case .unread: "It answered in a way this \(appName) does not know."
         }
     }
 }

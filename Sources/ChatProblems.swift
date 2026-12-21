@@ -66,6 +66,13 @@ enum ChatProblem: Equatable, Sendable {
             ?? "Open in Terminal to sign in there, then try again."
     }
 
+    /// Whether the chat was in its terminal since its sign-in card came: what is left to do then is to try again.
+    /// `left` is what the conversation had as it moved there last, and `turns` how many it has now: one more, and the
+    /// card is newer than that.
+    static func visited(_ left: ChatLeft?, session: String?, turns: Int) -> Bool {
+        left.map { $0.session == session && $0.turns.count >= turns } ?? false
+    }
+
     /// The card's title, with the harness by its name (`name`).
     func title(_ name: String) -> String {
         switch self {
@@ -318,9 +325,16 @@ struct ChatProblemCard: View {
             }
         case .signIn:
             if newest {
-                Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
-                Button("Try Again") { act { try await conversation.signedIn(retrying: turn) } }
-                    .buttonStyle(.borderedProminent)
+                // The step that comes next stands out: the terminal, to sign in there, then Try Again.
+                let terminal = Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
+                let again = Button("Try Again") { act { try await conversation.signedIn(retrying: turn) } }
+                if ChatProblem.visited(chat.leftChatView, session: conversation.session, turns: conversation.turns.count) {
+                    terminal
+                    again.buttonStyle(.borderedProminent)
+                } else {
+                    again
+                    terminal.buttonStyle(.borderedProminent)
+                }
             }
         case .refused, .stopped, .setup:
             EmptyView()

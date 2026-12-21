@@ -24,6 +24,10 @@ os.chdir(ROOT)
 LOGS = ROOT / "build/test-logs"
 # How long each step took the last time, so that the longest start first when there are more than can run at once.
 TIMES = ROOT / "build/test-times.json"
+# How many checks each step passed the last time. A group that ends early passes fewer and fails none.
+COUNTS = ROOT / "build/test-counts.json"
+# The commit whose checks all passed, and how: release.sh makes a release of no other.
+PASSED = LOGS / "passed-commit"
 CHECKS = ROOT / "build/SwiftTests"
 # Every step there is, for a stop from outside.
 STEPS = []
@@ -36,10 +40,11 @@ GROUPS = {
     "otherHistories": "chats", "application": "application", "stops": "stops", "claudeSettings": "claudesettings",
     "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal",
     "sidebarList": "sidebar", "header": "header", "settingsWindow": "settings", "benchmark": "bench",
-    "benchMatrix": "bench", "browser": "browser", "hooks": "hooks", "chatClaude": "chatclaude", "network": "network",
+    "benchMatrix": "bench", "benchTrust": "benchtrust", "browser": "browser", "hooks": "hooks",
+    "chatClaude": "chatclaude", "network": "network",
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
-    "instructions": "instructions", "security": "security",
+    "chatOnce": "chatonce", "instructions": "instructions", "security": "security",
     "harnessTables": "tables",
 }
 # The groups that run the helpers that the app's build compiles: they wait for it too.
@@ -114,6 +119,13 @@ class Step:
         except OSError:
             return 0
 
+    def left_out(self):
+        """What the step says it could not check here, as a task whose program this Mac does not have."""
+        try:
+            return [line[6:].strip() for line in self.log.read_text(errors="replace").splitlines() if line.startswith("SKIP  ")]
+        except OSError:
+            return []
+
     def verdict(self):
         if self.state == "skipped":
             return "skipped, as %s failed" % ", ".join(self.blocked)
@@ -129,6 +141,32 @@ def clock(seconds):
     return "%dm %02ds" % (seconds // 60, seconds % 60) if seconds >= 60 else "%ds" % seconds
 
 
+def commit():
+    """The commit checked out, or None where something is not committed: the checks are then of no commit."""
+    def git(*words):
+        return subprocess.run(["git", *words], capture_output=True, text=True)
+    head, changes = git("rev-parse", "HEAD"), git("status", "--porcelain")
+    if head.returncode or changes.returncode or changes.stdout.strip():
+        return None
+    return head.stdout.strip()
+
+
+def summary(failed, passed, took, steps, together, left_out, fewer):
+    """The last line of the run: what failed, what was left out, by name, and which step passed fewer checks than
+    the last time, since both would otherwise look like a run that checked everything."""
+    text = "%s: %d passed" % ("FAILED" if failed else "All passed", passed)
+    if left_out:
+        text += ", %d SKIPPED" % len(left_out)
+    text += " in %s, %d steps side by side that took %s one after another" % (took, steps, together)
+    if failed:
+        text += "; failed: " + ", ".join(failed)
+    if left_out:
+        text += "; skipped: " + "; ".join(left_out)
+    if fewer:
+        text += "; fewer checks than the last time: " + ", ".join("%s %d, not %d" % step for step in fewer)
+    return text
+
+
 def main():
     render = "--render" in sys.argv[1:]
     unknown = [word for word in sys.argv[1:] if word != "--render"]
@@ -138,6 +176,7 @@ def main():
     jobs = int(os.environ.get("SHELLSTAR_TEST_JOBS") or os.cpu_count() or 8)
     shutil.rmtree(LOGS, ignore_errors=True)
     LOGS.mkdir(parents=True)
+    checked = commit()
     began = time.monotonic()
 
     # The terminal library first and alone: the app and the checks both link it, and two builds of it at once would
@@ -178,6 +217,8 @@ def main():
         after = ["app", "checks and demo"] if group in NEEDS_APP else ["checks and demo"]
         steps.append(Step("checks: " + group, "checks-" + group, ["./build/SwiftTests-" + group], after=after,
                           env={"SHELLSTAR_TEST_ONLY": group}))
+    # What release.sh asks before it builds and the line it ends with, in repositories made for it. No release is made.
+    steps.append(Step("release steps", "release", ["./Tests/release-steps.sh"]))
     steps.append(Step("Terminal menu", "terminal-menu", ["/usr/bin/python3", "-u", "Tests/terminal.py"],
                       after=["app", "checks and demo"]))
     # The benchmark's tasks, without the app: the untouched ones fail and the reference solutions pass. They need no
@@ -242,11 +283,21 @@ def main():
                              % (step.name, step.log.relative_to(ROOT), "\n".join(lines)))
     total = sum(step.passed() for step in steps)
     together = sum(step.seconds or 0 for step in steps)
-    sys.stdout.write("\n%s: %d passed in %s, %d steps side by side that took %s one after another%s\n"
-                     % ("FAILED" if failed else "All passed", total, clock(wall), len(steps), clock(together),
-                        "; failed: " + ", ".join(step.name for step in failed) if failed else ""))
+    try:
+        counts = json.loads(COUNTS.read_text())
+    except (OSError, ValueError):
+        counts = {}
+    fewer = [(step.name, step.passed(), counts[step.name]) for step in steps
+             if step.state == "ok" and step.passed() < counts.get(step.name, 0)]
+    line = summary([step.name for step in failed], total, clock(wall), len(steps), clock(together),
+                   [text for step in steps if step.state != "skipped" for text in step.left_out()], fewer)
+    sys.stdout.write("\n" + line + "\n")
     sys.stdout.flush()
     if not failed:
+        COUNTS.write_text(json.dumps({step.name: step.passed() for step in steps}, indent=1) + "\n")
+        # Only of the commit that was there from the first step to the last.
+        if checked and commit() == checked:
+            PASSED.write_text(checked + "\n" + line + "\n")
         TIMES.write_text(json.dumps({step.name: round(step.seconds, 1) for step in steps}, indent=1) + "\n")
     sys.exit(1 if failed else 0)
 

@@ -28,6 +28,7 @@ for helper in shellstar-browser shellstar-hook; do
     cp -p "build/Shellstar-$version.app/Contents/Helpers/$helper" "build/$helper"
 done
 ./build/SwiftTests
+./Tests/release-steps.sh
 /usr/bin/python3 -u Tests/terminal.py
 # The benchmark's tasks, without the app: the untouched ones fail and the reference solutions pass. One at a time.
 SHELLSTAR_SUITE_JOBS=${SHELLSTAR_SUITE_JOBS:-1} ./Tests/suite.sh

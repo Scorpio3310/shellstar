@@ -180,6 +180,11 @@ extension Tests {
         check(long.isEmpty && named("clear")?.description == "Start a new conversation" && named("recap")?.description == "A one-line recap of the session"
               && codexMenu.first { $0.name == "init" }?.description == "Write AGENTS.md for this project" && named("init")?.description == "Write CLAUDE.md for this project",
               "The harnesses' own commands are said in the app's words, \(ChatCommand.shortest) characters at most: \(long)")
+        let files = ["claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md", "omp": "AGENTS.md", "qwen": "QWEN.md",
+                     "copilot": "copilot-instructions.md"]
+        check(files.allSatisfy { ChatCommand.own("init", harness: $0.key)?.contains($0.value) == true } && ChatCommand.own("init", harness: "hermes") == nil
+              && ChatCommand.initialized.values.allSatisfy { $0.count <= ChatCommand.shortest },
+              "/init names the file that the harness writes, and says the harness's own words where that is not known")
         check(named("effort")?.needsArguments == true && named("rename")?.needsArguments == false && named("compact")?.needsArguments == true,
               "A hint in angle brackets needs words")
         check(ChatComposerKeys.moved(0, by: -1, count: 5) == 4 && ChatComposerKeys.moved(4, by: 1, count: 5) == 0 && ChatComposerKeys.moved(2, by: 1, count: 0) == 0,
@@ -527,7 +532,7 @@ extension Tests {
         try panel(ChatSkillsPanel(conversation: codexChat, insert: { _ in }, close: {}), "Slash-Skills", height: 300)
         try panel(ChatReviewPanel(state: state, conversation: codexChat, close: {}), "Slash-Review", height: 300)
         try panel(ChatStatusPanel(state: state, chat: codex, conversation: codexChat, close: {}), "Slash-Status", height: 420)
-        try panel(ChatModelPanel(state: state, conversation: codexChat, close: {}), "Slash-Model", height: 300)
+        try panel(ChatModelPanel(state: state, chat: codex, conversation: codexChat, close: {}), "Slash-Model", height: 300)
         terminals.close(codex)
     }
 }
@@ -595,6 +600,20 @@ extension Tests {
         }
         func sent() async -> [String] { await fake.asked.filter { $0.hasPrefix("send") } }
 
+        // The model's menu and /model leave out a cloud model where Block Internet is on: the engine would send its
+        // prompts out all the same, and a change there needs no new start that could refuse it.
+        func model(_ id: String, remote: String? = nil) -> Model {
+            Model(id: id, alias: "", loaded: false, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, remote: remote)
+        }
+        state.catalog = Catalog(state: .ready, models: [model(large), model("minimax-m3:cloud", remote: "ollama.com")])
+        let open = ChatModelMenu.models(state, chat, conversation).map(\.id)
+        state.network.set(chat.id, NetSwitches(blocked: true))
+        let fenced = ChatModelMenu.models(state, chat, conversation).map(\.id)
+        state.network.set(chat.id, NetSwitches())
+        check(open == [large, "minimax-m3:cloud"] && fenced == [large],
+              "With Block Internet on, the chat is offered this Mac's models only: \(open), \(fenced)")
+        state.catalog = Catalog(state: .timeout)
+
         // / lists the commands; the arrows go through them, round from the first to the last, and Tab takes the name.
         let rows = ChatSlashMenu(commands: conversation.commands, query: "").rows.map(\.command.name)
         await typed("/")
@@ -605,6 +624,21 @@ extension Tests {
         await press(up)
         await press(tab)
         check(conversation.draft == "/" + rows[rows.count - 1] + " ", "Up from the first goes round to the last: \(conversation.draft)")
+        // While an input method composes, the arrows, Tab and Return are its own (review of 21 December: Low 10).
+        let usual = ChatComposerKeys.writing
+        ChatComposerKeys.writing = { window.firstResponder as? NSTextView }
+        await typed("/")
+        composer.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(editable(composer).first ?? field)
+        let marked = NSRange(location: NSNotFound, length: 0)
+        (window.firstResponder as? NSTextView)?.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: marked)
+        let composes = ChatComposerKeys.composing()
+        window.sendEvent(key("\t", 48))
+        try? await Task.sleep(for: .milliseconds(150))
+        check(composes && !conversation.draft.hasPrefix("/" + rows[0]), "Tab while an input method composes chooses no command: \(composes), \(conversation.draft)")
+        (window.firstResponder as? NSTextView)?.unmarkText()
+        ChatComposerKeys.writing = usual
+
         // Return runs the first match; a command that needs words goes in the field for them.
         await typed("/hel")
         await press(enter)
@@ -612,6 +646,19 @@ extension Tests {
         check(hello && conversation.draft.isEmpty, "Return runs the command that matches: \(await sent())")
         await fake.say(.turnEnded(.endTurn, usage: nil))
         _ = await commandSoon { conversation.status == .idle }
+        // A command that fails gives its words back, before what was written since (review of 21 December: Low 6).
+        let writers = conversation.writers
+        conversation.writers = { _ in "The conversation is open in another chat." }
+        await typed("/hello")
+        composer.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(editable(composer).first ?? field)
+        window.sendEvent(key("\r", 36))
+        conversation.draft = "And then this"
+        let returned = await commandSoon { conversation.draft == "/hello\n\nAnd then this" }
+        check(returned && state.notice == "The conversation is open in another chat.",
+              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(state.notice)")
+        conversation.writers = writers
+        state.notice = ""
         await typed("/comp")
         await press(enter)
         let waiting = await sent().count == 1
@@ -676,6 +723,37 @@ extension Tests {
         await press(enter)
         let handle = await commandSoon { await sent().last == "send Ask @nobody" }
         check(handle, "An @ that matches no file shows no list, and Return sends: \(await sent())")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+
+        // A picture still being made ready goes with the message: Return waits for it (review of 21 December: Medium 5).
+        let count = await sent().count
+        let picture = ChatAttachment(path: folder + "/shot.png", kind: .image)
+        await typed("What is in this picture?")
+        ChatAdding.add(to: conversation) { try? await Task.sleep(for: .milliseconds(500)); conversation.add([picture]) }
+        await press(enter)
+        let early = await sent().count
+        check(early == count && conversation.draft == "What is in this picture?", "Return waits for a picture that is on its way: \(await sent())")
+        let went = await commandSoon { await sent().last == "send What is in this picture?" && conversation.attachments.isEmpty }
+        _ = await commandSoon { conversation.messages.count > count }
+        var carried: [ChatAttachment] = []
+        if case .user(let message)? = conversation.messages.last?.item.content { carried = message.attachments }
+        check(went && carried == [picture], "and the message goes with it, once: \(await sent()), \(carried.map(\.title))")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        // One that could not be added keeps the message in the composer, which says why.
+        await typed("And in this one?")
+        ChatAdding.add(to: conversation) { try? await Task.sleep(for: .milliseconds(300)); conversation.add([], refused: ["shot.png is not a picture."]) }
+        await press(enter)
+        _ = await commandSoon { !ChatAdding.busy(conversation) }
+        try? await Task.sleep(for: .milliseconds(150))
+        let kept = await sent().count == count + 1
+        check(kept && conversation.draft == "And in this one?" && conversation.attachmentNote != nil,
+              "Without the picture the message stays in the composer: \(await sent())")
+        conversation.attachmentNote = nil
+
+        await typed("Ask @nobody")
+        await press(enter)
         // While a turn runs nothing can be written again: Up brings back the last message's words.
         _ = await commandSoon { conversation.status == .working }
         await typed("")
@@ -692,6 +770,10 @@ extension Tests {
     /// The app's panels for a harness are the ones it can use: an ACP agent's modes are its own, and Pi's are those of
     /// the app's extension for it (PiChat).
     static func chatCommandCapabilities() {
+        // The model's menu says what a change of effort costs in a conversation on a model of this Mac.
+        check(ChatEffort.heading(turns: 0, local: true) == "Effort" && ChatEffort.heading(turns: 3, local: false) == "Effort"
+              && ChatEffort.heading(turns: 1, local: true) == "Effort · a change makes the model read the conversation again",
+              "Effort says that the model reads the conversation again, once there is one and the model runs on this Mac")
         func names(_ harness: String, skills: Bool = false) -> [String] { ChatCommand.app(harness, skills: skills).map(\.name) }
         check(names("claude") == ["model", "permissions", "mcp", "skills", "status", "context", "resume", "rename"]
               && names("codex").first == "review", "Claude Code and Codex have every panel, and Codex has Review")

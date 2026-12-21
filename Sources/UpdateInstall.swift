@@ -189,7 +189,7 @@ enum UpdatePlace: Equatable, Sendable {
 /// Why an update was not installed, in plain words. The log has the details.
 enum UpdateFailure: Error, Equatable {
     case unsigned, download, status(Int), size, digest, imageSignature(String), image, missing, foreign, version(String), older,
-         signature(String), revoked(String), gatekeeper(String), unconfirmed(String), copy, worker
+         signature(String), revoked(String), gatekeeper(String), unconfirmed(String), copy, full, worker
 
     var text: String {
         switch self {
@@ -209,8 +209,21 @@ enum UpdateFailure: Error, Equatable {
         case .gatekeeper: "Gatekeeper refuses the new version, as macOS would refuse to open it."
         case .unconfirmed: "\(appName) could not ask Apple whether the new version's signature still holds. Check that this Mac is online, then try again."
         case .copy: "The new app could not be put beside this one."
+        case .full: "There is not enough room on the disk for the new version. Make some room, then try again."
         case .worker: "The installer could not be started, so \(appName) stays as it is. The release's page on GitHub has the new version to install by hand."
         }
+    }
+
+    /// What to say of an error: that the disk is full where the error or one under it says so, else `other`.
+    static func of(_ error: Error?, or other: UpdateFailure) -> UpdateFailure {
+        var next = error as NSError?
+        while let error = next {
+            switch (error.domain, error.code) {
+            case (NSPOSIXErrorDomain, Int(ENOSPC)), (NSPOSIXErrorDomain, Int(EDQUOT)), (NSCocoaErrorDomain, CocoaError.fileWriteOutOfSpace.rawValue): return .full
+            default: next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+        }
+        return other
     }
 }
 
@@ -317,7 +330,8 @@ enum UpdateInstaller {
             throw UpdateFailure.unsigned
         }
         let work = fm.temporaryDirectory.appendingPathComponent("Shellstar-Update-" + UUID().uuidString)
-        try fm.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        do { try fm.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+        catch { throw UpdateFailure.of(error, or: .download) }
         let root = work.appendingPathComponent("mount")
         let image = work.appendingPathComponent(UpdateFeed.asset(release.version))
         var attaching = false
@@ -366,10 +380,14 @@ enum UpdateInstaller {
         // is swapped in, and cleans up after.
         let beside: URL
         do { beside = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: setup.app, create: true) }
-        catch { throw UpdateFailure.copy }
+        catch { throw UpdateFailure.of(error, or: .copy) }
         let staged = beside.appendingPathComponent(setup.app.lastPathComponent)
         do {
-            guard run("/usr/bin/ditto", [found.path, staged.path], within: .seconds(300))?.status == 0 else { throw UpdateFailure.copy }
+            let copied = run("/usr/bin/ditto", [found.path, staged.path], within: .seconds(300))
+            guard copied?.status == 0 else {
+                setup.log.say("ditto could not copy the new app: \(copied?.errors ?? "it did not run")")
+                throw copied?.errors.contains(String(cString: strerror(ENOSPC))) == true ? UpdateFailure.full : .copy
+            }
             detach(attached.devices)
             try Task.checkCancellation()
             // The copy is what is installed, so it is the copy that has to pass, Apple's checks and Gatekeeper's too.
@@ -621,14 +639,14 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, Sendable {
         let length = ((try? fm.attributesOfItem(atPath: location.path))?[.size] as? NSNumber)?.int64Value ?? -1
         if status != 200 { problem.withLock { $0 = $0 ?? .status(status) }; return }
         if length > limit || size.map({ length != $0 }) == true { problem.withLock { $0 = $0 ?? .size }; return }
-        do { try fm.moveItem(at: location, to: destination) } catch { problem.withLock { $0 = $0 ?? .download } }
+        do { try fm.moveItem(at: location, to: destination) } catch { problem.withLock { $0 = $0 ?? .of(error, or: .download) } }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let found = problem.withLock { $0 }
         let continuation = waiting.withLock { value in defer { value = nil }; return value }
         if let found { continuation?.resume(throwing: found) }
         else if (error as? URLError)?.code == .cancelled { continuation?.resume(throwing: CancellationError()) }
-        else if error != nil || !fm.fileExists(atPath: destination.path) { continuation?.resume(throwing: UpdateFailure.download) }
+        else if error != nil || !fm.fileExists(atPath: destination.path) { continuation?.resume(throwing: UpdateFailure.of(error, or: .download)) }
         else { continuation?.resume() }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

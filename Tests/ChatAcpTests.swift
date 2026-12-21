@@ -63,10 +63,22 @@ final class AcpScript: Sendable {
     var stops: Int { state.withLock { $0.stops } }
     var position: Int { state.withLock { $0.next } }
 
-    /// A session's modes as its agent says them in the answer that opens it, in the one the app puts Ask First in.
-    static func asking(_ harness: String) -> String {
+    /// A session's modes as its agent says them in the answer that opens it, in the one the app puts Ask First in, and the
+    /// model it runs, by the agent's id for it. No `model`: the script says the agent's models itself.
+    static func asking(_ harness: String, model: String? = "demo-model") -> String {
         let id = AcpHarness.modes(harness).first { $0.nearest == .ask }?.id ?? "default"
-        return #""modes":{"currentModeId":"\#(id)","availableModes":[{"id":"\#(id)","name":"Default"}]}"#
+        return #""modes":{"currentModeId":"\#(id)","availableModes":[{"id":"\#(id)","name":"Default"}]}"# + (model.map { "," + running($0, harness) } ?? "")
+    }
+    /// The models of an agent that has only `model`, which it runs.
+    static func running(_ model: String, _ harness: String) -> String {
+        let id = switch harness {
+        case "goose": model
+        case "vibe": "shellstar-" + model
+        case "qwen": "$runtime|openai|\(model)(openai)"
+        case "hermes": "custom:" + model
+        default: "shellstar/" + model
+        }
+        return #""models":{"currentModelId":"\#(id)","availableModels":[{"modelId":"\#(id)","name":"\#(model)"}]}"#
     }
     /// The line of the app's the session waits at, nil once it waits for none.
     var waiting: String? {
@@ -319,7 +331,7 @@ func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [
     return AcpReplay(script: script, watch: watch, engine: engine)
 }
 
-private extension ChatTranscript {
+extension ChatTranscript {
     var acpItems: [ChatItem] { turns.flatMap(\.items) }
     var acpUsers: [String] { acpItems.compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
     var acpTexts: [String] { acpItems.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } } }
@@ -376,6 +388,12 @@ extension Tests {
         try await acpWordsAndStates()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
+        try await acpModelConfirmed()
+        try await acpVersions()
+        try await acpAgainFails()
+        try await acpAfterStop()
+        try await acpOwnTurns()
+        try await acpWithdrawn()
     }
 
     /// Reading and writing the protocol's lines.
@@ -806,13 +824,13 @@ extension Tests {
         let first = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
             .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
-            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("opencode")),"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/demo-model","options":[{"value":"shellstar/demo-model","name":"demo-model"}]}]}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("opencode", model: nil)),"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/demo-model","options":[{"value":"shellstar/demo-model","name":"demo-model"}]}]}}"#),
         ])
         let second = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":3,"method":"initialize"}"#), .agent(#"{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
             .app(#"{"jsonrpc":"2.0","id":4,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
             .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Earlier"}}}}"#),
-            .agent(#"{"jsonrpc":"2.0","id":4,"result":{\#(AcpScript.asking("opencode")),"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/big","options":[{"value":"shellstar/big","name":"big"}]}]}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":4,"result":{\#(AcpScript.asking("opencode", model: nil)),"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/big","options":[{"value":"shellstar/big","name":"big"}]}]}}"#),
         ])
         let starts = Mutex<[ChatStart]>([])
         let engine = AcpEngine(harness: "opencode") { start, _ in
@@ -905,15 +923,17 @@ extension Tests {
               && AcpHarness.reach(ChatPermission(rawValue: "chat"), in: []) == nil, "acp: how far each mode goes without asking")
         let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
         let refusal = #"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"details":"Mode change is not allowed here."}}}"#
+        /// The answer that opens the session, which `run` puts the agent's model in.
         func opened(_ current: String?, _ ids: [String]) -> String {
-            guard let current else { return #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"# }
+            guard let current else { return #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",MODELS}}"# }
             let modes = ids.map { #"{"id":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
-            return #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1","modes":{"currentModeId":"\#(current)","availableModes":[\#(modes)]}}}"#
+            return #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1","modes":{"currentModeId":"\#(current)","availableModes":[\#(modes)]},MODELS}}"#
         }
         func run(_ harness: String, _ permission: ChatPermission, _ answer: String, set: String?) async
             -> (failure: ChatEngineError?, watch: AcpWatch, script: AcpScript) {
             var steps: [AcpScript.Step] = [.app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
-                                           .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(answer)]
+                                           .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+                                           .agent(answer.replacingOccurrences(of: "MODELS", with: AcpScript.running("demo-model", harness)))]
             if let set {
                 steps += [.app(#"{"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"ses_1","modeId":"\#(set)"}}"#), .agent(refusal)]
             }

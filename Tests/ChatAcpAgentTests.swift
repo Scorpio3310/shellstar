@@ -1,0 +1,419 @@
+import Foundation
+import Synchronization
+
+// What the recordings of the ACP agents and of Pi do not have: an agent on another model than the chat's, a program that
+// ends as it starts again, a turn that no prompt is in, and a question nobody is to answer any more. The programs are
+// made up, and write what each harness's source writes then.
+
+/// A made-up program: `answer` writes what it says to each line of the app's.
+final class MadeProgram: Sendable {
+    private let output: AsyncStream<ChatPipe.Output>
+    private let continuation: AsyncStream<ChatPipe.Output>.Continuation
+    private let lines = Mutex<[String]>([]), over = Mutex(false)
+    private let answer: @Sendable (MadeProgram, String) -> Void
+
+    init(_ answer: @escaping @Sendable (MadeProgram, String) -> Void) {
+        (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self)
+        self.answer = answer
+    }
+
+    /// An ACP agent that answers `initialize`, says `session` as it opens one, and `other` for the rest, true for a
+    /// request it has answered. One it hasn't is answered with nothing in it, but for a prompt, which waits.
+    static func acp(_ session: String, version: Int = 1, _ other: @escaping @Sendable (MadeProgram, String, AcpJSON) -> Bool = { _, _, _ in false }) -> MadeProgram {
+        MadeProgram { program, line in
+            guard let said = AcpJSON.parse(line) else { return }
+            switch said["method"]?.string {
+            case "initialize"?:
+                program.reply(said, #"{"protocolVersion":\#(version),"agentCapabilities":{"loadSession":true}}"#)
+            case "session/new"?: program.reply(said, #"{"sessionId":"ses_1",\#(session)}"#)
+            case "session/load"?: program.reply(said, "{\(session)}")
+            case let method:
+                if other(program, method ?? "", said) { return }
+                if method != nil, method != "session/prompt", said["id"] != nil { program.reply(said, "{}") }
+            }
+        }
+    }
+
+    /// A Pi with the chat's extension, or without it: it runs `model` ("provider/id"), and `other` answers the rest as an
+    /// ACP agent's does.
+    static func pi(model: String? = "shellstar/demo-model", listed: [String] = ["shellstar/demo-model"], guarded: Bool = true,
+                   _ other: @escaping @Sendable (MadeProgram, String, PiJSON) -> Bool = { _, _, _ in false }) -> MadeProgram {
+        func said(_ model: String) -> String {
+            let parts = model.split(separator: "/", maxSplits: 1)
+            return #"{"provider":"\#(parts[0])","id":"\#(parts[1])","input":["text"],"contextWindow":1000}"#
+        }
+        let state = (model.map { #""model":\#(said($0)),"# } ?? "") + #""sessionId":"0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e","thinkingLevel":"off""#
+        let models = listed.map(said).joined(separator: ",")
+        let commands = guarded ? #"{"name":"shellstar-mode","source":"extension"}"# : #"{"name":"review","source":"prompt"}"#
+        return MadeProgram { program, line in
+            guard let asked = PiJSON.parse(line), let type = asked["type"]?.string else { return }
+            switch type {
+            case "get_state": program.done(asked, "{\(state)}")
+            case "get_available_models": program.done(asked, #"{"models":[\#(models)]}"#)
+            case "get_available_thinking_levels": program.done(asked, #"{"levels":["off"]}"#)
+            case "get_commands": program.done(asked, #"{"commands":[\#(commands)]}"#)
+            default:
+                if other(program, type, asked) { return }
+                if type == "prompt", asked["message"]?.string?.hasPrefix("/shellstar-mode") == true { return program.done(asked, #"{"disposition":"handled"}"#) }
+                if type != "extension_ui_response" { program.done(asked, type == "prompt" ? #"{"disposition":"started"}"# : "{}") }
+            }
+        }
+    }
+
+    func say(_ line: String) { continuation.yield(.line(Data(line.utf8))) }
+    func update(_ body: String) { say(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":\#(body)}}"#) }
+    func words(_ text: String) { update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\#(text)"}}"#) }
+    func reply(_ request: AcpJSON, _ result: String) { say(#"{"jsonrpc":"2.0","id":\#(request["id"]?.text ?? "0"),"result":\#(result)}"#) }
+    func refuse(_ request: AcpJSON, _ message: String) {
+        say(#"{"jsonrpc":"2.0","id":\#(request["id"]?.text ?? "0"),"error":{"code":-32603,"message":"\#(message)"}}"#)
+    }
+    /// A request of the agent's to allow a command.
+    func ask(_ id: Int, _ call: String) {
+        say(#"{"jsonrpc":"2.0","id":\#(id),"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"\#(call)","kind":"execute","status":"pending","title":"rm -rf x","rawInput":{"command":"rm -rf x"}},"options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}"#)
+    }
+    func done(_ request: PiJSON, _ data: String) {
+        say(#"{"id":"\#(request["id"]?.string ?? "")","type":"response","command":"\#(request["type"]?.string ?? "")","success":true,"data":\#(data)}"#)
+    }
+    /// The program ends by itself, its last words on its standard error.
+    func end(_ status: Int32, _ words: String = "") {
+        guard over.withLock({ was in defer { was = true }; return !was }) else { return }
+        if !words.isEmpty { continuation.yield(.errorLine(words)) }
+        continuation.yield(.ended(status))
+        continuation.finish()
+    }
+
+    /// What the app wrote.
+    var log: [String] { lines.withLock { $0 } }
+    var stops: Int { log.count { $0 == "<stop>" } }
+    var methods: [String] { log.compactMap { AcpJSON.parse($0)?["method"]?.string } }
+    /// The app's answer to a request of the agent's.
+    func answer(to id: Int) -> AcpJSON? { log.lazy.compactMap(AcpJSON.parse).first { $0["method"] == nil && $0["id"]?.int == id } }
+
+    private func take(_ data: Data) -> Bool {
+        if over.withLock({ $0 }) { return false }
+        let line = String(decoding: data, as: UTF8.self)
+        lines.withLock { $0.append(line) }
+        answer(self, line)
+        return true
+    }
+    private func stop() {
+        lines.withLock { $0.append("<stop>") }
+        end(128 + SIGHUP)
+    }
+    var agent: AcpEngine.Connection { AcpEngine.Connection(output: output, send: { self.take($0) }, stop: { self.stop() }) }
+    var program: PiRpcEngine.Connection { PiRpcEngine.Connection(output: output, send: { self.take($0) }, stop: { self.stop() }) }
+}
+
+/// The option an agent says its models in, on `current`.
+private func madeModels(_ current: String, _ ids: [String]) -> String {
+    let choices = ids.map { #"{"value":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
+    return #""configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"\#(current)","options":[\#(choices)]}]"#
+}
+
+@MainActor private func madeFailure(_ work: @MainActor () async throws -> Void) async -> ChatEngineError? {
+    do { try await work() } catch { return error as? ChatEngineError ?? .refused("\(error)") }
+    return nil
+}
+
+private extension AcpWatch {
+    /// The models the engine said the session runs, nil where it said none.
+    var models: [String?] { events.compactMap { event -> String?? in if case .session(let id, let model, _) = event, id != nil || model != nil { model } else { nil } } }
+    var ending: String? { events.lazy.compactMap { event -> String?? in if case .ended(let error) = event { error } else { nil } }.first ?? nil }
+}
+
+extension Tests {
+    // MARK: The model
+
+    /// The chat says a model only once the agent confirms it: a conversation gone on with keeps the model it had, which
+    /// may be a cloud provider's. One that can't be put on the chat's does not start, and nothing is sent.
+    static func acpModelConfirmed() async throws {
+        func begin(_ harness: String, _ program: MadeProgram, resume: Bool = true) async -> (failure: ChatEngineError?, watch: AcpWatch, engine: AcpEngine) {
+            let engine = AcpEngine(harness: harness) { _, _ in program.agent }
+            let watch = AcpWatch(engine)
+            let failure = await madeFailure {
+                try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: resume ? "ses_1" : nil))
+            }
+            await watch.quiet()
+            return (failure, watch, engine)
+        }
+        func asks(_ harness: String) -> String { AcpScript.asking(harness, model: nil) }
+        /// What the app set, as "option=value".
+        func set(_ program: MadeProgram) -> [String] {
+            program.log.compactMap(AcpJSON.parse).compactMap { line in
+                switch line["method"]?.string {
+                case "session/set_config_option"?: "\(line["params"]?["configId"]?.string ?? "")=\(line["params"]?["value"]?.string ?? "")"
+                case "session/set_model"?: "set_model=\(line["params"]?["modelId"]?.string ?? "")"
+                default: nil
+                }
+            }
+        }
+        let both = ["cloud/big", "shellstar/demo-model"]
+
+        let moved = MadeProgram.acp(asks("opencode") + "," + madeModels("cloud/big", both)) { program, method, said in
+            guard method == "session/set_config_option" else { return false }
+            program.reply(said, "{\(madeModels(said["params"]?["value"]?.string ?? "", both))}")
+            return true
+        }
+        let started = await begin("opencode", moved)
+        check(started.failure == nil && set(moved) == ["model=shellstar/demo-model"] && started.watch.models == ["demo-model"] && started.watch.chat.acpNotices.isEmpty,
+              "acp: a conversation on another model is put on the chat's as it opens, and the chat says it then: \(set(moved)) \(started.watch.models)")
+        await started.engine.stop()
+
+        let refusing = MadeProgram.acp(asks("opencode") + "," + madeModels("cloud/big", both)) { program, method, said in
+            guard method == "session/set_config_option" else { return false }
+            program.refuse(said, "No such model")
+            return true
+        }
+        let refused = await begin("opencode", refusing)
+        let problem = AcpHarness.modelRefused("opencode", chosen: "demo-model", running: "cloud/big", why: "No such model")
+        check(refused.failure == .setup(problem) && problem.title == "OpenCode can’t run demo-model" && problem.words.contains("runs cloud/big")
+              && problem.words.contains("No such model.") && refused.watch.ending == problem.words && refused.watch.models.isEmpty && refusing.stops == 1,
+              "acp: an agent that keeps another model does not start, with a setup problem that says which: \(refused.failure.map { "\($0)" } ?? "-") \(refused.watch.models)")
+        let after = await madeFailure { try await refused.engine.send(ChatUserMessage(text: "Secret")) }
+        check(after != nil && !refusing.methods.contains("session/prompt"), "acp: nothing is sent to it")
+
+        let without = MadeProgram.acp(asks("opencode") + "," + madeModels("cloud/big", ["cloud/big"]))
+        let missing = await begin("opencode", without)
+        if case .setup(let problem)? = missing.failure {
+            check(problem.words.contains("doesn’t offer it") && set(without).isEmpty && without.stops == 1, "acp: nor one that doesn't offer the chat's model: \(problem.words)")
+        } else {
+            check(false, "acp: nor one that doesn't offer the chat's model: \(missing.watch.models)")
+        }
+
+        // Its answer has no error, and says that it runs the other one still.
+        let staying = MadeProgram.acp(asks("opencode") + "," + madeModels("cloud/big", both)) { program, method, said in
+            guard method == "session/set_config_option" else { return false }
+            program.reply(said, "{\(madeModels("cloud/big", both))}")
+            return true
+        }
+        let stayed = await begin("opencode", staying)
+        if case .setup? = stayed.failure { check(stayed.watch.models.isEmpty && staying.stops == 1, "acp: the agent's own word of the model it runs is the last one") }
+        else { check(false, "acp: the agent's own word of the model it runs is the last one: \(stayed.watch.models)") }
+
+        // Hermes Agent lists a custom endpoint's running model alone, and says nothing in its answer.
+        let hermes = MadeProgram.acp(asks("hermes") + #","models":{"currentModelId":"custom:omlx:other","availableModels":[{"modelId":"custom:omlx:other","name":"other"}]}"#)
+        let named = await begin("hermes", hermes)
+        check(named.failure == nil && set(hermes) == ["set_model=custom:omlx:demo-model"] && named.watch.models == ["demo-model"],
+              "acp: a model the agent doesn't list is asked for by an id made as its own are: \(set(hermes)) \(named.watch.models)")
+        await named.engine.stop()
+
+        // Goose keeps a session's provider too, and takes a model's name on the provider it is on.
+        @Sendable func goose(_ provider: String, _ model: String) -> String {
+            #""configOptions":[{"id":"provider","name":"Provider","type":"select","currentValue":"\#(provider)","options":[{"value":"openai","name":"OpenAI"},{"value":"anthropic","name":"Anthropic"}]},{"id":"model","name":"Model","category":"model","type":"select","currentValue":"\#(model)","options":[{"value":"\#(model)","name":"\#(model)"}]}]"#
+        }
+        let elsewhere = MadeProgram.acp(asks("goose") + "," + goose("anthropic", "demo-model")) { program, method, said in
+            guard method == "session/set_config_option", let value = said["params"]?["value"]?.string else { return false }
+            program.reply(said, "{\(goose("openai", value == "openai" ? "gpt-large" : value))}")
+            return true
+        }
+        let brought = await begin("goose", elsewhere)
+        check(brought.failure == nil && set(elsewhere) == ["provider=openai", "model=demo-model"] && brought.watch.models == ["demo-model"],
+              "acp: a Goose conversation of another provider's is put on the engine's first, though the model's name is the same: \(set(elsewhere)) \(brought.watch.models)")
+        await brought.engine.stop()
+
+        check(AcpHarness.modelID("new", like: "$runtime|openai|old(openai)", harness: "qwen") == "$runtime|openai|new(openai)"
+              && AcpHarness.modelID("new", like: "shellstar/old", harness: "copilot") == "shellstar/new" && AcpHarness.modelID("new", like: "old", harness: "goose") == "new"
+              && AcpHarness.modelID("new", like: "shellstar-old", harness: "vibe") == nil && AcpHarness.modelID("new", like: "cloud/old", harness: "opencode") == nil
+              && AcpHarness.modelID("new", like: nil, harness: "omp") == nil,
+              "acp: an id for a model is made only as the agent's own of the chat's engine")
+        check(AcpHarness.same("foo", "omlx/foo") && AcpHarness.same("Demo", "demo") && !AcpHarness.same("demo", "demo-model") && !AcpHarness.same("cloud/foo", "foo"),
+              "acp: a model whose own name begins as a provider's does is the same model")
+
+        // oMLX's recipe for Copilot CLI registers a model by its alias, where it has one.
+        let aliased = MadeProgram.acp(asks("copilot") + "," + madeModels("omlx/fast", ["omlx/fast", "omlx/other"]))
+        let copilot = AcpEngine(harness: "copilot", aliases: { ["fast": "demo-model"] }) { _, _ in aliased.agent }
+        let copilotWatch = AcpWatch(copilot)
+        let copilotFailure = await madeFailure { try await copilot.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) }
+        await copilotWatch.quiet()
+        check(copilotFailure == nil && copilotWatch.models == ["demo-model"] && set(aliased).isEmpty,
+              "acp: a model the agent has by its alias is the chat's: \(copilotFailure.map { "\($0)" } ?? "-") \(copilotWatch.models) \(set(aliased))")
+        await copilot.stop()
+
+        // An agent that says no model at all runs on, and says so once.
+        let silent = [MadeProgram.acp(asks("qwen")), MadeProgram.acp(asks("qwen"))]
+        let starts = Mutex(0)
+        let engine = AcpEngine(harness: "qwen") { _, _ in silent[starts.withLock { count in defer { count += 1 }; return count }].agent }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        await watch.quiet()
+        let told = watch.models
+        try await engine.setModel("big")
+        await watch.quiet()
+        check(told == [nil] && watch.chat.acpNotices.map(\.text) == [AcpHarness.modelUnsaid("qwen")] && starts.withLock { $0 } == 2,
+              "acp: an agent that says no model starts, with one notice that the app can't confirm it: \(told) \(watch.chat.acpNotices.map(\.text))")
+        await engine.stop()
+
+        // A change of the model in the chat is the agent's to confirm too, and one of its own is said.
+        let two = ["shellstar/demo-model", "shellstar/big"]
+        let stubborn = MadeProgram.acp(asks("opencode") + "," + madeModels(two[0], two)) { program, method, said in
+            guard method == "session/set_config_option" else { return false }
+            program.reply(said, "{\(madeModels(two[0], two))}")
+            return true
+        }
+        let kept = await begin("opencode", stubborn)
+        let change = await madeFailure { try await kept.engine.setModel("big") }
+        await kept.watch.quiet()
+        check(change == .refused("OpenCode didn’t change to big: it says it runs demo-model.") && kept.watch.models == ["demo-model"],
+              "acp: a change the agent says it didn't make is not said: \(change.map { "\($0)" } ?? "-") \(kept.watch.models)")
+        stubborn.update(#"{"sessionUpdate":"config_option_update",\#(madeModels(two[1], two))}"#)
+        await kept.watch.quiet()
+        stubborn.update(#"{"sessionUpdate":"config_option_update",\#(madeModels("cloud/big", two + ["cloud/big"]))}"#)
+        await kept.watch.quiet()
+        check(kept.watch.models == ["demo-model", "big"] && kept.watch.chat.acpNotices.map(\.level) == [.warning]
+              && kept.watch.chat.acpNotices.first?.text.contains("cloud/big") == true,
+              "acp: a change of the agent's own is said, with a warning when it is no model of the chat's engine: \(kept.watch.models) \(kept.watch.chat.acpNotices.map(\.text))")
+        await kept.engine.stop()
+    }
+
+    /// An agent of another version of the protocol is not talked to; a list of options in groups is one list.
+    static func acpVersions() async throws {
+        let next = MadeProgram.acp(AcpScript.asking("opencode"), version: 2)
+        let engine = AcpEngine(harness: "opencode") { _, _ in next.agent }
+        let failure = await madeFailure { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) }
+        check(failure == .setup(AcpHarness.versionRefused("opencode", said: 2)) && next.methods == ["initialize"] && next.stops == 1,
+              "acp: an agent that speaks another version of the protocol does not start, and the card says so: \(failure.map { "\($0)" } ?? "-")")
+        let grouped = AcpJSON.parse(#"{"id":"model","name":"Model","category":"model","type":"select","currentValue":"b","options":[{"group":"one","name":"One","options":[{"value":"a","name":"A"}]},{"group":"two","name":"Two","options":[{"value":"b","name":"B"},{"value":"c","name":"C"}]}]}"#)
+        check(grouped.flatMap(Acp.Option.init)?.choices.map(\.value) == ["a", "b", "c"], "acp: an option whose values come in groups has them all")
+    }
+
+    // MARK: Programs and turns
+
+    /// The new program of a change of the model that ends at once ends the chat at once, with what it said.
+    static func acpAgainFails() async throws {
+        let first = MadeProgram.acp(AcpScript.asking("opencode"))
+        let second = MadeProgram { program, _ in program.end(1, "opencode: cannot read its configuration") }
+        let starts = Mutex(0)
+        let engine = AcpEngine(harness: "opencode", patience: .seconds(60)) { _, _ in starts.withLock { $0 += 1; return $0 } == 1 ? first.agent : second.agent }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        let clock = ContinuousClock(), since = clock.now
+        let failure = await madeFailure { try await engine.setModel("big") }
+        let took = clock.now - since
+        let chat = await watch.wait(.seconds(5))
+        check(failure == .refused("OpenCode stopped (exit code 1).") && took < .seconds(20) && watch.done
+              && chat.acpNotices.map(\.text) == ["opencode: cannot read its configuration"] && watch.ending == "OpenCode stopped (exit code 1).",
+              "acp: a program that ends as it starts again on another model says why at once: \(took) \(failure.map { "\($0)" } ?? "-") \(chat.acpNotices.map(\.text))")
+    }
+
+    /// A question on its way as the person stops the turn is answered as cancelled, and nobody is asked. The next message's
+    /// are asked again.
+    static func acpAfterStop() async throws {
+        let prompts = Mutex<[AcpJSON]>([])
+        let program = MadeProgram.acp(AcpScript.asking("opencode")) { program, method, said in
+            switch method {
+            case "session/prompt":
+                if prompts.withLock({ $0.append(said); return $0.count }) == 1 {
+                    program.update(#"{"sessionUpdate":"tool_call","toolCallId":"c0","kind":"execute","status":"in_progress","title":"sleep 9"}"#)
+                    program.words("Working")
+                } else {
+                    program.ask(78, "c2")
+                }
+            case "session/cancel": program.ask(77, "c1")
+            case "" where said["id"]?.int == 77: if let asked = prompts.withLock({ $0.first }) { program.reply(asked, #"{"stopReason":"cancelled"}"#) }
+            default: return false
+            }
+            return true
+        }
+        let engine = AcpEngine(harness: "opencode", grace: .seconds(20)) { _, _ in program.agent }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.acpTexts == ["Working"] }
+        await engine.interrupt()
+        let chat = await watch.wait { $0.turns.last?.stop != nil }
+        check(program.answer(to: 77)?["result"]?["outcome"]?["outcome"]?.string == "cancelled" && chat.acpApprovals.isEmpty && chat.turns.last?.stop == .cancelled
+              && chat.session.status == .idle,
+              "acp: a question that comes after Stop is answered as cancelled and leaves no card: \(chat.acpApprovals.count) \(chat.session.status)")
+        program.ask(79, "c0")
+        await watch.wait { _ in program.answer(to: 79) != nil }
+        await watch.quiet()
+        let late = watch.chat
+        check(program.answer(to: 79)?["result"]?["outcome"]?["outcome"]?.string == "cancelled" && late.turns.count == 1 && late.acpApprovals.isEmpty
+              && late.session.status == .idle, "acp: so is one about a call of it once the turn is over: \(late.turns.count) \(late.session.status)")
+        try await engine.send(ChatUserMessage(text: "Again"))
+        let again = await watch.wait { $0.pendingApproval != nil }
+        check(again.pendingApproval != nil && program.answer(to: 78) == nil, "acp: the next turn's question is asked")
+        await engine.stop()
+    }
+
+    /// A turn the agent opens by itself, as after a task in the background, ends: by Qwen Code's word, or once the agent
+    /// has gone quiet, and by Stop without ending the program. One with a prompt in it, or a call that runs, goes on.
+    static func acpOwnTurns() async throws {
+        func made(_ harness: String, lull: Duration, grace: Duration = .seconds(20)) async throws -> (MadeProgram, AcpEngine, AcpWatch) {
+            let program = MadeProgram.acp(AcpScript.asking(harness)) { program, method, said in
+                guard method == "session/prompt", Acp.text(said["params"]?["prompt"]) == "Go" else { return false }
+                program.words("Started it.")
+                program.reply(said, #"{"stopReason":"end_turn"}"#)
+                return true
+            }
+            let engine = AcpEngine(harness: harness, grace: grace, lull: lull) { _, _ in program.agent }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            await watch.wait { $0.turns.last?.stop != nil }
+            return (program, engine, watch)
+        }
+        let (qwen, qwenEngine, qwenWatch) = try await made("qwen", lull: .seconds(60))
+        qwen.say(#"{"jsonrpc":"2.0","id":5,"method":"_qwencode/start_turn","params":{"sessionId":"ses_1","source":"background_notification","turnId":"t2"}}"#)
+        qwen.words("The tests passed.")
+        await qwenWatch.wait { $0.turns.count == 2 && $0.session.status == .working }
+        qwen.say(#"{"jsonrpc":"2.0","method":"_qwencode/end_turn","params":{"sessionId":"ses_1","reason":"end_turn","turnId":"t2","source":"background_notification"}}"#)
+        let told = await qwenWatch.wait { $0.turns.last?.stop != nil }
+        check(told.turns.count == 2 && told.turns.last?.stop == .endTurn && told.session.status == .idle && qwen.answer(to: 5)?["error"]?["code"]?.int == Acp.notFound,
+              "acp: a turn Qwen Code opens by itself ends with its word: \(told.turns.map(\.stop)) \(told.session.status)")
+        await qwenEngine.stop()
+
+        let (other, otherEngine, otherWatch) = try await made("opencode", lull: .milliseconds(200))
+        other.update(#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"make test","kind":"execute","status":"in_progress"}"#)
+        try await Task.sleep(for: .milliseconds(700))
+        let runs = otherWatch.chat
+        other.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#)
+        other.words("Done.")
+        let quiet = await otherWatch.wait { $0.turns.last?.stop != nil && $0.turns.count == 2 }
+        check(runs.turns.count == 2 && runs.turns.last?.stop == nil && quiet.turns.last?.stop == .endTurn && quiet.session.status == .idle && other.stops == 0,
+              "acp: another agent's ends once it has gone quiet, and not while a call of it runs: \(quiet.turns.map(\.stop))")
+        try await otherEngine.send(ChatUserMessage(text: "Take your time"))
+        try await Task.sleep(for: .milliseconds(700))
+        check(otherWatch.chat.turns.last?.stop == nil && otherWatch.chat.session.status == .working, "acp: a turn with a prompt in it goes on however quiet the agent is")
+        await otherEngine.stop()
+
+        let (stopped, stoppedEngine, stoppedWatch) = try await made("opencode", lull: .seconds(60), grace: .milliseconds(200))
+        stopped.words("By the way")
+        await stoppedWatch.wait { $0.turns.count == 2 }
+        try await Task.sleep(for: .milliseconds(150))
+        await stoppedEngine.interrupt()
+        let over = await stoppedWatch.wait { $0.turns.last?.stop != nil }
+        check(over.turns.last?.stop == .cancelled && stopped.stops == 0 && !stoppedWatch.done && over.acpNotices.isEmpty,
+              "acp: Stop ends such a turn and leaves the program: \(over.turns.map(\.stop)) \(stopped.stops) \(over.acpNotices.map(\.text))")
+        await stoppedEngine.stop()
+    }
+
+    /// What the agent asked and no longer waits for leaves the chat: Hermes Agent gives up on an approval after five
+    /// minutes (`approvals.timeout`) and says that the call failed, and an agent may withdraw a request by the protocol.
+    static func acpWithdrawn() async throws {
+        let program = MadeProgram.acp(AcpScript.asking("hermes")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            program.ask(9, "perm-check-1")
+            return true
+        }
+        let engine = AcpEngine(harness: "hermes") { _, _ in program.agent }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        let asked = await watch.wait { $0.pendingApproval != nil }.pendingApproval?.id ?? "-"
+        program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"perm-check-1","status":"failed"}"#)
+        let chat = await watch.wait { $0.pendingApproval == nil && $0.acpCalls.first?.status == .failed }
+        let late = await madeFailure { try await engine.respond(to: asked, choosing: "allow_once") }
+        check(chat.pendingApproval == nil && chat.acpApprovals.map(\.resolution) == [.cancelled] && chat.session.status == .working && late == .unknown(asked)
+              && program.answer(to: 9)?["error"]?["code"]?.int == Acp.requestCancelled,
+              "acp: an approval of a call that has ended is gone, and can't be allowed: \(chat.acpApprovals.map(\.resolution)) \(chat.session.status) \(program.answer(to: 9)?.text ?? "-")")
+        program.ask(10, "perm-check-2")
+        await watch.wait { $0.pendingApproval != nil }
+        program.say(#"{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":10}}"#)
+        let gone = await watch.wait { $0.pendingApproval == nil }
+        check(gone.acpApprovals.map(\.resolution) == [.cancelled, .cancelled] && gone.acpCalls.last?.status == .cancelled
+              && program.answer(to: 10)?["error"]?["code"]?.int == Acp.requestCancelled,
+              "acp: a request the agent withdraws is gone, and answered as the protocol asks: \(gone.acpApprovals.map(\.resolution)) \(gone.acpCalls.map(\.status))")
+        await engine.stop()
+    }
+}

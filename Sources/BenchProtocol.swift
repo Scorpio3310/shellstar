@@ -500,7 +500,7 @@ extension BenchExport {
         var evals: [String: Eval] = [:], order: [String] = []
         var input: Int?, cache: Int?, output: Int?, errored = 0, last = result.started
         for run in cells {
-            let model = result.model(of: run), harness = result.harnesses.first { $0.id == run.harness }
+            let model = result.model(of: run)
             let place = result.models.firstIndex(of: model) ?? 0
             let name = "\(run.task)__\(run.harness)" + (result.matrix ? "__m\(place + 1)" : "") + "__r\(run.repeat)"
             let agentEnd = run.started.addingTimeInterval(run.wall), verifyEnd = agentEnd.addingTimeInterval(run.verdict.seconds)
@@ -520,7 +520,7 @@ extension BenchExport {
                 "config": ["trial_name": name, "timeout_multiplier": result.settings.patience,
                            "agent": ["name": run.harness, "model_name": model,
                                      "kwargs": ["max_turns": result.provenance?.tasks.first { $0.id == run.task }?.maxTurns ?? result.settings.maxTurns]]],
-                "agent_info": ["name": run.harness, "version": harness?.version ?? "unknown",
+                "agent_info": ["name": run.harness, "version": result.version(of: run) ?? "unknown",
                                "model_info": ["name": model, "provider": result.setup.engine]],
                 "started_at": stamp(run.started), "finished_at": stamp(verifyEnd),
                 "agent_execution": ["started_at": stamp(run.started), "finished_at": stamp(agentEnd)],

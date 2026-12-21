@@ -345,9 +345,9 @@ struct Tests {
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
-        /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, and =instructions
-        /// those of a project's instructions on its page and in their sheet, and =welcome only those of a first start and of
-        /// a project with no model.
+        /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
+        /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, and
+        /// =welcome only those of a first start and of a project with no model.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -757,6 +757,11 @@ struct Tests {
                 try renderSlash(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "bench" {
+                try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
+                try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "approval" {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -960,9 +965,13 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcommands" { try await chatCommands(temp); return }
         // SHELLSTAR_TEST_ONLY=attach runs the checks of what goes with a message in the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "attach" { try await chatAttachments(temp); return }
+        // SHELLSTAR_TEST_ONLY=chatonce runs the checks of what a chat does once, with everything it was given, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatonce" { try await chatOnce(temp); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
+        // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
         let store = Store(temp)
@@ -1764,6 +1773,7 @@ struct Tests {
         try await settingsWindow(temp)
         try await benchmark(temp)
         try await benchMatrix(temp)
+        try await benchTrust(temp)
         try await browser(temp)
         try await hooks(temp)
         try await chatClaude()
@@ -1777,6 +1787,7 @@ struct Tests {
         try await chatPi(temp)
         try await chatAttachments(temp)
         chatSyntax()
+        try await chatOnce(temp)
         try await instructions(temp)
         try await security(temp)
         try harnessTables(temp)

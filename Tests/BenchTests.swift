@@ -1472,8 +1472,17 @@ extension Tests {
         check(archive.load(result.id) == result && archive.all().map(\.id) == [later.id, result.id] && mode == 0o600
               && (try? archive.save(bad)) == nil && archive.load("../x") == nil,
               "A result is written privately, reads back the same, and history lists the newest first")
-        archive.delete(later.id)
-        check(archive.all().map(\.id) == [result.id], "A result can be deleted")
+        let bin = root.appendingPathComponent("results-trash")
+        var kept = archive
+        kept.recycle = {
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: $0, to: bin.appendingPathComponent($0.lastPathComponent))
+        }
+        check(kept.trash(later.id) && archive.all().map(\.id) == [result.id] && !kept.trash("../escape")
+              && FileManager.default.fileExists(atPath: bin.appendingPathComponent(later.id + ".json").path),
+              "A result goes to the Trash, whole, from where it can be put back")
+        kept.recycle = { _ in throw CocoaError(.featureUnsupported) }
+        check(!kept.trash(result.id) && archive.all().map(\.id) == [result.id], "Where there is no Trash the result stays")
 
         let csv = BenchExport.csv(result), lines = csv.split(separator: "\n", omittingEmptySubsequences: false)
         check(lines.count == result.runs.count + 7 && lines[0].hasPrefix("task,harness,repeat,order,outcome,score")
@@ -1834,7 +1843,8 @@ extension Tests {
         let shipped = BenchSuite.available(in: folder)
         // These checks are about the suite of before, as a Mac without the Work suite has it; the tiers have their own checks.
         let suites = shipped.filter { $0.id == "core" }
-        let archive = BenchArchive(folder: root.appendingPathComponent("window-results"))
+        var archive = BenchArchive(folder: root.appendingPathComponent("window-results"))
+        archive.recycle = { _ in throw CocoaError(.featureUnsupported) }
         // The window measures and deletes its own runner's run folders: these checks', never the Mac's.
         let runs = root.appendingPathComponent("window-runs")
         var runner = BenchRunner(engine: inertEngine)
@@ -1946,8 +1956,12 @@ extension Tests {
               "Run Again sets up the same harnesses and tasks")
         picker.noteBenchmark(model.history)
         check(picker.benchmarkVerdict.hasPrefix("With \(large): Pi 100%"), "Settings says the last finished result in a line")
+        // This archive has no Trash: the window asks, and only its answer deletes the result for good.
+        model.trash(paused)
+        check(model.undisposed == paused && model.history.map(\.id) == [paused.id, sample.id] && archive.load(paused.id) != nil,
+              "Where there is no Trash, Move to Trash asks before the result goes for good")
         model.delete(paused)
-        check(model.history.map(\.id) == [sample.id] && archive.load(paused.id) == nil, "A result can be deleted from the history")
+        check(model.history.map(\.id) == [sample.id] && archive.load(paused.id) == nil, "Once told so, the result is deleted")
 
         // The app's window: made once, from the Window menu, and a quit asks while a run is under way.
         let delegate = AppDelegate(forceWindow: true, state: picker)

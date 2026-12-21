@@ -175,8 +175,8 @@ struct OllamaEngine: Engine {
         // Every model a harness could use runs at the server's window, and a longer prompt is cut without a word.
         if let floor = harness.minimum, window < floor {
             catalog.issue = "Ollama \(estimated ? "most likely gives" : "gives") a \(Catalog.size(window)) context window, and \(harness.name) needs "
-                + "\(Catalog.size(floor)). Ollama cuts longer prompts without saying so. Quit Ollama and start it from \(appName), which "
-                + "sets OLLAMA_CONTEXT_LENGTH to \(Catalog.size(context)), or set OLLAMA_CONTEXT_LENGTH to \(floor) or more where Ollama starts."
+                + "\(Catalog.size(floor)). Ollama cuts longer prompts without saying so. Set Context length in Ollama's settings to 64K or more, or quit "
+                + "Ollama and start it from \(appName), which gives \(Catalog.size(context)). A server started by hand takes OLLAMA_CONTEXT_LENGTH."
         }
         return catalog
     }

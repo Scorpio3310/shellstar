@@ -69,15 +69,28 @@ enum ChatFinding {
         }
     }
 
-    /// Every match in the column, in its order.
-    static func matches(_ blocks: [ChatBlock], _ query: String) -> [ChatFindMatch] {
+    /// Every match in the column, in its order. `kept` has how many each block had when it was last asked: the column asks
+    /// at every word that comes, and only a block that is not as it was is gone through again.
+    static func matches(_ blocks: [ChatBlock], _ query: String, kept: Kept? = nil) -> [ChatFindMatch] {
         guard !query.isEmpty else { return [] }
+        if let kept, kept.query != query { (kept.query, kept.counts) = (query, [:]) }
         var all: [ChatFindMatch] = []
         for block in blocks {
-            let count = texts(block).reduce(0) { $0 + ranges(of: query, in: $1).count }
+            let count: Int
+            if let known = kept?.counts[block.id], known.block == block { count = known.count } else {
+                count = texts(block).reduce(0) { $0 + ranges(of: query, in: $1).count }
+                kept?.counts[block.id] = (block, count)
+                kept?.made += 1
+            }
             all += (0 ..< count).map { ChatFindMatch(block: block.id, index: $0) }
         }
         return all
+    }
+    /// How many matches each block has of what is looked for.
+    final class Kept {
+        fileprivate var query = "", counts: [String: (block: ChatBlock, count: Int)] = [:]
+        /// How many times a block was gone through, for the checks.
+        fileprivate(set) var made = 0
     }
 
     /// What one block marks, with the chosen match of the whole column.

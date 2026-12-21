@@ -76,7 +76,7 @@ struct ChatConversationView: View {
         let placed = ChatBlock.ending(made.filter { $0.id != pinnedPlan?.id }, phase: conversation.phase, setup: conversation.setup)
         let blocks = placed.map(\.block)
         let looking = conversation.find.looking
-        let matches = looking.map { ChatFinding.matches(blocks, $0) } ?? []
+        let matches = looking.map { ChatFinding.matches(blocks, $0, kept: conversation.found) } ?? []
         let chosen = matches.isEmpty ? nil : matches[min(conversation.find.current, matches.count - 1)]
         // The newest reply's actions always show; the others' while the pointer is over their turn.
         let newest = placed.last { if case .footer = $0.block { true } else { false } }?.turn

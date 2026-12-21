@@ -161,6 +161,22 @@ extension Tests {
         let before = kept.made
         _ = ChatBlock.placed(turns, folder: "/p", reverted: ["x", "y"], kept: kept)
         check(kept.made == before + 51, "A part taken back has them all made again")
+        chatSpeedFind()
+    }
+
+    /// Find open while the model writes.
+    @MainActor private static func chatSpeedFind() {
+        let kept = ChatFinding.Kept()
+        var blocks = ChatBlock.of(talk(50)), same = true
+        let count = blocks.count
+        for word in 0 ..< 100 {
+            let live = ChatText(text: String(repeating: "Answer ", count: word + 1), streaming: true)
+            let now = blocks + [.text(ChatItem(id: "live", content: .assistant(live)), live)]
+            same = same && ChatFinding.matches(now, "answer", kept: kept) == ChatFinding.matches(now, "answer")
+        }
+        check(same && kept.made == count + 100, "Find goes through what is written, not through what was: \(kept.made) blocks gone through for 100 words after \(count) blocks")
+        blocks.removeLast()
+        check(ChatFinding.matches(blocks, "question", kept: kept).count == 50, "Other words are looked for everywhere")
     }
 
     @MainActor private static func chatSpeedCards(_ root: URL) async throws {

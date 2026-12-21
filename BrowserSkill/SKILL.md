@@ -19,7 +19,7 @@ Each command prints a short reply. A reply to an action says what changed on the
 2. **Act by ref.** `open` lists the page's controls, each with a ref like `e12`. Use refs from the latest reply that lists them.
 3. **Read the reply.** After an action, the reply shows what changed: `+` for a new control, `~` for one that changed, and `Message:` lines for what the page said. When another page loaded, it lists the whole page. Take a `snapshot` only when you need the whole list again. `Still busy` means the page is still working: `wait` for what you expect.
 4. **When the person has the browser, stop.** A reply that the person has the browser means: do not retry and do not find another way. Say what you wanted to do, and wait until they hand it back.
-5. **Blocked means no.** Pages on this Mac (localhost, 127.0.0.1, `*.localhost`, `*.test`) open at once. Any other site asks the person first, and the command waits for the answer. If a site is not allowed, do not reach it another way: ask the person.
+5. **Blocked means no.** Pages on this Mac (localhost, 127.0.0.1, `*.localhost`, and the `*.test` names it answers for itself) open at once. Any other site asks the person first, and the command waits for the answer. If a site is not allowed, do not reach it another way: ask the person.
 6. **Keep replies small.** `find` or `text` for one thing, `snapshot e12` for one part of the page, `--all` only when you need the headings and text too.
 7. **Clear only to test.** Clear data to try a sign-up or a sign-in afresh on the project's own pages, or when the person asks. It signs the person out too.
 

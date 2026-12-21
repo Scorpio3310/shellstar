@@ -321,7 +321,7 @@ enum DevServerSource: Sendable, Equatable {
     }
 
     /// The address to open for a page on this Mac, or nil for any other: http or https to loopback, `localhost`,
-    /// `*.localhost` or `*.test`, by the browser policy's own reading of the host. A server that listens on every
+    /// `*.localhost` or a `*.test` of this Mac, by the browser policy's own reading of the host. A server that listens on every
     /// address prints `0.0.0.0` or `[::]`; the Mac's own loopback address reaches it, so that is what opens.
     nonisolated static func page(_ url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",

@@ -330,7 +330,7 @@ struct ContextMeter: View {
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
                     Capsule().fill(warning ? Color.orange : Color.accentColor)
-                        .frame(width: max(3, proxy.size.width * min(1, max(0, fraction))))
+                        .frame(width: fraction > 0 ? max(3, proxy.size.width * min(1, fraction)) : 0)
                 }
             }
             .frame(width: Self.width, height: 4)
@@ -367,14 +367,17 @@ struct ContextAnchorKey: PreferenceKey {
 struct ContextStatusLabel: View {
     let item: StatusItem
     var open = false
+    /// Without its word, "Context", in a bar with little room.
+    var tight = false
     /// Its short form, "8K" for "8K of 128K", in a bar too narrow for the whole. It is never cut.
     var short = false
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: item.symbol).imageScale(.small).accessibilityHidden(true)
-            Text(short ? item.short ?? item.text : item.text).fixedSize()
+            // The small bar after the figure says what it is; a context that is almost full has the mark of a warning.
+            if item.marked { Image(systemName: item.symbol).imageScale(.small).accessibilityHidden(true) }
+            Text(item.said(tight: tight, short: short)).fixedSize()
             if let fraction = item.fraction {
                 ContextMeter(fraction: fraction, warning: item.pressure != .normal).padding(.leading, 3)
             }
@@ -460,7 +463,7 @@ struct ContextPopover: View {
                         }
                         Text(percent).font(.system(size: 24, weight: .semibold)).monospacedDigit()
                     }
-                    .foregroundStyle(panel.crowded ? AnyShapeStyle(Color.orange) : AnyShapeStyle(HierarchicalShapeStyle.primary))
+                    .foregroundStyle(panel.crowded ? AnyShapeStyle(ChatInk.warning) : AnyShapeStyle(HierarchicalShapeStyle.primary))
                 }
                 Text(panel.headline).font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
                 Spacer(minLength: 4)

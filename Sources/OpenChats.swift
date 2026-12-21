@@ -62,6 +62,8 @@ final class OpenChats {
     private(set) var fontFamily = TerminalFont.system
     var font: NSFont { TerminalFont.font(fontSize, family: fontFamily) }
     private(set) var theme = TerminalTheme.light
+    /// A chat's turn stopped because its engine did not answer.
+    @ObservationIgnored var unanswered: (OpenChat) -> Void = { _ in }
     /// Counts the requests to put the keyboard into the shown chat's terminal. The window watches it.
     private(set) var focusRequests = 0
     @ObservationIgnored private var focusHandled = 0
@@ -250,6 +252,7 @@ final class OpenChats {
     /// icon and notifies. While it waits, a later call that says more replaces what the notification says.
     private func signalled(_ chat: OpenChat, _ call: ChatCall) {
         guard chats.contains(where: { $0 === chat }) else { return }
+        defer { if call.unanswered { unanswered(chat) } }
         guard chat.id != shownID || !effects.active() else { chat.heard(call); return }
         let first = !chat.attention
         guard first || (!call.plain && call != chat.call) else { return }

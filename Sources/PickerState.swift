@@ -235,6 +235,7 @@ final class PickerState {
         watch.engines = { [weak self] in self?.watchedEngines ?? [] }
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
+        terminals.unanswered = { [weak self] in self?.unanswered($0) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         // Writing to the agent in the chat gives it back the browser it waits for.
@@ -661,9 +662,28 @@ final class PickerState {
     }
     func available(_ path: String) -> Bool { !missing.contains(path) }
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
-    var unresponsive: Bool { misses >= 3 }
+    var unresponsive: Bool { misses >= 3 || doubted && misses > 0 }
     var status: String {
-        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running" : catalog.message
+        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running"
+            : doubted && catalog.state == .ready ? "Asking \(engine.name) again…" : catalog.message
+    }
+    /// The engine did not answer a chat, and has not answered the window since. What the window last heard, that it runs,
+    /// is from before that.
+    var doubted: Bool { doubt?.engine == engine.identity }
+    private var doubt: (engine: String, asked: Int)?
+    /// A chat's turn stopped because its engine did not answer: the engine is asked at once, and not only with the next
+    /// round. One that has stopped is offered for starting in the chat's own notification, which has said it already.
+    private func unanswered(_ chat: OpenChat) {
+        guard let engine = chat.engine else { return }
+        let shown = engine.identity == self.engine.identity
+        if shown { doubt = (engine.identity, retrievals) }
+        Task {
+            let found: Catalog.State
+            if shown { await renew(); found = catalog.state } else { found = await services.health(engine) }
+            guard found == .offline, startable(engine), let start = NoticeAction.start(engine.kind), terminals.notifies,
+                  chat.attention, let call = chat.call, call.unanswered else { return }
+            terminals.effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: false, action: start))
+        }
     }
 
     func begin() {
@@ -767,6 +787,8 @@ final class PickerState {
         switch trouble {
         case .server(let id):
             guard let asked = watchedEngines.first(where: { $0.identity == id }) else { return false }
+            // Every chat on it has said that it did not answer. Nothing is said twice.
+            if watched.filter({ $0.engine?.identity == id }).allSatisfy({ $0.trouble?.unanswered == true }) { return false }
             // Starting it is offered as the window offers it: when nothing answers, for an engine the app can start whose
             // own program is there.
             let start = startable(asked) && watch.found[id] == .offline ? NoticeAction.start(asked.kind) : nil
@@ -1141,10 +1163,11 @@ final class PickerState {
         let here = (chat.engine ?? engine).identity == engine.identity
         // In the Chat view the context is the one count and window that the context's popover and the strip over the
         // composer say as well (see `shownContext`). In the terminal the window is the engine's for the model, as ever.
-        var window: Int?, usage = chat.usage
-        if chat.conversation != nil {
+        var window: Int?, usage = chat.usage, uncounted: StatusItem.Uncounted?
+        if let conversation = chat.conversation {
             let shown = shownContext(chat)
             window = shown?.window
+            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.fresh) } }
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
@@ -1152,7 +1175,8 @@ final class PickerState {
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
-            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window)
+            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window,
+            newest: chat.conversation?.meter.newest, uncounted: uncounted)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }
@@ -1170,6 +1194,8 @@ final class PickerState {
             guard turn == retrievals else { return }
             retrieval = nil
             if asked.identity == engine.identity { apply(answer) }
+            // Asked after the chat's request went unanswered, it says how the engine is now.
+            if let doubt, doubt.engine == asked.identity, turn > doubt.asked, answer.state != .timeout { self.doubt = nil }
         }
         retrieval = (asked.identity, task)
         await task.value

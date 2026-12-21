@@ -191,7 +191,8 @@ extension Tests {
             hub.tabProblems[id] = nil
             _ = try await tab.evaluate("document.querySelector('\(ref)').click()", in: .page)
             check(await until { hub.tabProblems[id] == line }, "\(what) goes nowhere, and the pane says why: \(hub.tabProblems[id] ?? "nothing")")
-            check(tab.url == server.url("/links"), "The page stays: \(String(describing: tab.url))")
+            // WebKit names the address it was sent on to until the refusal has reached it.
+            check(await until { tab.url == server.url("/links") }, "The page stays: \(String(describing: tab.url))")
         }
         guard let record = hub.groups[id]?.agentRecord else { return }
         let count = hub.records(id).count

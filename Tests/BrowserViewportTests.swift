@@ -116,13 +116,13 @@ extension Tests {
               && tab.webView.bounds.size == CGSize(width: 390, height: 844),
               "Laid out at a phone's size away from the pane, the tab's own window takes that size, and the change is told")
         check(await viewportUntil { await engineValue(tab, "innerWidth + 'x' + innerHeight") == "390x844" }, "The page itself is 390 by 844 CSS pixels")
-        // The page's load may have told of changes of its own since. A new size tells its change at once.
+        // The page may have told of changes of its own while it was waited for. A size tells its change at once.
         let before = changes
         tab.resize(phone)
         check(changes == before, "The same size again changes nothing")
         let tablet = BrowserViewport.named("tablet")!
         tab.resize(tablet)
-        check(tab.webView.bounds.size == CGSize(width: 820, height: 1180) && changes == 2, "Another size, another window size")
+        check(tab.webView.bounds.size == CGSize(width: 820, height: 1180) && changes == before + 1, "Another size, another window size")
         tab.resize(.fit)
         check(tab.layout == .fit && tab.webView.bounds.size == BrowserTab.standardSize && window?.contentView?.bounds.size == BrowserTab.standardSize,
               "Fit again, it gets the size it had before")

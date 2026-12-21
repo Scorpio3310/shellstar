@@ -1813,11 +1813,15 @@ extension Tests {
         setup.browser = { nil }
         setup.hooks = { nil }
         setup.network = { nil }
-        let listed = Shared<[Chat]>([])
+        let listed = Shared<[Chat]>([]), held = Shared(false)
         let store = Store(base.appendingPathComponent("settings"))
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
-        let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") },
-                                chats: { _ in listed.get() }, fetch: { _, _ in result }, services: inert, setup: setup)
+        // Claude Code's list, which a check holds back to see what the page shows while it is read.
+        let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in
+            let limit = Date().addingTimeInterval(10)
+            while held.get(), Date() < limit { usleep(5_000) }
+            return listed.get()
+        }, fetch: { _, _ in result }, services: inert, setup: setup)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         state.terminals.chatMode.engine = { chat, _ in FakeChatEngine(harness: chat.tool) }
         state.catalog = result
@@ -1895,6 +1899,7 @@ extension Tests {
         state.loadChats()
         check(await until { state.chats.count == 2 && state.chats.first?.inView == true && state.chats.filter({ $0.id == session }).count == 1 },
               "Listed by its harness too, it is listed once, as the Chat view's")
+        check(state.chats.allSatisfy { $0.time < Date() }, "No time in the list is later than now, as its harness's file may have (QA round 5, R10)")
         // Forgotten only when its harness's records say it is not there, and never while its chat is open (code review 2).
         state.forget(state.viewChatRecord())
         state.noteViewChats()
@@ -1913,8 +1918,20 @@ extension Tests {
               "One whose records could not be read stays, open or not")
         state.stillThere = { _ in .gone }
         listed.set([])
+        held.set(true)
         state.loadChats()
+        let early = await until { !state.chats.contains(where: \.inView) }
+        let shownEarly = state.chats.map(\.title)
+        held.set(false)
+        check(early && shownEarly == ["Fix the cart"],
+              "The page drops it before the harnesses' lists are read again, not one visit later (QA round 5, R9): \(shownEarly)")
         check(await until { state.chats.isEmpty && state.viewChatRecord().isEmpty }, "Closed, one its harness has no more leaves the record")
+        let moment = Date()
+        let times = PickerState.past([Chat(id: "a", title: "a", time: moment.addingTimeInterval(0.4)), Chat(id: "b", title: "b", time: moment),
+                                      Chat(id: "c", title: "c", time: moment.addingTimeInterval(-60))], now: moment)
+        check(times.map(\.id) == ["a", "b", "c"] && times.prefix(2).allSatisfy { $0.time <= moment.addingTimeInterval(-1) }
+              && times[2].time == moment.addingTimeInterval(-60),
+              "A time ahead of the clock reads as a moment ago, not \"in 0s\", and the list keeps its order (QA round 5, R10)")
         await state.settled()
         check(store.viewChats().isEmpty, "And its file")
 

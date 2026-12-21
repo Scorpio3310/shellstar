@@ -917,6 +917,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp" { try await acp(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp-live" { try await acpLive(); return }
+        // SHELLSTAR_TEST_ONLY=trust-live is the folder question's check in the VM, against a real harness.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "trust-live" { try await trustLive(); return }
         // SHELLSTAR_TEST_ONLY=pi runs the checks of the Chat view's Pi engine alone; pi-live is its check in the VM.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "pi" { try await chatPi(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "pi-live" { try await piLive(); return }

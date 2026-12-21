@@ -151,6 +151,9 @@ struct ChatModeHost {
     /// Why the chat cannot open the conversation by this id: another chat or a program outside the app has it open (see
     /// `OpenChats.writing`). Nil when nobody else writes it, and until `OpenChats` lists the chat.
     var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?
+    /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
+    /// Nil asks nothing: the app sets it.
+    var trust: ChatFolderGate?
 }
 
 /// How a run in Chat mode is doing, in the terms a chat in its terminal uses (see `ChatActivity`), so that its row, the

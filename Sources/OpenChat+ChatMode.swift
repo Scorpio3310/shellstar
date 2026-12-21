@@ -119,6 +119,7 @@ extension OpenChat {
             guard let self else { return nil }
             return self.chatMode.writing?(self, session)
         }
+        controller.gate = chatMode.trust
         if let left {
             controller.reverted = left.reverted
             controller.untold = left.untold

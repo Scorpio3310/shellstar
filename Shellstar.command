@@ -515,7 +515,9 @@ set_runner() {
   esac
 }
 # What starts the harness on ENGINE: RUNNER, and on oMLX the app's helper for a harness that oMLX has no
-# integration for. oMLX's own harnesses are started by omlx-cli as they always were.
+# integration for. oMLX's own harnesses are started by omlx-cli as they always were. The Chat view's OpenCode
+# on oMLX goes through the helper first, which makes it ask after the person's shell files ran (the helper's
+# --run does the same for the other engines).
 set_launcher() {  # TOOL → LAUNCHER
   local i
   LAUNCHER=("${RUNNER[@]}")
@@ -523,6 +525,8 @@ set_launcher() {  # TOOL → LAUNCHER
   for ((i=0; i<${#OWN_IDS[@]}; i++)); do
     if [ "${OWN_IDS[i]}" = "$1" ]; then LAUNCHER=("$HELPER" --run omlx); return 0; fi
   done
+  if ((PIPED)) && [ "$1" = opencode ] && [ "${PIPE_WORDS[0]:-}" = acp ]; then LAUNCHER=("$HELPER" --asks "${LAUNCHER[@]}"); fi
+  return 0
 }
 # What the header says the menu is for: the engine whose models it shows, in few enough letters.
 engine_tag() { if [ "$ENGINE" = endpoint ]; then printf 'your endpoint'; else printf '%s' "$ENGINE_NAME"; fi; }

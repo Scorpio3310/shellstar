@@ -44,9 +44,15 @@ struct ChatHistory: Equatable, Sendable {
             (history.permission, history.effort) = CodexHistory.settings(read.lines)
             return history
         default:
-            return nil
+            // An ACP agent whose sessions are files the app reads. The others say a conversation's turns only as they
+            // go on with it, and such a chat begins its program once it is shown (`ChatSessionController.asleep`).
+            return AcpHarness.harnesses.contains(harness) ? acp(harness: harness, session: session) : nil
         }
     }
+
+    /// An ACP agent's conversation from its own files. None is read yet: `AcpHistory.read(harness:session:)` takes the
+    /// place of this once it is there.
+    static func acp(harness: String, session: String) -> ChatHistory? { nil }
 
     /// Events added up as a run's are.
     static func of(_ events: [ChatEvent], harness: String, folder: String) -> ChatHistory {

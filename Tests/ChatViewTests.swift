@@ -964,6 +964,31 @@ extension Tests {
         try render(window, "ChatView-NearlyFull-" + suffix, Self.chatViewSize)
         terminals.close(full)
 
+        // Codex's hooks wait for trust: the card over the composer asks, as Codex's terminal does.
+        let hooks = [ChatHookTrust.Hook(key: "/<session-flags>/config.toml:post_tool_use:0:0", hash: "sha256:74da", event: "postToolUse",
+                                        command: HookWiring.command + " codex PostToolUse", source: "sessionFlags"),
+                     ChatHookTrust.Hook(key: "/<session-flags>/config.toml:stop:0:0", hash: "sha256:07ce", event: "stop",
+                                        command: HookWiring.command + " codex Stop", source: "sessionFlags"),
+                     ChatHookTrust.Hook(key: "/Users/someone/.codex/config.toml:stop:0:0", hash: "sha256:9a1b", event: "stop",
+                                        command: "say 'Codex is done'", source: "user", changed: true)]
+        let trusting = TrustingChatEngine(hooks)
+        let hooked = OpenChat.still(folder: folder, model: large, tool: "codex", mode: .resume, phase: .running, title: "Run the cart tests.")
+        hooked.note(session: "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d")
+        terminals.add(hooked)
+        let review = ChatSessionController(harness: "codex", folder: folder, model: large, permission: .auto, session: hooked.session) { _ in trusting }
+        hooked.enterChat(review, resting: false)
+        review.load(nil)
+        Task { try? await review.send("Run the cart tests.") }
+        spin { review.hookTrust != nil && review.turns.last?.stop != nil }
+        state.show(hooked)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        check(review.hookTrust?.hooks == hooks && review.status == .idle, "A Codex chat whose hooks wait for trust shows the card · " + suffix)
+        try render(window, "ChatView-HookTrust-" + suffix, Self.chatViewSize)
+        try render(AnyView(ChatHookTrustCard(conversation: review, listed: true).frame(width: ChatColumn.width).padding(20)
+                    .background(ChatColumn.page)),
+                   "ChatView-HookTrustList-" + suffix, CGSize(width: ChatColumn.width + 40, height: 260))
+        terminals.close(hooked)
+
         // What fills the context, as Claude Code answers /context.
         let (report, reportChat, _) = chat("claude", permission: .acceptEdits, message: "/context", events: [
             .notice(id: "context-1", ChatNote(level: .info, text: CartScript.context)),

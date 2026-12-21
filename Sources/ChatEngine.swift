@@ -64,6 +64,12 @@ protocol ChatEngine: AnyObject, Sendable {
     func setEffort(_ effort: String) async throws
     /// Ends the program and everything it started, as closing a chat in the window does.
     func stop() async
+    /// The run's hooks that wait for the person's trust before the harness runs them, as Codex asks "Hooks need review"
+    /// in its terminal (see `ChatHookTrust`). Asked once the program runs. Empty for a harness that runs its hooks
+    /// without asking.
+    func hooksToReview() async -> [ChatHookTrust.Hook]
+    /// Trusts `hooks` as the harness's own review does, for this run from its next turn on and for the runs after it.
+    func trustHooks(_ hooks: [ChatHookTrust.Hook]) async throws
     /// The commands the harness offers in the composer's `/` menu, as far as the engine knows them now. The list can
     /// change once the program has started; the engine says each new one with `ChatEvent.commands`.
     var commands: [ChatCommand] { get }
@@ -103,6 +109,9 @@ extension ChatEngine {
     func setMode(_ id: String) async throws { try await setPermission(ChatPermission(rawValue: id)) }
     nonisolated var models: [ChatModelOption] { [] }
     nonisolated var capabilities: ChatCapabilities { .standard(harness) }
+    /// A harness that asks nobody to trust its hooks has none waiting.
+    func hooksToReview() async -> [ChatHookTrust.Hook] { [] }
+    func trustHooks(_ hooks: [ChatHookTrust.Hook]) async throws { throw ChatEngineError.unsupported("trust hooks") }
     /// The app's own choices are its options, by their names.
     func respond(to approval: String, choosing choice: String) async throws {
         guard let option = ChatApproval.Option(rawValue: choice) else { throw ChatEngineError.unknown(choice) }

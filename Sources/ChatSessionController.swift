@@ -83,6 +83,9 @@ final class ChatSessionController {
     private(set) var capabilities: ChatCapabilities
     /// What the Chat view has open: the tool call looked at, thinking, a turn's changes.
     var folds = ChatFolds()
+    /// The run's hooks that wait for the person's trust before the harness runs them (`ChatEngine.hooksToReview`): the
+    /// card over the composer asks. Nil while none wait, once the person has answered, and while no program runs.
+    private(set) var hookTrust: ChatHookTrust?
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
     /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
@@ -113,6 +116,13 @@ final class ChatSessionController {
     @ObservationIgnored private var stopping = false
     /// The run's key for the fingerprints of its tool calls (see `HookStep`). It is never kept.
     @ObservationIgnored private var key = SymmetricKey(size: .bits256)
+    /// The person said Not Now to the hooks: the card does not come back while the chat is in Chat mode.
+    @ObservationIgnored private var hooksPutOff = false
+    /// The harness's records were read and had nothing of the conversation, or there were none to read.
+    @ObservationIgnored private var unread = false
+    /// Why another program writes the conversation by this id now, here or outside the app (see `OpenChats.writing`),
+    /// asked before each message goes. Nil when nobody else does.
+    @ObservationIgnored var writers: (@MainActor (_ session: String) -> String?)?
 
     init(harness: String, folder: String, model: String, permission: ChatPermission? = nil, session: String? = nil,
          make: @escaping @MainActor (ChatStart) throws -> any ChatEngine) {
@@ -180,6 +190,7 @@ final class ChatSessionController {
     /// turns, which the records may hold too, and they are left as they are.
     func load(_ history: ChatHistory?) {
         defer { loaded = true }
+        unread = history == nil
         guard runs == 0, let history else { return }
         earlier = history.turns
         before = history.usage
@@ -191,6 +202,20 @@ final class ChatSessionController {
     func note(_ text: String?) { notice = text }
     /// The next program waits for `task`.
     func hold(until task: Task<Void, Never>) { hold = task }
+
+    /// A conversation from the last time the app ran whose turns no records the app reads show, as an ACP agent's: only
+    /// its program says them again as it goes on with it (`ChatCapabilities.replays`, `session/load`). Nothing has run
+    /// since, and the chat shows nothing until it does (see `wake`).
+    var asleep: Bool {
+        phase == .resting && engine == nil && loaded && unread && earlier.isEmpty && transcript.turns.isEmpty && recorded
+            && session != nil && capabilities.replays
+    }
+    /// Begins the program of a conversation that is `asleep`, once its chat is shown, to have it say the turns so far.
+    /// Nothing is sent: the chat waits for the person's message as before, with its program running.
+    func wake() {
+        guard asleep else { return }
+        begin()
+    }
 
     /// Starts the harness on the conversation, resumed by its id when it has one. Nothing happens while a run is on.
     func begin() {
@@ -230,6 +255,7 @@ final class ChatSessionController {
                 // The program runs and takes messages, also where it says so only later, as Claude Code does: its
                 // first turn may be under way before then, and is stopped and told of as any other.
                 self?.started(run)
+                self?.reviewHooks(made, run: run)
                 return true
             } catch {
                 self?.failed(error, run: run)
@@ -244,6 +270,7 @@ final class ChatSessionController {
         if engine == nil { begin() }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
         guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
+        try unshared()
         // Codex says the past turns all at once as it starts. They are heard out before the message goes, and what it
         // says from then on is this run's own.
         if replaying { await settled() }
@@ -269,6 +296,7 @@ final class ChatSessionController {
         if engine == nil { begin() }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
         guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
+        try unshared()
         if replaying { await settled() }
         replaying = false
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
@@ -278,6 +306,37 @@ final class ChatSessionController {
             try await engine.compact()
         }
     }
+    /// Throws why the conversation does not take what is asked now: another program opened it after this chat did, in
+    /// another chat here or outside the app, and two programs writing one conversation lose each other's messages. It
+    /// is asked again before each message, and costs a look at the process list.
+    private func unshared() throws {
+        if let id = session, let writer = writers?(id) { throw ChatEngineError.refused(writer) }
+    }
+
+    /// Trust and Continue on the card over the composer: the harness trusts the hooks as its own review does, and runs
+    /// them from the next turn on.
+    func trustHooks() async throws {
+        guard let hookTrust else { return }
+        let engine = try live()
+        try await engine.trustHooks(hookTrust.hooks)
+        if self.engine === engine { self.hookTrust = nil }
+    }
+    /// Not Now: the hooks stay untrusted and do not run, and the card goes for as long as the chat is in Chat mode. The
+    /// harness asks again when it starts in its terminal.
+    func putOffHooks() {
+        hooksPutOff = true
+        hookTrust = nil
+    }
+    /// Asks the engine, once its program runs, which hooks wait for trust.
+    private func reviewHooks(_ engine: any ChatEngine, run: Int) {
+        guard !hooksPutOff else { return }
+        Task { [weak self] in
+            let waiting = await engine.hooksToReview()
+            guard let self, run == self.runs, self.engine === engine, !self.hooksPutOff else { return }
+            self.hookTrust = waiting.isEmpty ? nil : ChatHookTrust(hooks: waiting)
+        }
+    }
+
     /// Stops the turn that runs. The program stays, for the next message.
     func stop() async { await engine?.interrupt() }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
@@ -468,6 +527,7 @@ final class ChatSessionController {
         starting = nil
         listening = nil
         turnBegan = nil
+        hookTrust = nil
         phase = .ended(error: error)
         unqueue()
         heard(.ended(error: error))

@@ -17,6 +17,9 @@ Home folders and the host's name are scrubbed to /Users/someone and Someones-Mac
   skipped, a stop at the question), with `--enable default_mode_request_user_input`. ask-default: without it.
 - effort: turn/start with effort low, none, and high.
 - busy: two turn/start requests at once, before either is answered, and one while a slow turn runs.
+- hooks-trust: hooks/list of a thread started with the app's -c hooks in a fresh CODEX_HOME, config/batchWrite of their
+  hashes under hooks.state (upsert, reloadUserConfig), and hooks/list again. Only those requests, after session.jsonl's
+  handshake; the thread's id is session.jsonl's.
 
 What the recordings settled, for the engine:
 - initialize's result echoes clientInfo in `userAgent` ("shellstar/0.179.0 (…) unknown (shellstar; 1.0)").

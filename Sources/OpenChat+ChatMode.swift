@@ -86,16 +86,31 @@ extension OpenChat {
         }
     }
 
+    /// Begins the program of a chat from last time whose turns only its program says, as an ACP agent's, once the chat
+    /// is shown: it says them again, and nothing is sent (see `ChatSessionController.asleep`). Not while another program
+    /// has the conversation open: the chat says where instead, and stays as it is.
+    func wakeInChat() {
+        guard let controller = conversation, controller.asleep, let id = controller.session else { return }
+        if let writer = chatMode.writing?(self, id) { return controller.note(writer) }
+        controller.wake()
+    }
+
     /// A controller for the conversation, whose engines the app makes. One back from its terminal begins in the mode it
     /// left the Chat view in, until its records say another: an ACP agent's records are read by the agent alone.
     private func conversation(_ id: String?) -> ChatSessionController {
         let left = leftChatView.flatMap { $0.session == id ? $0.permission : nil }
-        return ChatSessionController(harness: tool, folder: folder, model: model, permission: left, session: id) { [weak self] start in
+        let controller = ChatSessionController(harness: tool, folder: folder, model: model, permission: left, session: id) { [weak self] start in
             guard let self else { throw ChatEngineError.notRunning }
             // A conversation that another program has open since, here or outside the app, is not opened a second time.
             if let resumed = start.resume, let writer = self.chatMode.writing?(self, resumed) { throw ChatEngineError.refused(writer) }
             return try self.chatMode.engine(self, start)
         }
+        // And one that another program opened after this chat did takes no more messages here.
+        controller.writers = { [weak self] session in
+            guard let self else { return nil }
+            return self.chatMode.writing?(self, session)
+        }
+        return controller
     }
 
     /// Reads the conversation's turns away from the main actor and shows them, unless the chat has left Chat mode since.

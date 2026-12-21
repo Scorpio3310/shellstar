@@ -104,6 +104,7 @@ struct ChatConversationView: View {
                         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
                 }
+                ChatHookTrustCard(conversation: conversation)
                 ChatContextStrip(state: state, chat: chat, conversation: conversation)
                 ChatComposer(state: state, chat: chat, conversation: conversation)
             }

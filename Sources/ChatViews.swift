@@ -126,8 +126,10 @@ struct ChatDetail: View {
                 Divider()
             }
             if let conversation = chat.conversation {
-                // In Chat mode the conversation takes the terminal's place.
+                // In Chat mode the conversation takes the terminal's place. A chat from last time whose turns only its
+                // program says begins it once shown (see `OpenChat.wakeInChat`).
                 ChatConversationView(state: state, chat: chat, conversation: conversation)
+                    .task(id: conversation.asleep) { if conversation.asleep { chat.wakeInChat() } }
             } else if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests, elsewhere: elsewhere)

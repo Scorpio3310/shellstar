@@ -14,6 +14,7 @@ extension PickerState {
         }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.resume = { [weak self] chat, id, words in
             // A chat closed while its program ended is not opened again.
             guard let self, self.terminals.chats.contains(where: { $0 === chat }), self.adopt(chat) else { return }

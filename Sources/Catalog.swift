@@ -59,6 +59,8 @@ struct Model: Identifiable {
     var since: Date? = nil
     /// Served by an engine that says nothing of loading: it answers with it whenever it is asked.
     var served = false
+    /// What the engine says it can do: see pictures, think, call tools (see `ModelProfile`).
+    var traits = ModelTraits()
     var memory: Int? { loaded ? footprint ?? size : size }
     var context: String { limit.map(Catalog.size) ?? "Unknown" }
     var availability: String { loading ? "Loading" : loaded ? "Loaded" : served ? "Available" : "On disk" }
@@ -80,11 +82,21 @@ private struct Loose: Decodable {
     init(from decoder: Decoder) { value = try? decoder.singleValueContainer().decode(Double.self) }
     var bytes: Int? { value.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil } }
 }
+/// A value that decodes to nothing when it is not of its type.
+private struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) { value = try? decoder.singleValueContainer().decode(Value.self) }
+}
 private struct Entry: Decodable {
     let id: String
     let model_alias, model_type: String?
     let max_context_window: Int?
     let is_loading, loaded, is_favorite, is_hidden, is_helper: Bool?
+    /// What the model can do, for its profile. Extras: one that does not read is nil, and the list still reads.
+    let config_model_type: Lenient<String>?
+    let thinking_default: Lenient<Bool>?
+    let reasoning_levels: Lenient<[String]>?
+    let max_tokens: Lenient<Int>?
     let estimated_size, resident_estimated_size, actual_size, loading_started_at: Loose?
 }
 private struct Status: Decodable {
@@ -331,7 +343,9 @@ struct Catalog {
                 // What this process will hold is what oMLX checks against its limit.
                 size: entry.resident_estimated_size?.bytes ?? entry.estimated_size?.bytes,
                 footprint: entry.loaded == true ? entry.actual_size?.bytes : nil,
-                since: entry.is_loading == true ? started(entry.loading_started_at?.value, uptime: uptime, now: now) : nil))
+                since: entry.is_loading == true ? started(entry.loading_started_at?.value, uptime: uptime, now: now) : nil,
+                traits: ModelTraits.omlx(type: entry.model_type, family: entry.config_model_type?.value, thinking: entry.thinking_default?.value,
+                                         levels: entry.reasoning_levels?.value, output: entry.max_tokens?.value)))
         }
         func priority(_ model: Model) -> Int {
             (model.blocked ? 0 : 8) + (model.loaded ? 4 : 0) + (model.favorite ? 2 : 0)

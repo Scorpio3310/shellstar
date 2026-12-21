@@ -345,6 +345,7 @@ struct EndpointEngine: Engine {
                               reason: reason, blocked: blocked, estimated: window == nil && limit != nil, size: size)
             // Without a state of its own, a model the server lists is one it serves.
             model.served = status == nil
+            model.traits = ModelTraits.listed(entry)
             items.append(model)
         }
         var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: name)
@@ -361,7 +362,8 @@ struct EndpointEngine: Engine {
         guard let list = object(data)?["models"] as? [[String: Any]] else { return Catalog(state: .invalid, engine: name) }
         let harness = Harness.named(tool)
         var items: [Model] = []
-        for entry in list where (entry["type"] as? String ?? "llm") == "llm" {
+        // A model that sees is "vlm" in its older lists, and an "llm" with `capabilities.vision` in its newer ones.
+        for entry in list where ["llm", "vlm"].contains(entry["type"] as? String ?? "llm") {
             guard let id = entry["key"] as? String, printable(id), !id.isEmpty, !id.hasPrefix("-") else { continue }
             let instances = entry["loaded_instances"] as? [[String: Any]] ?? []
             let given = (instances.first?["config"] as? [String: Any])?["context_length"] as? Int
@@ -371,7 +373,8 @@ struct EndpointEngine: Engine {
             var reason = "", blocked = false
             if let floor = harness.minimum, let limit, limit < floor { blocked = true; reason = "Requires " + Catalog.size(floor) }
             items.append(Model(id: id, alias: "", loaded: !instances.isEmpty, loading: false, favorite: false, limit: limit, reason: reason,
-                               blocked: blocked, estimated: false, size: (entry["size_bytes"] as? Int).flatMap { $0 > 0 ? $0 : nil }))
+                               blocked: blocked, estimated: false, size: (entry["size_bytes"] as? Int).flatMap { $0 > 0 ? $0 : nil },
+                               traits: ModelTraits.listed(entry)))
         }
         return Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: name)
     }

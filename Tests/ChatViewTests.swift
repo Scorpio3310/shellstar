@@ -1289,6 +1289,8 @@ extension Tests {
             _ = await soon { conversation.status == .idle }
         }
         check(abs(await settled()) <= 2 && latest() == nil, "At the column's end, there is no button to the latest")
+        // The empty chat this began as: a title that wraps with no limit asked the window for a thousand points.
+        check(window.frame.height == 520, "The window is as tall as it was before the empty chat's opening showed: \(window.frame.height)")
 
         // A turn runs, with a message queued for its end; the person scrolls up to read.
         try await conversation.send("Message 6")

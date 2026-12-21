@@ -963,6 +963,7 @@ extension Tests {
             #!/bin/sh
             { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n-- tasks\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED" "$CLAUDE_CODE_ENABLE_TODO_TOOLS"; } > '\(told.path)'
             echo 'the script says this' >&2
+            printf '\\nshellstar-ready %s\\n' "$SHELLSTAR_PIPE_READY"
             cat '\(fixture)'
             exec cat > /dev/null
             """.write(to: script, atomically: true, encoding: .utf8)

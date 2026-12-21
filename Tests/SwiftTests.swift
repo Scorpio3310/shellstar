@@ -348,6 +348,7 @@ struct Tests {
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
         /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, and
         /// =welcome only those of a first start and of a project with no model.
+        /// =projectcheck draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
@@ -481,6 +482,10 @@ struct Tests {
             let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
+            // Chat | Terminal gets its room in the toolbar a few turns after the window's first layout, later on a busy Mac.
+            let picked = { window.toolbar?.items.contains { $0.label.isEmpty && ($0.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth } == true }
+            let late = Date(timeIntervalSinceNow: 5)
+            while name.hasPrefix("ChatView"), !picked(), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
             // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
             // takes the room it has a turn after it.
             if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") {
@@ -526,7 +531,9 @@ struct Tests {
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
                       "Chat search field and one row per chat · " + name)
             }
-            if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
+            if name.hasPrefix("ChatView-Window") {
+                // The whole window's pictures have a state of their own, and widths where the switch gives way to its icons.
+            } else if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
                let span = reading.span {
                 // Chat | Terminal has the room the toolbar has, as in a window in use: in words, before the chat's tools, and no
                 // capsule in the middle while the engine runs.
@@ -749,12 +756,20 @@ struct Tests {
                 try renderChatAttachments(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "composer" {
+                try renderComposer(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "syntax" {
                 try renderChatSyntax(suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "context" {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "chatwindow" {
+                try renderChatWindow(Store(store.dir.appendingPathComponent("window-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "slash" {
@@ -772,6 +787,10 @@ struct Tests {
             }
             if only == "approval" {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "projectcheck" {
+                try renderProjectCheck(suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "instructions" {
@@ -951,6 +970,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
@@ -961,6 +982,10 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
+        // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "fence" { try await fence(temp); return }
+        // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1784,6 +1809,7 @@ struct Tests {
         try await terminalUse(temp)
         try await sidebarList(temp)
         try await statusBarChecks(temp)
+        try await composerChecks(temp)
         try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)
@@ -1808,6 +1834,8 @@ struct Tests {
         try await instructions(temp)
         try await security(temp)
         try harnessTables(temp)
+        try await fence(temp)
+        try await projectCheck(temp)
     }
 
     // MARK: Which version a harness is, and its update
@@ -2490,6 +2518,24 @@ struct Tests {
         check(sibling?.folder == root.path + "/depot-worktrees/depot-next" && sibling?.project == root.path + "/depot-worktrees/depot-next/docs"
               && (try? Git.plan(for: depot.path, branch: "side/quest")) == nil,
               "From the real worktree the next one goes beside it, and the branch that was just made is known to be there")
+        // Programs that a repository names for git to run. Nobody has said yet that the folder is to be trusted.
+        let hooks = depot.appendingPathComponent(".git/hooks"), ran = root.appendingPathComponent("hook-ran")
+        try fm.createDirectory(at: hooks, withIntermediateDirectories: true)
+        let hook = hooks.appendingPathComponent("post-checkout"), watcher = depot.appendingPathComponent(".git/watcher")
+        for file in [hook, watcher] {
+            try "#!/bin/sh\necho \"$0\" >> '\(ran.path)'\n".write(to: file, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        guard git(depot, "config", "core.fsmonitor", watcher.path),
+              git(depot, "worktree", "add", "-q", "-b", "plain", root.path + "/depot-worktrees/plain"), fm.fileExists(atPath: ran.path) else {
+            fatalError("FAILED: git runs the repository's post-checkout hook when it is asked plainly")
+        }
+        try fm.removeItem(at: ran)
+        let calm = await Git.addWorktree(try Git.plan(for: depot.path, branch: "calm"), tool: real, shell: shell, environment: quiet)
+        check(calm == nil && fm.fileExists(atPath: root.path + "/depot-worktrees/depot-calm/a.txt") && !fm.fileExists(atPath: ran.path),
+              "A new worktree runs none of the repository's hooks, nor its file watcher: \((try? String(contentsOf: ran, encoding: .utf8)) ?? "none")")
+        guard git(depot, "config", "--unset", "core.fsmonitor") else { fatalError("FAILED: git config") }
+        try fm.removeItem(at: hook)
         let twice = await Git.addWorktree(WorktreePlan(source: depot.path, folder: root.path + "/depot-worktrees/depot-again", project: "", branch: "trunk"),
                                           tool: real, shell: shell, environment: quiet)
         check(twice?.hasPrefix("git: fatal:") == true && !fm.fileExists(atPath: root.path + "/depot-worktrees/depot-again"),
@@ -3524,8 +3570,9 @@ struct Tests {
         let question = surveys.withLock { $0.last }
         check(question?.command == ["/bin/sh", "-c", "exec \"$@\"", "sh", temp.appendingPathComponent("omlx-cli").path, "launch", "list"]
               && question?.environment["SHELLSTAR_EMBEDDED"] == nil && question?.environment["TERM_PROGRAM"] == "Shellstar"
-              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin",
-              "oMLX is asked through the shell a chat starts in, with a chat's environment")
+              && question?.environment["SHELLSTAR_KEEP"] == "kept" && question?.environment["PATH"] == "/usr/bin:/bin"
+              && question?.environment["PYTHONSAFEPATH"] == "1",
+              "oMLX is asked through the shell a chat starts in, with a chat's environment, and takes no module from the folder")
         check(window.harnesses.map(\.id) == Harness.known.map(\.id), "When oMLX cannot be asked, the known ones stay")
         let listing = ["  claude  Claude Code (installed)", "  codex  Codex CLI (installed)", "  opencode  OpenCode (not installed)",
                        "  openclaw  OpenClaw (installed)", "  hermes  Hermes Agent (installed)", "  vibe  Mistral Vibe (not installed)"]
@@ -3618,6 +3665,19 @@ struct Tests {
         window.perform(.newChat)
         await window.settled()
         check(commands.last == ["--native", "new", three, large, "newcomer"], "and is started as oMLX starts it")
+
+        // Block Internet is a sandbox only the window's chats start in, and these go to Terminal.
+        let handed = commands.count
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true, blockNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed && window.notice == PickerState.unblocked && window.notice.contains("Choose This Window for chats"),
+              "A chat that is to be kept off the internet is not handed to Terminal, and the window says why")
+        window.setNetworkPolicy(NetworkPolicy(quietNewChats: true))
+        window.perform(.newChat)
+        await window.settled()
+        check(commands.count == handed + 1, "With Quiet, which protects nothing, it goes")
+        window.setNetworkPolicy(NetworkPolicy())
 
         try store.assign(three, harness: nil)
         try "TOOL=\"codex\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
@@ -4427,7 +4487,7 @@ struct Tests {
     /// "Start oMLX" runs oMLX's command-line tool. Here a stand-in is at the place the environment names.
     static func server(_ temp: URL) async throws {
         let note = temp.appendingPathComponent("omlx-cli-ran").path
-        try "#!/bin/sh\n{ echo \"$@\"; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
+        try "#!/bin/sh\n{ echo \"$@\"; /bin/pwd; test /dev/stdin -ef /dev/null && echo end; } > '\(note)'\n"
             .write(to: URL(fileURLWithPath: env["SHELLSTAR_OMLX_CLI"]!), atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env["SHELLSTAR_OMLX_CLI"]!)
         let window = PickerState(store: Store(temp.appendingPathComponent("server-settings")), handoff: { _ in }, chats: { _ in [] },
@@ -4436,8 +4496,8 @@ struct Tests {
         window.startServer()
         check(window.starting, "Start oMLX says that it is starting")
         for _ in 0 ..< 400 where window.starting { try await Task.sleep(for: .milliseconds(10)) }
-        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\nend\n" && !window.starting,
-              "It runs oMLX's own tool once, with nothing for it to read from the app's input")
+        check((try? String(contentsOfFile: note, encoding: .utf8)) == "start\n/\nend\n" && !window.starting,
+              "It runs oMLX's own tool once, in no project's folder, with nothing for it to read from the app's input")
     }
 
     // MARK: Git
@@ -6193,7 +6253,7 @@ extension Tests {
         check(await observed { picker.chatFacts[other.id] == ChatFacts(model: medium.lowercased(), effort: "xhigh", tokens: 32768) },
               "The newest reply of the conversation itself is read: not a helper's, and not a note Claude Code wrote on its own")
         check(!other.crowded && other.subtitle == "New chat", "A context with room left says nothing in the row")
-        check(await observed { !picker.recent.isEmpty } && texts(other) == [medium, "xhigh", "32K of 256K", "61 tok/s", "prefill 1234 tok/s", "17 of 48 GB"]
+        check(await observed { !picker.recent.isEmpty } && texts(other) == [medium, "xhigh", "32K of 256K", "61 tok/s", "1234 tok/s", "17 of 48 GB"]
               && picker.status(of: other).map(\.kind) == StatusItem.Kind.allCases.filter { !$0.load } && picker.status(of: other)[0].help == "The model that gave the newest reply"
               && picker.status(of: other)[3].help.contains("last hours"),
               "The line then says who answered, with what effort, how full the context is, how fast oMLX is right now, and the model's memory")
@@ -6227,7 +6287,7 @@ extension Tests {
               "While the model writes, the line shows the speed oMLX measures at this moment, and oMLX is asked again a second later")
         live.set([large: Pace(prompt: 3154.4)])
         await picker.follow()
-        check(texts(other) == [large, "prefill 3154 tok/s", "24 of 48 GB"] && picker.status(of: other)[1].live
+        check(texts(other) == [large, "3154 tok/s", "24 of 48 GB"] && picker.status(of: other)[1].live
               && picker.status(of: other)[1].kind == .prefill, "While it reads a prompt, the line shows how fast it reads")
         live.set([:])
         await picker.follow()
@@ -6322,18 +6382,18 @@ extension Tests {
               && texts(OpenChat.still(folder: loud.path, model: large, phase: .ended(0))).isEmpty,
               "A model that is not loaded shows no memory, and a chat that has ended shows no line")
         let typical = StatusItem.line(launched: large, facts: nil, catalog: result, typical: [large: Speed(generation: 42.4, prompt: 510)])
-        check(typical.map(\.text) == [large, "42 tok/s", "prefill 510 tok/s", "24 of 48 GB"] && typical[1].help.contains("7 days")
+        check(typical.map(\.text) == [large, "42 tok/s", "510 tok/s", "24 of 48 GB"] && typical[1].help.contains("7 days")
               && StatusItem.line(launched: "", facts: nil, catalog: Catalog(state: .offline)).isEmpty
               && Set(StatusItem.Kind.allCases.map { StatusItem(kind: $0, text: "", help: "").symbol }).count == StatusItem.Kind.allCases.count,
               "Without a speed from the last hours the line falls back on the week's, and says which it is")
         let usual = [large: Speed(generation: 166.2, prompt: 3000)]
         func now(_ pace: [String: Pace]) -> [StatusItem] { StatusItem.line(launched: large, facts: nil, catalog: result, live: pace, recent: usual) }
-        check(now([large: Pace(generation: 8.26)]).map(\.text) == [large, "8.3 tok/s", "prefill 3000 tok/s", "24 of 48 GB"]
+        check(now([large: Pace(generation: 8.26)]).map(\.text) == [large, "8.3 tok/s", "3000 tok/s", "24 of 48 GB"]
               && now([large: Pace(generation: 8.26)]).map(\.live) == [false, true, false, false]
-              && now([large: Pace(prompt: 512)]).map(\.text) == [large, "166 tok/s", "prefill 512 tok/s", "24 of 48 GB"]
+              && now([large: Pace(prompt: 512)]).map(\.text) == [large, "166 tok/s", "512 tok/s", "24 of 48 GB"]
               && now([large: Pace(prompt: 512)]).map(\.live) == [false, false, true, false]
               && now([large: Pace(prompt: 512)])[1].help.contains("last hours")
-              && now(["other": Pace(generation: 9, prompt: 9)]).map(\.text) == [large, "166 tok/s", "prefill 3000 tok/s", "24 of 48 GB"]
+              && now(["other": Pace(generation: 9, prompt: 9)]).map(\.text) == [large, "166 tok/s", "3000 tok/s", "24 of 48 GB"]
               && now([:]).allSatisfy { !$0.live },
               "A speed that is not being measured this moment keeps its usual figure, so the line holds its shape, and another model's work is not this chat's")
         let brief = try open(try project("Brief", console))
@@ -6638,9 +6698,9 @@ extension Tests {
         let cast = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table())
         check(cast.count >= 2 && cast.contains { $0.pid == acted.view.process.shellPid }, "The script and the tool are both the chat's processes")
         let places = cast.compactMap { place(of: $0.pid) }
-        check(place(of: acted.view.process.shellPid) == (try? throwaway.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        check(place(of: acted.view.process.shellPid) == "/"
               && places.contains((try? tea.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? "-"),
-              "The real script stays in the home folder, and the tool is in the project")
+              "The real script stays out of the project, where no file of it can pass for a program of the script's own, and the tool is in it")
         terminals.show(nil)
         acted.view.send(txt: "hello\r")
         check(await until { acted.attention && acted.title == "✳ Pretend: hello" } && screen(acted).contains("Pretend answer 1."),
@@ -6668,8 +6728,8 @@ extension Tests {
         check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys,
               "Closing the chat ends the script and the tool that hangs")
         let lasted = ContinuousClock().now - closing
-        check(lasted > .seconds(0.9) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
-              "The script gives the tool its second and then kills it, sooner than the app would have. Nothing was opened")
+        check(lasted > .seconds(1.4) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
+              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened: \(lasted)")
 
         // MARK: Terminal as the place for chats
 
@@ -7027,14 +7087,14 @@ extension Tests {
 
         // The words, as oMLX's menu bar has them.
         let shown = StatusItem.load(SystemLoad(cpu: 12, gpu: 87, used: 31, total: 64))
-        check(shown.map(\.text) == ["CPU 12%", "GPU 87%", "MEM 31 of 64 GB"] && shown.map(\.kind) == [.cpu, .gpu, .memory]
+        check(shown.map(\.text) == ["CPU 12%", "GPU 87%", "31 of 64 GB"] && shown.map(\.kind) == [.cpu, .gpu, .memory]
               && shown.map(\.symbol) == ["cpu", "rectangle.split.3x3", "memorychip.fill"] && shown.allSatisfy { !$0.live && $0.pressure == .normal }
               && shown[2].help.contains("of all it has") && StatusItem.load(SystemLoad()).isEmpty
-              && StatusItem.load(SystemLoad(cpu: 5, used: 8, total: 16)).map(\.text) == ["CPU 5%", "MEM 8 of 16 GB"],
+              && StatusItem.load(SystemLoad(cpu: 5, used: 8, total: 16)).map(\.text) == ["CPU 5%", "8 of 16 GB"],
               "The Mac's processors, graphics processor and memory, and a figure the Mac does not give is left out")
         let pressed = StatusItem.load(SystemLoad(cpu: 0, gpu: 100, used: 90, total: 96, pressure: .warning)).last
         let critical = StatusItem.load(SystemLoad(used: 95, total: 96, pressure: .critical)).last
-        check(pressed?.text == "MEM 90 of 96 GB" && pressed?.symbol == "exclamationmark.triangle.fill" && pressed?.pressure == .warning
+        check(pressed?.text == "90 of 96 GB" && pressed?.symbol == "exclamationmark.triangle.fill" && pressed?.pressure == .warning
               && pressed?.help.contains("pressure is high") == true && critical?.symbol == "exclamationmark.octagon.fill"
               && critical?.help.contains("pressure is critical") == true,
               "Memory that macOS runs short of has a mark of its own for each level, and says so")
@@ -7045,9 +7105,9 @@ extension Tests {
         let facts = ChatFacts(model: large, effort: "high", tokens: 18 * 1024)
         let all = StatusItem.arranged(StatusItem.line(launched: large, facts: facts, catalog: result, recent: [large: Speed(generation: 44, prompt: 750)])
                                       + shown, as: StatusItem.Kind.standard)
-        check(all.map(\.text) == [large, "high", "18K of 1M", "44 tok/s", "prefill 750 tok/s", "24 of 48 GB", "CPU 12%", "GPU 87%", "MEM 31 of 64 GB"],
+        check(all.map(\.text) == [large, "high", "18K of 1M", "44 tok/s", "750 tok/s", "24 of 48 GB", "CPU 12%", "GPU 87%", "31 of 64 GB"],
               "Everything at once: the chat's facts, then the Mac's")
-        check(StatusItem.arranged(all, as: [.memory, .model, .cpu]).map(\.text) == ["MEM 31 of 64 GB", large, "CPU 12%"]
+        check(StatusItem.arranged(all, as: [.memory, .model, .cpu]).map(\.text) == ["31 of 64 GB", large, "CPU 12%"]
               && StatusItem.arranged(all, as: []).isEmpty && StatusItem.arranged(Array(all.prefix(2)), as: [.gpu, .effort]).map(\.kind) == [.effort],
               "The bar shows the chosen facts in the chosen order, and leaves out one that has nothing to say")
         func kept(_ count: Int, _ items: [StatusItem] = all) -> [StatusItem.Kind] { StatusItem.fitting(items, count: count).map(\.kind) }
@@ -7120,7 +7180,7 @@ extension Tests {
         picker.show(chat)
         picker.watchLoad()
         check(picker.loadWanted && picker.load.running && picker.load.load == SystemLoad(gpu: 87, used: 31, total: 64)
-              && picker.status(of: chat).map(\.text) == [large, "24 of 48 GB", "GPU 87%", "MEM 31 of 64 GB"],
+              && picker.status(of: chat).map(\.text) == [large, "24 of 48 GB", "GPU 87%", "31 of 64 GB"],
               "With a running chat shown, the Mac's load is read, and its figures end the line")
         func reads(_ wanted: Bool) async -> Bool {
             await until(.seconds(5)) { picker.load.running == wanted && picker.loadWanted == wanted }
@@ -7132,7 +7192,7 @@ extension Tests {
         check(store.statusItems == StatusItem.Kind.standard.filter { !$0.load } && picker.statusItems == store.statusItems,
               "And the choice is saved")
         picker.setStatusItem(.memory, true)
-        check(await reads(true) && picker.statusItems.last == .memory && picker.status(of: chat).map(\.text).last == "MEM 31 of 64 GB",
+        check(await reads(true) && picker.statusItems.last == .memory && picker.status(of: chat).map(\.text).last == "31 of 64 GB",
               "One of them chosen again is read again")
         picker.setStatusBar(false)
         check(await reads(false) && picker.status(of: chat).isEmpty, "A hidden status bar reads nothing")
@@ -7243,8 +7303,8 @@ extension Tests {
         state.load.run(false)
         state.load.take(LoadSample(processors: [[0, 0, 0, 0]], gpu: 87, used: 31 * gigabyte, total: 64 * gigabyte))
         state.load.take(LoadSample(processors: [[12, 0, 88, 0]], gpu: 87, used: 31 * gigabyte, total: 64 * gigabyte))
-        let mac = ["CPU 12%", "GPU 87%", "MEM 31 of 64 GB"]
-        check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "prefill 1040 tok/s", "24 of 48 GB"] + mac
+        let mac = ["CPU 12%", "GPU 87%", "31 of 64 GB"]
+        check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "1040 tok/s", "24 of 48 GB"] + mac
               && state.status(of: waiting).map(\.text) == [medium, "61 tok/s", "17 of 48 GB"] + mac && state.status(of: failed).isEmpty,
               "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
@@ -7802,7 +7862,7 @@ extension Tests {
         check(ChatStopBar.advice(.memory, compacting: true, freeing: true) == "Unload other models to free memory, compact the conversation, or go on with a smaller model."
               && ChatStopBar.advice(.memory, compacting: true, freeing: false) == "Compact the conversation, or go on with a model that needs less memory."
               && ChatStopBar.advice(.server, compacting: false, freeing: false) == "Send the prompt again, or go on with another model."
-              && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Ollama did not answer. Send the prompt again once it runs.",
+              && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Send the prompt again once it runs.",
               "The line under the reason says what the buttons beside it do")
         let live = still("claude"), over = still("claude", .ended(1), nil), fine = still("claude", .ended(0), nil)
         check(window.resumesElsewhere(live) && window.resumesElsewhere(over) && !window.resumesElsewhere(fine)

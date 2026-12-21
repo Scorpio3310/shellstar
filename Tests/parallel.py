@@ -39,13 +39,15 @@ GROUPS = {
     "harnesses": "chats", "updates": "updates", "additions": "additions", "histories": "chats",
     "otherHistories": "chats", "application": "application", "stops": "stops", "claudeSettings": "claudesettings",
     "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal", "terminalUse": "terminaluse",
-    "sidebarList": "sidebar", "statusBarChecks": "statusbar", "header": "header", "settingsWindow": "settings",
+    "sidebarList": "sidebar", "statusBarChecks": "statusbar", "composerChecks": "composer",
+    "header": "header", "settingsWindow": "settings",
     "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "browser": "browser", "hooks": "hooks",
     "chatClaude": "chatclaude", "network": "network",
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
-    "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates", "instructions": "instructions", "security": "security",
-    "harnessTables": "tables",
+    "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates",
+    "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",
+    "projectCheck": "projectcheck",
 }
 # The groups that run the helpers that the app's build compiles, or the app itself: they wait for it too.
 NEEDS_APP = {"browser", "hooks", "updater"}

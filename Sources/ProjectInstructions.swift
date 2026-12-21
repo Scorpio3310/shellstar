@@ -354,7 +354,8 @@ enum InstructionWiring {
     static func opencode(file: String, existing: String?) -> String? {
         var config: [OrderedJSON.Member] = []
         if let existing, !existing.allSatisfy(\.isWhitespace) {
-            guard case .object(let members)? = OrderedJSON.parse(existing) else { return nil }
+            // With comments and trailing commas too, as OpenCode reads it.
+            guard case .object(let members)? = OpenCodeRules.parse(existing) else { return nil }
             config = members
         }
         var list: [OrderedJSON] = []
@@ -374,17 +375,60 @@ enum InstructionWiring {
         return codexInstructions(text: text)
     }
     static func codexInstructions(text: String) -> String? {
-        var rest = Substring(text)
-        while !rest.isEmpty {
-            let line = rest.prefix { $0 != "\n" }
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // TOML takes both line ends, and to Swift the longer one is a character of its own.
+        var rest = Substring(text.replacingOccurrences(of: "\r\n", with: "\n"))
+        while true {
+            rest = rest.drop(while: \.isWhitespace)
             // Tables come after the top level.
-            if trimmed.hasPrefix("[") { return nil }
-            if trimmed.hasPrefix("developer_instructions"), let equals = line.firstIndex(of: "="),
-               line[..<equals].trimmingCharacters(in: .whitespaces) == "developer_instructions" {
-                return string(rest[rest.index(after: equals)...].drop { $0 == " " || $0 == "\t" })
+            guard let first = rest.first, first != "[" else { return nil }
+            if first == "#" { rest = rest.drop { $0 != "\n" }; continue }
+            var key: Substring
+            if first == "\"" || first == "'" {
+                guard let end = closing(String(first), in: rest.dropFirst()) else { return nil }
+                key = rest[rest.index(after: rest.startIndex) ..< rest.index(before: end)]
+                rest = rest[end...]
+            } else {
+                key = rest.prefix { $0 != "=" && $0 != "\n" }
+                rest = rest.dropFirst(key.count)
+                while key.last?.isWhitespace == true { key.removeLast() }
             }
-            rest = rest.dropFirst(line.count + 1)
+            rest = rest.drop { $0 == " " || $0 == "\t" }
+            // A key in parts goes on after its quoted one, and is none of ours.
+            if rest.first == "." { key = ""; rest = rest.drop { $0 != "=" && $0 != "\n" } }
+            guard rest.first == "=" else { return nil }
+            rest = rest.dropFirst().drop { $0 == " " || $0 == "\t" }
+            if key == "developer_instructions" { return string(rest) }
+            rest = after(rest)
+        }
+    }
+    /// What comes after a value: the next lines, past the line ends, brackets and quotes in it.
+    private static func after(_ value: Substring) -> Substring {
+        var rest = value, depth = 0
+        while let first = rest.first {
+            switch first {
+            case "\"", "'":
+                let quote = [String(repeating: first, count: 3), String(first)].first { rest.hasPrefix($0) } ?? String(first)
+                guard let end = closing(quote, in: rest.dropFirst(quote.count)) else { return "" }
+                rest = rest[end...]
+                continue
+            case "#":
+                rest = rest.drop { $0 != "\n" }
+                continue
+            case "[", "{": depth += 1
+            case "]", "}": depth -= 1
+            case "\n" where depth <= 0: return rest.dropFirst()
+            default: break
+            }
+            rest = rest.dropFirst()
+        }
+        return ""
+    }
+    /// The place after the next `quote`. In double quotes a backslash takes the character after it along.
+    private static func closing(_ quote: String, in text: Substring) -> Substring.Index? {
+        var rest = text
+        while !rest.isEmpty {
+            if rest.hasPrefix(quote) { return rest.index(rest.startIndex, offsetBy: quote.count) }
+            rest = rest.dropFirst(quote.first == "\"" && rest.first == "\\" ? 2 : 1)
         }
         return nil
     }

@@ -296,7 +296,7 @@ struct ChatMentionMenuView: View {
             Divider().opacity(0.6)
             ChatKeyHints(hints: [("↑↓", "Choose"), ("↩", "Insert"), ("esc", "Close")])
         }
-        .frame(width: ChatSlashMenuView.width)
+        .frame(maxWidth: ChatSlashMenuView.width)
         .chatPopoverCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Files to mention")

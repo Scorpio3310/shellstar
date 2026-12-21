@@ -183,6 +183,9 @@ final class ChatTurnMeter {
     /// When the model was last asked: the turn's start, or the end of a tool call or an answer to an approval, after which
     /// the harness asks it again. Nil once it has begun to answer.
     private(set) var asked: Date?
+    /// How fast the newest finished turn went, for the status bar, which says what the line under that reply says. Kept
+    /// apart from `figures`, so that the bar is drawn again once a turn and not with every word of it.
+    var newest: Speed?
     /// What the engine says now, while a turn runs.
     private(set) var engine: EngineTurnActivity?
     /// The figures of each finished turn of this run, by the turn's id.
@@ -322,6 +325,7 @@ final class ChatTurnMeter {
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens.
         result.prefill = prefill ?? (input > 0 && waited >= 0.5 ? Double(input) / waited : nil)
         if !result.empty { figures[turn] = result }
+        if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill) }
     }
 }
 

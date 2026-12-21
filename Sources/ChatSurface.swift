@@ -200,15 +200,19 @@ struct ChatRunState: Equatable, Sendable {
     }
 
     /// How a turn's stop is said: a finished reply is done, the person's stop leaves the chat idle, and the rest stopped
-    /// it, with the reason the row and the notification give.
+    /// it, with the reason the row and the notification give: the words of its card in the conversation, where the app has
+    /// words of its own for it.
     static func ending(_ stop: ChatTurn.Stop) -> (ChatActivity, String?) {
         switch stop {
         case .endTurn: (.done, nil)
         case .cancelled: (.idle, nil)
-        case .maxTokens: (.failed, "The reply reached the most the model may write at once")
-        case .refusal: (.failed, "The model declined to answer")
+        case .maxTokens: (.failed, ChatProblem.cut.title(""))
+        case .refusal: (.failed, ChatProblem.refused.title(""))
         case .error(let words):
-            (.failed, words.map { TurnError.describe($0) ?? TerminalText.plain($0, limit: TurnError.limit) })
+            (.failed, words.map { said in
+                if case .tooLarge? = ChatProblem.of(stop) { return ChatProblem.tooLarge(said).title("") }
+                return TurnError.describe(said) ?? TerminalText.plain(said, limit: TurnError.limit)
+            })
         }
     }
 }

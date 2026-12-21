@@ -24,9 +24,11 @@ actor PiRpcEngine: ChatEngine {
         var send: @Sendable (Data) -> Bool
         /// Ends the program and what it started.
         var stop: @Sendable () async -> Void
+        /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+        var ready: @Sendable () async throws -> Void = {}
 
         static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() })
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
         }
     }
 
@@ -203,6 +205,7 @@ actor PiRpcEngine: ChatEngine {
     private func open(_ start: ChatStart) async throws {
         let connection = try connect(start, Self.words(start, extensionFile: extensionFile))
         self.connection = connection
+        try await connection.ready()
         generation += 1
         let output = connection.output, generation = generation
         reader = Task { for await piece in output { take(piece, of: generation) } }
@@ -562,6 +565,8 @@ actor PiRpcEngine: ChatEngine {
     /// Sends a command and waits for its answer, for `patience` at most.
     private func request(_ type: String, _ fields: [String: PiJSON] = [:], patience: Duration? = nil) async throws -> PiJSON {
         guard let connection, !ended else { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+        // Asked while the shell is still at its files: the wait for Pi's answer begins after them.
+        try await connection.ready()
         let id = nextRequest()
         let patience = patience ?? self.patience
         return try await withCheckedThrowingContinuation { waiter in

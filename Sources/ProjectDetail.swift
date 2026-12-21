@@ -191,7 +191,7 @@ struct ProjectDetail: View {
                         // The engine cannot set this harness up. Nothing here would change that: another is chosen.
                         VStack(alignment: .leading, spacing: 2) {
                             Label("\(state.harness.name) can't run on \(state.engine.name)", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(ChatInk.warning)
                             Text(state.harness.unavailable)
                                 .font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -203,7 +203,7 @@ struct ProjectDetail: View {
                                 .help("Shows the command that installs \(state.harness.name)")
                         } label: {
                             Label("\(state.harness.name) is not installed", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(ChatInk.warning)
                         }
                         .help("\(state.engine.name) does not find it. Install it, or choose another harness for this project.")
                     }
@@ -213,11 +213,17 @@ struct ProjectDetail: View {
                     modelChoice
                     // A model with less context than the harness needs to start is said here, and the chat still starts.
                     ContextShortNote(state: state)
-                    launchOptions
-                    InstructionsRow(state: state)
                     ModelNeed(state: state)
                 } header: {
                     projectIdentity(project)
+                }
+                // The second card: what each chat is given and how it is kept. Each row stands alone, so feature 9 can
+                // leave one out for a chat without a project.
+                Section {
+                    InstructionsRow(state: state)
+                    FenceRow(state: state)
+                    // Check After Each Turn — feature f-check adds its row here. Keep this seam for it.
+                    launchOptions
                 }
                 recentChats
             }
@@ -288,7 +294,7 @@ struct ProjectDetail: View {
                     }.disabled(!available).buttonStyle(.plain).help(project.path)
                         .accessibilityHint("Shows the folder in Finder")
                     if !available {
-                        Text("Folder unavailable").foregroundStyle(.orange).fixedSize()
+                        Text("Folder unavailable").foregroundStyle(ChatInk.warning).fixedSize()
                     } else if let repository = state.repository {
                         Text("·").accessibilityHidden(true)
                         HStack(spacing: 4) {

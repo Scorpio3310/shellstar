@@ -168,7 +168,10 @@ enum SidebarWords {
         return capitalized(String(rest.hasPrefix("is ") ? rest.dropFirst(3) : rest))
     }
     /// "approve Bash: npm test" reads as the start of a line.
-    static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+    /// A name with a capital of its own further on, such as oMLX, stays as it is written.
+    static func capitalized(_ text: String) -> String {
+        text.prefix { !$0.isWhitespace }.dropFirst().contains(where: \.isUppercase) ? text : text.prefix(1).uppercased() + text.dropFirst()
+    }
 }
 
 /// A folder that is a linked worktree: the folder of the repository it was made from, and the branch it is on.

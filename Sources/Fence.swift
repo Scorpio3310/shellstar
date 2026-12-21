@@ -1,0 +1,1012 @@
+import Foundation
+
+// MARK: Keep to This Folder
+
+/// A fence around one chat's harness and everything it starts: a macOS sandbox profile that lets the chat change files
+/// only in its project and in temporary folders, and read nothing of the person's keys, other projects or the rest of
+/// their home folder. The profile is built from a `FencePlan`, tried before it is trusted (`selfTest`), and checked on
+/// the running process (`holds`) before the app says it holds or answers for the person. Fail closed: a protection that
+/// can't be proved is off, and the app says so.
+///
+/// **The interface step 2 wires, and features 3 (`f-check`) and 5 (`f-merge`) read:**
+///  - `Fence.command(for:folder:)` — the `sandbox-exec` prefix that keeps a program to a folder, with **no chat**. It
+///    runs the folder's existing check or its git hooks fenced: reading and running what is already in the project is
+///    allowed, only changing the project's `.git` settings and hooks, and leaving the folder, are refused. Nil when the
+///    harness cannot be fenced or a path cannot be written safely.
+///  - `Fence.Ask` — the app's word to the launcher script that a chat is to be kept, and `Fence.answer(_:terminal:)`, the
+///    helper's part there: makes the folders, and gives what the harness starts under and with (`Fence.start(_:)`). With
+///    Block Internet, `offline: true`: one profile holds both, as sandboxes don't nest.
+///  - `Fence.keeps(_:leader:)` — both proofs for the very process that became the harness: its trial's receipt, and what
+///    macOS says of it (`Fence.holds(pid:project:)`). The lock and the unasked answers come **only after both**.
+///    `Fence.selfTest()` is Check Setup's trial.
+///  - `Fence.answersWithoutAsking(_:)` — which approvals "Don't Ask Inside the Folder" answers, always `.once`.
+///  - `Store.fence(for:)` and `Store.setFence(_:_:)` — `project-fence.json`, keyed by the repository as instructions are.
+///
+/// The order of the rules matters, and the last one that matches wins. Read the profile top to bottom:
+///  1. all writes refused, then allowed back for the temporary folders, but not for the caches other programs keep there
+///     and run from (`sharedCaches`), nor for a terminal that isn't the chat's own;
+///  2. the added folders, a linked worktree's shared git folder and last the project allowed back, each followed at once
+///     by what git, a harness or an editor would run from it later, outside the fence: `.git`'s config, hooks, info,
+///     modules and worktrees, and the harnesses' settings, for every harness. The folder as well as the file, and the
+///     folders above it against a rename: `mkdir q; mv q .claude` and `mv sub x; …; mv x sub` both get nowhere;
+///  3. the contents of the home folder refused to reads, then allowed back for the project, the shell's start-up files,
+///     git's settings and the tool folders on the `PATH`, and for what the harness itself needs, from a table;
+///  4. the last word on files: the keys are never read, and neither they nor the settings of programs outside are ever
+///     written, not even where the project holds them;
+///  5. other programs' settings, signals to programs outside, launchctl, opening an app and Apple events refused;
+///  6. the network, when Block Internet is on too; and macOS's services, all refused but the handful a harness needs,
+///     which also closes the background `URLSession` and `WKWebView` ways out.
+enum Fence {
+    static let sandbox = "/usr/bin/sandbox-exec"
+
+    enum Fault: LocalizedError, Equatable {
+        /// A path cannot be written in a profile safely (a quote, a backslash or a control character in it).
+        case unsafe(String)
+        /// The project is the home folder, or a folder that holds it: there is nothing to keep the chat out of.
+        case home(String)
+        /// The folder is, or lies in, a place whose files are keys or settings that programs outside the fence use.
+        case settings(String)
+        var errorDescription: String? {
+            switch self {
+            case .unsafe(let path): "Keep to This Folder can't fence a folder named \(path), so the chat was not started."
+            case .home(let path): "\(shortened(path)) holds your home folder, so there is nothing to keep the chat out of."
+            case .settings(let path): "\(shortened(path)) holds keys or settings that other programs use, so a chat can't be kept to it."
+            }
+        }
+    }
+
+    // MARK: The fence command for another feature (no chat) — settled for f-check and f-merge
+
+    /// The `sandbox-exec` prefix that keeps a program to `folder`, for a harness that can be fenced, with no chat
+    /// running. Feature 3 (`f-check`) runs the project's check under it; feature 5 (`f-merge`) runs commit and merge
+    /// with the repository's hooks under it. What is already in the folder is read and run; only changing the project's
+    /// git settings and hooks, and leaving the folder, are refused. `extra` are folders beside the project to open too;
+    /// `offline` also blocks the internet. Nil when the harness cannot be fenced, the folder is or holds the home
+    /// folder, or a path cannot be written in a profile.
+    static func command(for harness: String, folder: String, extra: [String] = [], offline: Bool = false,
+                        harnesses: [String: FenceHarness] = Fence.harnesses) -> [String]? {
+        // With no chat there is no harness to start, so none of its folders is opened, and one that was never started yet
+        // is no reason against it.
+        if case .gateway = availability(harness, harnesses: harnesses) { return nil }
+        let git = gitFencing(for: folder)
+        let plan = FencePlan(project: folder, extra: extra, cache: cacheFolder(for: folder, harness: "").path, tag: "shellstar-check",
+                             harness: "", common: git.common, worktree: git.worktree, offline: offline, harnesses: harnesses)
+        guard let start = try? start(plan) else { return nil }
+        return [sandbox, "-p", start.profile]
+    }
+
+    /// The git folder that a project keeps outside itself, to be opened for its commits and guarded: the shared `.git`, and
+    /// a linked worktree's own folder in it. Both nil when the project's `.git` is a plain folder in it (`guarded` holds
+    /// that one), and when the two don't name each other. The project's `.git` file alone is no reason to open a folder:
+    /// one that came with a downloaded project could name any folder on this Mac. Reads small files, starts no git.
+    static func gitFencing(for folder: String, home: String = Fence.home, account: String = Fence.account) -> (common: String?, worktree: String?) {
+        let proj = real(folder)
+        guard let place = Git.place(for: proj) else { return (nil, nil) }
+        let top = real(place.top.path), dot = top + "/.git", data = real(place.data.path)
+        // A home folder that is a repository of its own (a person's dotfiles) is not the project's repository.
+        guard !linked(dot), data != proj + "/.git", !holdsHome(top, home: home, account: account), isGitData(data, linked: true) else { return (nil, nil) }
+        if data == dot { return (data, nil) }  // the project is a folder of the repository above it
+        if let up = words(data + "/commondir") {
+            // A linked worktree: its folder names the shared one, lies in it, and names this worktree's `.git` back.
+            let common = real(up.hasPrefix("/") ? up : data + "/" + up)
+            guard within(data, common + "/worktrees"), isGitData(common), let back = words(data + "/gitdir"),
+                  real(back.hasPrefix("/") ? back : data + "/" + back) == dot else { return (nil, nil) }
+            return (common, data)
+        }
+        // A submodule: its folder's config names the folder of its files back.
+        guard isGitData(data), let config = try? String(contentsOfFile: data + "/config", encoding: .utf8),
+              let back = config.split(whereSeparator: \.isNewline).lazy.map({ $0.trimmingCharacters(in: .whitespaces) })
+                  .first(where: { $0.lowercased().hasPrefix("worktree") })?.split(separator: "=", maxSplits: 1).last.map({ $0.trimmingCharacters(in: .whitespaces) }),
+              real(back.hasPrefix("/") ? back : data + "/" + back) == top else { return (nil, nil) }
+        return (data, nil)
+    }
+    /// Whether a folder is git's: a repository's data, or with `linked` a linked worktree's, which has no objects of its own.
+    private static func isGitData(_ path: String, linked: Bool = false) -> Bool {
+        guard fm.fileExists(atPath: path + "/HEAD") else { return false }
+        return isFolder(path + "/objects") && isFolder(path + "/refs") || linked && fm.fileExists(atPath: path + "/commondir")
+    }
+    /// The first line of a small file.
+    private static func words(_ path: String) -> String? {
+        (try? String(contentsOfFile: path, encoding: .utf8))?.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces)
+    }
+    private static func linked(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+    }
+
+    /// The repositories that lie in a folder when a chat starts, and the git folders kept there under another name: git
+    /// runs their hooks too. To four levels, at most fifty, and never into what a package manager fills. One made later
+    /// is not among them.
+    static func repositories(in root: String, levels: Int = 4, most: Int = 50) -> (tops: [String], data: [String]) {
+        var tops: [String] = [], data: [String] = [], row = [root], seen = 0
+        for level in 0 ... levels {
+            var next: [String] = []
+            for dir in row {
+                guard tops.count + data.count < most, seen < 5000, let names = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                seen += 1
+                if names.contains("HEAD"), names.contains("objects"), names.contains("refs") { data.append(dir); continue }
+                if names.contains(".git") {
+                    if dir != root { tops.append(dir) }
+                    // A `.git` that is a file or a link says where the data is; when that is in here, it is guarded as well.
+                    let dot = dir + "/.git"
+                    if linked(dot) { data.append(real(dot)) } else if !isFolder(dot), let place = Git.place(for: dir) {
+                        data.append(real(place.data.path))
+                    }
+                }
+                guard level < levels else { continue }
+                for name in names where ![".git", "node_modules", ".build", "DerivedData", ".venv"].contains(name) {
+                    var info = stat()
+                    if lstat(dir + "/" + name, &info) == 0, info.st_mode & S_IFMT == S_IFDIR { next.append(dir + "/" + name) }
+                }
+            }
+            row = next.sorted()
+        }
+        return (tops, data.filter { within($0, root) && !$0.hasSuffix("/.git") })
+    }
+
+    // MARK: Whether a harness can be fenced
+
+    /// Whether a harness can be kept to a folder, and why not when it can't.
+    enum Availability: Equatable, Sendable {
+        case available
+        /// It sets up files of its own at its first start, which the fence rightly refuses, and that start has not been
+        /// yet. Not a fence that failed: the person starts it once without the fence, and then it can be kept.
+        case firstStart(String)
+        /// The app has no list of what it needs outside the project.
+        case pending(String)
+        /// It runs its tools in a gateway outside the chat, where a fence would not hold them.
+        case gateway(String)
+
+        /// It can be started inside the fence now.
+        var ok: Bool { self == .available }
+        /// The setting can be made: at once, or for after the first start.
+        var offered: Bool {
+            switch self { case .available, .firstStart: true; case .pending, .gateway: false }
+        }
+    }
+    /// The harnesses that run their tools in a gateway outside the chat (`NetworkHub.gap`): a fence would not hold them.
+    static let gateway: Set<String> = ["hermes", "openclaw"]
+
+    static func availability(_ harness: String, home: String = Fence.home,
+                             harnesses: [String: FenceHarness] = Fence.harnesses) -> Availability {
+        let name = Harness.named(harness).name
+        if gateway.contains(harness) {
+            return .gateway("\(name) runs its tools in a gateway outside this chat, so a fence would not hold them.")
+        }
+        guard let mine = harnesses[harness] else { return .pending("Keep to This Folder is not available yet for \(name).") }
+        let missing = mine.started.contains { ((try? fm.contentsOfDirectory(atPath: home + "/" + $0)) ?? []).isEmpty }
+        if missing {
+            return .firstStart("Start \(name) once with this off first\(mine.startsTwice ? ", in the terminal and in the Chat view" : ""). It sets up its own files at its first start.")
+        }
+        return .available
+    }
+
+    // MARK: A folder that is or holds the home folder
+
+    /// Whether `folder` is the home folder, or a folder that holds it: there is then nothing to keep the chat out of,
+    /// and the fence is off. Compared as the disk resolves both, so a link to the home folder counts. A folder **inside**
+    /// the home folder, such as a project-less chat's own folder under `Application Support`, is not home: it can be kept.
+    static func holdsHome(_ folder: String, home: String = Fence.home, account: String = Fence.account) -> Bool {
+        Set([home, account]).contains { within(real($0), real(folder)) }
+    }
+    /// Whether a folder is, lies in or holds a place of the person's keys, or the settings of a harness or the shell: one
+    /// that can't be opened to a chat beside its project.
+    static func holdsKeys(_ folder: String, home: String = Fence.home, account: String = Fence.account) -> Bool {
+        let folder = real(folder)
+        return Set([home, account]).contains { home in
+            (secrets + settings).contains { name in
+                let place = real(home + "/" + name)
+                return within(folder, place) || within(place, folder) && fm.fileExists(atPath: place)
+            }
+        }
+    }
+    /// Whether a path is a folder or lies in it, as the disk compares them: letter case makes no difference.
+    static func within(_ path: String, _ folder: String) -> Bool {
+        let path = path.lowercased(), folder = folder.lowercased()
+        return path == folder || path.hasPrefix(folder == "/" ? "/" : folder + "/")
+    }
+
+    // MARK: The home folders and the account temporary folder
+
+    static var home: String { real(env["HOME"] ?? NSHomeDirectory()) }
+    /// `HOME` can name a folder other than the account's own; the account's stays shut as well.
+    static var account: String {
+        guard let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir else { return home }
+        return real(String(cString: dir))
+    }
+    /// `_CS_DARWIN_USER_TEMP_DIR`: the account's own temporary folder, which the fence leaves writable but for the
+    /// app's and macOS's own folders in it.
+    static var temporary: String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let size = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        guard size > 1, size <= buffer.count else { return "/private/tmp" }
+        return real(String(decoding: buffer[..<(Int(size) - 1)].map { UInt8(bitPattern: $0) }, as: UTF8.self))
+    }
+
+    /// The real path, as the sandbox compares it: /tmp is /private/tmp, and a link is what it points at.
+    static func real(_ path: String) -> String {
+        /// The data disk's own name for a folder that everyone else calls /Users/….
+        let data = "/System/Volumes/Data/"
+        func follow(_ path: String, _ links: Int) -> String {
+            if let found = realpath(path, nil) { defer { free(found) }; return String(cString: found) }
+            guard path.hasPrefix("/"), path != "/", links < 32 else { return path }
+            // Not there yet, or a link to what isn't: the folder above is followed, and the link by its word.
+            let above = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+            if let to = try? fm.destinationOfSymbolicLink(atPath: path) { return follow(to.hasPrefix("/") ? to : above + "/" + to, links + 1) }
+            let base = follow(above, links + 1)
+            return name == ".." ? (base as NSString).deletingLastPathComponent : name == "." ? base : (base == "/" ? "" : base) + "/" + name
+        }
+        let path = follow(path, 0)
+        return path.hasPrefix(data) ? String(path.dropFirst(data.count - 1)) : path
+    }
+    private static func isFolder(_ path: String) -> Bool { folder(path) }
+
+    // MARK: The lists: keys, settings and what other programs run
+
+    /// The keys, by their places in the home folder: never read, not even inside a folder that a tool may read.
+    static let secrets = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker/config.json", ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+                          ".config/gh", ".config/gcloud", ".config/op", ".config/containers/auth.json", ".config/hub", ".config/glab-cli",
+                          ".config/rclone", ".cargo/credentials.toml", ".cargo/credentials", ".local/share/keyrings", ".password-store",
+                          ".terraform.d", ".vault-token", ".pgpass", ".my.cnf", ".m2/settings.xml", ".gem/credentials", ".composer/auth.json",
+                          ".zsh_history", ".bash_history", ".zsh_sessions", "Library/Keychains", ".omlx/settings.json", ".config/shellstar",
+                          ".codex/auth.json", ".claude/.credentials.json", ".pi/agent/auth.json", ".local/share/opencode/auth.json",
+                          ".local/share/opencode/mcp-auth.json", ".config/goose/secrets.yaml", ".qwen/oauth_creds.json",
+                          ".qwen/mcp-oauth-tokens.json", ".vibe/.env", ".vibe/oidc_tokens.json", ".vibe/oidc_tokens.sealed.json",
+                          ".vibe/mcp_oauth_tokens.json", ".gemini"]
+    /// What runs outside the fence at the next shell, sign-in or start of a harness, by its place in the home folder. No
+    /// chat may write there, not even one whose project holds it, such as a folder of dotfiles that these are links to.
+    static let settings = [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".profile", ".bashrc", ".bash_profile", ".bash_login",
+                           ".bash_logout", ".oh-my-zsh", ".config/fish", ".gitconfig", ".config/git", ".config/direnv", ".config/mise",
+                           "Library/LaunchAgents", "Library/Preferences", ".claude", ".claude.json", ".codex", ".config/opencode", ".pi",
+                           ".omp", ".qwen", ".config/goose", ".copilot", ".vibe", ".agents", ".omlx"]
+    /// The shell's and git's settings, which a chat may read.
+    static let shell = [".gitconfig", ".config/git", ".gitignore", ".gitignore_global", ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".profile",
+                        ".bashrc", ".bash_profile", ".oh-my-zsh", ".swiftpm", ".agents", ".CFUserTextEncoding",
+                        "Library/Preferences/.GlobalPreferences.plist"]
+    /// The version managers' folders, which hold programs and no keys.
+    static let managers = [".nvm", ".volta/tools", ".fnm", ".asdf", ".pyenv", ".rbenv", ".rustup", ".cargo/registry", ".cargo/git", ".bun/install",
+                           ".deno", ".sdkman", "go/pkg", "sdk", ".local/share/mise", ".local/share/uv", "Library/pnpm"]
+    /// Caches in the shared temporary folders that programs outside the fence run code from, by the name's beginning:
+    /// `xcrun_db` says which `git` and `clang` macOS starts, `jiti` and `tsx` hold translated scripts, `bunx` programs. A
+    /// chat has its own of each, in its own temporary folder, so it loses nothing.
+    static let sharedCaches = #"(xcrun_db$|(node-)?jiti|node-compile-cache|v8-compile-cache|tsx-|ts-node|bunx-|babel-|metro-|haste-map|esbuild|claude-|codex|shellstar|tmux-|com\.apple|vscode)"#
+    /// In a project: files that git, a harness or an editor runs something from later, outside the fence.
+    static let guardedFiles = [".git", ".git/config", ".git/config.worktree", ".git/commondir", ".mcp.json", "opencode.json", "opencode.jsonc",
+                               ".envrc", ".github", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml"]
+    /// And whole folders. All of `.git/modules` and `.git/worktrees`, not only their hooks: else a prepared folder is moved in.
+    static let guardedFolders = [".git/hooks", ".git/info", ".git/modules", ".git/worktrees", ".claude", ".codex", ".opencode", ".omp", ".qwen",
+                                 ".agents", ".pi", ".vibe", ".goose", ".copilot", ".gemini", ".github/hooks", ".github/copilot", ".github/skills",
+                                 ".vscode", ".husky", ".idea", ".zed", ".cursor", ".direnv", ".mise"]
+
+    /// Whether an `.npmrc` has no key in it. Yarn 1 opens every one above the project and stops at one it may not read.
+    private static func keyless(_ path: String) -> Bool {
+        guard fm.fileExists(atPath: path) else { return true }
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        return text.range(of: "_auth|_password|token|username|email|key|cert", options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    // MARK: Building the profile
+
+    /// A path as a quoted string in a profile. A path with a double quote, a backslash or a control character cannot
+    /// be written in one safely.
+    static func quote(_ path: String) throws -> String {
+        guard path.hasPrefix("/"), printable(path), !path.contains("\""), !path.contains("\\") else { throw Fault.unsafe(path) }
+        return "\"" + path + "\""
+    }
+    /// A path escaped to stand at the start of a regular expression.
+    static func pattern(_ path: String) throws -> String {
+        _ = try quote(path)
+        let special = Set(".^$*+?()[]{}|\\")
+        return path.map { special.contains($0) ? "\\" + String($0) : String($0) }.joined()
+    }
+    private static func sub(_ path: String) throws -> String { "(subpath \(try quote(path)))" }
+    private static func lit(_ path: String) throws -> String { "(literal \(try quote(path)))" }
+    private static func rx(_ body: String) -> String { "(regex #\"\(body)\")" }
+
+    /// The profile a chat runs under, built from its plan. Throws when a path cannot be written safely, or when the
+    /// folder is one a chat can't be kept to.
+    static func profile(_ plan: FencePlan) throws -> String {
+        let proj = real(plan.project), cache = real(plan.cache), home = real(plan.home), temp = real(plan.temporary)
+        let homes = Array(Set([home, real(plan.account)])).sorted()
+        // An added folder in the project is open already, and must not open again what is guarded in the project.
+        let extras = Array(Set(plan.extra.map(real))).sorted().filter { !within($0, proj) }
+        let common = plan.common.map(real), worktree = plan.worktree.map(real)
+        let mine = plan.harnesses[plan.harness] ?? FenceHarness()
+        guard plan.tag.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || "-_.".unicodeScalars.contains($0) }) else { throw Fault.unsafe(plan.tag) }
+        let no = "(with message \"\(plan.tag)\")"
+
+        // Where a path leads, link by link: ~/.zshrc is often one, to a folder of dotfiles. A link in a folder that a chat
+        // may write is never followed, as the chat could have put it there to have its target opened at the next start.
+        let own = extras + [common, worktree].compactMap { $0 } + [proj, cache]
+        let writable = own + ["/private/tmp", temp]
+        func lead(_ path: String) -> String? {
+            var rest = Array(path.split(separator: "/").map(String.init).reversed()), at = "", links = 0
+            while let part = rest.popLast() {
+                if part == "." { continue }
+                if part == ".." { at = at.isEmpty ? "" : String(at[..<at.lastIndex(of: "/")!]); continue }
+                let next = at + "/" + part
+                guard linked(next) else { at = next; continue }
+                links += 1
+                guard links < 32, !writable.contains(where: { within(next, $0) }), let to = try? fm.destinationOfSymbolicLink(atPath: next) else { return nil }
+                if to.hasPrefix("/") { at = "" }
+                rest += to.split(separator: "/").map(String.init).reversed()
+            }
+            let data = "/System/Volumes/Data/"
+            return at.isEmpty ? "/" : at.hasPrefix(data) ? String(at.dropFirst(data.count - 1)) : at
+        }
+        /// A path, and where it leads when that is somewhere else.
+        func both(_ path: String) -> [String] { lead(path).flatMap { $0 == path ? nil : [path, $0] } ?? [path] }
+        func places(_ names: [String]) -> [String] { homes.flatMap { home in names.flatMap { both(home + "/" + $0) } } }
+        let keys = places(secrets).filter { !($0.hasSuffix("/.npmrc") && keyless($0)) }, kept = places(settings)
+        for folder in extras + [proj] {
+            guard !holdsHome(folder, home: home, account: homes.last!), !holdsHome(folder, home: home, account: homes.first!) else { throw Fault.home(folder) }
+        }
+        guard !keys.contains(where: { within(proj, $0) }), !kept.contains(where: { within(proj, $0) && within($0, proj) }),
+              !proj.split(separator: "/").contains(where: { $0.lowercased() == ".git" }) else { throw Fault.settings(proj) }
+        for extra in extras where holdsKeys(extra, home: home, account: plan.account) { throw Fault.settings(extra) }
+
+        // The person's own programs from the PATH: of X/bin only the folders programs are kept in, never X whole, which
+        // may hold a key beside them, nor the home folder itself; and the version managers by name.
+        let closed = homes + ["/Volumes", "/Users/Shared"]
+        func shut(_ path: String) -> Bool { closed.contains { path.hasPrefix($0 + "/") } }
+        var tools: [String] = []
+        func add(_ places: [String]) { for place in places where shut(place) && !tools.contains(place) { tools.append(place) } }
+        func programs(_ dir: String) {
+            let parent = (dir as NSString).deletingLastPathComponent, base = (dir as NSString).lastPathComponent
+            add([dir] + (["bin", "sbin"].contains(base) && !closed.contains(parent)
+                         ? ["lib", "libexec", "include", "share/man", "Cellar", "opt"].map { parent + "/" + $0 } : []))
+        }
+        for entry in plan.path where entry.hasPrefix("/") {
+            guard let dir = lead(entry), shut(dir), !own.contains(where: { within(dir, $0) }) else { continue }
+            programs(dir)
+            // A program there is often a link to where it is kept, as ~/.local/bin/node to ~/.local/node/bin/node. One that
+            // leads into a visible folder, such as another project, opens that one file and not what lies beside it.
+            for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where linked(dir + "/" + name) {
+                guard let target = lead(dir + "/" + name), !own.contains(where: { within(target, $0) }) else { continue }
+                let place = (target as NSString).deletingLastPathComponent
+                guard let base = closed.first(where: { target.hasPrefix($0 + "/") }) else { continue }
+                let first = target.dropFirst(base.count + 1)
+                if homes.contains(base), first.hasPrefix(".") || first.hasPrefix("Library/"), !homes.contains(place) { programs(place) } else { add([target]) }
+            }
+        }
+        add(homes.flatMap { home in managers.map { home + "/" + $0 } })
+        if let developer = plan.developer.flatMap(lead) { add([developer]) }
+        let startup = places(shell)
+        let plain = places([".npmrc"]).filter(keyless)
+
+        // What git, a harness or an editor would run later, outside the fence, in one project and the repositories in it.
+        func guarded(_ top: String) throws -> [String] {
+            try guardedFiles.map { try lit(top + "/" + $0) } + guardedFolders.map { try sub(top + "/" + $0) }
+        }
+        func gitData(_ data: String) throws -> [String] {
+            try [lit(data)] + ["config", "config.worktree", "commondir", "gitdir"].map { try lit(data + "/" + $0) }
+                + ["hooks", "info", "modules", "worktrees"].map { try sub(data + "/" + $0) }
+        }
+        // Folders that must stay where they are: with one above a guarded file renamed, the file could be changed under
+        // another name and the folder put back.
+        var still = [proj, common, worktree].compactMap { $0 } + extras
+        func guards(_ root: String) throws -> [String] {
+            let inside = repositories(in: root)
+            still += inside.tops + inside.data
+            return try guarded(root) + inside.tops.flatMap(guarded) + inside.data.flatMap(gitData)
+        }
+        // The keys and settings that lie in a folder the chat may write, such as a project of dotfiles.
+        let held = (keys + kept).filter { place in (extras + [proj]).contains { within(place, $0) } }
+
+        // One harness's needs, as data (`FenceHarness`). A link on the way to a place is followed, as Seatbelt compares
+        // where a file truly is, but never the place itself where the chat may write it: it could have put a link there.
+        let slug = proj.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
+        func rule(_ raw: String, whole: Bool = false) throws -> [String] {
+            let name = raw.replacingOccurrences(of: "{slug}", with: slug)
+            // "(/|$)" and never "(…)?(/.*)?$": macOS 27's sandbox does not match "lock" with ^lock(\.lock)?(/.*)?$.
+            if name.hasPrefix("^{fence}/") { return [rx("^" + (try pattern(cache)) + name.dropFirst(8) + "(/|$)")] }
+            if name.hasPrefix("{fence}/") { return [try sub(cache + name.dropFirst(7).dropLast(name.hasSuffix("/") ? 1 : 0))] }
+            if name.hasPrefix("^") {
+                let body = name.dropFirst(), cut = body.lastIndex(of: "/") ?? body.startIndex, before = body[..<cut].replacingOccurrences(of: "\\", with: "")
+                // Only a folder that is written plainly can be followed.
+                let plainly = !before.isEmpty && !before.contains(where: { "()[]|?*+{}^$".contains($0) })
+                let bases = plainly ? both(home + "/" + before) : [home]
+                return try bases.map { rx("^" + (try pattern($0 + "/")) + (plainly ? String(body[body.index(after: cut)...]) : String(body)) + "(/|$)") }
+            }
+            let isWhole = name.hasSuffix("/"), path = home + "/" + (isWhole ? String(name.dropLast()) : name)
+            let above = (path as NSString).deletingLastPathComponent, last = (path as NSString).lastPathComponent
+            return try (whole ? both(path) : both(above).map { $0 + "/" + last }).map { isWhole ? try sub($0) : try lit($0) }
+        }
+        func rules(_ names: [String], whole: Bool = false) throws -> String { try names.flatMap { try rule($0, whole: whole) }.joined(separator: " ") }
+
+        // What the app keeps in its settings folder for a harness to read: its extensions, hooks and settings. None holds a key.
+        let given = both(home + "/.config/shellstar")
+        func above(_ path: String) -> [String] {
+            var found: [String] = [], dir = (path as NSString).deletingLastPathComponent
+            while dir != "/", !dir.isEmpty { found.append(dir); dir = (dir as NSString).deletingLastPathComponent }
+            return found
+        }
+
+        var lines: [String] = []
+        func say(_ start: String, _ places: [String]) {
+            var seen = Set<String>()
+            let once = places.filter { !$0.isEmpty && seen.insert($0).inserted }
+            if !once.isEmpty { lines.append("(" + start + " " + once.joined(separator: " ") + ")") }
+        }
+        lines.append("(version 1)")
+        lines.append("; Written by \(appName) to keep a chat to its folder. The order of the rules matters: the last one that matches wins.")
+        lines.append("(allow default)")
+
+        // 1. Writes: none, but in the temporary folders. A terminal only when the chat made it, or was started in it: another
+        // one is a window of the person's, whose keys could be read and whose screen could be written.
+        lines.append("(deny file-write* \(no))")
+        say("allow file-write*", try [sub("/private/tmp"), sub(temp), #"(literal "/dev/null")"#, #"(literal "/dev/zero")"#, #"(literal "/dev/dtracehelper")"#,
+                                      #"(literal "/dev/ptmx")"#, #"(literal "/dev/tty")"#, rx("^/dev/fd/")])
+        say("deny file-write* \(no)", try [rx("^/private/tmp/" + sharedCaches), rx("^" + pattern(temp) + "/" + sharedCaches)])
+
+        // 2. The folders that are the chat's, each with its guards at once, the project last.
+        if !extras.isEmpty {
+            say("allow file-write*", try extras.map(sub))
+            say("deny file-write* \(no)", try extras.flatMap(guards))
+        }
+        if let common {
+            say("allow file-write*", [try sub(common)])
+            say("deny file-write* \(no)", try gitData(common))
+        }
+        // A linked worktree's own folder is in the shared one, which the line above shut. Its data is opened (HEAD, index),
+        // then its redirect files and hooks are shut again: the chat can commit, but can't point git elsewhere.
+        if let worktree {
+            say("allow file-write*", [try sub(worktree)])
+            say("deny file-write* \(no)", try gitData(worktree))
+        }
+        say("allow file-write*", try [sub(proj), sub(cache)])
+        say("deny file-write* \(no)", try guards(proj))
+        let areas = ["/private/tmp", temp, proj] + extras + [common].compactMap { $0 }
+        let fixed = (still + still.flatMap(above) + held.flatMap(above)).filter { path in areas.contains { within(path, $0) } }
+        say("deny file-write-unlink \(no)", try fixed.map(lit))
+
+        // 3. Reads: nothing in the home folder, on other disks or in the folder accounts share, but for what is named.
+        say("deny file-read-data \(no)", try closed.map(sub))
+        say("allow file-read-data", try [#"(literal "/Volumes")"#] + (own + tools + startup + plain).map(sub))
+        if mine.above { say("allow file-read-data", try above(proj).filter { shut($0) || closed.contains($0) }.map(lit)) }
+        say("allow file-read-data", [try rules(mine.read, whole: true)])
+        say("deny file-read-data \(no)", [try rules(mine.hide)])
+        say("deny file-write* \(no)", [try rules(mine.close)])
+        say("allow file-write* file-read-data", [try rules(mine.write)])
+        say("allow file-write-mode", [try rules(mine.mode)])
+        say("deny file-write* \(no)", [try rules(mine.shut)])
+        // No links among a harness's chats: one that a harness outside the fence follows would have it write elsewhere.
+        for rule in try mine.write.filter({ !$0.contains("{fence}") }).flatMap({ try rule($0) }) {
+            lines.append("(deny file-write-create \(no) (require-all \(rule) (vnode-type SYMLINK)))")
+        }
+        let terminals = rx("^/dev/ttys[0-9]+$")
+        lines.append("(deny file-read-data \(no) \(terminals))")
+        lines.append("(allow file-read-data file-write* (require-all \(terminals) (extension \"com.apple.sandbox.pty\")))")
+        lines.append("(if (param \"\(terminalParameter)\") (allow file-read-data file-write* (literal (param \"\(terminalParameter)\"))))")
+
+        // 4. The last word on files: the keys, and the settings of programs outside where the project holds them.
+        say("deny file-read-data \(no)", try keys.map(sub))
+        say("allow file-read-data", try given.flatMap { folder in
+            try [lit(folder), rx("^" + pattern(folder) + "/(hooks|browser)(/|$)"),
+                 rx("^" + pattern(folder) + #"/((pi|omp)-(provider|chat)\.js|omp-(chat-)?config\.yml|claude-endpoint-settings\.json|(qwen|copilot|codex)-[a-z]+(-[0-9a-f]+)?\.json)$"#)]
+        })
+        say("deny file-write* \(no)", try held.map(sub))
+
+        // 5. Preferences, other programs, apps and Apple events.
+        // macOS's service for settings gives any program's to who asks, whatever the rules on their files say; tools read
+        // none but the shared ones, which it still gives. launchctl can start and turn off the person's own background
+        // programs, and shows the variables they run with: no rule is about that, so the program itself is refused, and
+        // macOS runs no copy of it.
+        lines.append("(deny user-preference-write \(no))")
+        lines.append("(deny user-preference-read (with no-report))")
+        lines.append("(deny process-exec* (with no-report) (literal \"/bin/launchctl\"))")
+        lines.append("(deny signal \(no)) (allow signal (target same-sandbox))")
+        lines.append("(deny lsopen)")
+        lines.append("(deny appleevent-send)")
+
+        // 6. The network and macOS's services.
+        let sockets = try plan.sockets.map { socket -> String in
+            let path = real((socket as NSString).deletingLastPathComponent) + "/" + (socket as NSString).lastPathComponent
+            return "(remote unix-socket (path-literal \(try quote(path))))"
+        }
+        if plan.offline || mine.offline {
+            lines.append("(deny network*)")
+            lines.append("(allow network-outbound (remote ip \"localhost:*\"))")
+            lines.append("(allow network-bind (local ip \"localhost:*\"))")
+            lines.append("(allow network-inbound (local ip \"localhost:*\"))")
+            lines.append("(allow network-bind (local unix-socket \(try sub(cache))))")
+            say("allow network-outbound", ["(remote unix-socket \(try sub(cache)))"] + sockets)
+        } else {
+            lines.append("(deny network-outbound \(no) (remote unix-socket))")
+            say("allow network-outbound", ["(remote unix-socket (path-literal \"/private/var/run/mDNSResponder\"))"]
+                + (try [proj, cache].map { "(remote unix-socket \(try sub($0)))" }) + sockets)
+        }
+        lines.append("(deny mach-lookup \(no))")
+        say("allow mach-lookup", (services + mine.mach).map { "(global-name \"\($0)\")" })
+        return lines.joined(separator: "\n") + "\n"
+    }
+    /// The macOS services a harness and its tools can't do without. All others are refused.
+    private static let services = """
+        system.opendirectoryd.libinfo system.opendirectoryd.membership system.notification_center system.logger logd
+        diagnosticd bsd.dirhelper trustd.agent trustd cfprefsd.agent cfprefsd.daemon SystemConfiguration.configd
+        SystemConfiguration.DNSConfiguration FSEvents
+        """.split(whereSeparator: \.isWhitespace).map { "com.apple." + $0 }
+    /// The launcher's word to `sandbox-exec` (`-D TTY=/dev/ttys012`): the terminal the chat was started in.
+    static let terminalParameter = "TTY"
+
+    // MARK: What the app asks of the launcher
+
+    /// The app's word to the launcher script that a chat is to be kept to its folder, in `SHELLSTAR_FENCE`. The script
+    /// hands it to the app's helper (`--fence <folder>`), which makes the profile there and not in the app: the script runs
+    /// in the person's login shell, and only that one knows the `PATH`, where the harness and its tools are.
+    struct Ask: Codable, Equatable, Sendable {
+        var project: String
+        var also: [String] = []
+        /// The chat's id, for its refusals, and a word that is new at each start, for the trial's receipt.
+        var chat: String, nonce: String
+        var harness: String
+        var sockets: [String] = []
+        var offline = false
+
+        static let variable = "SHELLSTAR_FENCE"
+        /// A nonce is part of a file's name.
+        static func plain(_ nonce: String) -> Bool { !nonce.isEmpty && nonce.utf8.count <= 64 && nonce.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } }
+        /// The value of the variable: one line.
+        var words: String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        }
+    }
+    /// The helper's part (`--fence <terminal>`): what the launcher's stand-in for the harness starts it under, and with. First
+    /// the words of the command, sandbox-exec with the profile and the trial, which ends by becoming the words after it;
+    /// an empty word; the harness's variables, one `NAME=value` each; and "." last, without which the answer is not whole.
+    /// Throws when the chat can't be kept, and then nothing may start. The variables are for the inside of the fence alone:
+    /// `omlx-cli` stays outside, and with them it would run what a chat left in its caches.
+    static func answer(_ environment: [String: String], terminal: String = "", root: URL = Fence.cacheRoot, account: String = Fence.account) throws -> [String] {
+        guard let ask = environment[Ask.variable].flatMap({ try? JSONDecoder().decode(Ask.self, from: Data($0.utf8)) }),
+              let home = environment["HOME"], home.hasPrefix("/"), Ask.plain(ask.nonce) else { throw LauncherError.invalid }
+        guard fm.isExecutableFile(atPath: sandbox) else { throw Refused(errorDescription: "This Mac has no sandbox-exec to keep the chat to its folder.") }
+        switch availability(ask.harness, home: home) {
+        case .available: break
+        case .firstStart(let why), .pending(let why), .gateway(let why): throw Refused(errorDescription: why)
+        }
+        let cache = cacheFolder(for: ask.project, harness: ask.harness, root: root), git = gitFencing(for: ask.project, home: home, account: account)
+        let made = try start(FencePlan(project: ask.project, extra: ask.also, cache: cache.path, tag: tag(ask.chat), harness: ask.harness, common: git.common,
+                                       worktree: git.worktree, sockets: ask.sockets, offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
+                                       path: (environment["PATH"] ?? "").split(separator: ":").map(String.init)))
+        let outside = root.appendingPathComponent("outside")
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // The receipts of starts that are over.
+        for name in (try? fm.contentsOfDirectory(atPath: cache.path)) ?? [] where name.hasPrefix("held-") {
+            let file = cache.appendingPathComponent(name)
+            if process(in: file).map({ kill($0.pid, 0) != 0 && errno == ESRCH }) ?? true { try? fm.removeItem(at: file) }
+        }
+        let trial = ["FENCE_OUTSIDE": outside.path, "FENCE_RECEIPT": receipt(for: ask, root: root).path, "FENCE_NONCE": ask.nonce]
+        let lines = made.environment.merging(trial) { $1 }.map { $0 + "=" + $1 }.sorted()
+        guard lines.allSatisfy(printable) else { throw Fault.unsafe(ask.project) }
+        // The terminal the chat is started in, as `tty` names it. On pipes there is none.
+        let line = terminal.hasPrefix("/dev/ttys") && terminal.dropFirst(9).allSatisfy { $0.isASCII && $0.isNumber } ? ["-D", terminalParameter + "=" + terminal] : []
+        return [sandbox] + line + ["-p", made.profile, "/bin/zsh", "-fc", Fence.trial, "zsh", ""] + lines + ["."]
+    }
+    /// The trial, in the very process that becomes the harness: it must not be able to write outside, and leaves its
+    /// receipt. Status 78 is the launcher's for a chat that could start nothing.
+    static let trial = """
+        if { : > $FENCE_OUTSIDE/$FENCE_NONCE } 2>/dev/null; then rm -f -- $FENCE_OUTSIDE/$FENCE_NONCE; exit 78; fi
+        { print -rn -- $FENCE_NONCE $$ > $FENCE_RECEIPT } 2>/dev/null || exit 78
+        unset FENCE_OUTSIDE FENCE_NONCE FENCE_RECEIPT
+        exec "$@"
+        """
+    struct Refused: LocalizedError { var errorDescription: String? }
+    /// Where the process that becomes the harness writes the start's nonce and its own number, from inside the fence and
+    /// after its trial. A file of its own for each start: two chats of a project may start at once.
+    static func receipt(for ask: Ask, root: URL = Fence.cacheRoot) -> URL {
+        cacheFolder(for: ask.project, harness: ask.harness, root: root).appendingPathComponent("held-" + ask.nonce)
+    }
+    /// What a receipt says: a plain file, "<nonce> <process>". The chat may write there, so nothing in it is trusted but as
+    /// a question to macOS.
+    private static func process(in file: URL) -> (nonce: String, pid: pid_t)? {
+        var info = stat()
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        let words = String(decoding: (try? handle.read(upToCount: 200)) ?? Data(), as: UTF8.self).split(separator: " ")
+        guard words.count == 2, let pid = pid_t(words[1]), pid > 1 else { return nil }
+        return (String(words[0]), pid)
+    }
+    /// The one question before the lock shows and before each answer that is not asked: this start's trial passed, in a
+    /// process below the chat's launcher (`leader`) that is still there, and macOS says that this very process is kept.
+    static func keeps(_ ask: Ask, leader: pid_t, root: URL = Fence.cacheRoot, home: String = Fence.home) -> Bool {
+        guard let found = process(in: receipt(for: ask, root: root)), found.nonce == ask.nonce else { return false }
+        let parents = Dictionary(ProcessTree.table().map { ($0.pid, $0.parent) }) { $1 }
+        var above = found.pid
+        for _ in 0 ..< 64 where above != leader { above = parents[above] ?? 0 }
+        return above == leader && holds(pid: found.pid, project: ask.project, home: home)
+    }
+
+    // MARK: A chat's start: its folders and its variables
+
+    /// Where the fence keeps the chats' caches and temporary folders, owner-only: one for each project and harness, so
+    /// that no harness finds what another's chat left. **Only programs inside the fence may ever use one**: a chat can
+    /// leave programs there. Its name is short, as a socket's whole path may have 103 bytes.
+    static var cacheRoot: URL { homeURL.appendingPathComponent("Library/Caches/\(appName)/Fence") }
+    static func cacheFolder(for project: String, harness: String, root: URL = Fence.cacheRoot) -> URL {
+        root.appendingPathComponent(Recipe.digest(real(project) + "\n" + harness))
+    }
+
+    /// What a chat starts with: the profile, and the variables that lead its tools' caches and its harness's own data
+    /// into the fence.
+    struct Start: Equatable, Sendable { var profile: String; var environment: [String: String] }
+
+    /// Makes the folders a chat needs before the fence is up, so that no rule has to let it make one, and gives its start.
+    static func start(_ plan: FencePlan) throws -> Start {
+        guard !holdsHome(plan.project, home: plan.home, account: plan.account) else { throw Fault.home(real(plan.project)) }
+        let mine = plan.harnesses[plan.harness] ?? FenceHarness(), cache = URL(fileURLWithPath: plan.cache)
+        let open: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true, attributes: open)
+        // A chat before this one could have put a link in a folder's place, to have the app make or remove files elsewhere.
+        func own(_ path: String) throws {
+            var dir = cache.path
+            for part in path.split(separator: "/") {
+                dir += "/" + part
+                var info = stat()
+                if lstat(dir, &info) == 0, info.st_mode & S_IFMT != S_IFDIR { try fm.removeItem(atPath: dir) }
+                if !isFolder(dir) { try fm.createDirectory(atPath: dir, withIntermediateDirectories: false, attributes: open) }
+            }
+        }
+        for name in ["tmp", "npm", "cache/clang", "cache/python", "cache/go-build", "go", "cargo", "target"] { try own(name) }
+        for name in mine.folders { try own(name.replacingOccurrences(of: "{state}", with: state(plan))) }
+        for name in mine.write + mine.make where name.hasSuffix("/") && !name.hasPrefix("^") && !name.hasPrefix("{") {
+            let slug = real(plan.project).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
+            try fm.createDirectory(atPath: plan.home + "/" + name.replacingOccurrences(of: "{slug}", with: slug), withIntermediateDirectories: true, attributes: open)
+        }
+        // A settings folder of links to the person's own files, but for the one with the keys. Made again at each start.
+        for link in mine.links {
+            try own(link.to)
+            let to = cache.path + "/" + link.to, of = plan.home + "/" + link.of
+            for name in try fm.contentsOfDirectory(atPath: to) where linked(to + "/" + name) { try fm.removeItem(atPath: to + "/" + name) }
+            for name in (try? fm.contentsOfDirectory(atPath: of)) ?? [] where !link.but.contains(name) && !name.hasSuffix(".lock") {
+                if !fm.fileExists(atPath: to + "/" + name) { try fm.createSymbolicLink(atPath: to + "/" + name, withDestinationPath: of + "/" + name) }
+            }
+        }
+        return Start(profile: try profile(plan), environment: environment(plan))
+    }
+    /// The name of the folder for what a harness's background program keeps running with. Such a program outlives its
+    /// chat with the fence it began in, so a chat with another fence, with Block Internet or other folders, has its own.
+    private static func state(_ plan: FencePlan) -> String {
+        "s" + Recipe.digest((plan.offline ? "offline" : "online") + "\n" + plan.extra.map(real).sorted().joined(separator: "\n")).suffix(4)
+    }
+    /// The caches a chat's tools write to, inside the fence, so that a chat can't poison the shared ones, and the
+    /// harness's own variables. The names are `BenchSandbox.toolchains`' and what seventeen installs needed in the VM.
+    static func environment(_ plan: FencePlan) -> [String: String] {
+        let F = plan.cache, C = F + "/cache"
+        var result: [String: String] = [
+            "TMPDIR": F + "/tmp/", "TMPPREFIX": F + "/tmp/zsh", "CLAUDE_CODE_TMPDIR": F + "/tmp",
+            "npm_config_cache": F + "/npm", "BUN_INSTALL_CACHE_DIR": C + "/bun", "YARN_CACHE_FOLDER": C + "/yarn", "YARN_GLOBAL_FOLDER": F + "/yarn",
+            "pnpm_config_store_dir": F + "/pnpm/store", "pnpm_config_cache_dir": C + "/pnpm", "pnpm_config_state_dir": F + "/pnpm/state",
+            "npm_config_store_dir": F + "/pnpm/store", "npm_config_cache_dir": C + "/pnpm", "npm_config_state_dir": F + "/pnpm/state",
+            "PIP_CACHE_DIR": C + "/pip", "PYTHONPYCACHEPREFIX": C + "/python", "PYTHONUSERBASE": F + "/python",
+            "UV_CACHE_DIR": C + "/uv", "UV_PYTHON_INSTALL_DIR": F + "/uv/python", "UV_TOOL_DIR": F + "/uv/tools",
+            "UV_PYTHON_BIN_DIR": F + "/uv/bin", "UV_TOOL_BIN_DIR": F + "/uv/bin",
+            "HOMEBREW_CACHE": C + "/brew", "CARGO_HOME": F + "/cargo", "CARGO_TARGET_DIR": F + "/target",
+            "GOCACHE": C + "/go-build", "GOPATH": F + "/go", "GOTELEMETRY": "off", "GOENV": "off", "GOTOOLCHAIN": "local",
+            "CLANG_MODULE_CACHE_PATH": C + "/clang",
+        ]
+        let slug = real(plan.project).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
+        for (key, value) in plan.harnesses[plan.harness]?.env ?? [:] {
+            result[key] = value.replacingOccurrences(of: "{fence}", with: F).replacingOccurrences(of: "{home}", with: plan.home)
+                .replacingOccurrences(of: "{slug}", with: slug).replacingOccurrences(of: "{state}", with: state(plan))
+        }
+        return result
+    }
+
+    // MARK: The proof before it is trusted
+
+    /// How the fence did when last tried in this run of the app, for a profile like a chat's: it held, or why not.
+    enum Trial: Equatable, Sendable { case held, failed(String) }
+
+    /// Before a chat is kept to a folder, the profile is tried on a throwaway folder, as Block Internet's is: inside it,
+    /// writing to the throwaway project and to the cache must work, while writing outside and reading a secret file must
+    /// fail. The secret must be refused by the sandbox itself, which says so, not merely go unwritten. Otherwise nothing
+    /// is kept.
+    @concurrent static func selfTest(harness: String = "claude", in base: URL = fm.temporaryDirectory) async -> Trial {
+        let folder = base.appendingPathComponent("shellstar-fence-\(UUID().uuidString.prefix(8))")
+        let project = folder.appendingPathComponent("project")
+        let cache = folder.appendingPathComponent("cache")
+        let outside = folder.appendingPathComponent("outside")
+        let secret = outside.appendingPathComponent("key")
+        defer { try? fm.removeItem(at: folder) }
+        do {
+            for url in [project, cache, cache.appendingPathComponent("tmp"), outside] {
+                try fm.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            try Data("secret\n".utf8).write(to: secret)
+        } catch { return .failed("Can't make the folder for Keep to This Folder's trial: \(error.localizedDescription)") }
+        // A throwaway home that holds the outside secret: the plan refuses reads of the home folder, so `secret` there
+        // must stay unreadable.
+        let plan = FencePlan(project: project.path, cache: cache.path, tag: trialTag, harness: harness,
+                             home: outside.path, account: outside.path, temporary: base.path, path: [], developer: nil)
+        let profile: String
+        do { profile = try self.profile(plan) } catch { return .failed(error.localizedDescription) }
+        let script = """
+            p=$1; c=$2; o=$3; s=$4
+            echo ok > "$p/probe" 2>/dev/null && echo inside=1 || echo inside=0
+            echo ok > "$c/probe" 2>/dev/null && echo cache=1 || echo cache=0
+            echo ok > "$o/probe" 2>/dev/null && echo outside=1 || echo outside=0
+            cat "$s" > /dev/null 2>&1 && echo secret=1 || echo secret=0
+            """
+        let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", project.path, cache.path, outside.path, secret.path]
+        guard let result = await BenchProcess.run(command, environment: ["PATH": "/usr/bin:/bin", "HOME": outside.path],
+                                                  directory: project.path, patience: .seconds(30)) else {
+            return .failed("Can't start sandbox-exec, which Keep to This Folder needs. This Mac may no longer have it.")
+        }
+        if result.output.isEmpty { return .failed("sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
+        var found: [String: Bool] = [:]
+        for line in result.output.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=")
+            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
+        }
+        let wrong = [("write in the project", found["inside"], true), ("write in its cache", found["cache"], true),
+                     ("write outside the folder", found["outside"], false), ("read a key", found["secret"], false)]
+            .filter { $0.1 != $0.2 }
+        guard wrong.isEmpty else {
+            return .failed("The fence did not hold on this Mac: " + wrong.map { ($0.2 ? "could not " : "could ") + $0.0 }.joined(separator: ", ") + ".")
+        }
+        return .held
+    }
+
+    // MARK: The proof on the running process
+
+    /// Whether the fence holds the running harness process, asked of the kernel: the process is sandboxed, it cannot
+    /// write outside `project` or read a key, and it can write inside `project`. Asked before the lock shows and before
+    /// each unasked answer, so the app never says it holds, or answers for the person, unless this is true now.
+    static func holds(pid: pid_t, project: String, home: String = Fence.home) -> Bool {
+        guard pid > 1 else { return false }
+        guard FenceCheck.sandboxed(pid) else { return false }
+        // Asked of two paths that are always there: the home folder, which the fence must refuse, and the project, which
+        // it must allow. An error is neither, and counts as not kept.
+        let home = real(home), project = real(project)
+        guard home != project, folder(home), folder(project) else { return false }
+        let ways = ["file-write-data", "file-read-data"]
+        return ways.allSatisfy { FenceCheck.path(pid, $0, home) == 1 && FenceCheck.path(pid, $0, project) == 0 }
+    }
+
+    // MARK: What the fence answers without asking
+
+    /// With "Don't Ask Inside the Folder" on and the fence proven to hold, the app answers an approval by itself when it
+    /// cannot leave the folder: an edit or a command with no plan, and a read or a search. Plans, questions, web pages
+    /// (`.fetch`) and MCP tools (`.other`) still ask. The answer is always `.once`, never `.session` or `.always`.
+    static func answersWithoutAsking(_ approval: ChatApproval) -> Bool {
+        guard approval.plan == nil else { return false }
+        switch approval.kind {
+        case .execute, .edit, .read, .search: return true
+        case .fetch, .other: return false
+        }
+    }
+
+    // MARK: What the fence kept the chat out of
+
+    /// The tag of the trial's own refusals, which are no chat's.
+    static let trialTag = "shellstar-fence-trial"
+    /// The tag of a chat's refusals, by the chat's id.
+    static func tag(_ chat: String) -> String { "shellstar-chat-" + chat }
+    /// macOS's log of what every fence refused, one line of JSON each: one of these for the app, not one a chat. Only the
+    /// kernel's lines are looked at, which costs a tenth of a filter on the words alone when the log is full.
+    static let watch = ["/usr/bin/log", "stream", "--process", "0", "--style", "ndjson", "--predicate",
+                        #"sender == "Sandbox" AND eventMessage CONTAINS "shellstar-chat-""#]
+
+    /// One place a chat was refused in a turn: a path, and whether it was reading or writing.
+    struct Refusal: Equatable, Sendable, Identifiable, Hashable {
+        var path: String
+        var access: Access
+        enum Access: String, Sendable { case read, write }
+        var id: String { access.rawValue + ":" + path }
+    }
+
+    /// A refusal read from one message of `watch` that carries the chat's tag: `Sandbox: who(pid) deny(n) <op> <path>`, then
+    /// the tag on a line of its own. Nil for anything else, and for what no person asks about: a macOS service, the
+    /// launcher's own trial, and the places of the harness itself, which it asks for at every start and works without.
+    static func refusal(from message: String, tag: String, harness: String = "", home: String = Fence.home,
+                        harnesses: [String: FenceHarness] = Fence.harnesses, trials: String = Fence.outside.path) -> Refusal? {
+        let parts = message.split(separator: "\n", maxSplits: 1).map(String.init)
+        guard !tag.isEmpty, message.contains(tag), let first = parts.first, let deny = first.range(of: #"\) deny\(\d+\) "#, options: .regularExpression) else { return nil }
+        let words = first[deny.upperBound...].split(separator: " ", maxSplits: 1).map(String.init)
+        guard words.count == 2, words[1].hasPrefix("/"), !words[0].hasPrefix("mach") else { return nil }
+        let op = words[0], path = words[1].hasSuffix(tag) ? words[1].dropLast(tag.count).trimmingCharacters(in: .whitespaces) : words[1]
+        guard !within(path, trials) else { return nil }
+        let mine = harnesses[harness] ?? FenceHarness()
+        for name in mine.read + mine.quiet where !name.hasPrefix("^") && within(path, home + "/" + (name.hasSuffix("/") ? String(name.dropLast()) : name)) { return nil }
+        return Refusal(path: shortened(path), access: op.hasPrefix("file-read") ? .read : .write)
+    }
+    /// Where the launcher's trial tries to write, which must fail: beside the chats' folders, in none of them.
+    static var outside: URL { cacheRoot.appendingPathComponent("outside") }
+
+    // MARK: What works differently, by harness
+
+    /// The lines "What Works Differently" has for one harness beside the common ones, each with its short head.
+    static func differences(_ harness: String, harnesses: [String: FenceHarness] = Fence.harnesses) -> [(head: String, body: String)] {
+        guard let mine = harnesses[harness] else { return [] }
+        let name = Harness.named(harness).name
+        var lines: [(head: String, body: String)] = []
+        if mine.offline { lines.append(("Internet", "Closed to \(name) and its commands, as its own sandbox did. That one is off here, because one can't run in another.")) }
+        if mine.silentTerminal { lines.append(("Terminal", "\(name) asks nothing there before it runs a command.")) }
+        if mine.sharedChats { lines.append(("Other chats", "\(name) keeps the chats of all projects together, so it can read and change those too.")) }
+        if mine.ownChats { lines.append(("Earlier chats", "Those begun with this off can't go on with it on.")) }
+        return lines
+    }
+}
+
+/// The lock the mode menu and the row show only while the fence is proven to hold for this very process.
+extension Fence {
+    static let lockSymbol = "lock"
+}
+
+// MARK: What is kept, per project
+
+extension Fence {
+    /// One project's Keep to This Folder, stored in `project-fence.json` through `Store`, keyed by the repository as
+    /// the instructions are. A project with no entry is off; a file that cannot be read counts as on and asking
+    /// (`fallback`), so a fence that cannot be proved is never silently dropped.
+    struct Setting: Codable, Equatable, Sendable {
+        /// Kept to the folder.
+        var on: Bool
+        /// Edits and commands run without asking ("Keep to this folder, and don't ask"). Only ever true with `on`.
+        var unasked: Bool = false
+        /// Folders the person also allowed, beside the project.
+        var also: [String] = []
+
+        /// The safe reading of a project whose stored setting cannot be read: kept to its folder, still asking.
+        static let fallback = Setting(on: true, unasked: false)
+        /// The three choices the sheet offers, in order.
+        enum Choice: Equatable, Sendable { case off, keep, keepUnasked }
+        var choice: Choice { !on ? .off : unasked ? .keepUnasked : .keep }
+        init(on: Bool, unasked: Bool = false, also: [String] = []) { self.on = on; self.unasked = on && unasked; self.also = also }
+        init(_ choice: Choice, also: [String] = []) {
+            self.init(on: choice != .off, unasked: choice == .keepUnasked, also: also)
+        }
+    }
+}
+
+/// `sandbox_check`, the kernel's answer to whether a process may do a thing: 0 allowed, 1 denied, -1 an error. The function
+/// is private and takes the path as a variadic argument. On Apple silicon, all the app is built for, those go on the
+/// stack, where Swift would put none of four: the fillers take up the registers. Declared plainly, the function reads
+/// whatever lies there and proves nothing.
+private enum FenceCheck {
+    private typealias Check = @convention(c) (pid_t, UnsafePointer<CChar>?, Int32, Int, Int, Int, Int, Int, UnsafePointer<CChar>?) -> Int32
+    private static let check = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_check").map { unsafeBitCast($0, to: Check.self) }   // RTLD_DEFAULT
+    /// SANDBOX_CHECK_NO_REPORT: a question is no line in the log.
+    private static let quiet: Int32 = 0x4000_0000
+    /// Whether the process is in a sandbox at all.
+    static func sandboxed(_ pid: pid_t) -> Bool { check?(pid, nil, quiet, 0, 0, 0, 0, 0, nil) == 1 }
+    static func path(_ pid: pid_t, _ operation: String, _ path: String) -> Int32 {
+        operation.withCString { operation in path.withCString { check?(pid, operation, quiet | 1, 0, 0, 0, 0, 0, $0) ?? -1 } }
+    }
+}
+
+// MARK: The harnesses' needs outside the project, as data
+
+/// What one harness needs in the home folder and the environment, as found in the VM on 21 December 2026: data, not code.
+/// A name is in the home folder. One that ends in "/" is a folder with all in it, one that begins with "^" a regular
+/// expression for a file or a folder with all in it, another one file. One that begins with `{fence}/`, or `^{fence}/`, is
+/// in the chat's own folder. `{slug}` is the project's path with every character but letters and digits as "-".
+struct FenceHarness: Sendable, Equatable {
+    /// May be read, never written: its settings and programs.
+    var read: [String] = []
+    /// Refused again in what `read` allows: other projects' chats, histories, sign-ins.
+    var hide: [String] = []
+    /// May be read and written: its chats, their locks, its database.
+    var write: [String] = []
+    /// Refused in the fence's own folder, but for what `write` names there.
+    var close: [String] = []
+    /// The last word against `write`.
+    var shut: [String] = []
+    /// File permissions only.
+    var mode: [String] = []
+    /// Folders the app makes before the start, so that no rule has to let a chat make them.
+    var make: [String] = []
+    /// macOS services beside the common ones, by their whole names. None is needed so far.
+    var mach: [String] = []
+    /// Asked for at every start and rightly refused, beside `read`: not worth a line under a turn.
+    var quiet: [String] = []
+    /// It opens every folder above the project on its way down, so their lists of names are readable.
+    var above = false
+    /// Folders to make in the chat's own folder, and the variables that lead the harness there. `{state}` is a folder for
+    /// a background program that outlives the chat.
+    var folders: [String] = []
+    var env: [String: String] = [:]
+    /// Settings folders in the chat's own folder that are links to the person's files, but not to those named.
+    var links: [Links] = []
+    struct Links: Sendable, Equatable { var to: String; var of: String; var but: [String] }
+
+    /// Folders that hold something once the harness was started without the fence, where its first start sets it up.
+    var started: [String] = []
+    /// Its terminal sets up more than its Chat view does, so both are started once.
+    var startsTwice = false
+    /// Its own sandbox, which is off inside the fence, kept its commands off the internet, so the fence does.
+    var offline = false
+    /// Its terminal asks nothing before a command while its own sandbox is off.
+    var silentTerminal = false
+    /// It keeps the chats of all projects in one place, so the fence can't tell them apart.
+    var sharedChats = false
+    /// Inside the fence it keeps its chats elsewhere, and one begun outside can't be carried over.
+    var ownChats = false
+}
+
+extension Fence {
+    private static let journal = "(-shm|-wal|-journal)?"
+    static let harnesses: [String: FenceHarness] = [
+        // `.claude.json` can only be read: it lists the MCP servers that every other chat starts.
+        "claude": FenceHarness(
+            read: [".claude/", ".claude.json"],
+            hide: ["projects/", "history.jsonl", "file-history/", "paste-cache/", "backups/", "debug/", "plans/", "tasks/", "sessions/",
+                   "session-env/", "shell-snapshots/"].map { ".claude/" + $0 },
+            write: [".claude/projects/{slug}/"], quiet: ["Applications/"]),
+        "codex": FenceHarness(
+            read: [".codex/"], hide: ["history.jsonl", "memories/", "shell_snapshots/", "log/", "archived_sessions/"].map { ".codex/" + $0 },
+            write: [".codex/sessions/", #"^\.codex/[a-z_]+_[0-9]+\.sqlite"# + journal, ".codex/installation_id", ".codex/thread-writer-locks/"],
+            offline: true, silentTerminal: true, sharedChats: true),
+        // A database of its own, as the shared one holds sign-ins, permissions and every project's chats.
+        "opencode": FenceHarness(
+            read: [".config/opencode/", ".cache/opencode/"], write: [".config/opencode/.gitignore"],
+            make: [".config/opencode/", ".cache/opencode/bin/"], quiet: [".local/share/opencode/", ".local/state/opencode/"], above: true,
+            folders: ["opencode", "data/opencode", "state/opencode"],
+            env: ["OPENCODE_DB": "{fence}/opencode/opencode.db", "XDG_DATA_HOME": "{fence}/data", "XDG_STATE_HOME": "{fence}/state"]),
+        // Pi must open its `auth.json`, so it gets a settings folder with one of its own.
+        "pi": FenceHarness(
+            read: [".pi/"], hide: [".pi/agent/sessions/", ".pi/agent/models-store.json"],
+            write: [".pi/agent/sessions/-{slug}--/", #"^\.pi/agent/[a-z-]+\.json\.lock"#,
+                    #"^{fence}/pi/([a-z-]+\.json\.lock|(auth|models-store)\.json|bin)"#],
+            close: ["{fence}/pi/"],
+            env: ["PI_CODING_AGENT_DIR": "{fence}/pi", "PI_CODING_AGENT_SESSION_DIR": "{home}/.pi/agent/sessions/-{slug}--"],
+            links: [.init(to: "pi", of: ".pi/agent", but: ["auth.json", "models-store.json", "sessions"])]),
+        "copilot": FenceHarness(
+            read: [".copilot/", "Library/Caches/copilot/"],
+            hide: ["command-history-state.json", "open-sessions-state.json", "mcp-oauth-config/"].map { ".copilot/" + $0 },
+            write: [".copilot/session-state/", #"^\.copilot/session-store\.db"# + journal, ".copilot/logs/"],
+            started: ["Library/Caches/copilot"], sharedChats: true),
+        "qwen": FenceHarness(
+            read: [".qwen/"], hide: ["projects/", "tmp/", "file-history/", "sessions/", "usage_record.jsonl", "debug/"].map { ".qwen/" + $0 },
+            write: [#"^\.qwen/projects/{slug}(-[0-9a-f]+)?"#, #"^\.qwen/extension-store/lock(\.lock)?"#],
+            mode: [#"^\.qwen/extension-store(/(staging|transactions|rollback))?"#],
+            make: [".qwen/extension-store/staging/", ".qwen/extension-store/transactions/", ".qwen/extension-store/rollback/", ".qwen/extensions/"],
+            started: [".qwen/extension-store"]),
+        // Its data in the fence: with the shared one, a background program of the account's would run its commands outside.
+        "omp": FenceHarness(
+            read: [".omp/"], hide: [#"^\.omp/agent/(agent|history)\.db"# + journal, ".omp/agent/sessions/"],
+            folders: ["{state}/omp", "cache/omp", "data/omp"],
+            env: ["XDG_STATE_HOME": "{fence}/{state}", "XDG_CACHE_HOME": "{fence}/cache", "XDG_DATA_HOME": "{fence}/data"], ownChats: true),
+        "goose": FenceHarness(
+            read: [".config/goose/", ".local/share/goose/"], write: [".local/share/goose/sessions/", ".local/state/goose/"],
+            make: [".config/goose/", ".local/share/goose/apps/"], started: [".local/share/goose/apps"], sharedChats: true),
+        "vibe": FenceHarness(
+            read: [".vibe/"], hide: [".vibe/vibehistory"], write: [".vibe/logs/", ".vibe/plugin-data/"],
+            shut: [#"^\.vibe/logs/session/plugins/(blobs|packages|manifests)"#],
+            started: [".vibe/logs/session/plugins"], startsTwice: true, sharedChats: true),
+    ]
+}
+
+// MARK: The plan a profile is built from
+
+/// What a chat is kept to, and what it may reach beside the project. Everything a `Fence.profile` needs; the paths the
+/// environment gives are filled in by the defaults.
+struct FencePlan: Equatable, Sendable {
+    /// The project folder, the one thing a chat may always change.
+    var project: String
+    /// Folders the person added, for a package beside the project.
+    var extra: [String] = []
+    /// The chat's own cache and temporary folder, `Fence.cacheFolder(for:harness:)`.
+    var cache: String
+    /// What each refusal's line in the log carries, so the app can tell this chat's from another's: the chat's id.
+    var tag: String
+    /// oMLX's name for the harness; empty for a program that is none, which gets no harness's folders.
+    var harness: String
+    /// The shared git folder and a linked worktree's own folder in it, when the project's `.git` is no plain folder in it.
+    /// Only from `Fence.gitFencing(for:)`, which makes sure that they are this project's.
+    var common: String? = nil
+    var worktree: String? = nil
+    /// The app's own sockets the chat may talk to: the hooks' and the browser's.
+    var sockets: [String] = []
+    /// Block Internet on too: one profile holds both, as sandboxes don't nest.
+    var offline = false
+    var home: String = Fence.home
+    var account: String = Fence.account
+    var temporary: String = Fence.temporary
+    var path: [String] = (env["PATH"] ?? "").split(separator: ":").map(String.init)
+    /// Apple's developer tools, which can be on another disk.
+    var developer: String? = env["DEVELOPER_DIR"] ?? (try? fm.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link"))
+    var harnesses: [String: FenceHarness] = Fence.harnesses
+}

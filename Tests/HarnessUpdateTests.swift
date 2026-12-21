@@ -467,6 +467,7 @@ extension Tests {
         let (wordless, _, losses) = odd(harness, .renamedWords)
         try await wordless.send("Hello")
         check(await until { wordless.unfollowed != nil }, "\(harness): words under another name are a turn with none")
+        check(wordless.running && wordless.endsInFailure, "\(harness): the conversation ends in its card, so no notice stands over the composer")
         check(wordless.unfollowed?.loss == .wordless && losses.get() == [.wordless] && clean(wordless.unfollowed, harness) && wordless.running,
               "\(harness): the chat says so, and its program runs on: \(String(describing: wordless.unfollowed))")
         await wordless.end()

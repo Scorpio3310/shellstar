@@ -183,7 +183,7 @@ extension Tests {
         let files = ["claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md", "omp": "AGENTS.md", "qwen": "QWEN.md",
                      "copilot": "copilot-instructions.md"]
         check(files.allSatisfy { ChatCommand.own("init", harness: $0.key)?.contains($0.value) == true } && ChatCommand.own("init", harness: "hermes") == nil
-              && ChatCommand.initialized.values.allSatisfy { $0.count <= ChatCommand.shortest },
+              && ChatCommand.instructions == files && files.keys.allSatisfy { ChatCommand.own("init", harness: $0)!.count <= ChatCommand.shortest },
               "/init names the file that the harness writes, and says the harness's own words where that is not known")
         check(named("effort")?.needsArguments == true && named("rename")?.needsArguments == false && named("compact")?.needsArguments == true,
               "A hint in angle brackets needs words")

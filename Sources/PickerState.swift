@@ -236,6 +236,7 @@ final class PickerState {
         watch.engines = { [weak self] in self?.watchedEngines ?? [] }
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
+        terminals.unanswered = { [weak self] in self?.unanswered($0) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         // A file named in a chat's terminal opens as one in the Chat view does, at its line. SwiftTerm refuses what could
@@ -671,9 +672,28 @@ final class PickerState {
     }
     func available(_ path: String) -> Bool { !missing.contains(path) }
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
-    var unresponsive: Bool { misses >= 3 }
+    var unresponsive: Bool { misses >= 3 || doubted && misses > 0 }
     var status: String {
-        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running" : catalog.message
+        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running"
+            : doubted && catalog.state == .ready ? "Asking \(engine.name) again…" : catalog.message
+    }
+    /// The engine did not answer a chat, and has not answered the window since. What the window last heard, that it runs,
+    /// is from before that.
+    var doubted: Bool { doubt?.engine == engine.identity }
+    private var doubt: (engine: String, asked: Int)?
+    /// A chat's turn stopped because its engine did not answer: the engine is asked at once, and not only with the next
+    /// round. One that has stopped is offered for starting in the chat's own notification, which has said it already.
+    private func unanswered(_ chat: OpenChat) {
+        guard let engine = chat.engine else { return }
+        let shown = engine.identity == self.engine.identity
+        if shown { doubt = (engine.identity, retrievals) }
+        Task {
+            let found: Catalog.State
+            if shown { await renew(); found = catalog.state } else { found = await services.health(engine) }
+            guard found == .offline, startable(engine), let start = NoticeAction.start(engine.kind), terminals.notifies,
+                  chat.attention, let call = chat.call, call.unanswered else { return }
+            terminals.effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: false, action: start))
+        }
     }
 
     func begin() {
@@ -752,7 +772,7 @@ final class PickerState {
     /// has some of it. One reading serves every chat, and nothing else asks for it.
     var loadWanted: Bool {
         guard statusBar, attended, onScreen, statusItems.contains(where: \.load), let chat = terminals.shown else { return false }
-        return !chat.over && chat.mode != .update
+        return statusBar(under: chat)
     }
     /// Starts and stops the watch over running chats as `watchWanted` changes, and tells it which engines they are on.
     func watchChats() {
@@ -777,6 +797,8 @@ final class PickerState {
         switch trouble {
         case .server(let id):
             guard let asked = watchedEngines.first(where: { $0.identity == id }) else { return false }
+            // Every chat on it has said that it did not answer. Nothing is said twice.
+            if watched.filter({ $0.engine?.identity == id }).allSatisfy({ $0.trouble?.unanswered == true }) { return false }
             // Starting it is offered as the window offers it: when nothing answers, for an engine the app can start whose
             // own program is there.
             let start = startable(asked) && watch.found[id] == .offline ? NoticeAction.start(asked.kind) : nil
@@ -1134,21 +1156,28 @@ final class PickerState {
         if silent >= 5 { return .seconds(10) }
         return terminals.shown?.activity == .working ? .seconds(1) : .seconds(2)
     }
-    /// The facts under a chat's terminal, as many and in the order chosen. Empty when the line is
-    /// turned off or the chat has ended.
+    /// Whether the chat has the bar under it. In the Chat view it stays once the program stopped: the next message starts
+    /// it again, and the composer would otherwise move down, and up again with that message. An update run is no
+    /// conversation, and no model answers in it.
+    func statusBar(under chat: OpenChat) -> Bool {
+        statusBar && chat.mode != .update && (!chat.over || chat.conversation != nil)
+    }
+    /// Whether the bar under the chat says this. What it says, the composer and the live line leave out.
+    func statusBar(under chat: OpenChat, says kind: StatusItem.Kind) -> Bool { statusBar(under: chat) && statusItems.contains(kind) }
+    /// The facts under a chat, as many and in the order chosen. Empty when the bar is turned off or not under the chat.
     func status(of chat: OpenChat) -> [StatusItem] {
-        // An update run is no conversation: no model answers in it.
-        guard statusBar, !chat.over, chat.mode != .update else { return [] }
+        guard statusBar(under: chat) else { return [] }
         let kinds = statusItems
         // The model list and the speeds are the selected project's engine's: they say nothing of a chat on another one,
         // which keeps the window it had.
         let here = (chat.engine ?? engine).identity == engine.identity
         // In the Chat view the context is the one count and window that the context's popover and the strip over the
         // composer say as well (see `shownContext`). In the terminal the window is the engine's for the model, as ever.
-        var window: Int?, usage = chat.usage
-        if chat.conversation != nil {
+        var window: Int?, usage = chat.usage, uncounted: StatusItem.Uncounted?
+        if let conversation = chat.conversation {
             let shown = shownContext(chat)
             window = shown?.window
+            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.fresh) } }
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
@@ -1156,7 +1185,8 @@ final class PickerState {
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
-            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window)
+            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window,
+            newest: chat.conversation?.meter.newest, uncounted: uncounted)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }
@@ -1174,6 +1204,8 @@ final class PickerState {
             guard turn == retrievals else { return }
             retrieval = nil
             if asked.identity == engine.identity { apply(answer) }
+            // Asked after the chat's request went unanswered, it says how the engine is now.
+            if let doubt, doubt.engine == asked.identity, turn > doubt.asked, answer.state != .timeout { self.doubt = nil }
         }
         retrieval = (asked.identity, task)
         await task.value
@@ -1529,6 +1561,8 @@ final class PickerState {
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
+        // omlx-cli ends in python -m, which would take modules from the folder it is asked in: the home folder here.
+        if asked.kind == .omlx { values["PYTHONSAFEPATH"] = "1" }
         var found = await services.harnesses(command, values)
         // On oMLX the app's helper lists the harnesses that oMLX has no integration for, which it starts itself. Only
         // once oMLX has answered: a list says that oMLX is there.
@@ -2567,6 +2601,9 @@ final class PickerState {
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
+                    // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
+                    // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
+                    guard !self.switches(replacing: replacing).blocked else { notice = Self.unblocked; return }
                     try await handoff(args)
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
@@ -2575,6 +2612,9 @@ final class PickerState {
             } catch { notice = error.localizedDescription }
         }
     }
+    /// Why a chat that is to start with Block Internet is not handed to Terminal.
+    static let unblocked = "Block Internet in New Chats is on, and it can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats, or turn it off in Settings › Chats."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
     private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {
@@ -2646,6 +2686,9 @@ final class PickerState {
             : [setup.shell.path] + setup.shell.arguments(target.runner + ["start"])
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
+        // Not in the folder the app was started from, which can be a project: omlx-cli ends in python -m, which takes
+        // modules from there.
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
         if target.kind != .omlx {
             var values = ChatEnvironment.make(setup.environment, version: setup.release)
             values["SHELLSTAR_EMBEDDED"] = nil

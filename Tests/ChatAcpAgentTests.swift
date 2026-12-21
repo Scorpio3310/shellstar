@@ -585,12 +585,16 @@ extension Tests {
         // Its name has a plain space: Pi goes through it for a path with any other space there.
         try fm.createSymbolicLink(atPath: folder + "/my notes", withDestinationPath: root + "/elsewhere")
         guard let node = PiExtension(home: home) else { return check(false, "pi: the extension's code runs") }
-        let through = ["notes.txt", "src/new/a.swift", folder + "/src/b.swift", "@src/c.swift", "./src/../d.txt", "with space.txt", "src/a:b.txt", "čšž.md"]
+        // What the harnesses run of a project, which the app asks to trust, is asked about too, and so is all else of theirs.
+        let theirs = ChatFolderTrust.asked.sorted().flatMap(ChatFolderTrust.names) + PiChat.kept
+        let through = [".gitignore", ".github/workflows/ci.yml", "src/hooks/pre.ts", "docs/pi/x.md", "opencode.json.md", "AGENTS.md", "notes.txt", "src/new/a.swift", folder + "/src/b.swift", "@src/c.swift", "./src/../d.txt", "with space.txt", "src/a:b.txt", "čšž.md"]
         let asked = ["file://\(home)/.zshrc", "@file://\(home)/.zshrc", "FILE://\(home)/.zshrc", "file://localhost\(home)/.zshrc", "file://\(folder)/src/a.txt", "file:x",
                      "https://example.com/a", "vscode://file\(home)/.zshrc", "c:notes.txt",
                      "my\u{00A0}notes/a.txt", "my\u{2003}notes/a.txt", "my\u{202F}notes/a.txt", "my\u{3000}notes/a.txt", "my notes/a.txt", "a\u{205F}b.txt",
                      "../other/x", "~/.zshrc", "~", "@~/.zshrc", home + "/.ssh/authorized_keys", ".git/hooks/pre-commit", ".GIT/config", "src/../.git/hooks/post-merge",
-                     ".pi/extensions/more.js", ".PI/settings.json", "out/x.txt", ".", ""]
+                     ".pi/extensions/more.js", ".PI/settings.json", "out/x.txt", ".", "",
+                     "apps/web/.claude/settings.json", ".hu\u{017F}ky/pre-commit", ".hus\u{212A}y/pre-commit", ".Git\u{0301}/../.git/config"]
+            + theirs + theirs.map { $0 + "/x" }
         for (paths, asks) in [(through, false), (asked, true)] {
             let extensions = paths.filter { node.asks("write", $0, folder: folder) != asks }
             let app = paths.filter { PiChat.editsInside(.object(["path": .string($0)]), folder: folder, home: home) == asks }

@@ -33,6 +33,125 @@ enum AcpHarness {
         return nil
     }
 
+    // MARK: Starting it
+
+    /// The harnesses the app drives over ACP in the Chat view.
+    static let harnesses: Set<String> = ["copilot", "qwen", "vibe", "omp", "goose", "opencode", "hermes"]
+
+    /// The words that start the harness as an ACP agent on its standard input and output, as they go after "--".
+    /// Mistral Vibe's agent is a program of its own, `vibe-acp`, and Hermes Agent's `hermes acp`, which their
+    /// recipes and the launcher start for the word "acp" (see `EngineRecipes` and `acp_shim` in the launcher).
+    /// Oh My Pi asks before each tool, as the other agents do, and the session's mode says when not to.
+    static func words(_ harness: String) -> [String] {
+        switch harness {
+        case "copilot": ["--acp", "--stdio"]
+        case "qwen": ["--acp"]
+        case "omp": ["--mode", "acp", "--approval-mode", "always-ask"]
+        case "goose", "opencode", "vibe", "hermes": ["acp"]
+        default: []
+        }
+    }
+
+    // MARK: What it says
+
+    /// The model on the chat's engine that one of the agent's models runs, or nil for one the engine does not
+    /// serve, such as Copilot's Auto, OpenCode's own free models and Mistral's. Each harness names the engine's model
+    /// in its own way: by its provider ("shellstar/…", "omlx/…", Hermes Agent's "custom:…"), by Mistral Vibe's alias
+    /// for the address and model (whose name is the model), or as Qwen Code does, "$runtime|openai|…(openai)". Goose
+    /// lists the models it knows of its provider, which are no engine's, beside the one it runs, `current`.
+    static func engineModel(_ id: String, name: String, harness: String, current: String? = nil) -> String? {
+        switch harness {
+        case "goose":
+            return id == current ? id : nil
+        case "vibe":
+            return id.hasPrefix(Recipe.provider + "-") || id.hasPrefix("omlx-") ? (name.isEmpty ? nil : name) : nil
+        case "qwen":
+            guard id.hasPrefix("$runtime|"), let last = id.split(separator: "|").last else { return nil }
+            var model = String(last)
+            if model.hasSuffix(")"), let open = model.lastIndex(of: "(") { model = String(model[..<open]) }
+            return model.isEmpty ? nil : model
+        default:
+            for prefix in [Recipe.provider + "/", "omlx/", "custom:", "omlx:", Recipe.provider + ":"] where id.hasPrefix(prefix) {
+                let model = String(id.dropFirst(prefix.count))
+                return model.isEmpty ? nil : model
+            }
+            return nil
+        }
+    }
+
+    /// A tool call's title as the card shows it.
+    static func title(_ text: String) -> String? {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty ? nil : line
+    }
+
+    /// The name of an option of a permission request, unless it is only its id, as Goose's are ("allow_once"): the
+    /// app's words for its kind say it better.
+    static func label(_ name: String?, id: String) -> String? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != id else { return nil }
+        return name
+    }
+
+    /// The tool's name, where the agent says it: Qwen Code's `_meta.toolName`, Mistral Vibe's `_meta.tool_name`,
+    /// Goose's `_meta.goose.toolCall.toolName`, Oh My Pi's `name`.
+    static func toolName(_ update: AcpJSON) -> String? {
+        let meta = update["_meta"]
+        return meta?["toolName"]?.string ?? meta?["tool_name"]?.string ?? meta?["goose"]?["toolCall"]?["toolName"]?.string
+            ?? update["name"]?.string
+    }
+
+    /// The questions of a permission request that is Qwen Code's way to ask them (`ask_user_question`), as parts.
+    static func question(_ call: AcpJSON) -> [ChatQuestion.Part]? {
+        let meta = call["_meta"]
+        guard meta?["qwenInteractionKind"]?.string == "user_question" || meta?["toolName"]?.string == "ask_user_question" else { return nil }
+        let asked = call["rawInput"]?["questions"]?.array ?? meta?["qwenQuestions"]?.array ?? []
+        return asked.compactMap { question in
+            guard let text = question["question"]?.string, !text.isEmpty else { return nil }
+            let header = question["header"]?.string
+            return ChatQuestion.Part(header: header?.isEmpty == false ? header : nil, text: text,
+                                     choices: (question["options"]?.array ?? []).compactMap { option in
+                                         option["label"]?.string.map { label in
+                                             let detail = option["description"]?.string
+                                             return ChatQuestion.Choice(label: label, detail: detail?.isEmpty == false ? detail : nil)
+                                         }
+                                     },
+                                     multiple: question["multiSelect"]?.bool ?? false)
+        }
+    }
+
+    /// The to-do list a tool writes, for an agent that keeps it as a tool's input (OpenCode's `todowrite`) rather
+    /// than as the session's plan.
+    static func todos(tool: String, input: AcpJSON) -> [ChatTodo]? {
+        guard let list = input["todos"]?.array, !list.isEmpty, list.allSatisfy({ $0["content"]?.string != nil }) else { return nil }
+        return Acp.todos(.array(list))
+    }
+
+    /// The changes an edit made, for an agent that sends no diff with it: from the diff in its raw output (Oh My
+    /// Pi's), else from what its input says to write or to replace (Goose's, Oh My Pi's write).
+    static func diffs(input: AcpJSON?, output: AcpJSON?) -> [DiffModel] {
+        let path = input.flatMap(path) ?? output?["details"]?["resolvedPath"]?.string
+        if let text = output?["details"]?["diff"]?.string, !text.isEmpty {
+            let parsed = DiffModel.parse(text, path: path)
+            if !parsed.isEmpty { return parsed }
+        }
+        guard let input, let path else { return [] }
+        if let content = (input["content"] ?? input["file_text"])?.string { return [DiffModel.writing(content, path: path)] }
+        for (old, new) in [("before", "after"), ("old_string", "new_string"), ("oldString", "newString"), ("old_str", "new_str")] {
+            if let before = input[old]?.string, let after = input[new]?.string, before != after {
+                return [DiffModel.replacing(before, with: after, path: path)]
+            }
+        }
+        return []
+    }
+
+    /// The file a tool's input is about.
+    static func path(_ input: AcpJSON) -> String? {
+        for key in ["path", "file_path", "filePath", "fileName"] {
+            if let path = input[key]?.string, path.hasPrefix("/") { return path }
+        }
+        return nil
+    }
+
     private static let never = "Never asks before it acts"
     private static let hermesCommands = "Runs commands without asking, unless it thinks them dangerous."
 

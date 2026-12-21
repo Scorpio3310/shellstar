@@ -5324,9 +5324,10 @@ extension Tests {
         try #"echo "AGAIN:$2"; IFS= read -r line; exit 0"#.write(to: first.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
         picker.resume(in: chat)
         await picker.settled()
+        // It keeps the name its program gave it until the program names it again (QA round 3, M5: it said "Continued chat").
         check(terminals.chats.count == 1 && terminals.chats[0] === chat && chat.view !== view && chat.phase == .starting && chat.mode == .continue
-              && chat.subtitle == "Continued chat" && chat.title.isEmpty && view.superview == nil,
-              "Resume starts the folder's last chat in the same row, with a fresh terminal")
+              && chat.subtitle == "Fixing the build" && chat.topic == "Fixing the build" && chat.title.isEmpty && view.superview == nil,
+              "Resume starts the folder's last chat in the same row, with a fresh terminal, under its name: \(chat.subtitle)")
         check(holds == [true, false, true] && chat.wakeful && terminals.awake, "Run again in the same row, it keeps the Mac awake again")
         again.show(chat, view: chat.view, theme: terminals.theme)
         check(await until { screen(chat).contains("AGAIN:continue") } && chat.running && number(first, "pid") != started,

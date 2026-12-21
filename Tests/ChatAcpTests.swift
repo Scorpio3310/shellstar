@@ -362,6 +362,7 @@ extension Tests {
         try await acpCompactAndWords()
         acpWriters()
         try acpHistories()
+        try await acpElementsRestored()
         try acpListed()
         try await acpOverwrites()
         try acpStandInFolder()
@@ -500,6 +501,12 @@ extension Tests {
         agent.images = false
         check(try AcpEngine.prompt(message, agent: agent)[1]["type"]?.string == "resource_link", "acp: a picture as a link to an agent without pictures")
         check((try? AcpEngine.prompt(ChatUserMessage(text: ""), agent: agent)) == nil, "acp: an empty message is refused")
+        // A picture under a name that says nothing is known by its bytes, as every engine reads it.
+        agent.images = true
+        let bare = folder.appendingPathComponent("clipboard").path
+        try Data([0x89, 0x50, 0x4e, 0x47]).write(to: URL(fileURLWithPath: bare))
+        let shown = try AcpEngine.prompt(ChatUserMessage(text: "", attachments: [ChatAttachment(path: bare, kind: .image)]), agent: agent)
+        check(shown.map { $0["mimeType"]?.string } == ["image/png"], "acp: a picture is one by what it holds, not its name")
     }
 
     static func acpCopilot() async throws {

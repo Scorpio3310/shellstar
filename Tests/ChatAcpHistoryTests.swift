@@ -171,6 +171,53 @@ extension Tests {
         check(ChatBlock.of(read).contains { if case .problem = $0 { true } else { false } }, "acp history: the failed turn has its error card")
     }
 
+    /// An element pointed at and a picture the model couldn't see come back as their chips in a conversation opened again:
+    /// from the harness's records, and as its agent says the session again.
+    static func acpElementsRestored() async throws {
+        let line = #"[Browser: button "Sign In" [t1:e7] · #signin · localhost:5173/login]"#
+        let words = line + "\nMake it blue\n[Image: /k/shot.png]"
+        func fine(_ message: ChatUserMessage?, picture: String) -> Bool {
+            message?.text == "Make it blue" && message?.attachments.map(\.kind) == [.element, .image] && message?.attachments.first?.element?.line == line
+                && message?.attachments.first?.path == picture && message?.attachments.last?.path == "/k/shot.png" && message?.attachments.last?.blind == true
+        }
+        func person(_ events: [ChatEvent]) -> ChatUserMessage? { events.compactMap { if case .user(_, let message) = $0 { message } else { nil } }.last }
+        var kept = AcpHistory.Builder("copilot")
+        kept.prompt(words)
+        check(fine(person(kept.end()), picture: ""), "acp history: an element pointed at comes back as its chip: \(person(kept.end()).map { "\($0)" } ?? "-")")
+
+        func string(_ text: String) -> String { AcpJSON.string(text).text }
+        func chunk(_ content: String) -> String {
+            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"user_message_chunk","content":\#(content)}}}"#
+        }
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
+            .agent(chunk(#"{"type":"text","text":\#(string(words))}"#)),
+            .agent(chunk(#"{"type":"image","mimeType":"image/png","data":"","uri":"file:///k/element.png"}"#)),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{\#(AcpScript.asking("opencode"))}}"#),
+        ])
+        let engine = AcpEngine(harness: "opencode") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: "ses_1"))
+        await watch.quiet()
+        let said = person(watch.events)
+        check(fine(said, picture: "/k/element.png") && watch.chat.turns.count == 1,
+              "acp: an agent that says the session again gives the element its chip and its picture: \(said.map { "\($0)" } ?? "-")")
+        await engine.stop()
+
+        // Pi and Oh My Pi keep a picture's bytes, not its file: the element's has the chip for it, another is counted.
+        func pi(_ pictures: Int) -> ChatUserMessage? {
+            let image = #"{"type":"image","data":"AAAA","mimeType":"image/png"}"#
+            let content = ([#"{"type":"text","text":\#(string(words))}"#] + Array(repeating: image, count: pictures)).joined(separator: ",")
+            var history = PiReplay(tag: "pi", folder: "/p")
+            history.take(PiJSON.parse(#"{"role":"user","content":[\#(content)]}"#)!)
+            return person(history.end())
+        }
+        check(fine(pi(1), picture: "") && fine(pi(0), picture: "") && pi(2)?.text == "Make it blue\n[1 picture]",
+              "pi: an element pointed at comes back as its chip, and its picture is not counted: \(pi(1).map { "\($0)" } ?? "-") \(pi(2)?.text ?? "-")")
+    }
+
     /// The lists the sidebar reads have the Chat view's own conversations too: Hermes Agent's gateway keeps them as
     /// "local" with "acp" as the surface that began them, Goose as sessions of type "acp".
     static func acpListed() throws {

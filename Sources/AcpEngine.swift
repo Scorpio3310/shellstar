@@ -39,8 +39,6 @@ actor AcpEngine: ChatEngine {
     static let leftOutMark = "shellstar-left-out:"
     /// The helper's line on the agent's output for an agent it did not start (see `OpenCodeRules.refusalMark`).
     static let refusalMark = Data(OpenCodeRules.refusalMark.utf8)
-    /// The largest picture sent with a message.
-    static let imageLimit = 20 << 20
 
     nonisolated let harness: String
     nonisolated let events: AsyncStream<ChatEvent>
@@ -764,14 +762,14 @@ actor AcpEngine: ChatEngine {
             said.message.text += piece.text
             said.message.attachments += piece.attachments
             replayed = said
-            emit(.user(id: said.id, said.message))
+            emit(.user(id: said.id, Self.restored(said.message)))
             return
         }
         if turn != nil { close(.endTurn) }
         open()
         messages += 1
         replayed = ("\(tag)-\(messages)", piece, agentID)
-        emit(.user(id: "\(tag)-\(messages)", piece))
+        emit(.user(id: "\(tag)-\(messages)", Self.restored(piece)))
     }
 
     /// A tool call, or more of one.
@@ -1092,36 +1090,33 @@ actor AcpEngine: ChatEngine {
 
     // MARK: Words
 
-    /// The person's message as the prompt's content: its text, its pictures where the agent takes them, and its files
-    /// as links, which every agent takes.
+    /// The person's message as the prompt's content, from the parts every harness's input is made of (`ChatInputPart`):
+    /// the words, with a line for each element pointed at and the path of each picture the model can't see, its pictures
+    /// where the agent takes them, and its files as links, which every agent takes.
     static func prompt(_ message: ChatUserMessage, agent: Acp.Agent) throws -> [AcpJSON] {
-        var blocks: [AcpJSON] = message.text.isEmpty ? [] : [.object(["type": .string("text"), "text": .string(message.text)])]
-        for attachment in message.attachments {
-            let url = URL(fileURLWithPath: attachment.path)
-            if attachment.kind == .image, agent.images, let type = mime(url),
-               let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size <= imageLimit,
-               let data = try? Data(contentsOf: url) {
-                blocks.append(.object(["type": .string("image"), "mimeType": .string(type), "data": .string(data.base64EncodedString()),
-                                       "uri": .string(url.absoluteString)]))
-            } else {
-                blocks.append(.object(["type": .string("resource_link"), "uri": .string(url.absoluteString),
-                                       "name": .string(url.lastPathComponent)]))
+        func link(_ path: String) -> AcpJSON {
+            let url = URL(fileURLWithPath: path)
+            return .object(["type": .string("resource_link"), "uri": .string(url.absoluteString), "name": .string(url.lastPathComponent)])
+        }
+        let blocks: [AcpJSON] = try message.parts.map { part in
+            switch part {
+            case .text(let text): return .object(["type": .string("text"), "text": .string(text)])
+            case .image(let path):
+                guard agent.images, let picture = try ChatPicture.read(path) else { return link(path) }
+                return .object(["type": .string("image"), "mimeType": .string(picture.mediaType),
+                                "data": .string(picture.data.base64EncodedString()), "uri": .string(URL(fileURLWithPath: path).absoluteString)])
+            case .file(let path): return link(path)
             }
         }
         guard !blocks.isEmpty else { throw ChatEngineError.refused("The message is empty.") }
         return blocks
     }
 
-    /// A picture's type, by its name.
-    static func mime(_ url: URL) -> String? {
-        switch url.pathExtension.lowercased() {
-        case "png": "image/png"
-        case "jpg", "jpeg": "image/jpeg"
-        case "gif": "image/gif"
-        case "webp": "image/webp"
-        case "heic": "image/heic"
-        default: nil
-        }
+    /// A message the agent says again as a session loads, its words and attachments as they came: with what `parts` added
+    /// to the words as what it stood for, an element pointed at as its chip.
+    static func restored(_ message: ChatUserMessage) -> ChatUserMessage {
+        ChatUserMessage.restored(message.text, pictures: message.attachments.filter { $0.kind == .image }.map(\.path),
+                                 files: message.attachments.filter { $0.kind == .file }.map(\.path))
     }
 
     static func describe(_ error: any Error) -> String {

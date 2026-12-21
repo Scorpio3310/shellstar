@@ -552,6 +552,8 @@ final class ChatSessionController {
                 }
                 return true
             } catch {
+                // What a harness that was lost said before it was is in the card's details.
+                if case ChatEngineError.unread = error { await self?.settled() }
                 self?.failed(error, run: run)
                 return false
             }

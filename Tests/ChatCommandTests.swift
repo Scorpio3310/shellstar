@@ -27,6 +27,7 @@ extension Tests {
         try await chatCommandClaudeEngine()
         try await chatCommandCodexEngine(root)
         try await chatCommandController()
+        await chatMentions(root)
     }
 
     /// The line a command makes for the harness, with what follows its name, trimmed.

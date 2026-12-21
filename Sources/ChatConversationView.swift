@@ -235,16 +235,7 @@ struct ChatUserBubble: View {
         HStack {
             Spacer(minLength: 80)
             VStack(alignment: .trailing, spacing: 6) {
-                if !message.attachments.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(message.attachments, id: \.path) { file in
-                            Label(URL(fileURLWithPath: file.path).lastPathComponent, systemImage: file.kind == .image ? "photo" : "doc")
-                                .font(.caption).lineLimit(1)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(ChatColumn.well, in: Capsule())
-                        }
-                    }
-                }
+                if !message.attachments.isEmpty { ChatSentAttachments(attachments: message.attachments) }
                 if !message.text.isEmpty {
                     Text(message.text)
                         .textSelection(.enabled)

@@ -876,13 +876,16 @@ extension CodexAppServerEngine {
         return Policy(approval: .init(rawValue: word), sandbox: mode)
     }
 
-    /// The person's message as Codex takes it. A picture goes as itself, any other file by its path, for Codex to read.
+    /// The person's message as Codex takes it. A picture goes as itself, which Codex reads, any other file by its path,
+    /// for Codex to read, and an element pointed at in the browser as its line and its picture.
     static func input(_ message: ChatUserMessage) -> [CodexAppServer.UserInput] {
-        var input: [CodexAppServer.UserInput] = message.text.isEmpty ? [] : [.text(message.text)]
-        for attachment in message.attachments {
-            input.append(attachment.kind == .image ? .localImage(path: attachment.path) : .text(attachment.path))
+        message.parts.map { part in
+            switch part {
+            case .text(let text): .text(text)
+            case .image(let path): .localImage(path: path)
+            case .file(let path): .text(path)
+            }
         }
-        return input
     }
 
     /// A message the server says, as the person's.

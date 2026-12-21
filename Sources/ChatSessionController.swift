@@ -66,6 +66,10 @@ final class ChatSessionController {
     var draft = ""
     /// The files to send with it.
     var attachments: [ChatAttachment] = []
+    /// Why something the person added could not be, under the attachments until the next is added (ChatAttachment.swift).
+    var attachmentNote: String?
+    /// Whether the model takes pictures, as the engine's model list says. Pictures go to one that does not as their paths.
+    var vision = ChatVision.unknown
     /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
     var queued: [ChatQueuedMessage] = []
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
@@ -235,7 +239,7 @@ final class ChatSessionController {
         // says from then on is this run's own.
         if replaying { await settled() }
         replaying = false
-        try await engine.send(ChatUserMessage(text: text, attachments: attachments))
+        try await engine.send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: vision)))
     }
     /// Stops the turn that runs. The program stays, for the next message.
     func stop() async { await engine?.interrupt() }

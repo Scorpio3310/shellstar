@@ -1,0 +1,2003 @@
+import CryptoKit
+import Darwin
+import Foundation
+import Synchronization
+
+// Undo a Turn, for every harness: before each message the app takes a picture of the project's folder, and another at
+// the turn's end. Undo puts the files that differ between the two back, also those a command changed. The conversation
+// stays, and so do the project's own repository, its index and its hooks, which nothing here writes to.
+//
+// The pictures are git trees in a store of the app's own, one for each folder. What git leaves out of a tree and an undo
+// has to know is in the notes beside it (`UndoNotes`): the other permission bits, the folders without files, and what was
+// there and was not copied. Three rules keep the person's own work whole:
+// - A file goes back only while it is exactly as the turn left it. That is asked of a third picture, taken as the undo
+//   begins, and once more of the file itself as it is swapped.
+// - A file is taken away as new only when it is sure that it was not there before the turn. A file that was there but
+//   not copied, as git ignored it, is not new when the turn changes what git ignores.
+// - What an undo takes from its place is in the store before it does (`Undone.picture`), so that it can be redone, also
+//   once the app was quit half way through.
+//
+// What other features ask of it. A chat asks through its own `ChatUndo` (`ChatSessionController.undo`), by the id of the
+// transcript's turn; anything without a chat asks the folder's store, `UndoKeeper.shared.store(folder)`. Every answer is
+// a `Result`: a failure says why there is no knowing (`UndoReason`), which is never the same as "nothing changed".
+// - Did a turn change files, and which:     `ChatUndo.result(of:)` waits for the picture at the turn's end and gives the
+//   `UndoTurn`, or nil when nothing changed. `UndoTurn.count` is how many files, `files` the first of them with their
+//   counts, `aside` what changed and is never copied. `ChatUndo.files(of:)` has all of them, however many.
+// - What a check wrote belongs to the turn: `ChatUndo.extend(_:)` after the check has run, before the next message goes.
+// - Is a file still as the last turn left it: `ChatUndo.compare(_:)`, a `UndoStill` for each path. Commits do not matter
+//   to it, and a file that was undone since is compared with what the undo left.
+// - The files before a turn, or after it, in a fresh folder: `TurnUndo.takeOut(_:_:to:)`.
+// - What a turn changed in one file, also one a command changed: `ChatUndo.difference(_:in:)`, a `DiffModel`.
+// A folder without git works as any other, `~/Library/Application Support/Shellstar/Chats` too.
+
+/// Why there is no picture of a folder, or why a turn cannot be undone.
+enum UndoReason: Error, Equatable, Sendable, Codable {
+    /// Keep Copies for Undo is off.
+    case off
+    /// The project is the home folder, a folder around it, or the whole disk.
+    case home
+    /// More files, or more bytes of them, than a picture may have.
+    case files(Int)
+    case bytes(Int64)
+    /// Even the first look, which has minutes, did not come to its end.
+    case slow
+    /// The Mac has too little space left for copies.
+    case space
+    /// There is no git on this Mac.
+    case git
+    /// It took longer than a message waits, or than a later look may take.
+    case late
+    case failed
+    /// The turn switched to another branch, or the person has since.
+    case switched
+    case elsewhere
+    /// The copies of this turn are not there any more.
+    case gone
+
+    /// Said on a button that is dimmed, or once in the chat.
+    var words: String {
+        switch self {
+        case .off: "Keep Copies for Undo is off in Settings › Chats."
+        case .home: "Undo works in a project’s folder, not in the home folder or on a whole disk."
+        case .files(let most): "It has more than \(most.formatted(.number.locale(Self.english))) files that git does not ignore."
+        case .bytes(let most): "It has more than \(Self.size(most)) of files that git does not ignore."
+        case .slow: "It takes too long to look through."
+        case .space: "There is too little space left on this Mac to keep copies."
+        case .git: "Undo needs git, which is not on this Mac."
+        case .late: "The folder was not looked through in time."
+        case .failed: "The folder could not be looked through."
+        case .switched: "This turn switched to another branch, so its files can’t be put back here."
+        case .elsewhere: "The project is on another branch now, so this turn’s files can’t be put back here."
+        case .gone: "The copies for this turn are gone."
+        }
+    }
+    /// The folder as a whole is the reason, not the moment: said once in a chat, and not asked again at each message.
+    var lasts: Bool {
+        switch self {
+        case .files, .bytes, .home, .slow: true
+        default: false
+        }
+    }
+    /// Numbers are written as the words around them are, whatever the Mac's own language.
+    private static let english = Locale(identifier: "en_US")
+    static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file).locale(english)) }
+}
+
+/// How much is kept, how long, and how long anything may take.
+struct UndoLimits: Sendable {
+    var files = 50_000
+    var bytes: Int64 = 2_000_000_000
+    /// A file larger than this is never copied.
+    var file: Int64 = 20_000_000
+    /// The first picture of a folder, which nobody waits for, and any later one.
+    var first: Duration = .seconds(180)
+    var later: Duration = .seconds(5)
+    /// The picture an undo begins with, which the person waits for.
+    var undo: Duration = .seconds(30)
+    /// How long a message waits for its picture.
+    var message: Duration = .seconds(1)
+    var age: TimeInterval = 7 * 86_400
+    var turns = 100
+    /// All the copies together, and the space the Mac must have left for any.
+    var store: Int64 = 5_000_000_000
+    var free: Int64 = 5_000_000_000
+    /// A store larger than this is packed together.
+    var pack: Int64 = 500_000_000
+    /// A turn keeps the names and the counts of this many files, for its card.
+    var shown = 200
+}
+
+/// What the store uses of the Mac. The checks put others in their place.
+struct UndoTools: Sendable {
+    var git: @Sendable () -> String? = { Git.tool() }
+    /// `$HOME`, and where the person's own git settings are read from.
+    var home = accountHome
+    var settings = env["XDG_CONFIG_HOME"]
+    var trash: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    var now: @Sendable () -> Date = { Date() }
+    var free: @Sendable (String) -> Int64 = { path in
+        var info = statfs()
+        return statfs(path, &info) == 0 ? Int64(info.f_bavail) * Int64(info.f_bsize) : .max
+    }
+    /// Called before each step that changes something in the project.
+    var step: @Sendable () -> Void = {}
+}
+
+/// What is known of a folder at a picture's time beside its files, which are in the picture's tree.
+struct UndoNotes: Codable, Equatable, Sendable {
+    struct Perms: Codable, Equatable, Sendable {
+        var path: UndoPath
+        var perms: UInt16
+    }
+    /// Something that is never copied: whether it changed is known by its size and its time alone.
+    struct Mark: Codable, Equatable, Sendable {
+        var path: UndoPath
+        var why: UndoAside.Why
+        var print: String
+        /// Too large to look through whole: nobody can say that it did not change.
+        var unsure: Bool?
+    }
+    /// The files and the folders whose permission bits are not the usual ones.
+    var files: [Perms] = []
+    var folders: [Perms] = []
+    /// The folders that hold none of the picture's files.
+    var bare: [UndoPath] = []
+    /// What is there and is not in the picture: a file git ignores, a whole folder of them, a repository.
+    var apart: [UndoPath] = []
+    /// Folders with more of those than are worth a name each: nothing in them is known to be missing.
+    var crowded: [UndoPath] = []
+    var marks: [Mark] = []
+}
+
+/// A picture, read: the state of every file in it, and its notes.
+struct UndoScene: Sendable {
+    let id: String
+    private(set) var files: [UndoPath: UndoState]
+    let notes: UndoNotes
+    private let apart: Set<UndoPath>
+    private let crowded: Set<UndoPath>
+    private let perms: [UndoPath: UInt16]
+    /// The volume takes capitals and small letters for one: what was there and not copied is there under any of them.
+    private let folds: Bool
+    /// Every folder that was there and that the picture looked at.
+    let folders: Set<UndoPath>
+
+    init(id: String, files: [UndoPath: UndoState], notes: UndoNotes, folds: Bool) {
+        self.id = id
+        self.folds = folds
+        self.notes = notes
+        self.files = files
+        for note in notes.files { self.files[note.path]?.perms = note.perms }
+        apart = Set(folds ? notes.apart.map(\.folded) : notes.apart)
+        crowded = Set(folds ? notes.crowded.map(\.folded) : notes.crowded)
+        perms = Dictionary(notes.folders.map { ($0.path, $0.perms) }) { $1 }
+        var folders = Set(notes.bare)
+        for path in files.keys { TurnUndo.climb(path, into: &folders) }
+        self.folders = folders
+    }
+
+    /// The path itself was there and not copied.
+    func apart(_ path: UndoPath) -> Bool { !apart.isEmpty && apart.contains(folds ? path.folded : path) }
+    /// The path may have been there: in something that was not looked into, or was not copied.
+    func maybe(_ path: UndoPath) -> Bool {
+        if apart.isEmpty, crowded.isEmpty { return false }
+        let path = folds ? path.folded : path, folders = path.folders
+        if apart.contains(path) { return true }
+        if folders.contains(where: apart.contains) { return true }
+        // The folder at the top has no name of its own here: the notes give it an empty one.
+        return !crowded.isEmpty && (folders.contains(where: crowded.contains) || crowded.contains(UndoNotes.top))
+    }
+    func perms(_ folder: UndoPath) -> UInt16 { perms[folder] ?? UndoState.usualFolder }
+}
+extension UndoNotes { static let top = UndoPath([UInt8]()) }
+
+/// Something a turn changed that is never undone, for the person to read.
+struct UndoAside: Codable, Equatable, Hashable, Sendable {
+    enum Why: String, Codable, Sendable {
+        /// Its name says it holds a secret.
+        case secret
+        case large
+        /// It can't be read, or is in iCloud only.
+        case closed
+        /// git ignores it, or did before the turn.
+        case ignored
+        /// A repository of its own.
+        case repository
+    }
+    var shown: String
+    var why: Why
+}
+
+/// One file a turn changed, as the card and the sheet show it.
+struct UndoFile: Codable, Equatable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable { case changed, new, deleted }
+    enum Group: String, Codable, Sendable {
+        /// The harness said it edited it.
+        case said
+        /// A command changed it, or the person did meanwhile.
+        case unsaid
+        /// It is not as the turn left it any more, and stays.
+        case since
+    }
+    /// Its path below the top folder of the pictures.
+    var path: UndoPath
+    /// Its path in the project.
+    var shown: String
+    var kind = Kind.changed
+    /// The lines the turn added and removed. Nil for a file that is not text.
+    var added: Int?
+    var removed: Int?
+    var group = Group.said
+    /// The others that can only go back together with it, as when a folder took a file's place.
+    var tied: [UndoPath] = []
+    var id: UndoPath { path }
+}
+
+/// What the head of the project's repository was on.
+struct UndoHead: Codable, Equatable, Sendable {
+    /// Nil when no branch is checked out.
+    var branch: String?
+    var commit: String?
+}
+
+/// An undo that was made, or begun.
+struct Undone: Codable, Equatable, Sendable {
+    /// The folder as it was just before: what Redo goes back to.
+    var picture: String
+    /// What was put back, by the paths of the pictures. Written down whole before the first is touched.
+    var files: [UndoPath]
+    /// The names some of these had before in other letters.
+    var from: [UndoPath] = []
+    /// What stayed as it is, of the files the turn changed.
+    var stayed: [UndoPath]
+    /// The folders that went and the ones that came with it.
+    var gone: [UndoPath] = []
+    var made: [UndoPath] = []
+    /// Folders closed to writing that are open while it lasts, with the permissions they had.
+    var opened: [UndoNotes.Perms] = []
+    /// What its files for the time being are marked with.
+    var mark: String
+    /// False until all of it has been done, and so when the app was quit in the middle.
+    var finished = false
+    var at: Date
+}
+
+/// A turn that changed files, and whether it was undone.
+struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var harness: String
+    var session: String?
+    /// The turn's id in the chat while it was live, and what finds it again once the chat's records were read: the
+    /// digest of the message that began it.
+    var turn: String
+    var prompt: String?
+    var began: Date
+    var ended: Date
+    /// The pictures before it and after it, and where the project is in them.
+    var before = ""
+    var after = ""
+    var prefix: UndoPath?
+    var headBefore: UndoHead?
+    var headAfter: UndoHead?
+    /// The names of the chats that worked in the folder meanwhile.
+    var others: [String] = []
+    /// What it changed, up to `UndoLimits.shown` of it, and how many there are.
+    var files: [UndoFile] = []
+    var count = 0
+    /// What it changed that is never copied, and so never undone.
+    var aside: [UndoAside] = []
+    var undone: Undone?
+    /// The files the harness was told of as undone, while it takes them for that; and those of them that were redone,
+    /// which it has not been told of yet.
+    var told: [String]?
+    var back: [String]?
+
+    /// The turn left the repository on another commit of the same branch.
+    var committed: Bool { headAfter?.commit != nil && headBefore?.commit != headAfter?.commit && !switched }
+    /// It left it on another branch, with other files. A new branch on the same commit has the same files.
+    var switched: Bool {
+        guard let headBefore, let headAfter, headBefore.commit != nil, headBefore.commit != headAfter.commit else { return false }
+        return headBefore.branch == nil || headBefore.branch != headAfter.branch
+    }
+    /// A path of the pictures as the person knows it, from the project's folder.
+    func shown(_ path: UndoPath) -> String {
+        guard let prefix, path.below(prefix) else { return path.text }
+        return UndoPath(path.bytes.dropFirst(prefix.bytes.count + 1)).text
+    }
+    /// What was put back, and what stayed though the turn changed it.
+    var undoneFiles: [String] { undone?.files.map(shown) ?? [] }
+    var stayedFiles: [String] { undone?.stayed.map(shown) ?? [] }
+}
+
+/// What an undo would do, for the person to decide on.
+struct UndoPlan: Equatable, Identifiable, Sendable {
+    var id: UUID { turn.id }
+    var turn: UndoTurn
+    var files: [UndoFile]
+    var aside: [UndoAside] = []
+
+    func files(_ group: UndoFile.Group) -> [UndoFile] { files.filter { $0.group == group } }
+    var repositories: [String] { aside.filter { $0.why == .repository }.map(\.shown) }
+    /// Whether it is not sure whose changes all of these are, or the person has to know of something first.
+    var asks: Bool { files.contains { $0.group != .said } || turn.committed || !turn.others.isEmpty || !repositories.isEmpty }
+    /// What is ticked at first: all that can go back, but for what another chat may have changed. One that hangs
+    /// together with another goes with it or not at all.
+    var ticked: Set<UndoPath> {
+        let sure = Set(files.filter { $0.group == .said || $0.group == .unsaid && turn.others.isEmpty }.map(\.path))
+        return Set(files.filter { sure.contains($0.path) && $0.tied.allSatisfy(sure.contains) }.map(\.path))
+    }
+}
+
+/// How an undo or a redo went.
+struct UndoOutcome: Equatable, Sendable {
+    struct Failure: Equatable, Sendable {
+        var shown: String
+        var reason: String
+    }
+    /// The turn as it is written down now.
+    var turn: UndoTurn
+    /// What was put back, what stayed because it had changed since or was not chosen, and what could not be put back.
+    var done: [String] = []
+    var stayed: [String] = []
+    var failed: [Failure] = []
+}
+
+/// Whether a file is still as the conversation's last turn left it.
+enum UndoStill: Equatable, Sendable {
+    case same, changed
+    /// It is never copied: nobody can say.
+    case unknown
+}
+/// The two pictures of a turn.
+enum UndoSide: Sendable { case before, after }
+
+/// The copies of one folder: its pictures, and the turns that lie between them. Everything it does, it does whole and one
+/// thing after another, on a queue of its own: two chats in the folder never have pictures taken at once.
+actor TurnUndo {
+    nonisolated let queue: DispatchSerialQueue
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+    /// The project's folder, its links followed.
+    nonisolated let folder: String
+    /// Where its copies are.
+    nonisolated let place: URL
+    nonisolated let limits: UndoLimits
+    nonisolated let tools: UndoTools
+    /// Counts the messages that went before their picture was done: a turn's last picture that was being taken as one
+    /// went may have what the next turn did in it, and is not used. And the messages that wait for theirs.
+    nonisolated private let hurried = Mutex(0)
+    nonisolated private let asked = Mutex(0)
+
+    /// What is written down beside the pictures.
+    private struct Book: Codable {
+        var version = 1
+        /// The top folder the pictures' paths begin at, and the project below it, nil when it is the top.
+        var top: String
+        var prefix: UndoPath?
+        /// The newest picture and the repository's head then, while nothing has happened since that no picture shows.
+        var last: String?
+        var head: UndoHead?
+        /// A picture has been taken whole: from then on only what changed has to be read.
+        var whole = false
+        var turns: [UndoTurn] = []
+        /// Why there are no pictures of the folder.
+        var off: UndoReason?
+        var used: Date
+    }
+    private var book: Book?
+    private var tool: String?
+    /// The pictures that turns under way begin at, by the message.
+    private var waiting: [UUID: String] = [:]
+    /// How many messages each chat has begun, and how many it had as a turn ended (see `extend`).
+    private var begun: [String: Int] = [:]
+    private var closed: [UUID: (chat: String, count: Int)] = [:]
+    /// The notes of the newest picture.
+    private var lastNotes: UndoNotes?
+    /// What git ignores has changed: a file that was copied may be one of those now.
+    private var reconsider = true
+    /// Whether the repository around the folder ignores it, by that repository's top.
+    private var strangers: [String: Bool] = [:]
+    private var lock: Int32 = -1
+
+    init(folder: String, place: URL, limits: UndoLimits = UndoLimits(), tools: UndoTools = UndoTools()) {
+        self.folder = folder
+        self.place = place
+        self.limits = limits
+        self.tools = tools
+        queue = DispatchSerialQueue(label: "shellstar.undo", qos: .userInitiated)
+    }
+
+    /// Does `work` after everything asked for before it, whoever asks: tasks of their own would not keep the order.
+    nonisolated func schedule(_ work: @escaping @Sendable (isolated TurnUndo) -> Void) {
+        queue.async { self.assumeIsolated { work($0) } }
+    }
+
+    // MARK: The turns
+
+    /// Takes the folder's first picture, or brings the last one up to date, so that the next message finds little to do.
+    /// Why there is none, when there is none.
+    @discardableResult func warm() -> UndoReason? {
+        do throws(UndoReason) {
+            _ = try held { () throws(UndoReason) in try take(.background) }
+            return nil
+        } catch { return error }
+    }
+
+    /// A message of `chat` is about to go: the picture before it begins at once.
+    nonisolated func ask(_ chat: String) -> UndoTicket {
+        let ticket = UndoTicket(chat: chat)
+        asked.withLock { $0 += 1 }
+        schedule { store in
+            store.asked.withLock { $0 -= 1 }
+            store.begin(ticket)
+        }
+        return ticket
+    }
+    /// Waits for the picture, and no longer than a message may. False when the message goes without one.
+    @discardableResult nonisolated func wait(for ticket: UndoTicket) async -> Bool {
+        await ticket.wait(limits.message)
+        switch ticket.state {
+        case .taken: return true
+        case .late: hurried.withLock { $0 += 1 }; return false
+        case .refused, .waiting: return false
+        }
+    }
+    private func begin(_ ticket: UndoTicket) {
+        begun[ticket.chat, default: 0] += 1
+        // The message has gone already, and a picture of what it set off is no use to anyone.
+        guard ticket.state == .waiting else { update { $0.last = nil }; return }
+        do throws(UndoReason) {
+            let picture = try held { () throws(UndoReason) in try take(.message) }
+            waiting[ticket.id] = picture
+            if !ticket.settle(.taken(picture: picture, head: book?.head)) {
+                waiting[ticket.id] = nil
+                update { $0.last = nil }
+            }
+        } catch { ticket.settle(.refused(error)) }
+    }
+    /// The message did not go, or nothing came of it.
+    func drop(_ ticket: UndoTicket) { waiting[ticket.id] = nil }
+    nonisolated var hurries: Int { hurried.withLock { $0 } }
+
+    /// The picture at a turn's end, and what the turn changed. `ticket` is that of the message that began it, nil for a
+    /// turn no message began, which starts where the last one ended; `hurries` is their count as it ended. Nil when it
+    /// changed nothing. A failure when there is no saying what.
+    func end(_ ticket: UndoTicket?, _ turn: UndoTurn, chat: String, hurries: Int) -> Result<UndoTurn?, UndoReason> {
+        defer { if let ticket { waiting[ticket.id] = nil } }
+        var began: (picture: String, head: UndoHead?)?, reason = UndoReason.late
+        switch ticket?.state {
+        case .taken(let picture, let head): began = (picture, head)
+        case .refused(let why):
+            if why.lasts || why == .off { return .failure(why) }
+            reason = why
+        case .waiting, .late: break
+        case nil:
+            if let book = try? opened(), let last = book.last { began = (last, book.head) }
+        }
+        var turn = turn
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) -> UndoTurn? in
+                let after = try take(.end)
+                guard self.hurries == hurries else { throw .late }
+                guard let began else { throw reason }
+                turn.before = began.picture
+                turn.headBefore = began.head
+                turn.ended = tools.now()
+                do throws(UndoReason) { guard try finish(&turn, after) else { return nil } } catch {
+                    // A picture that can't be read: this turn has no undo, and the next one is not to go the same way.
+                    if error == .gone, !sound() { erase() }
+                    throw error
+                }
+                closed[turn.id] = (chat, begun[chat] ?? 0)
+                update { $0.turns.append(turn) }
+                return turn
+            })
+        } catch {
+            if self.hurries != hurries { update { $0.last = nil } }
+            return .failure(error)
+        }
+    }
+    /// Writes down what lies between the turn's first picture and `after`. False when nothing does.
+    private func finish(_ turn: inout UndoTurn, _ after: String) throws(UndoReason) -> Bool {
+        turn.after = after
+        turn.headAfter = book?.head
+        turn.prefix = prefix
+        guard turn.before != after else { return false }
+        try sum(&turn, try scene(turn.before), try scene(after))
+        return turn.count > 0 || !turn.aside.isEmpty
+    }
+
+    /// One more picture for a turn that has ended: what has been written since, as by the check that ran after it,
+    /// belongs to the turn too. Nil when that has put everything back as it was before. Refused once the chat's next
+    /// message has begun, whose changes these may be, and the turn stays as it was.
+    func extend(_ id: UUID, others: [String] = [], hurries: Int) -> Result<UndoTurn?, UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) -> UndoTurn? in
+                var turn = try opened().turns[try index(of: id)]
+                guard turn.undone == nil else { throw .gone }
+                guard let closed = closed[id], begun[closed.chat] ?? 0 == closed.count else { throw .late }
+                let after = try take(.end)
+                guard self.hurries == hurries else { throw .late }
+                for other in others where !turn.others.contains(other) { turn.others.append(other) }
+                let changed = try finish(&turn, after), index = try index(of: id)
+                update { if changed { $0.turns[index] = turn } else { $0.turns.remove(at: index) } }
+                return changed ? turn : nil
+            })
+        } catch {
+            if self.hurries != hurries { update { $0.last = nil } }
+            return .failure(error)
+        }
+    }
+
+    /// The turns of a conversation that are kept, oldest first. An undo that was cut short is looked at first.
+    func turns(harness: String, session: String?) -> [UndoTurn] {
+        guard fm.fileExists(atPath: place.appendingPathComponent("turns.json").path) else { return [] }
+        do throws(UndoReason) { try held { () throws(UndoReason) in try recover() } } catch {}
+        guard let session else { return [] }
+        return book?.turns.filter { $0.harness == harness && $0.session == session } ?? []
+    }
+    /// The harness has said what the conversation is called since.
+    func named(_ ids: [UUID], session: String) {
+        update { book in for index in book.turns.indices where ids.contains(book.turns[index].id) { book.turns[index].session = session } }
+    }
+    /// The harness was told what was undone, and what was redone.
+    func told(_ ids: [UUID]) {
+        update { book in
+            for index in book.turns.indices where ids.contains(book.turns[index].id) {
+                book.turns[index].told = book.turns[index].undone == nil ? nil : book.turns[index].undoneFiles
+                book.turns[index].back = nil
+            }
+        }
+    }
+
+    /// Every file a turn changed, with its counts.
+    func files(of id: UUID) -> Result<[UndoFile], UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                guard var turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
+                try sum(&turn, try scene(turn.before), try scene(turn.after), most: .max)
+                return turn.files
+            })
+        } catch { return .failure(error) }
+    }
+
+    /// What the turn changed in one of its files, as git writes a change down. Empty for one that is not text.
+    func difference(_ id: UUID, _ path: UndoPath) -> Result<String, UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                guard let turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
+                let said = try git(["diff-tree", "-p", "-r", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", turn.before + ":files", turn.after + ":files", "--", path.text],
+                                   until: .now + limits.later)
+                return String(decoding: said.prefix(2_000_000), as: UTF8.self)
+            })
+        } catch { return .failure(error) }
+    }
+
+    /// Whether these files, by their paths in the project or whole ones, are still as the conversation's last turn left
+    /// them. One that was undone since is compared with what the undo left.
+    func compare(_ paths: [String], harness: String, session: String?) -> Result<[String: UndoStill], UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                let turns = try opened().turns.filter { $0.harness == harness && $0.session == session && session != nil }
+                guard let last = turns.last, let disk = try? UndoFolder(top) else { throw .gone }
+                let after = try scene(last.after)
+                var found: [String: UndoStill] = [:]
+                /// The picture that has the file as it should be, if it is not the last one.
+                var scenes: [(files: Set<UndoPath>, scene: UndoScene)] = []
+                for turn in turns.sorted(by: { ($0.undone?.at ?? .distantPast) > ($1.undone?.at ?? .distantPast) }) {
+                    guard let undone = turn.undone, undone.at >= last.ended || turn.id == last.id else { continue }
+                    scenes.append((Set(undone.files), try scene(turn.before)))
+                }
+                for said in paths {
+                    guard let path = local(said).first else { found[said] = .unknown; continue }
+                    let picture = scenes.first { $0.files.contains(path) }?.scene ?? after
+                    if picture.files[path] == nil, picture.maybe(path) { found[said] = .unknown; continue }
+                    guard let info = disk.look(path) else { found[said] = picture.files[path] == nil ? .same : .changed; continue }
+                    guard let then = picture.files[path], info.st_size <= limits.file else { found[said] = .changed; continue }
+                    found[said] = (try? disk.state(path)) == then ? .same : .changed
+                }
+                return found
+            })
+        } catch { return .failure(error) }
+    }
+
+    /// Writes the project as it was before the turn, or after it, into `target`, which is made and must be empty. What
+    /// is never copied is not in it: git's ignored files, and the ones it names (`UndoAside`).
+    func takeOut(_ id: UUID, _ side: UndoSide, to target: URL) -> Result<[UndoAside], UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                guard let turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
+                let scene = try scene(side == .before ? turn.before : turn.after)
+                try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+                guard (try? fm.contentsOfDirectory(atPath: target.path))?.isEmpty == true, let disk = try? UndoFolder(Self.real(target.path)) else { throw .failed }
+                /// Its path in the project, nil for what is beside it in the repository.
+                func inner(_ path: UndoPath) -> UndoPath? {
+                    guard let prefix else { return path }
+                    return path.below(prefix) ? UndoPath(path.bytes.dropFirst(prefix.bytes.count + 1)) : nil
+                }
+                var folders: [UndoPath: UInt16] = [:]
+                for folder in scene.folders { if let own = inner(folder) { folders[own] = scene.perms(folder) } }
+                let files = scene.files.filter { inner($0.key) != nil }.sorted { $0.key < $1.key }
+                let sizes = try sizes(of: files.map(\.value.blob))
+                do {
+                    for folder in folders.keys.sorted() { _ = try disk.makeFolder(folder, perms: folders[folder]!) }
+                    for batch in Self.batches(files, size: { sizes[$0.value.blob] ?? 0 }) {
+                        let contents = try contents(of: batch.map(\.value.blob))
+                        for (path, state) in batch {
+                            try disk.create(inner(path)!, state, contents: contents[state.blob] ?? Data(), mark: "out", safely: false) {}
+                        }
+                    }
+                    for (folder, perms) in folders.sorted(by: { $0.key > $1.key }) where perms & 0o700 != 0o700 { try disk.permit(folder, now: perms | 0o700, perms) }
+                } catch { throw error as? UndoReason ?? .failed }
+                return scene.notes.marks.compactMap { mark in inner(mark.path).map { UndoAside(shown: $0.text, why: mark.why) } }
+            })
+        } catch { return .failure(error) }
+    }
+
+    // MARK: Undo and Redo
+
+    /// What undoing the turn would do now. `said` are the files the harness said it edited in it, by their paths.
+    func plan(_ id: UUID, said: [String]) -> Result<UndoPlan, UndoReason> {
+        do throws(UndoReason) { return .success(try held { () throws(UndoReason) in try prepare(id, said: said).plan }) } catch { return .failure(error) }
+    }
+
+    /// Puts the turn's files back: `only` these, or all that the plan ticks. Whatever has changed since stays.
+    func undo(_ id: UUID, said: [String] = [], only: Set<UndoPath>? = nil) -> Result<UndoOutcome, UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                let work = try prepare(id, said: said), turn = work.plan.turn, chosen = only ?? work.plan.ticked
+                // What hangs together goes together or stays together.
+                let kept = Set(work.moves.filter { $0.since || !chosen.contains($0.path) }.map(\.tie))
+                let moves = work.moves.filter { !kept.contains($0.tie) }, going = Set(moves.map(\.path))
+                var undone = Undone(picture: work.now.id, files: moves.map(\.path), from: moves.compactMap(\.from),
+                                    stayed: work.plan.files.map(\.path).filter { !going.contains($0) }, mark: Self.mark(), at: tools.now())
+                // Nothing that can go back, or that was chosen: then nothing is touched, folders neither.
+                guard !moves.isEmpty else { return UndoOutcome(turn: turn, stayed: undone.stayed.map(turn.shown)) }
+                // Not a folder that somebody gave other letters since: it is theirs under that name. And not one in whose
+                // place a file came from that does not go back.
+                let letters = Dictionary(work.now.folders.map { ($0.folded, $0) }) { $1 }, staying = Set(work.moves.map(\.path)).subtracting(going)
+                let disk = try? UndoFolder(top)
+                func there(_ folder: UndoPath) -> Bool { disk?.look(folder).map { $0.st_mode & S_IFMT == S_IFDIR } ?? false }
+                undone.gone = work.after.folders.subtracting(work.before.folders)
+                    .filter { !work.before.maybe($0) && letters[$0.folded] ?? $0 == $0 && !staying.contains($0) && there($0) }.sorted()
+                // The folders the turn took away, and the ones somebody did since that something needs to come back to. One
+                // that somebody made again since is theirs: a redo leaves it. One the turn gave other letters is there too.
+                let own = Set(work.after.folders.map(\.folded))
+                let taken = work.before.folders.subtracting(work.after.folders).filter { !work.after.maybe($0) && (own.contains($0.folded) || !there($0)) }
+                var needed = Set<UndoPath>()
+                for move in moves where move.then != nil { Self.climb(move.path, into: &needed) }
+                for folder in taken { Self.climb(folder, into: &needed) }
+                undone.made = taken.union(needed.filter { disk?.look($0) == nil }).sorted()
+                undone.opened = closed(moves, undone.gone, undone.made)
+                // Written down before the first file is touched. The picture it names is on the disk already.
+                guard save({ $0.turns[work.index].undone = undone }) else { throw .failed }
+                let failed = try apply(moves, from: work.after, to: work.before, now: work.now, gone: undone.gone, made: undone.made, opened: undone.opened, mark: undone.mark)
+                let failing = Set(failed.map(\.move.path))
+                undone.files.removeAll(where: failing.contains)
+                undone.stayed += failed.map(\.move.path)
+                undone.finished = true
+                // Nothing went back: the turn is as it was, its folders too, and there is nothing to redo.
+                if undone.files.isEmpty { _ = try apply([], from: work.before, to: work.now, now: work.before, gone: undone.made, made: undone.gone, opened: [], mark: undone.mark) }
+                update {
+                    $0.turns[work.index].undone = undone.files.isEmpty ? nil : undone
+                    $0.turns[work.index].back = nil
+                    $0.last = nil
+                }
+                return UndoOutcome(turn: book?.turns[work.index] ?? turn, done: undone.files.map(turn.shown),
+                                   stayed: undone.stayed.filter { !failing.contains($0) }.map(turn.shown),
+                                   failed: failed.map { UndoOutcome.Failure(shown: turn.shown($0.move.path), reason: $0.fault.words) })
+            })
+        } catch { return .failure(error) }
+    }
+
+    /// Puts back what an undo took back. What has changed since the undo stays.
+    func redo(_ id: UUID) -> Result<UndoOutcome, UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                let turn = try opened().turns[try index(of: id)]
+                guard var undone = turn.undone else { throw .gone }
+                let from = try scene(turn.before), to = try scene(undone.picture)
+                clean(undone, from)
+                let found = changes(from: from, to: to, only: Set(undone.files + undone.from), folds: try folds())
+                let now = try scene(try take(.undo, wanted: Set(found.moves.flatMap(\.names))))
+                let moves = try judge(found.moves, from: from, to: to, now: now, back: true), index = try index(of: id)
+                let stay = moves.filter(\.since), go = moves.filter { !$0.since }, staying = Set(stay.map(\.path))
+                undone.made.removeAll(where: staying.contains)
+                undone.mark = Self.mark()
+                undone.finished = false
+                undone.opened = closed(go, undone.made, undone.gone)
+                guard save({ $0.turns[index].undone = undone }) else { throw .failed }
+                let failed = try apply(go, from: from, to: to, now: now, gone: undone.made, made: undone.gone, opened: undone.opened, mark: undone.mark)
+                // What could not be put back is as the undo left it still: that can be tried again.
+                let left = Set((failed.map(\.move) + stay).flatMap(\.names))
+                let done = undone.files.filter { !left.contains($0) }
+                undone.files = failed.map(\.move.path)
+                undone.from = failed.compactMap(\.move.from)
+                undone.finished = true
+                update {
+                    $0.turns[index].undone = undone.files.isEmpty ? nil : undone
+                    if let told = turn.told {
+                        let names = Set(done.map(turn.shown))
+                        $0.turns[index].back = told.filter(names.contains)
+                        $0.turns[index].told = nil
+                    }
+                    $0.last = nil
+                }
+                return UndoOutcome(turn: book?.turns[index] ?? turn, done: done.map(turn.shown), stayed: stay.map { turn.shown($0.path) },
+                                   failed: failed.map { UndoOutcome.Failure(shown: turn.shown($0.move.path), reason: $0.fault.words) })
+            })
+        } catch { return .failure(error) }
+    }
+
+    /// Where a turn is written down. A picture that finds the store damaged, or the project moved, makes it anew: so it is
+    /// asked for after the picture, never before.
+    private func index(of id: UUID) throws(UndoReason) -> Int {
+        guard let index = try opened().turns.firstIndex(where: { $0.id == id }) else { throw .gone }
+        return index
+    }
+
+    // MARK: What goes where
+
+    /// One file's way back.
+    private struct Move {
+        /// Its name in the end; for a file that is taken away, the one it has.
+        var path: UndoPath
+        /// The name it has now, where the volume takes the two for one.
+        var from: UndoPath?
+        /// As it is now, and as it will be. Nil is not there.
+        var now: UndoState?
+        var then: UndoState?
+        var since = false
+        /// Moves with the same number go together.
+        var tie = 0
+        var names: [UndoPath] { from.map { [path, $0] } ?? [path] }
+    }
+    private struct Work {
+        var index: Int
+        var before, after, now: UndoScene
+        var moves: [Move]
+        var plan: UndoPlan
+    }
+
+    /// Everything there is to know before an undo: the turn's pictures, one of now, and what each file would do.
+    private func prepare(_ id: UUID, said: [String]) throws(UndoReason) -> Work {
+        let turn = try opened().turns[try index(of: id)]
+        guard turn.undone == nil else { throw .gone }
+        guard !turn.switched else { throw .switched }
+        let before = try scene(turn.before), after = try scene(turn.after), folds = try folds()
+        let found = changes(from: after, to: before, folds: folds)
+        let now = try scene(try take(.undo, wanted: Set(found.moves.flatMap(\.names))))
+        guard here(turn.headAfter) else { throw .elsewhere }
+        let moves = try judge(found.moves, from: after, to: before, now: now)
+        // What the harness said it edited, by the names the disk has for them.
+        let edited = Set(said.flatMap(local).map { folds ? $0.folded : $0 })
+        func own(_ path: UndoPath) -> Bool { edited.contains(folds ? path.folded : path) }
+        let counts = (try? counts(turn.before, turn.after)) ?? [:]
+        var ties: [Int: [UndoPath]] = [:]
+        for move in moves { ties[move.tie, default: []].append(move.path) }
+        let files = moves.map { move in
+            var file = Self.file(move, turn, counts)
+            file.group = move.since ? .since : move.names.contains(where: own) ? .said : .unsaid
+            file.tied = ties[move.tie]!.filter { $0 != move.path }
+            return file
+        }.sorted { $0.path < $1.path }
+        // What the harness said it edited and nobody copied has to be named, whatever the reason.
+        var aside = turn.aside
+        for path in found.held where own(path) && !aside.contains(where: { $0.shown == turn.shown(path) }) {
+            aside.append(UndoAside(shown: turn.shown(path), why: .ignored))
+        }
+        return Work(index: try index(of: id), before: before, after: after, now: now, moves: moves, plan: UndoPlan(turn: turn, files: files, aside: aside))
+    }
+    private static func file(_ move: Move, _ turn: UndoTurn, _ counts: [UndoPath: (Int?, Int?)]) -> UndoFile {
+        var file = UndoFile(path: move.path, shown: turn.shown(move.path), kind: move.then == nil ? .new : move.now == nil ? .deleted : .changed)
+        // The two names of one file would each count all of its lines.
+        if move.from == nil { (file.added, file.removed) = counts[move.path] ?? (nil, nil) }
+        return file
+    }
+
+    /// The files that differ between two pictures. `held` are the ones of which one of the two has no copy, though they
+    /// were there, or may have been: they are nobody's to take away or to bring back.
+    private func changes(from a: UndoScene, to b: UndoScene, only: Set<UndoPath>? = nil, folds: Bool) -> (moves: [Move], held: [UndoPath]) {
+        var moves: [Move] = [], held: [UndoPath] = []
+        func consider(_ path: UndoPath, _ x: UndoState?, _ y: UndoState?) {
+            if let only, !only.contains(path) { return }
+            if y == nil && b.maybe(path) || x == nil && a.apart(path) { held.append(path); return }
+            moves.append(Move(path: path, now: x, then: y))
+        }
+        for (path, x) in a.files where b.files[path] != x { consider(path, x, b.files[path]) }
+        for (path, y) in b.files where a.files[path] == nil { consider(path, nil, y) }
+        moves.sort { $0.path < $1.path }
+        // Two names that differ only as this volume does not tell apart are one file, whose name has changed.
+        if folds {
+            var coming: [UndoPath: Int] = [:], taken = Set<Int>()
+            for (index, move) in moves.enumerated() where move.now == nil { coming[move.path.folded] = index }
+            for (index, move) in moves.enumerated() where move.then == nil {
+                guard let other = coming[move.path.folded], moves[other].from == nil else { continue }
+                moves[other].from = move.path
+                moves[other].now = move.now
+                taken.insert(index)
+            }
+            if !taken.isEmpty { moves = moves.enumerated().filter { !taken.contains($0.offset) }.map(\.element) }
+        }
+        return (moves, held)
+    }
+    private func folds() throws(UndoReason) -> Bool {
+        guard let disk = try? UndoFolder(top) else { throw .failed }
+        return !disk.tellsCase
+    }
+
+    /// Which of the moves can go, given the folder as it is `now`, and what hangs together. The ones whose file is where
+    /// it would go already are left out. `back` is for a redo, which finds what the undo put into a folder that has other
+    /// letters now; an undo takes such a file for changed.
+    private func judge(_ found: [Move], from a: UndoScene, to b: UndoScene, now: UndoScene, back: Bool = false) throws(UndoReason) -> [Move] {
+        guard let disk = try? UndoFolder(top) else { throw .failed }
+        let folds = !disk.tellsCase
+        func key(_ path: UndoPath) -> UndoPath { folds ? path.folded : path }
+        /// What is at the path now. `known` is false for something that can't be compared.
+        func there(_ path: UndoPath) -> (state: UndoState?, known: Bool) {
+            if let state = now.files[path] { return (state, true) }
+            guard now.maybe(path), let info = disk.look(path), UndoFolder.kind(info) != .folder else { return (nil, true) }
+            guard info.st_size <= limits.file, let state = try? disk.state(path) else { return (nil, false) }
+            return (state, true)
+        }
+        var moves: [Move] = []
+        for move in found {
+            var move = move
+            if let from = move.from {
+                let old = there(from), new = there(move.path)
+                guard old.known, new.known else { move.since = true; moves.append(move); continue }
+                // The same file, by whichever of its two names, before either half of its way back or after it.
+                if new.state == move.then { continue }
+                guard let state = old.state ?? new.state, state == move.now || state == move.then else { move.since = true; moves.append(move); continue }
+                move.now = state
+                if old.state == nil { move.from = nil }
+            } else {
+                var there = there(move.path)
+                if back, there.known, there.state == nil { there.state = astray(move.path, now, disk) }
+                if there.known, there.state == move.then { continue }
+                move.since = !there.known || there.state != move.now
+            }
+            moves.append(move)
+        }
+        for index in moves.indices { moves[index].tie = index }
+
+        // A name that comes back while a file is there that goes: one file, if the volume says so.
+        var leaving: [UndoPath: Int] = [:], numbers: [UInt64: Int]?, taken = Set<Int>()
+        for (index, move) in moves.enumerated() where move.then == nil && !move.since { leaving[key(move.path)] = index }
+        func tie(_ a: Int, _ b: Int) {
+            let old = moves[b].tie, new = moves[a].tie
+            if old != new { for index in moves.indices where moves[index].tie == old { moves[index].tie = new } }
+        }
+        // Few of the files a turn deleted are in the way of anything: their folders are looked at once.
+        var clear: [UndoPath: UndoPath?] = [:], going: Set<UndoPath>?
+        for index in moves.indices where moves[index].now == nil && !moves[index].since {
+            let path = moves[index].path
+            // Something that is no folder where one is needed.
+            if let parent = path.parent {
+                if clear[parent] == nil { clear[parent] = .some((parent.folders + [parent]).first { disk.look($0).map { UndoFolder.kind($0) != .folder } ?? false }) }
+                if let block = clear[parent] ?? nil {
+                    if let other = leaving[key(block)] { tie(index, other) } else { moves[index].since = true; continue }
+                }
+            }
+            guard let there = disk.look(path) else { continue }
+            guard UndoFolder.kind(there) == .folder else {
+                if numbers == nil { numbers = Dictionary(leaving.values.compactMap { index in disk.look(moves[index].path).flatMap { $0.st_nlink == 1 ? ($0.st_ino, index) : nil } }) { a, _ in a } }
+                if let other = numbers?[there.st_ino], !taken.contains(other) {
+                    moves[index].from = moves[other].path
+                    moves[index].now = moves[other].now
+                    taken.insert(other)
+                } else if (try? disk.state(path)) == moves[index].then {
+                    // It is there as it was, where no picture could see it. It was never gone, and nothing is to be redone.
+                    taken.insert(index)
+                } else { moves[index].since = true }
+                continue
+            }
+            // A folder where the file goes: all there is in it has to be leaving.
+            if going == nil { going = Set(a.folders.subtracting(b.folders).map(key)) }
+            guard let inside = Self.contents(of: path, disk, bare: { going!.contains(key($0)) }) else { moves[index].since = true; continue }
+            for path in inside {
+                if let other = leaving[key(path)] { tie(index, other) } else { moves[index].since = true }
+            }
+        }
+        let stuck = Set(moves.filter(\.since).map(\.tie))
+        for index in moves.indices where stuck.contains(moves[index].tie) { moves[index].since = true }
+        return taken.isEmpty ? moves : moves.enumerated().filter { !taken.contains($0.offset) }.map(\.element)
+    }
+    /// The file at a path whose folder has other letters now, under which the picture has it.
+    private func astray(_ path: UndoPath, _ now: UndoScene, _ disk: UndoFolder) -> UndoState? {
+        guard let parent = path.parent, !now.folders.contains(parent), let info = disk.look(path), UndoFolder.kind(info) != .folder, info.st_size <= limits.file else { return nil }
+        return try? disk.state(path)
+    }
+    /// Every file below a folder; nil when it holds a folder that `bare` does not know, or can't be read.
+    private static func contents(of folder: UndoPath, _ disk: UndoFolder, bare: (UndoPath) -> Bool) -> [UndoPath]? {
+        guard let listed = try? disk.list(folder) else { return nil }
+        var files: [UndoPath] = []
+        for entry in listed where entry.name != UndoFolder.finder {
+            let path = folder.adding(entry.name)
+            guard entry.kind == .folder else { files.append(path); continue }
+            guard bare(path), let inside = contents(of: path, disk, bare: bare) else { return nil }
+            files += inside
+        }
+        return files
+    }
+
+    // MARK: Putting back
+
+    private struct Failure {
+        var move: Move
+        var fault: UndoFault
+    }
+    /// Makes the moves. First what is in the way goes, then what changed changes places with its old self, then what is
+    /// missing comes back. Each file is done whole or not at all, and one that can't be done stops none of the others.
+    private func apply(_ moves: [Move], from a: UndoScene, to b: UndoScene, now: UndoScene, gone: [UndoPath], made: [UndoPath], opened: [UndoNotes.Perms],
+                       mark: String) throws(UndoReason) -> [Failure] {
+        guard let disk = try? UndoFolder(top) else { throw .failed }
+        // Nothing is touched before it is sure that every copy is there.
+        let sizes = try sizes(of: moves.flatMap { [$0.now?.blob, $0.then?.blob].compactMap { $0 } }), step = tools.step, trash = tools.trash
+        var failed: [Failure] = []
+        func attempt(_ move: Move, _ body: () throws -> Void) {
+            do { try body() } catch { failed.append(Failure(move: move, fault: error as? UndoFault ?? UndoFault("it could not be written"))) }
+        }
+        // The permissions of folders: the ones each has while this lasts, and the ones it has in the end.
+        var perms: [UndoPath: (now: UInt16, then: UInt16)] = [:]
+        for folder in a.folders.intersection(b.folders) where a.perms(folder) != b.perms(folder) && now.perms(folder) == a.perms(folder) {
+            perms[folder] = (a.perms(folder), b.perms(folder))
+        }
+        for folder in opened {
+            step()
+            guard (try? disk.permit(folder.path, now: folder.perms, folder.perms | 0o700)) != nil else { continue }
+            perms[folder.path] = (folder.perms | 0o700, perms[folder.path]?.then ?? folder.perms)
+        }
+
+        // 1. What is taken away: a folder in one piece where all of it goes, so that the Trash has it and not its files.
+        let leaving = moves.filter { $0.then == nil }, goes = Set(gone)
+        let names = Dictionary(leaving.map { ($0.path, $0) }) { $1 }
+        var away = Set<UndoPath>()
+        func whole(_ folder: UndoPath) -> [Move]? {
+            guard goes.contains(folder), let listed = try? disk.list(folder) else { return nil }
+            var all: [Move] = []
+            for entry in listed where entry.name != UndoFolder.finder {
+                let path = folder.adding(entry.name)
+                if entry.kind == .folder {
+                    guard let inside = whole(path) else { return nil }
+                    all += inside
+                } else {
+                    guard let move = names[path] else { return nil }
+                    all.append(move)
+                }
+            }
+            return all
+        }
+        func same(_ moves: [Move]) throws { for move in moves { guard try disk.state(move.path) == move.now else { throw UndoFault.changed } } }
+        func clear(_ folder: UndoPath) {
+            if let all = whole(folder) {
+                if all.isEmpty { return }
+                if (try? disk.discard(folder, to: trash, check: { try same(all) }, step: step)) != nil { away.formUnion(all.map(\.path)); return }
+            }
+            // Not in one piece: perhaps a folder in it is.
+            for entry in (try? disk.list(folder)) ?? [] where entry.kind == .folder && goes.contains(folder.adding(entry.name)) { clear(folder.adding(entry.name)) }
+        }
+        for folder in gone where folder.parent.map({ !goes.contains($0) }) ?? true { clear(folder) }
+        for move in leaving where !away.contains(move.path) {
+            attempt(move) { try disk.discard(move.path, to: trash, check: { try same([move]) }, step: step) }
+        }
+        for folder in gone.reversed() where disk.look(folder) != nil {
+            step()
+            disk.removeFolder(folder)
+        }
+
+        // 2. What is there under both, or under a name in other letters. 3. What is missing.
+        let staying = moves.filter { $0.then != nil && $0.now != nil }, coming = moves.filter { $0.then != nil && $0.now == nil }
+        /// The folders that had to be made. Each can be written to until the end.
+        var fresh: [UndoPath] = []
+        for batch in Self.batches(staying + coming, size: { $0.then.flatMap { sizes[$0.blob] } ?? 0 }) {
+            let contents: [UndoBlob: Data]
+            do { contents = try self.contents(of: batch.compactMap { $0.then?.blob }) } catch {
+                failed += batch.map { Failure(move: $0, fault: .copy) }
+                continue
+            }
+            for move in batch {
+                attempt(move) {
+                    guard let then = move.then, let data = contents[then.blob] else { throw UndoFault.copy }
+                    guard let now = move.now else {
+                        // A folder that could not be looked into may have had it all along.
+                        if disk.look(move.path) != nil, (try? disk.state(move.path)) == then { return }
+                        fresh += try disk.makeFolders(to: move.path, perms: b.perms)
+                        return try disk.create(move.path, then, contents: data, mark: mark, step: step)
+                    }
+                    let place = move.from ?? move.path
+                    if now.kind != .link, then.kind != .link, now.blob == then.blob {
+                        if now.perms != then.perms {
+                            guard try disk.state(place) == now else { throw UndoFault.changed }
+                            step()
+                            try disk.permit(place, now: now.perms, then.perms)
+                        }
+                    } else if now != then {
+                        try disk.replace(place, now: now, with: then, contents: data, mark: mark, step: step)
+                    }
+                    if move.from != nil { try disk.rename(move.path, step: step) }
+                }
+            }
+        }
+
+        // 4. The folders that held none of the files, the letters of the others' names, and their permissions.
+        let letters = Dictionary(a.folders.map { ($0.folded, $0) }) { $1 }
+        for folder in made {
+            if disk.look(folder) != nil {
+                // Only the letters the turn changed itself: a folder somebody made since keeps its own.
+                if let old = letters[folder.folded], old != folder, now.folders.contains(old) { try? disk.rename(folder, step: step) }
+            } else if b.notes.bare.contains(folder) {
+                step()
+                if let all = try? disk.makeFolders(to: folder, perms: b.perms) { fresh += all }
+                if (try? disk.makeFolder(folder, perms: b.perms(folder))) == true { fresh.append(folder) }
+            }
+        }
+        for folder in fresh { perms[folder] = (b.perms(folder) | 0o700, b.perms(folder)) }
+        for (folder, perms) in perms.sorted(by: { $0.key > $1.key }) where perms.now != perms.then {
+            step()
+            try? disk.permit(folder, now: perms.now, perms.then)
+        }
+        return failed
+    }
+    /// The folders that have to be written to and are closed to it: they are opened for as long as it takes.
+    private func closed(_ moves: [Move], _ gone: [UndoPath], _ made: [UndoPath]) -> [UndoNotes.Perms] {
+        guard let disk = try? UndoFolder(top) else { return [] }
+        var seen = Set<UndoPath>(), found: [UndoNotes.Perms] = []
+        /// False when there is no such folder.
+        func look(_ folder: UndoPath) -> Bool {
+            if seen.contains(folder) { return true }
+            guard let info = disk.look(folder), UndoFolder.kind(info) == .folder else { return false }
+            seen.insert(folder)
+            if info.st_mode & 0o700 != 0o700, info.st_uid == geteuid() { found.append(.init(path: folder, perms: UInt16(info.st_mode & 0o7777))) }
+            return true
+        }
+        for folder in gone { _ = look(folder) }
+        for path in moves.flatMap(\.names) + gone + made { _ = path.folders.reversed().first(where: look) }
+        return found.sorted { $0.path < $1.path }
+    }
+    /// As many at a time as fit in memory.
+    private static func batches<Item>(_ items: [Item], size: (Item) -> Int) -> [[Item]] {
+        var batches: [[Item]] = [], bytes = 0
+        for item in items {
+            let next = size(item)
+            if batches.isEmpty || batches[batches.count - 1].count >= 1_000 || bytes + next > 32_000_000 { batches.append([]); bytes = 0 }
+            batches[batches.count - 1].append(item)
+            bytes += next
+        }
+        return batches
+    }
+    private static func mark() -> String { UUID().uuidString.prefix(8).lowercased() }
+
+    /// Takes away what an undo that was cut short had not put in its place yet. A file nobody has a copy of, saved by
+    /// the person in the very moment of the change, goes to the Trash instead.
+    private func clean(_ undone: Undone, _ before: UndoScene) {
+        guard !undone.finished, let disk = try? UndoFolder(top) else { return }
+        for folder in Set((undone.files + undone.from).map(\.parent)) {
+            for path in disk.leftovers(in: folder, mark: undone.mark) {
+                if let blob = try? disk.state(path)?.blob, (try? sizes(of: [blob])) != nil { disk.remove(path) } else {
+                    try? disk.discard(path, to: tools.trash, check: {}, step: {})
+                }
+            }
+        }
+        // Opened for the time being, or made and not closed yet, the deepest first.
+        var perms = Dictionary(undone.opened.map { ($0.path, $0.perms) }) { $1 }
+        for folder in undone.made { perms[folder] = before.perms(folder) }
+        if !undone.gone.isEmpty, let picture = try? scene(undone.picture) { for folder in undone.gone { perms[folder] = picture.perms(folder) } }
+        for (folder, then) in perms.sorted(by: { $0.key > $1.key }) where then & 0o700 != 0o700 { try? disk.permit(folder, now: then | 0o700, then) }
+    }
+    /// An undo that the app's end cut short: what it had done by then is done, the rest stayed, and Redo is there for it.
+    private func recover() throws(UndoReason) {
+        for turn in try opened().turns {
+            guard var undone = turn.undone, !undone.finished else { continue }
+            guard let before = try? scene(turn.before) else { continue }
+            clean(undone, before)
+            guard let picture = try? take(.undo, wanted: Set(undone.files + undone.from)), let now = try? scene(picture) else { continue }
+            // Redo is told of all of it, and passes over what is in its place.
+            let known = Set(undone.stayed)
+            undone.stayed += undone.files.filter { now.files[$0] != before.files[$0] && !known.contains($0) }
+            undone.finished = true
+            guard let index = try? index(of: turn.id) else { return }
+            update { $0.turns[index].undone = undone }
+        }
+    }
+
+    // MARK: A picture
+
+    /// What a picture is for: how long it may take, and what it owes to whom.
+    private enum Purpose {
+        /// The first one of a folder, or a fresh one as a chat opens. It gives way to everything else.
+        case background
+        case message, end
+        /// Of the folder as it is now, before files are put back.
+        case undo
+    }
+    /// What a look at the folder found, before anything of it is kept.
+    private struct Look {
+        var notes = UndoNotes()
+        /// The files that go into the picture, and of them the ones git has yet to read.
+        var files = Set<UndoPath>()
+        var fresh = Set<UndoPath>()
+        var bytes: Int64 = 0
+        /// Every folder that was looked into for them.
+        var visited: [UndoPath] = []
+        /// How many names in folders of nothing but ignored files are worth writing down one by one, and how many files
+        /// of the repositories inside are looked at.
+        var patience = 5_000, prints = 60_000
+
+        mutating func note(_ path: UndoPath, _ why: UndoAside.Why?, _ entry: UndoFolder.Entry) {
+            notes.apart.append(path)
+            if let why { notes.marks.append(.init(path: path, why: why, print: "\(entry.size) \(entry.changed) \(entry.number) \(entry.perms)")) }
+        }
+        /// A repository of its own, which is not looked into for files.
+        mutating func repository(_ path: UndoPath, _ disk: UndoFolder) {
+            notes.apart.append(path)
+            let (print, whole) = TurnUndo.print(path, disk, most: &prints)
+            notes.marks.append(.init(path: path, why: .repository, print: print, unsure: whole ? nil : true))
+        }
+        /// A folder that holds none of the picture's files: its folders and files by name, when they are few.
+        mutating func loose(_ path: UndoPath, _ entry: UndoFolder.Entry, _ disk: UndoFolder, below prefix: UndoPath?) -> Bool {
+            var todo = [(path, entry.perms)], bare: [(UndoPath, UInt16)] = [], files: [(UndoPath, UndoFolder.Entry)] = [], inner: [UndoPath] = [], repositories: [UndoPath] = []
+            while let (folder, perms) = todo.popLast() {
+                guard patience > 0, let listed = try? disk.list(folder) else { return false }
+                patience -= listed.count + 1
+                if listed.contains(where: { UndoPath.git($0.name) }) { repositories.append(folder); continue }
+                bare.append((folder, perms))
+                for entry in listed where !TurnUndo.ours(entry.name) {
+                    let path = folder.adding(entry.name)
+                    if entry.kind != .folder { files.append((path, entry)) } else if TurnUndo.heavy.contains(entry.name) { inner.append(path) } else { todo.append((path, entry.perms)) }
+                }
+            }
+            notes.bare += bare.map(\.0)
+            notes.folders += bare.filter { $0.1 != UndoState.usualFolder }.map { .init(path: $0.0, perms: $0.1) }
+            notes.apart += inner
+            for path in repositories { repository(path, disk) }
+            for (path, entry) in files { note(path, TurnUndo.secret(path, below: prefix) ? .secret : nil, entry) }
+            return true
+        }
+        /// Once it is sure which files go in: the folders without one, and everything in its order.
+        mutating func finish() {
+            var folders = Set<UndoPath>()
+            for path in files { TurnUndo.climb(path, into: &folders) }
+            notes.bare += visited.filter { !folders.contains($0) }
+            notes.files.removeAll { !files.contains($0.path) }
+            notes.files.sort { $0.path < $1.path }
+            notes.folders.sort { $0.path < $1.path }
+            notes.bare.sort()
+            notes.apart.sort()
+            notes.crowded.sort()
+            notes.marks.sort { $0.path < $1.path }
+        }
+    }
+
+    /// Takes a picture of the folder as it is, and gives its id. When nothing has changed it is the last one. `wanted`
+    /// are files that go into it also when git ignores them by now.
+    private func take(_ purpose: Purpose, wanted: Set<UndoPath> = []) throws(UndoReason) -> String {
+        let book = try opened()
+        if purpose != .background, let off = book.off { throw off }
+        guard tools.free(place.path) >= limits.free else { throw .space }
+        let whole = book.whole, limit = switch purpose {
+        case .background: limits.first
+        case .message: limits.later
+        case .end: whole ? limits.later : limits.first
+        case .undo: limits.undo
+        }
+        let deadline = ContinuousClock.now + limit
+        do throws(UndoReason) {
+            var picture: String
+            do throws(UndoReason) {
+                picture = try shoot(purpose, wanted, deadline)
+                // Nothing has changed in the folder, which says nothing about the store: as a chat opens there is time to look.
+                if purpose == .background, picture == book.last, !sound() {
+                    erase()
+                    _ = try opened()
+                    picture = try shoot(purpose, wanted, deadline)
+                }
+            } catch {
+                guard error == .failed else { throw error }
+                // A file that went as it was read is enough for git to give up. Once more, unless the store is broken.
+                if !sound() {
+                    erase()
+                    _ = try opened()
+                }
+                picture = try shoot(purpose, wanted, deadline)
+            }
+            let head = head(), now = tools.now()
+            if self.book?.last != picture || self.book?.head != head || self.book?.whole != true || self.book?.off != nil || now.timeIntervalSince(book.used) > 3_600 {
+                update { $0.last = picture; $0.head = head; $0.whole = true; $0.off = nil; $0.used = now }
+            }
+            return picture
+        } catch {
+            let reason = error == .late && !whole && limit == limits.first ? UndoReason.slow : error
+            if reason.lasts { update { $0.off = reason; $0.last = nil } }
+            throw reason
+        }
+    }
+
+    private func shoot(_ purpose: Purpose, _ wanted: Set<UndoPath>, _ deadline: ContinuousClock.Instant) throws(UndoReason) -> String {
+        try settle(deadline)
+        // Every file the last picture has, with whether it has changed, and every other one git does not ignore. `git
+        // add -A` would do all of it in one, and too much: a project's own .gitignore can ask for `.env`, a repository
+        // inside would go in as a link to its commit, and a file whose name changed only in its letters twice.
+        let quiet = purpose == .background
+        let said = try git(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all"]
+                           + (prefix.map { ["--", $0.text] } ?? []), until: deadline, quiet: quiet)
+        var known: [UndoPath: Bool] = [:], tracked = Set<UndoPath>(), repositories = Set<UndoPath>()
+        for line in said.split(separator: 0) {
+            switch line.first {
+            case 0x31: // "1 XY sub mH mI mW hH hI path"
+                let parts = line.split(separator: 0x20, maxSplits: 8, omittingEmptySubsequences: false)
+                guard parts.count == 9, parts[1].count == 2 else { throw .failed }
+                let path = UndoPath(parts[8])
+                known[path] = parts[1].last != 0x2E
+                tracked.insert(path)
+            case 0x3F: // "? path", with a slash at its end for a repository
+                let path = line.dropFirst(2)
+                if path.last == 0x2F { repositories.insert(UndoPath(path.dropLast())) } else { known[UndoPath(path), default: true] = true }
+            default: throw .failed
+            }
+        }
+        for path in wanted where known[path] == nil && path.sound { known[path] = true }
+        guard known.count <= limits.files else { throw .files(limits.files) }
+        var look = try walk(known, tracked, repositories, deadline)
+        guard look.bytes <= limits.bytes else { throw .bytes(limits.bytes) }
+
+        // A file that was copied and that git is told to ignore by now is copied no more, from the next message on.
+        if !wanted.isEmpty || look.fresh.union(tracked.subtracting(look.files)).contains(where: { $0.name == Self.rules }) { reconsider = true }
+        if reconsider, purpose == .message || quiet {
+            let ignored = Set(try git(["ls-files", "-i", "-c", "-z", "--exclude-standard"], until: deadline, quiet: quiet).split(separator: 0).map(UndoPath.init))
+            if !ignored.isEmpty {
+                look.notes.apart += look.files.intersection(ignored)
+                look.files.subtract(ignored)
+                look.fresh.subtract(ignored)
+            }
+            reconsider = false
+        }
+
+        // What is not there under that very name goes, and what is new or has changed comes.
+        let gone = tracked.subtracting(look.files), come = look.fresh
+        if !gone.isEmpty { _ = try git(["update-index", "--force-remove", "-z", "--stdin"], input: Self.lines(gone), until: deadline, quiet: quiet) }
+        if !come.isEmpty {
+            // Many at once go into one file, ten times as fast as one for each. And except where a message waits, they
+            // are to be on the disk itself, not on their way there: an undo stands on them.
+            let how = (come.count > 200 ? ["-c", "core.bigFileThreshold=1"] : []) + (purpose == .message ? [] : Self.firmly)
+            let answer = try run(how + ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], input: Self.lines(come), until: deadline, quiet: quiet)
+            // git leaves out a name that it does not take, and says so. Then it is one of the things that are not copied.
+            if !answer.errors.isEmpty {
+                let kept = Set(try git(["ls-files", "-z"], until: deadline, quiet: quiet).split(separator: 0).map(UndoPath.init))
+                look.notes.apart += look.files.subtracting(kept)
+                look.files.formIntersection(kept)
+            }
+        }
+        look.finish()
+        if gone.isEmpty, come.isEmpty, look.notes == lastNotes, let last = book?.last { return last }
+
+        let firmly = purpose == .message ? [] : Self.firmly
+        let tree = try id(try git(firmly + ["write-tree"], until: deadline, quiet: quiet))
+        let coder = JSONEncoder()
+        coder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? coder.encode(look.notes) else { throw .failed }
+        let notes = try id(try git(firmly + ["hash-object", "-w", "--no-filters", "--stdin"], input: Array(data), until: deadline, quiet: quiet))
+        let picture = try id(try git(firmly + ["mktree"], input: Array("040000 tree \(tree)\tfiles\n100644 blob \(notes)\tnotes\n".utf8), until: deadline, quiet: quiet))
+        // A name for it, without which git would take it away as something nobody needs.
+        guard write(Array((picture + "\n").utf8), to: store.appendingPathComponent("refs/pictures/" + picture)) else { throw .failed }
+        lastNotes = look.notes
+        return picture
+    }
+    private static let firmly = ["-c", "core.fsync=loose-object,pack,pack-metadata", "-c", "core.fsyncMethod=batch"]
+    private static let rules = Array(".gitignore".utf8)
+
+    /// Looks at every folder that holds files of the picture, for what git does not say: whether a file is there under
+    /// that very name, its permission bits, and what else is there.
+    private func walk(_ known: [UndoPath: Bool], _ tracked: Set<UndoPath>, _ repositories: Set<UndoPath>, _ deadline: ContinuousClock.Instant) throws(UndoReason) -> Look {
+        guard let disk = try? UndoFolder(top) else { throw .failed }
+        var look = Look(), folders = Set<UndoPath>()
+        for path in known.keys { Self.climb(path, into: &folders) }
+        for path in repositories { Self.climb(path, into: &folders) }
+        var stack: [UndoPath?] = [prefix]
+        while let folder = stack.popLast() {
+            guard ContinuousClock.now < deadline else { throw .late }
+            guard let listed = try? disk.list(folder) else {
+                // It can't be looked into, or went this moment. Whatever it holds is not known to be missing.
+                guard let folder else { throw .failed }
+                look.notes.apart.append(folder)
+                look.notes.bare.append(folder)
+                continue
+            }
+            if let folder { look.visited.append(folder) }
+            var apart: [(UndoPath, UndoAside.Why?, UndoFolder.Entry)] = []
+            for entry in listed where !Self.ours(entry.name) && !UndoPath.git(entry.name) {
+                let path = folder?.adding(entry.name) ?? UndoPath(entry.name)
+                switch entry.kind {
+                case .folder:
+                    if folders.contains(path), !repositories.contains(path) {
+                        if entry.perms != UndoState.usualFolder { look.notes.folders.append(.init(path: path, perms: entry.perms)) }
+                        stack.append(path)
+                    } else if repositories.contains(path) || disk.look(path.adding(".git".utf8)) != nil {
+                        look.repository(path, disk)
+                    } else if Self.heavy.contains(entry.name) || !look.loose(path, entry, disk, below: prefix) {
+                        look.notes.apart.append(path)
+                    }
+                case .file, .link:
+                    if Self.secret(path, below: prefix) { apart.append((path, .secret, entry)); continue }
+                    guard let changed = known[path] else { apart.append((path, nil, entry)); continue }
+                    if entry.kind == .file {
+                        if entry.size > limits.file { apart.append((path, .large, entry)); continue }
+                        if changed || entry.perms & 0o400 == 0 {
+                            let open = (try? disk.at(path) { folder, name in faccessat(folder, name, R_OK, AT_EACCESS) == 0 }) ?? false
+                            if !open || entry.away { apart.append((path, .closed, entry)); continue }
+                        }
+                        if entry.perms != 0o644, entry.perms != 0o755 { look.notes.files.append(.init(path: path, perms: entry.perms)) }
+                    }
+                    look.files.insert(path)
+                    if changed || !tracked.contains(path) { look.fresh.insert(path); look.bytes += entry.size }
+                case .other:
+                    apart.append((path, nil, entry))
+                }
+            }
+            if apart.count > 5_000 {
+                look.notes.crowded.append(folder ?? UndoNotes.top)
+                apart.removeAll { $0.1 == nil }
+            }
+            for (path, why, entry) in apart { look.note(path, why, entry) }
+        }
+        return look
+    }
+    /// What Finder writes to know how to show a folder, and an undo's files for the time being: neither is anyone's work.
+    private static func ours(_ name: [UInt8]) -> Bool { name == UndoFolder.finder || name.starts(with: ours) }
+    private static let ours = Array(UndoFolder.temporary("").utf8.dropLast())
+
+    /// Adds every folder on the way to a path.
+    static func climb(_ path: UndoPath, into folders: inout Set<UndoPath>) {
+        var end = path.bytes.count
+        while let slash = path.bytes[..<end].lastIndex(of: 0x2F) {
+            guard folders.insert(UndoPath(path.bytes[..<slash])).inserted else { return }
+            end = slash
+        }
+    }
+
+    /// Whether a repository inside the project has changed, by its files' sizes and times and the length of its own log.
+    /// git is not asked: it would run what that repository's settings name.
+    private static func print(_ path: UndoPath, _ disk: UndoFolder, most: inout Int) -> (String, whole: Bool) {
+        var digest = SHA256(), todo = [path], whole = true
+        let most0 = min(most, 20_000)
+        var left = most0
+        while let folder = todo.popLast() {
+            guard left > 0, let listed = try? disk.list(folder) else { whole = false; continue }
+            left -= listed.count + 1
+            for entry in listed.sorted(by: { $0.name.lexicographicallyPrecedes($1.name) }) where !ours(entry.name) {
+                let path = folder.adding(entry.name)
+                if UndoPath.git(entry.name) {
+                    for name in ["HEAD", "logs/HEAD"] {
+                        guard let info = disk.look(folder.adding(entry.name + [0x2F] + name.utf8)) else { continue }
+                        digest.update(data: Data("\(name) \(info.st_size) \(info.st_mtimespec.tv_sec) \(info.st_mtimespec.tv_nsec)\n".utf8))
+                    }
+                } else if entry.kind == .folder {
+                    digest.update(data: Data(path.bytes + [0]))
+                    if !heavy.contains(entry.name) { todo.append(path) }
+                } else {
+                    digest.update(data: Data(path.bytes + "\u{0}\(entry.kind) \(entry.size) \(entry.changed) \(entry.perms)\n".utf8))
+                }
+            }
+        }
+        most -= most0 - max(0, left)
+        return (digest.finalize().prefix(12).map { String(format: "%02x", $0) }.joined(), whole)
+    }
+
+    // MARK: What is never copied
+
+    /// Whether a name on the path, from the project's folder on, says that it holds a secret. The project's own rules
+    /// can't change this.
+    static func secret(_ path: UndoPath, below prefix: UndoPath? = nil) -> Bool {
+        let own = prefix.map { path.below($0) ? UndoPath(path.bytes.dropFirst($0.bytes.count + 1)) : path } ?? path
+        return own.parts.contains { part in
+            // Nothing in the list is without one of these letters.
+            guard part.contains(where: { $0 == 0x2E || $0 == 0x5F || $0 | 0x20 == 0x63 }) else { return false }
+            let name = String(decoding: part, as: UTF8.self).lowercased()
+            if name == ".env" || name.hasPrefix(".env.") && name != ".env.example" { return true }
+            return name.hasSuffix(".pem") || name.hasSuffix(".key") || name.hasSuffix(".p12") || name.hasPrefix("id_")
+                || name == ".npmrc" || name == ".netrc" || name.contains("credentials")
+        }
+    }
+    /// Folders that tools fill: left out of a folder without git, where nothing says what to ignore, and never looked
+    /// through for names.
+    static let made = ["node_modules", ".venv", "DerivedData", "target", ".build", "dist", "build"]
+    private static let heavy = Set(made.map { Array($0.utf8) })
+
+    // MARK: What a turn changed
+
+    /// The files a turn changed with their counts, and what it changed that is never undone.
+    private func sum(_ turn: inout UndoTurn, _ before: UndoScene, _ after: UndoScene, most: Int? = nil) throws(UndoReason) {
+        let found = changes(from: after, to: before, folds: try folds())
+        turn.count = found.moves.count
+        let counts = found.moves.isEmpty ? [:] : (try? counts(turn.before, turn.after)) ?? [:], named = turn
+        turn.files = found.moves.prefix(most ?? limits.shown).map { Self.file($0, named, counts) }
+        let old = Dictionary(before.notes.marks.map { ($0.path, $0) }) { $1 }, new = Dictionary(after.notes.marks.map { ($0.path, $0) }) { $1 }
+        turn.aside = Set(old.keys).union(new.keys).sorted().compactMap { path in
+            guard let mark = new[path] ?? old[path], old[path] != new[path] || mark.unsure == true else { return nil }
+            return UndoAside(shown: named.shown(path), why: mark.why)
+        }
+    }
+
+    /// The lines added and removed in each file between two pictures. Files that are not text have none.
+    private func counts(_ a: String, _ b: String) throws(UndoReason) -> [UndoPath: (Int?, Int?)] {
+        let text = try git(["diff-tree", "-r", "--no-renames", "--no-ext-diff", "--no-textconv", "--numstat", "-z", a + ":files", b + ":files"],
+                           until: .now + limits.undo)
+        var counts: [UndoPath: (Int?, Int?)] = [:]
+        for line in text.split(separator: 0) {
+            let parts = line.split(separator: 0x09, maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3 else { continue }
+            counts[UndoPath(parts[2])] = (Int(String(decoding: parts[0], as: UTF8.self)), Int(String(decoding: parts[1], as: UTF8.self)))
+        }
+        return counts
+    }
+
+    /// The paths of the pictures that a path the harness names stands for: the file itself first, then what it points at
+    /// if it is a link. None for one outside.
+    private func local(_ said: String) -> [UndoPath] {
+        let whole = said.hasPrefix("/") ? said : folder + "/" + said
+        let parent = (whole as NSString).deletingLastPathComponent, name = (whole as NSString).lastPathComponent, base = Array(top.utf8) + [0x2F]
+        var paths: [UndoPath] = []
+        for path in [Self.real(parent) + "/" + name, Self.real(whole)] {
+            let bytes = Array(path.utf8)
+            guard bytes.starts(with: base) else { continue }
+            let path = UndoPath(bytes.dropFirst(base.count))
+            if path.sound, !paths.contains(path) { paths.append(path) }
+        }
+        return paths
+    }
+    /// A path with the links on it followed, as far as it is there.
+    static func real(_ path: String) -> String {
+        if let found = realpath(path, nil) {
+            defer { free(found) }
+            return String(cString: found)
+        }
+        let parent = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+        guard !name.isEmpty, parent != path, name != ".." else { return path }
+        let base = real(parent)
+        return name == "." ? base : (base == "/" ? "" : base) + "/" + name
+    }
+
+    // MARK: The project's repository, which is only read
+
+    /// The top folder of the pictures' paths, and the project below it when it is a folder inside a repository: the rules
+    /// of the folders above it count too.
+    private var top: String { book?.top ?? folder }
+    private var prefix: UndoPath? { book?.prefix }
+    /// The repository's own folder.
+    private var data: URL?
+    /// The person's own list of what git ignores everywhere.
+    private var excludes: (path: String, found: ContinuousClock.Instant)?
+
+    /// Finds out where the pictures begin and writes down what git leaves out, before each one. When the top has moved,
+    /// as with a repository made around the project, the old pictures say nothing any more.
+    private func settle(_ deadline: ContinuousClock.Instant) throws(UndoReason) {
+        var (top, prefix) = (folder, UndoPath?.none), data: URL?
+        if let found = Git.place(for: folder) {
+            let outer = Self.real(found.top.path)
+            if outer == folder { data = found.data } else if !Self.around(Self.real(tools.home), outer), folder.hasPrefix(outer + "/") {
+                // A folder that the repository around it ignores is no part of it.
+                let inner = UndoPath(folder.utf8.dropFirst(outer.utf8.count + 1))
+                if strangers[outer] == nil {
+                    try exclude(found.data)
+                    strangers[outer] = run(["check-ignore", "-q", "--no-index", "--", inner.text + "/"], top: outer, until: deadline).status == 0
+                }
+                if strangers[outer] == false { (top, prefix, data) = (outer, inner, found.data) }
+            }
+        }
+        if book?.top != top || book?.prefix != prefix {
+            if book?.whole == true || book?.turns.isEmpty == false { erase() }
+            _ = try opened()
+            update { $0.top = top; $0.prefix = prefix }
+        }
+        if self.data != data || excludes.map({ ContinuousClock.now - $0.found > .seconds(60) }) ?? true { excludes = (personal(data, deadline), .now) }
+        self.data = data
+        try exclude(data)
+    }
+    /// The project's own list, beside its .gitignore files; in a folder without git what tools fill.
+    private func exclude(_ data: URL?) throws(UndoReason) {
+        var rules = Self.made.map { $0 + "/\n" }.joined()
+        if let data {
+            let own = try? Data(contentsOf: Self.common(data).appendingPathComponent("info/exclude"))
+            rules = own.map { $0.count < 1 << 20 ? String(decoding: $0, as: UTF8.self) + "\n" : "" } ?? ""
+        }
+        let file = store.appendingPathComponent("info/exclude")
+        if (try? Data(contentsOf: file)) == Data(rules.utf8) { return }
+        guard write(Array(rules.utf8), to: file) else { throw .failed }
+        reconsider = true
+    }
+    private func personal(_ data: URL?, _ deadline: ContinuousClock.Instant) -> String {
+        var environment = ["HOME": tools.home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "GIT_TERMINAL_PROMPT": "0"]
+        let folder = tools.settings.flatMap { $0.hasPrefix("/") ? $0 : nil }
+        environment["XDG_CONFIG_HOME"] = folder
+        // Asked of the project's repository, whose settings may name another. Reading a setting runs nothing.
+        let said = tool.map {
+            UndoProcess.run($0, (data.map { ["--git-dir=" + $0.path] } ?? []) + ["config", "--includes", "--path", "--get", "core.excludesFile"],
+                            environment: environment, directory: "/", deadline: deadline)
+        }
+        let line = said?.output.split(separator: 0x0A).first.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return line.hasPrefix("/") ? line : (folder ?? tools.home + "/.config") + "/git/ignore"
+    }
+
+    /// Whether `folder` is `home` or a folder around it.
+    static func around(_ home: String, _ folder: String) -> Bool { folder == "/" || home == folder || home.hasPrefix(folder + "/") }
+
+    /// What linked worktrees share: the repository's own folder.
+    private static func common(_ data: URL) -> URL {
+        guard let text = try? String(contentsOf: data.appendingPathComponent("commondir"), encoding: .utf8) else { return data }
+        let name = text.trimmingCharacters(in: .newlines)
+        return name.isEmpty ? data : URL(fileURLWithPath: name, relativeTo: data).standardizedFileURL
+    }
+
+    /// The branch and the commit the project's repository is on, read from its files.
+    private func head() -> UndoHead? {
+        guard let data, let text = Self.line(data.appendingPathComponent("HEAD")) else { return nil }
+        guard text.hasPrefix("ref:") else { return UndoHead(commit: text) }
+        let ref = text.dropFirst(4).trimmingCharacters(in: .whitespaces)
+        // A repository that keeps its branches in a table only git reads.
+        if ref == "refs/heads/.invalid" {
+            let branch = theirs(data, ["symbolic-ref", "-q", "HEAD"]), commit = theirs(data, ["rev-parse", "-q", "--verify", "HEAD"])
+            func line(_ answer: UndoProcess.Answer) -> String? { answer.done ? String(decoding: answer.output, as: UTF8.self).trimmingCharacters(in: .newlines) : nil }
+            return UndoHead(branch: line(branch), commit: line(commit))
+        }
+        let common = Self.common(data)
+        if let commit = Self.line(common.appendingPathComponent(ref)) { return UndoHead(branch: ref, commit: commit) }
+        let packed = (try? String(contentsOf: common.appendingPathComponent("packed-refs"), encoding: .utf8)) ?? ""
+        let line = packed.split(separator: "\n").first { $0.hasSuffix(" " + ref) && !$0.hasPrefix("#") && !$0.hasPrefix("^") }
+        return UndoHead(branch: ref, commit: line.map { String($0.prefix { $0 != " " }) })
+    }
+    private static func line(_ url: URL) -> String? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return text.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+    /// git asked about the project's own repository, by questions that only read and run none of its programs.
+    private func theirs(_ data: URL, _ arguments: [String]) -> UndoProcess.Answer {
+        guard let tool else { return UndoProcess.Answer() }
+        return UndoProcess.run(tool, ["--git-dir=" + data.path, "--no-optional-locks"] + BenchSandbox.gitSettings + arguments, environment: environment, directory: "/",
+                               deadline: .now + limits.later)
+    }
+    /// Whether the project is still where the turn left it: on the same branch, the same commit, or a commit that came
+    /// after that one. On another branch, a file that is not there says nothing about the turn.
+    private func here(_ after: UndoHead?) -> Bool {
+        guard let after, let old = after.commit, let now = head(), let new = now.commit, old != new, after.branch != now.branch || now.branch == nil, let data else { return true }
+        return theirs(data, ["merge-base", "--is-ancestor", old, new]).status == 0
+    }
+
+    // MARK: git, on the store
+
+    private var store: URL { place.appendingPathComponent("store.git") }
+    private var environment: [String: String] {
+        BenchSandbox.gitEnvironment().merging(["GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1", "HOME": place.path]) { $1 }
+    }
+    private func run(_ arguments: [String], top: String? = nil, input: [UInt8] = [], until deadline: ContinuousClock.Instant, quiet: Bool = false,
+                     stop: () -> Bool = { false }) -> UndoProcess.Answer {
+        guard let tool else { return UndoProcess.Answer() }
+        let top = top ?? self.top
+        // What is said here outranks every setting, also one that something wrote into the store's own.
+        return UndoProcess.run(tool, ["--git-dir=" + store.path, "--work-tree=" + top] + BenchSandbox.gitSettings
+                               + ["-c", "core.bare=false", "-c", "core.excludesFile=" + (excludes?.path ?? "/dev/null"), "-c", "core.ignoreCase=false",
+                                  "-c", "core.precomposeUnicode=false", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"] + arguments,
+                               environment: environment, directory: top, input: input, deadline: deadline, quiet: quiet, holding: lock, stop: stop)
+    }
+    private func run(_ arguments: [String], input: [UInt8], until deadline: ContinuousClock.Instant, quiet: Bool) throws(UndoReason) -> UndoProcess.Answer {
+        let answer = run(arguments, top: nil, input: input, until: deadline, quiet: quiet)
+        guard answer.end == .exited else { throw .late }
+        guard answer.status == 0 else { throw .failed }
+        return answer
+    }
+    private func git(_ arguments: [String], input: [UInt8] = [], until deadline: ContinuousClock.Instant, quiet: Bool = false) throws(UndoReason) -> [UInt8] {
+        try run(arguments, input: input, until: deadline, quiet: quiet).output
+    }
+    private func id(_ output: [UInt8]) throws(UndoReason) -> String {
+        guard let line = output.split(separator: 0x0A).first, UndoBlob(line) != nil else { throw .failed }
+        return String(decoding: line, as: UTF8.self)
+    }
+    private static func lines(_ paths: Set<UndoPath>) -> [UInt8] {
+        var bytes: [UInt8] = []
+        for path in paths.sorted() { bytes += path.bytes; bytes.append(0) }
+        return bytes
+    }
+
+    /// Reads a picture back.
+    private func scene(_ id: String) throws(UndoReason) -> UndoScene {
+        let deadline = ContinuousClock.now + limits.undo
+        do throws(UndoReason) {
+            guard let notes = try? JSONDecoder().decode(UndoNotes.self, from: Data(try git(["cat-file", "blob", id + ":notes"], until: deadline))) else { throw .gone }
+            var files: [UndoPath: UndoState] = [:]
+            for line in try git(["ls-tree", "-r", "-z", "--full-tree", id + ":files"], until: deadline).split(separator: 0) {
+                // "100644 blob <digest>\t<path>"
+                guard let tab = line.firstIndex(of: 0x09), tab - line.startIndex == 52, let blob = UndoBlob(line[(line.startIndex + 12) ..< tab]) else { throw .gone }
+                let kind: UndoState.Kind
+                switch String(decoding: line.prefix(6), as: UTF8.self) {
+                case "100644": kind = .file
+                case "100755": kind = .program
+                case "120000": kind = .link
+                default: throw .gone
+                }
+                files[UndoPath(line[(tab + 1)...])] = UndoState(kind: kind, blob: blob, perms: UndoState.usual(kind))
+            }
+            return UndoScene(id: id, files: files, notes: notes, folds: try folds())
+        } catch { throw error == .failed ? .gone : error }
+    }
+    /// The sizes of copies; throws when one of them is not there.
+    private func sizes(of blobs: [UndoBlob]) throws(UndoReason) -> [UndoBlob: Int] {
+        let wanted = Set(blobs)
+        guard !wanted.isEmpty else { return [:] }
+        var sizes: [UndoBlob: Int] = [:]
+        for line in try git(["cat-file", "--batch-check"], input: Array(wanted.map { $0.hex + "\n" }.joined().utf8), until: .now + limits.undo).split(separator: 0x0A) {
+            let parts = line.split(separator: 0x20)
+            guard parts.count == 3, let blob = UndoBlob(parts[0]), let size = Int(String(decoding: parts[2], as: UTF8.self)) else { throw .gone }
+            sizes[blob] = size
+        }
+        guard sizes.count == wanted.count else { throw .gone }
+        return sizes
+    }
+    /// The contents of copies, each checked against its digest.
+    private func contents(of blobs: [UndoBlob]) throws(UndoReason) -> [UndoBlob: Data] {
+        let wanted = Array(Set(blobs))
+        guard !wanted.isEmpty else { return [:] }
+        let output = try git(["cat-file", "--batch"], input: Array(wanted.map { $0.hex + "\n" }.joined().utf8), until: .now + limits.undo * 2)
+        var contents: [UndoBlob: Data] = [:], at = 0
+        while at < output.count {
+            guard let end = output[at...].firstIndex(of: 0x0A) else { throw .gone }
+            let parts = output[at ..< end].split(separator: 0x20)
+            guard parts.count == 3, let blob = UndoBlob(parts[0]), let size = Int(String(decoding: parts[2], as: UTF8.self)), end + 1 + size < output.count else { throw .gone }
+            let data = Data(output[(end + 1) ..< (end + 1 + size)])
+            guard UndoBlob(of: data) == blob else { throw .gone }
+            contents[blob] = data
+            at = end + 2 + size
+        }
+        guard contents.count == wanted.count else { throw .gone }
+        return contents
+    }
+
+    // MARK: The store
+
+    /// Whether the store can be used at all: its list of files is readable, and so is the last picture.
+    private func sound() -> Bool {
+        let deadline = ContinuousClock.now + limits.undo
+        guard run(["ls-files", "-s"], until: deadline).done, run(["write-tree"], until: deadline).done else { return false }
+        guard let last = book?.last else { return true }
+        return run(["ls-tree", "-r", last], until: deadline).done
+    }
+
+    /// Opens the store, made on the first use. One that can't be read is made anew: the turns it had can't be undone any
+    /// more, and nothing else is lost.
+    @discardableResult private func opened() throws(UndoReason) -> Book {
+        if let book { return book }
+        guard allowed else { throw .home }
+        guard let tool = tools.git() else { throw .git }
+        self.tool = tool
+        let file = place.appendingPathComponent("turns.json")
+        if let data = try? Data(contentsOf: file) {
+            if let read = try? JSONDecoder().decode(Book.self, from: data), read.version == 1, fm.fileExists(atPath: store.appendingPathComponent("HEAD").path) {
+                book = read
+                // The next picture says them anew.
+                lastNotes = nil
+                return read
+            }
+            erase()
+        }
+        do {
+            for path in ["objects", "refs/pictures", "info"] {
+                try fm.createDirectory(at: store.appendingPathComponent(path), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+        } catch { throw .failed }
+        chmod(place.path, 0o700)
+        let settings = """
+            [core]
+            \trepositoryformatversion = 0
+            \tfilemode = true
+            \tbare = false
+            \tignorecase = false
+            \tprecomposeunicode = false
+            \tautocrlf = false
+            \tsafecrlf = false
+            \tfsmonitor = false
+            \thooksPath = /dev/null
+            \tattributesFile = /dev/null
+            \tuntrackedCache = false
+            \tsharedRepository = 0600
+            \tlooseCompression = 1
+            [pack]
+            \tcompression = 1
+            [gc]
+            \tauto = 0
+            \tpackRefs = false
+            [maintenance]
+            \tauto = false
+
+            """
+        guard write(Array(settings.utf8), to: store.appendingPathComponent("config")),
+              // This file outranks every .gitattributes: no filter runs, and no file is changed on its way in.
+              write(Array("* -filter -text !eol -ident !working-tree-encoding !diff\n".utf8), to: store.appendingPathComponent("info/attributes")),
+              write(Array("ref: refs/heads/none\n".utf8), to: store.appendingPathComponent("HEAD")) else { throw .failed }
+        let fresh = Book(top: folder, used: tools.now())
+        book = fresh
+        reconsider = true
+        guard save({ _ in }) else { book = nil; throw .failed }
+        return fresh
+    }
+    /// Whether the folder may have copies: not the home folder or anything around it, and neither the copies' own.
+    private var allowed: Bool {
+        let base = Self.real(place.deletingLastPathComponent().path)
+        return !Self.around(Self.real(tools.home), folder) && !Self.around(base, folder) && !folder.hasPrefix(base + "/")
+    }
+
+    /// Runs `work` with the store for itself, also against another copy of the app.
+    private func held<Value>(_ work: () throws(UndoReason) -> Value) throws(UndoReason) -> Value {
+        guard lock < 0 else { return try work() }
+        // Known before anything is made for a folder that will have no copies.
+        guard allowed else { throw .home }
+        do { try fm.createDirectory(at: place, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) } catch { throw .failed }
+        let file = open(place.appendingPathComponent("lock").path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard file >= 0 else { throw .failed }
+        defer { close(file); lock = -1 }
+        var tries = 0
+        while flock(file, LOCK_EX | LOCK_NB) != 0 {
+            tries += 1
+            guard tries < 100 else { throw .late }
+            usleep(20_000)
+        }
+        lock = file
+        // Whatever holds the store is this, so a lock git left behind is nobody's.
+        for name in ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "gc.pid"] { unlink(store.appendingPathComponent(name).path) }
+        return try work()
+    }
+
+    /// Changes what is written down. True once it is on the disk.
+    @discardableResult private func save(_ change: (inout Book) -> Void) -> Bool {
+        guard var next = book else { return false }
+        change(&next)
+        let coder = JSONEncoder()
+        coder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? coder.encode(next), write(Array(data), to: place.appendingPathComponent("turns.json")) else { return false }
+        book = next
+        return true
+    }
+    private func update(_ change: (inout Book) -> Void) { if !save(change), book != nil { change(&book!) } }
+
+    /// Writes a file whole, for the person's eyes only.
+    private func write(_ bytes: [UInt8], to url: URL) -> Bool {
+        let spare = place.appendingPathComponent("new").path
+        unlink(spare)
+        let file = open(spare, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard file >= 0 else { return false }
+        var sent = 0
+        while sent < bytes.count {
+            let count = bytes.withUnsafeBytes { Darwin.write(file, $0.baseAddress! + sent, $0.count - sent) }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { break }
+            sent += count
+        }
+        let done = sent == bytes.count && fsync(file) == 0
+        close(file)
+        guard done, rename(spare, url.path) == 0 else { unlink(spare); return false }
+        return true
+    }
+
+    /// Forgets all of it. The project's files stay as they are.
+    func erase() {
+        // Out of the way in one step, so that nothing half deleted is ever read.
+        let old = place.deletingLastPathComponent().appendingPathComponent(".old-" + UUID().uuidString)
+        if (try? fm.createDirectory(at: old, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil {
+            for name in ["turns.json", "store.git"] { rename(place.appendingPathComponent(name).path, old.appendingPathComponent(name).path) }
+            try? fm.removeItem(at: old)
+        }
+        book = nil
+        lastNotes = nil
+        waiting = [:]
+        closed = [:]
+    }
+
+    /// Lets go of what is too old or too much, oldest first, and has git take away what nothing names any more. A message
+    /// that comes meanwhile does not wait for that. What is left of the store, in bytes.
+    @discardableResult func tidy(keeping most: Int? = nil) -> Int64 {
+        guard fm.fileExists(atPath: place.appendingPathComponent("turns.json").path) else { return 0 }
+        do throws(UndoReason) {
+            return try held { () throws(UndoReason) in
+                let book = try opened(), now = tools.now()
+                let turns = Array(book.turns.filter { now.timeIntervalSince($0.ended) < limits.age }.suffix(min(limits.turns, most ?? limits.turns)))
+                if turns.isEmpty, waiting.isEmpty, now.timeIntervalSince(book.used) >= limits.age || most == 0 {
+                    erase()
+                    return 0
+                }
+                if turns.count != book.turns.count { update { $0.turns = turns } }
+                let needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) } + waiting.values + (book.last.map { [$0] } ?? []))
+                let names = store.appendingPathComponent("refs/pictures")
+                var dropped = false
+                for name in (try? fm.contentsOfDirectory(atPath: names.path)) ?? [] where !needed.contains(name) {
+                    unlink(names.appendingPathComponent(name).path)
+                    dropped = true
+                }
+                let deadline = ContinuousClock.now + .seconds(300), hurry = { self.asked.withLock { $0 > 0 } }
+                if dropped { _ = run(["prune", "--expire=now"], until: deadline, quiet: true, stop: hurry) }
+                var size = Self.size(place)
+                if size > limits.pack, !hurry() {
+                    _ = run(["gc", "-q", "--prune=now"], until: deadline, quiet: true, stop: hurry)
+                    size = Self.size(place)
+                }
+                return size
+            }
+        } catch { return Self.size(place) }
+    }
+    /// When the oldest turn kept here ended, and how many there are.
+    var oldest: Date? { (try? opened())?.turns.first?.ended }
+    var count: Int { (try? opened())?.turns.count ?? 0 }
+
+    /// What a folder takes on the disk.
+    static func size(_ folder: URL) -> Int64 {
+        var total: Int64 = 0
+        guard let items = fm.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey]) else { return 0 }
+        for case let url as URL in items { total += Int64((try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0) }
+        return total
+    }
+}
+
+/// A message on its way, and the picture that is taken before it goes.
+final class UndoTicket: Sendable {
+    enum State: Equatable, Sendable {
+        case waiting
+        case taken(picture: String, head: UndoHead?)
+        /// The message went first.
+        case late
+        /// There is none, and the message does not wait for it.
+        case refused(UndoReason)
+    }
+    let id = UUID()
+    let chat: String
+    private struct Inside {
+        var state = State.waiting
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+    private let inside = Mutex(Inside())
+    init(chat: String) { self.chat = chat }
+    var state: State { inside.withLock { $0.state } }
+
+    /// Says how it went. False when that is settled already.
+    @discardableResult func settle(_ state: State) -> Bool {
+        let (first, waiter) = inside.withLock { inside -> (Bool, CheckedContinuation<Void, Never>?) in
+            guard inside.state == .waiting else { return (false, nil) }
+            inside.state = state
+            defer { inside.waiter = nil }
+            return (true, inside.waiter)
+        }
+        waiter?.resume()
+        return first
+    }
+    /// Waits for the picture, and no longer than `limit`: then it is late. For one waiter.
+    func wait(_ limit: Duration) async {
+        let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + seconds) { self.settle(.late) }
+        await withCheckedContinuation { waiter in
+            let done = inside.withLock { inside in
+                guard inside.state == .waiting else { return true }
+                inside.waiter = waiter
+                return false
+            }
+            if done { waiter.resume() }
+        }
+    }
+}
+
+/// The turns under way in the app, by their folders: two that overlap in time and in place may have changed each
+/// other's files.
+final class UndoCompany: Sendable {
+    private struct Turn {
+        var folder: String
+        var chat: String
+        var name: String
+        var others: [String] = []
+    }
+    private let turns = Mutex<[UUID: Turn]>([:])
+
+    private static func meet(_ a: String, _ b: String) -> Bool { a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/") }
+
+    /// A turn of `chat`, called `name`, begins in `folder`.
+    func began(_ id: UUID, folder: String, chat: String, name: String) {
+        turns.withLock { turns in
+            var turn = Turn(folder: folder, chat: chat, name: name)
+            for (other, there) in turns where there.chat != chat && Self.meet(there.folder, folder) {
+                if !turn.others.contains(there.name) { turn.others.append(there.name) }
+                if !there.others.contains(name) { turns[other]?.others.append(name) }
+            }
+            turns[id] = turn
+        }
+    }
+    /// Files in `folder` were put back meanwhile, for the chat called `name`.
+    func changed(_ folder: String, chat: String, name: String) {
+        turns.withLock { turns in
+            for (id, there) in turns where there.chat != chat && Self.meet(there.folder, folder) && !there.others.contains(name) { turns[id]?.others.append(name) }
+        }
+    }
+    /// It has ended, its last picture taken. The chats that worked there meanwhile.
+    func ended(_ id: UUID) -> [String] { turns.withLock { $0.removeValue(forKey: id)?.others.sorted() ?? [] } }
+}
+
+/// All the copies on this Mac: the store of each folder, the limits on all of them together, and Delete Copies.
+final class UndoKeeper: Sendable {
+    static let shared = UndoKeeper()
+    /// Where the app keeps them. `SHELLSTAR_UNDO_DIR` names another place, for the checks.
+    static var standard: URL {
+        if let path = env["SHELLSTAR_UNDO_DIR"], path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+        return homeURL.appendingPathComponent("Library/Application Support/Shellstar/Undo")
+    }
+
+    let base: URL
+    let limits: UndoLimits
+    let tools: UndoTools
+    let company = UndoCompany()
+    private let stores = Mutex<[String: TurnUndo]>([:])
+    private let on = Mutex(true)
+
+    init(_ base: URL = UndoKeeper.standard, limits: UndoLimits = UndoLimits(), tools: UndoTools = UndoTools()) {
+        self.base = base
+        self.limits = limits
+        self.tools = tools
+    }
+
+    /// Keep Copies for Undo. Off, no picture is taken; the ones there are stay until they are too old or deleted.
+    var keeps: Bool {
+        get { on.withLock { $0 } }
+        set { on.withLock { $0 = newValue } }
+    }
+
+    /// The store of a folder, the same one for every chat there, by the folder's real path. Nothing is made for it
+    /// before its first picture.
+    func store(_ folder: String) -> TurnUndo {
+        let real = TurnUndo.real(folder)
+        return stores.withLock { stores in
+            if let store = stores[real] { return store }
+            let store = TurnUndo(folder: real, place: base.appendingPathComponent(Self.name(real)), limits: limits, tools: tools)
+            stores[real] = store
+            return store
+        }
+    }
+    static func name(_ folder: String) -> String { SHA256.hash(data: Data(folder.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() }
+
+    /// Makes the folder of them all: the person's alone, and in no backup. Before the first picture.
+    func make() {
+        if !fm.fileExists(atPath: base.path) { try? fm.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+        chmod(base.path, 0o700)
+        var values = URLResourceValues(), url = base
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    /// Every store on the disk. One of a folder no chat is in is opened by its place alone.
+    private func all() -> [TurnUndo] {
+        let open = stores.withLock { Array($0.values) }, places = Set(open.map(\.place.lastPathComponent))
+        let others = ((try? fm.contentsOfDirectory(atPath: base.path)) ?? []).filter { !places.contains($0) && $0.count == 32 && $0.allSatisfy(\.isHexDigit) }
+        return open + others.map { TurnUndo(folder: "/nowhere/" + $0, place: base.appendingPathComponent($0), limits: limits, tools: tools) }
+    }
+    /// At the app's start, and once a day: what is too old goes, then the oldest turns until all of it is small enough.
+    @concurrent func tidy() async {
+        guard fm.fileExists(atPath: base.path) else { return }
+        for name in (try? fm.contentsOfDirectory(atPath: base.path)) ?? [] where name.hasPrefix(".old-") { try? fm.removeItem(at: base.appendingPathComponent(name)) }
+        var sizes: [(store: TurnUndo, size: Int64)] = []
+        for store in all() { sizes.append((store, await store.tidy())) }
+        while sizes.reduce(0, { $0 + $1.size }) > limits.store {
+            // The folder whose oldest turn is the oldest of all gives up half of its turns, and its store with the last.
+            var oldest: (index: Int, date: Date)?
+            for (index, entry) in sizes.enumerated() where entry.size > 0 {
+                let date = await entry.store.oldest ?? .distantPast
+                if oldest.map({ date < $0.date }) ?? true { oldest = (index, date) }
+            }
+            guard let index = oldest?.index else { return }
+            let count = await sizes[index].store.count
+            let size = await sizes[index].store.tidy(keeping: count / 2)
+            sizes[index].size = count == 0 ? 0 : size
+        }
+    }
+    /// What the copies take on this Mac.
+    @concurrent func size() async -> Int64 { fm.fileExists(atPath: base.path) ? TurnUndo.size(base) : 0 }
+    /// Delete Copies: every one of them, at once. The files in the projects stay as they are.
+    @concurrent func deleteAll() async {
+        for store in all() {
+            await store.erase()
+            try? fm.removeItem(at: store.place)
+        }
+    }
+}
+
+/// `home`, under a name that no member here hides.
+private let accountHome = home
+extension UndoFault { static let copy = UndoFault("its copy can’t be read") }

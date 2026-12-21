@@ -13,13 +13,11 @@ struct ChatToolGroup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(items) { item in
-                if case .tool(let call) = item.content {
-                    ChatToolRow(conversation: conversation, id: item.id, call: call,
-                                open: conversation.folds.opens(item.id, in: items, live: live),
-                                children: steps(under: item.id, call)) {
-                        withAnimation(ChatMotion.snappy) { conversation.folds.toggle(item.id, in: items, live: live) }
-                    }
+            ForEach(ChatSteps.of(items)) { step in
+                ChatToolRow(conversation: conversation, id: step.id, call: step.call,
+                            open: conversation.folds.opens(step.id, in: items, live: live),
+                            children: steps(under: step.id, step.call), answers: step.answers) {
+                    withAnimation(ChatMotion.snappy) { conversation.folds.toggle(step.id, in: items, live: live) }
                 }
             }
         }
@@ -40,6 +38,8 @@ struct ChatToolRow: View {
     let open: Bool
     /// Steps of an agent the call started.
     var children = 0
+    /// How the person answered, where it or its agent asked.
+    var answers: [ChatSteps.Answer] = []
     let toggle: () -> Void
     /// What the open call shows first.
     var start = ChatToolTab.shown
@@ -57,7 +57,8 @@ struct ChatToolRow: View {
             .allowsHitTesting(opens)
             .contextMenu { ChatToolMenu(call: call, harness: conversation.harness, folder: conversation.folder) }
             .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
-            .accessibilityValue(ChatToolSummary.of(call)?.text ?? "")
+            .help(answers.map { ChatApprovalWords.answered($0.approval, harness: conversation.harness) }.filter { $0 != "Allowed once" }.joined(separator: "\n"))
+            .accessibilityValue(([ChatToolSummary.of(call)?.text] + marks).compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
             // Under the words of its line, clear of the marks' column.
             if open { opened.padding(.leading, ChatStep.indent).padding(.top, 2).padding(.bottom, 8) }
@@ -84,6 +85,18 @@ struct ChatToolRow: View {
         }
     }
 
+    /// The answers' words on the line: an answer that lasts, what a refusal said to do instead, and how much a subagent
+    /// was refused.
+    private var marks: [String] {
+        var marks: [String] = []
+        for answer in answers {
+            if let mark = ChatApprovalWords.mark(answer.approval, harness: conversation.harness), !marks.contains(mark) { marks.append(mark) }
+            if let said = conversation.feedback[answer.id], !said.isEmpty { marks.append("“\(said)”") }
+        }
+        let refused = answers.count { $0.inner && $0.approval.resolution == .chosen(.deny) }
+        return refused > 0 ? marks + ["\(refused) denied"] : marks
+    }
+
     /// The call in a line: "Ran npm test  12 passed". What came of it follows what it was, for the eye to read on.
     @ViewBuilder private var line: some View {
         Text(ChatToolWords.verb(call)).fontWeight(.medium).fixedSize()
@@ -105,6 +118,9 @@ struct ChatToolRow: View {
         } else if let summary = ChatToolSummary.of(call) {
             Text(summary.text).monospacedDigit().fixedSize()
                 .foregroundStyle(summary.tone == .bad ? ChatColumn.removed : summary.tone == .good ? ChatColumn.added : ChatInk.secondary)
+        }
+        ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
+            Text("· " + mark).lineLimit(1).truncationMode(.tail).padding(.leading, -3)
         }
     }
 }
@@ -480,7 +496,8 @@ private struct ChatCardInset: ViewModifier {
 /// Allow Once last. What to do instead is written in the composer, and Deny or Return there sends it with the refusal.
 /// The first card that waits takes the keys: ⌘↩ allows once, ⌥⌘↩ gives the answer that is remembered, Esc denies.
 /// A command longer than its box scrolls in it, and no key allows it before its end has been in view: until then ⌘↩
-/// goes a page on. Characters that do not show are drawn as marks (`ChatMarks`). Once answered it is one line.
+/// goes a page on. Characters that do not show are drawn as marks (`ChatMarks`). Once answered it is a word on its call's
+/// line (`ChatToolRow`), and a line of its own only where the column has no such call.
 struct ChatApprovalCard: View {
     let state: PickerState
     let conversation: ChatSessionController

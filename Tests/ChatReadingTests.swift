@@ -130,6 +130,36 @@ extension Tests {
         check(folds.watched == ["t2"], "A message sent settles the turns that are over, and not the one that runs")
     }
 
+    /// How the person answered is a word on the call's line, and only where the answer lasts.
+    @MainActor static func chatReadingAnswers() {
+        var chat = readingTranscript()
+        chat.call("a", .execute, "npm test", asks: .once)
+        chat.call("b", .execute, "npm run build", asks: .session)
+        chat.apply(.toolStarted(id: "c", name: "Bash", kind: .execute, title: "rm -rf build"))
+        chat.apply(.approval(id: "ask-c", ChatApproval(tool: "c", kind: .execute, summary: "rm -rf build", options: [.once, .deny])))
+        // The model says something before the answer comes.
+        chat.apply(.text(id: "say", "Waiting."))
+        chat.call("d", .execute, "npm run lint", asks: .always)
+        chat.apply(.approvalResolved(id: "ask-c", .chosen(.deny)))
+        chat.apply(.toolStarted(id: "agent", name: "Task", kind: .other, title: "Look"))
+        chat.apply(.child(of: "agent", .toolStarted(id: "in", name: "Bash", kind: .execute, title: "ls")))
+        chat.apply(.child(of: "agent", .approval(id: "ask-in", ChatApproval(tool: "in", kind: .execute, summary: "ls", options: [.once, .deny]))))
+        func groups() -> [[ChatSteps.Step]] { ChatBlock.of(chat.turns).compactMap { if case .tools(let items) = $0 { ChatSteps.of(items) } else { nil } } }
+        func own() -> [String] { ChatBlock.of(chat.turns).compactMap { if case .approval(let item, _) = $0 { item.id } else { nil } } }
+        check(groups().map { $0.map(\.id) } == [["a", "b", "c"], ["d", "agent"]] && own() == ["ask-in"],
+              "Answered approvals have no line of their own; the one that waits has its card: \(groups().map { $0.map(\.id) }), \(own())")
+        chat.apply(.child(of: "agent", .approvalResolved(id: "ask-in", .chosen(.deny))))
+        let steps = groups().joined(), marks = steps.map { $0.answers.compactMap { ChatApprovalWords.mark($0.approval, harness: "claude") } }
+        check(marks == [[], ["allowed for this chat"], [], ["always allowed"], []],
+              "Allowed once and denied say nothing more; an answer that lasts is on its step: \(marks)")
+        check(own().isEmpty && steps.last?.answers.map(\.inner) == [true], "What a subagent asked is told on the agent's line")
+        check(ChatApprovalWords.mark(ChatApproval(tool: nil, kind: .execute, summary: "", resolution: .chosen(.session)), harness: "opencode") == "always allowed",
+              "An agent whose answer the app knows no end of has it for good")
+        chat.apply(.approval(id: "ask-x", ChatApproval(tool: "gone", kind: .execute, summary: "x", options: [.once])))
+        chat.apply(.approvalResolved(id: "ask-x", .chosen(.once)))
+        check(own() == ["ask-x"], "An answer whose call the column does not have keeps a line")
+    }
+
     /// A turn that a person's message began, to be filled.
     static func readingTranscript(_ harness: String = "claude") -> ChatTranscript {
         var chat = ChatTranscript(session: ChatSession(harness: harness, folder: "/p", model: large, permission: .ask))

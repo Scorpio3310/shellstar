@@ -5,7 +5,8 @@ import AppKit
 // open, what each tool call's line says, and what the composer and the cards send. Nothing here draws, so the checks
 // read it as it is.
 
-/// One thing in the reading column. The model's tool calls that come one after another make one group.
+/// One thing in the reading column. The model's tool calls that come one after another make one group, each followed by
+/// how the person answered it (see `ChatSteps`).
 enum ChatBlock: Identifiable, Equatable {
     case user(ChatItem, ChatUserMessage)
     case text(ChatItem, ChatText)
@@ -114,7 +115,16 @@ enum ChatBlock: Identifiable, Equatable {
             guard case .approval(let approval) = item.content, approval.plan != nil else { return nil }
             return approval.tool
         })
+        // An answered approval is a word on its call's line, and goes with it. A subagent's goes with the agent.
+        let calls = Set(turn.items.lazy.filter { $0.parent == nil && $0.isTool }.map(\.id))
+        var answers: [String: [ChatItem]] = [:], told: Set<String> = []
         for item in turn.items {
+            guard case .approval(let approval) = item.content, !approval.pending, approval.plan == nil,
+                  let call = item.parent ?? approval.tool, calls.contains(call), !carded.contains(call) else { continue }
+            answers[call, default: []].append(item)
+            told.insert(item.id)
+        }
+        for item in turn.items where !told.contains(item.id) {
             if item.parent != nil {
                 // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
                 switch item.content {
@@ -129,7 +139,9 @@ enum ChatBlock: Identifiable, Equatable {
                 if call.name == proposing, let plan = (call.arguments?["plan"] as? String), !plan.isEmpty {
                     flush(); blocks.append(.proposal(item, plan: plan, call)); continue
                 }
-                group.append(item); continue
+                group.append(item)
+                group += answers[item.id] ?? []
+                continue
             }
             switch item.content {
             case .user(let message):
@@ -141,7 +153,7 @@ enum ChatBlock: Identifiable, Equatable {
                 guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
                 flush(); blocks.append(.thinking(item, thinking))
             case .approval(let approval):
-                // An approval comes after the call it is about, which then waits in its group.
+                // One that waits comes after the call it is about, or was about no call the column has.
                 flush(); blocks.append(.approval(item, approval))
             case .question(let question):
                 flush(); blocks.append(.question(item, question))
@@ -171,6 +183,40 @@ enum ChatBlock: Identifiable, Equatable {
         }
         problem(of: turn, after: &blocks)
     }
+}
+
+/// The steps of a group (`ChatBlock.tools`): each call with what goes with it.
+enum ChatSteps {
+    struct Step: Identifiable, Equatable {
+        var item: ChatItem
+        var call: ChatToolCall
+        /// How the person answered it when it asked, and what a subagent it started asked.
+        var answers: [Answer] = []
+        var id: String { item.id }
+    }
+    struct Answer: Equatable {
+        var id: String
+        var approval: ChatApproval
+        /// A subagent's, for a call inside it.
+        var inner = false
+    }
+
+    static func of(_ group: [ChatItem]) -> [Step] {
+        var steps: [Step] = []
+        for item in group {
+            switch item.content {
+            case .tool(let call): steps.append(Step(item: item, call: call))
+            case .approval(let approval) where !steps.isEmpty:
+                steps[steps.count - 1].answers.append(Answer(id: item.id, approval: approval, inner: item.parent != nil))
+            default: break
+            }
+        }
+        return steps
+    }
+}
+
+private extension ChatItem {
+    var isTool: Bool { if case .tool = content { true } else { false } }
 }
 
 extension ChatText {
@@ -612,6 +658,20 @@ enum ChatApprovalWords {
         guard approval.kind == .edit, approval.summary.hasPrefix("Edit "), let call, call.kind == .edit else { return approval.summary }
         let word = ChatToolWords.change(call)
         return word == "Edit" ? approval.summary : word + approval.summary.dropFirst(4)
+    }
+
+    /// What an answered approval leaves on its call's line. Allowed once is what the line says by having run; an answer
+    /// that goes on being given is said, in short, as nothing else in the column tells of it.
+    static func mark(_ approval: ChatApproval, harness: String) -> String? {
+        switch approval.resolution {
+        case .chosen(.session): own(harness) ? "allowed for this chat" : "always allowed"
+        case .chosen(.always): "always allowed"
+        default: nil
+        }
+    }
+    /// The answer whole, for the line's help: "Allowed commands like this in this project", or the harness's own words.
+    static func answered(_ approval: ChatApproval, harness: String) -> String {
+        approval.taken?.label ?? resolved(approval, harness: harness)
     }
 
     static func headline(_ approval: ChatApproval) -> String {

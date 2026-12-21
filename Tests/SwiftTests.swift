@@ -7742,7 +7742,7 @@ extension Tests {
         check(ChatStopBar.advice(.memory, compacting: true, freeing: true) == "Unload other models to free memory, compact the conversation, or go on with a smaller model."
               && ChatStopBar.advice(.memory, compacting: true, freeing: false) == "Compact the conversation, or go on with a model that needs less memory."
               && ChatStopBar.advice(.server, compacting: false, freeing: false) == "Send the prompt again, or go on with another model."
-              && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Ollama did not answer. Send the prompt again once it runs.",
+              && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Send the prompt again once it runs.",
               "The line under the reason says what the buttons beside it do")
         let live = still("claude"), over = still("claude", .ended(1), nil), fine = still("claude", .ended(0), nil)
         check(window.resumesElsewhere(live) && window.resumesElsewhere(over) && !window.resumesElsewhere(fine)

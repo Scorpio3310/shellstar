@@ -203,6 +203,8 @@ struct StatusItem: Identifiable, Equatable {
     /// while the window or the count is not known.
     var fraction: Double? = nil
     var id: Kind { kind }
+    /// A context that something has counted: what fills it can be shown.
+    var counted: Bool { kind == .context && short != nil }
     /// The word before the figure in the bar, which says what is counted. Nil where the text says it: a name, "CPU 9%".
     var word: String? {
         switch kind {

@@ -119,11 +119,12 @@ extension Tests {
         check(!state.statusBar(under: chat) && state.status(of: chat).isEmpty && !state.statusBar(under: chat, says: .context), "Turned off, it is gone there too")
         state.setStatusBar(true)
 
-        check(context(resumed)?.said == "Context 256K" && context(resumed)?.fraction == nil, "One gone on with has no empty meter before it is counted: \(reads(resumed))")
+        check(context(resumed)?.said == "Context 256K" && context(resumed)?.fraction == nil && context(resumed)?.counted == false,
+              "One gone on with has no empty meter before it is counted, and nothing to open: \(reads(resumed))")
         went.begin()
         check(await until { went.running }, "It goes on")
         await counting.say(.usage(ChatUsage(context: 200 * 1024, window: 256 * 1024)))
-        check(await until { context(resumed)?.said == "Context 200K of 256K" }, "Counted: \(reads(resumed))")
+        check(await until { context(resumed)?.said == "Context 200K of 256K" } && context(resumed)?.counted == true, "Counted: \(reads(resumed))")
         await counting.say(.compaction(id: "c-1", ChatCompaction(automatic: false, before: 200 * 1024, done: true)))
         check(await until { context(resumed)?.said == "Context 256K" } && context(resumed)?.fraction == nil,
               "Compacted and not counted since, it says no count, and no empty meter: \(reads(resumed))")

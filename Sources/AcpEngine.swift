@@ -37,8 +37,6 @@ actor AcpEngine: ChatEngine {
     static let errorLines = 20
     /// What the launcher writes to standard error before the words it left out (see `acp_folder_words` there).
     static let leftOutMark = "shellstar-left-out:"
-    /// What it writes when it left out the folder's instructions, which Goose's agent takes no word for.
-    static let leftOutInstructions = "shellstar-left-out-instructions"
     /// The largest picture sent with a message.
     static let imageLimit = 20 << 20
 
@@ -215,6 +213,7 @@ actor AcpEngine: ChatEngine {
         if let effort = start.effort, efforts.contains(effort), effort != self.effort { try? await choose(effort: effort) }
         emit(.session(id: session, model: start.model, permission: mode.map(ChatPermission.init(rawValue:)) ?? start.permission))
         introduced = true
+        if start.resume == nil, let caveat = AcpHarness.caveat(harness) { emit(.notice(id: nil, ChatNote(level: .info, text: caveat))) }
     }
 
     func send(_ message: ChatUserMessage) async throws {
@@ -237,11 +236,23 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
-        let grace = grace
+        let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
-            try? await Task.sleep(for: grace)
+            if let again {
+                try? await Task.sleep(for: again)
+                cancelAgain(turn)
+                try? await Task.sleep(for: grace - again)
+            } else {
+                try? await Task.sleep(for: grace)
+            }
             await overdue(turn)
         }
+    }
+
+    /// The cancel once more, for an agent whose first one may not take (`AcpHarness.cancelsAgain`), while the turn runs.
+    private func cancelAgain(_ stopped: String) {
+        guard turn == stopped, !ended, !stopping, let session else { return }
+        write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
@@ -533,14 +544,7 @@ actor AcpEngine: ChatEngine {
         switch piece {
         case .line(let data): read(Acp.read(data))
         case .errorLine(let text):
-            // The launcher's word that it left out the folder's instructions, or its own words for the harness's terminal.
-            if text == Self.leftOutInstructions {
-                if !quiet {
-                    emit(.notice(id: nil, ChatNote(level: .info, text: "\(Harness.named(harness).name)'s agent in the Chat view takes "
-                        + "no instructions on its command line, so this folder's instructions apply in its terminal only.")))
-                }
-                return
-            }
+            // The launcher's word that it left out the folder's own words for the harness's terminal.
             if text.hasPrefix(Self.leftOutMark) {
                 let words = text.dropFirst(Self.leftOutMark.count).trimmingCharacters(in: .whitespaces)
                 if !words.isEmpty, !quiet {

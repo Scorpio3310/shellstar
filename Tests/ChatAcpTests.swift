@@ -349,6 +349,9 @@ extension Tests {
         try await acpModeKept()
         try await acpCompactAndWords()
         acpWriters()
+        try acpHistories()
+        try acpGooseInstructions()
+        try await acpCaveatsAndCancel()
     }
 
     /// Reading and writing the protocol's lines.
@@ -656,7 +659,7 @@ extension Tests {
             .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}}}"#),
             .app(#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#),
         ])
-        let engine = AcpEngine(harness: "opencode", grace: .milliseconds(100)) { _, _ in script.connection }
+        let engine = AcpEngine(harness: "qwen", grace: .milliseconds(100)) { _, _ in script.connection }
         let watch = AcpWatch(engine)
         try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
         try await engine.send(ChatUserMessage(text: "Go"))
@@ -812,7 +815,10 @@ extension Tests {
 // MARK: A real agent (in the VM only)
 
 /// How many of the chat's turns have ended.
-private func acpEnded(_ chat: ChatTranscript) -> Int { chat.turns.filter { $0.stop != nil }.count }
+/// The turns of the person's that ended. A note before the first, such as Hermes Agent's, is a turn of its own.
+private func acpEnded(_ chat: ChatTranscript) -> Int {
+    chat.turns.filter { turn in turn.stop != nil && turn.items.contains { if case .user = $0.content { true } else { false } } }.count
+}
 
 private extension ChatTurn {
     var acpText: String { items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined() }

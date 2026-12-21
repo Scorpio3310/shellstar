@@ -1826,13 +1826,15 @@ embedded_tool() {  # DIR ARGS…
 # but the words that would make them something else: a prompt, a conversation to go on with, another mode. A word that
 # does not begin with "-" goes with the option before it. The words left out go to the app on standard error after
 # "shellstar-left-out:", for the Chat view to say (AcpEngine.leftOutMark). "NAME=" in a list takes a value. Goose's
-# agent has no word for the folder's instructions either (its terminal's --system): those are left out as well, and
-# said after "shellstar-left-out-instructions".
-acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS
+# agent has no word for the folder's instructions either (its terminal's --system): they go in GOOSE_MOIM_MESSAGE_TEXT,
+# which its Top Of Mind extension gives the model with every message, after any text of the person's there.
+acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS, GOOSE_MOIM_MESSAGE_TEXT
   ((PIPED)) || return 0
   if [ "$1" = goose ] && ((${#INSTRUCTION_WORDS[@]})); then
+    local said="" each
+    for each in "${INSTRUCTION_WORDS[@]}"; do [[ $each == --system=* ]] && said+=${said:+$'\n\n'}${each#--system=}; done
     INSTRUCTION_WORDS=()
-    printf 'shellstar-left-out-instructions\n' >&2
+    [ -n "$said" ] && export GOOSE_MOIM_MESSAGE_TEXT="${GOOSE_MOIM_MESSAGE_TEXT:+$GOOSE_MOIM_MESSAGE_TEXT$'\n\n'}$said"
   fi
   ((${#POST_WORDS[@]})) || return 0
   local only="" never="" word name fate takes i=0 n=${#POST_WORDS[@]}

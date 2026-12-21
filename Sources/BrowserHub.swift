@@ -152,6 +152,11 @@ struct BrowserDoing: Sendable, Equatable {
     @ObservationIgnored var downloads: [ObjectIdentifier: BrowserDownload] = [:]
     /// What was saved, by chat, for the pane to say for a moment.
     var savedNotes: [UUID: String] = [:]
+    /// Whether something answers at a page's address on this Mac. `start` sets it; the checks' stand-in pages answer
+    /// without it.
+    @ObservationIgnored var answers: (@Sendable (URL) async -> Bool)?
+    /// The addresses that are being tried, by chat.
+    @ObservationIgnored var trying: Set<String> = []
 
     /// False in the checks: every project then gets a store that keeps nothing on disk.
     let persistent: Bool
@@ -236,6 +241,7 @@ struct BrowserDoing: Sendable, Equatable {
         self.chats = chats
         policy = BrowserPolicy.load(from: store)
         problem = nil
+        answers = { await DevServerWatch.answers($0) }
         // A skill the app wrote is kept the same as the app's own, which may have changed with an update.
         let hermes = hermesHome()
         if let resources, HermesBrowser.state(home: hermes) == .ours { HermesBrowser.install(home: hermes, resources: resources) }

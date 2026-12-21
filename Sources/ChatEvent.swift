@@ -222,6 +222,11 @@ struct ChatApproval: Equatable, Sendable {
     /// What the person can answer, in the order they are offered. Each program allows its own.
     var options: [Option] = [.once, .session, .deny]
     var resolution: Resolution?
+    /// The harness's own ways of answering, with its words for them, where it has them (see `ChatApprovalChoice`).
+    /// `options` are then the app's options they stand for.
+    var choices: [ChatApprovalChoice] = []
+    /// The one of `choices` the person took, by its id.
+    var picked: String?
 
     var pending: Bool { resolution == nil }
 }

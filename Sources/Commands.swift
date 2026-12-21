@@ -10,7 +10,7 @@ enum Command: Int, CaseIterable {
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
     case updateHarness, launchOptions, worktreeChat
     case newTab, reopenTab, previousTab, nextTab
-    case chatView
+    case chatView, nextNeeding
 
     var title: String {
         switch self {
@@ -46,6 +46,7 @@ enum Command: Int, CaseIterable {
         case .nextTab: "Show Next Tab"
         // Named after the other mode: the one the chat shown would move to. See `PickerState.title`.
         case .chatView: "Show in Chat View"
+        case .nextNeeding: "Next Chat Needing You"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -81,6 +82,8 @@ enum Command: Int, CaseIterable {
         // As VS Code and Cursor show and hide their terminal. Free in the menus, in the terminal, which leaves every key
         // with Command to the menu, and in macOS's own shortcuts.
         case .chatView: ("j", .command)
+        // A as in attention. With Option, as the other moves between chats.
+        case .nextNeeding: ("a", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions: nil
         }
     }
@@ -332,7 +335,7 @@ enum MainMenu {
         standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: windows)
         standard("Zoom", #selector(NSWindow.performZoom(_:)), to: windows)
         windows.addItem(.separator())
-        add(.nextChat, .previousChat, to: windows)
+        add(.nextChat, .previousChat, .nextNeeding, to: windows)
         add(.nextTab, .previousTab, to: windows)
         windows.addItem(.separator())
         // A window of its own, found the way Check for Updates is: up from the key window to the app's delegate.

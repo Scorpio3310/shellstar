@@ -2821,6 +2821,7 @@ final class PickerState {
         case .biggerText: return terminals.fontSize < TerminalFont.sizes.upperBound
         case .smallerText: return terminals.fontSize > TerminalFont.sizes.lowerBound
         case .nextChat, .previousChat: return terminals.chats.count > (chat == nil ? 0 : 1)
+        case .nextNeeding: return nextNeeding != nil
         // An ended chat has nothing running to stay awake for.
         case .keepAwake: return chat.map { !$0.over } == true
         // The browser beside the chat shown.
@@ -2890,6 +2891,7 @@ final class PickerState {
         case .defaultText: setFontSize(TerminalFont.standard)
         case .nextChat: stepChat(1)
         case .previousChat: stepChat(-1)
+        case .nextNeeding: if let next = nextNeeding { show(next, focus: true) }
         case .keepAwake: if let chat { terminals.keepAwake(chat, !chat.keepsAwake) }
         case .newTab: if let chat { browsers.newTab(chat) }
         case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }

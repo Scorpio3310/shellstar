@@ -32,6 +32,7 @@ struct ChatComposer: View {
                     }
                 }
             }
+            ChatContextNote(state: state, chat: chat, conversation: conversation)
             ChatAttachmentTray(conversation: conversation)
             TextField("Reply to \(chat.harness.name)…", text: $conversation.draft, axis: .vertical)
                 .textFieldStyle(.plain)

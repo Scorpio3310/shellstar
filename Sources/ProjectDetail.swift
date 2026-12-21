@@ -211,6 +211,8 @@ struct ProjectDetail: View {
                         ForEach(state.claudeOverrides) { ClaudeOverrideRow(state: state, item: $0) }
                     }
                     modelChoice
+                    // A model with less context than the harness needs to start is said here, and the chat still starts.
+                    ContextShortNote(state: state)
                     launchOptions
                     InstructionsRow(state: state)
                     TierIssue(text: state.catalog.issue)

@@ -589,10 +589,11 @@ actor AcpEngine: ChatEngine {
     /// A piece of the agent's text or thinking. Qwen Code says each request's tokens in the `_meta` of an empty one.
     private func chunk(_ update: AcpJSON, thought: Bool) {
         if let tokens = update["_meta"]?["usage"], !loading {
-            let input = tokens["inputTokens"]?.int, output = tokens["outputTokens"]?.int
-            usage.input = input
+            let input = tokens["inputTokens"]?.int, output = tokens["outputTokens"]?.int, cached = tokens["cachedReadTokens"]?.int
+            // Its input counts the cached tokens too, as OpenAI's prompt_tokens does: `input` is those read anew.
+            usage.input = input.map { max(0, $0 - (cached ?? 0)) }
             usage.output = output
-            usage.cachedInput = tokens["cachedReadTokens"]?.int
+            usage.cachedInput = cached
             if let input { usage.context = input + (output ?? 0) }
             emit(.usage(usage))
         }

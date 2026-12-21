@@ -199,7 +199,7 @@ final class AcpWatch: Sendable {
 let acpProject = "/Users/someone/shellstar-check/chat-spike/harnesses/proj"
 
 /// A program of a recording played to an engine, and what came of it.
-private struct AcpReplay {
+struct AcpReplay {
     var script: AcpScript
     var watch: AcpWatch
     var engine: AcpEngine
@@ -227,7 +227,7 @@ private func acpOpened(_ steps: [AcpScript.Step]) -> AcpJSON? {
 /// research's driver asked that the Chat view has no call for is left out with its answer: the list of sessions, a
 /// model that is the one the session runs, options the composer does not show, a mode by its option where the
 /// session has modes of its own. `resume` loads the session the recording loads.
-private func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [[String]] = [["Violet"]]) async throws -> AcpReplay {
+func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [[String]] = [["Violet"]]) async throws -> AcpReplay {
     var steps = try AcpScript.programs(name)[program]
     let opened = acpOpened(steps)
     let offer = opened.map(Acp.Offer.init) ?? Acp.Offer()

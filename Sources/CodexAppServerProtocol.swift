@@ -224,7 +224,7 @@ extension CodexAppServer {
     /// What a line says. It never fails: a line it cannot read is `unreadable`, a method it does not know is the
     /// `unknown` case of its kind, and a member it does not know is passed over.
     static func read(_ line: Data) -> Incoming {
-        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: line) else {
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: ChatJSON.mended(line)) else {
             return .unreadable(String(decoding: line, as: UTF8.self))
         }
         switch (envelope.id, envelope.method) {

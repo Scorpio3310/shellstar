@@ -21,7 +21,7 @@ enum PiRpc {
     struct Failure: Error, Equatable { var message: String }
 
     static func read(_ line: Data) -> Incoming {
-        guard let value = try? JSONDecoder().decode(PiJSON.self, from: line), let type = value["type"]?.string else { return .unreadable }
+        guard let value = try? JSONDecoder().decode(PiJSON.self, from: ChatJSON.mended(line)), let type = value["type"]?.string else { return .unreadable }
         switch type {
         case "response":
             guard let id = value["id"]?.string else { return .unreadable }

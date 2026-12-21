@@ -624,6 +624,21 @@ extension Tests {
         await press(up)
         await press(tab)
         check(conversation.draft == "/" + rows[rows.count - 1] + " ", "Up from the first goes round to the last: \(conversation.draft)")
+        // While an input method composes, the arrows, Tab and Return are its own (review of 21 December: Low 10).
+        let usual = ChatComposerKeys.writing
+        ChatComposerKeys.writing = { window.firstResponder as? NSTextView }
+        await typed("/")
+        composer.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(editable(composer).first ?? field)
+        let marked = NSRange(location: NSNotFound, length: 0)
+        (window.firstResponder as? NSTextView)?.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: marked)
+        let composes = ChatComposerKeys.composing()
+        window.sendEvent(key("\t", 48))
+        try? await Task.sleep(for: .milliseconds(150))
+        check(composes && !conversation.draft.hasPrefix("/" + rows[0]), "Tab while an input method composes chooses no command: \(composes), \(conversation.draft)")
+        (window.firstResponder as? NSTextView)?.unmarkText()
+        ChatComposerKeys.writing = usual
+
         // Return runs the first match; a command that needs words goes in the field for them.
         await typed("/hel")
         await press(enter)
@@ -631,6 +646,19 @@ extension Tests {
         check(hello && conversation.draft.isEmpty, "Return runs the command that matches: \(await sent())")
         await fake.say(.turnEnded(.endTurn, usage: nil))
         _ = await commandSoon { conversation.status == .idle }
+        // A command that fails gives its words back, before what was written since (review of 21 December: Low 6).
+        let writers = conversation.writers
+        conversation.writers = { _ in "The conversation is open in another chat." }
+        await typed("/hello")
+        composer.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(editable(composer).first ?? field)
+        window.sendEvent(key("\r", 36))
+        conversation.draft = "And then this"
+        let returned = await commandSoon { conversation.draft == "/hello\n\nAnd then this" }
+        check(returned && state.notice == "The conversation is open in another chat.",
+              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(state.notice)")
+        conversation.writers = writers
+        state.notice = ""
         await typed("/comp")
         await press(enter)
         let waiting = await sent().count == 1

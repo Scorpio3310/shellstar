@@ -82,13 +82,15 @@ struct ChatComposer: View {
                     return .handled
                 }
                 // The arrows choose in the `/` menu. Up in an empty field brings back the last message, to change it.
+                // While an input method composes, they and Tab are its own.
                 // The keys read the lists as they are when pressed (`self.menu`), not as this body drew them.
                 .onKeyPress(.upArrow, phases: [.down, .repeat]) { _ in
+                    guard !ChatComposerKeys.composing() else { return .ignored }
                     if let count = self.menu?.rows.count ?? self.mentions?.rows.count {
                         chosen = ChatComposerKeys.moved(chosen, by: -1, count: count)
                         return .handled
                     }
-                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing() else { return .ignored }
+                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty else { return .ignored }
                     // Up in an empty field writes the last message again (Edit, where the harness can go back to
                     // before it); elsewhere it brings back its words, to send as a new message.
                     if let last = conversation.messages.last, conversation.editable(last.item.id) {
@@ -100,12 +102,13 @@ struct ChatComposer: View {
                     return .handled
                 }
                 .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in
-                    guard let count = self.menu?.rows.count ?? self.mentions?.rows.count else { return .ignored }
+                    guard !ChatComposerKeys.composing(), let count = self.menu?.rows.count ?? self.mentions?.rows.count else { return .ignored }
                     chosen = ChatComposerKeys.moved(chosen, by: 1, count: count)
                     return .handled
                 }
                 // Tab puts the chosen command's name in the field, for the words that follow it.
                 .onKeyPress(.tab, phases: .down) { _ in
+                    guard !ChatComposerKeys.composing() else { return .ignored }
                     if let file = self.mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
                     guard let row = self.menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
                     insert(row.command)
@@ -293,11 +296,12 @@ struct ChatComposer: View {
         }
     }
 
-    /// Runs what a command does. What fails goes back into the field, and the notice line says why.
+    /// Runs what a command does. What fails goes back into the field, before what is written there since, and the notice
+    /// line says why.
     private func act(_ command: ChatCommand, _ words: String, _ work: @escaping @MainActor () async throws -> Void) {
         Task {
             do { try await work() } catch {
-                if conversation.draft.isEmpty { conversation.draft = command.line(words) }
+                conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
                 state.notice = chatWords(error)
             }
         }
@@ -487,14 +491,14 @@ enum ChatComposerKeys {
         return ((row + step) % count + count) % count
     }
 
+    /// The text that has the keyboard. The checks, whose windows never have it, say which.
+    @MainActor static var writing: () -> NSTextView? = { NSApp.keyWindow?.firstResponder as? NSTextView }
     /// Whether an input method composes in the field that has the keyboard.
-    @MainActor static func composing() -> Bool {
-        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
-    }
+    @MainActor static func composing() -> Bool { writing()?.hasMarkedText() ?? false }
 
     /// A new line where the text is being written, or at its end when the field cannot say where that is.
     @MainActor static func newline(in draft: Binding<String>) {
-        if let text = NSApp.keyWindow?.firstResponder as? NSTextView, text.isEditable, text.string == draft.wrappedValue {
+        if let text = writing(), text.isEditable, text.string == draft.wrappedValue {
             text.insertNewlineIgnoringFieldEditor(nil)
         } else {
             draft.wrappedValue += "\n"

@@ -355,6 +355,7 @@ extension Tests {
         try acpStandInFolder()
         try acpSignals()
         acpOpenCodeAsks()
+        try await acpQwenRetries()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }
@@ -859,6 +860,47 @@ extension Tests {
               "acp: a configuration that is not an object, and other agents, get nothing")
     }
 
+    /// Qwen Code tries a failed request to the model again by itself, for a minute and a half or so, and says each failure
+    /// only in an empty piece of its reply: the chat says it is trying again, as Pi's does, and once Qwen Code answers
+    /// the prompt with the error, the turn ends with it, which shows its error card.
+    static func acpQwenRetries() async throws {
+        func failed(_ n: Int) -> AcpScript.Step {
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""},"_meta":{"executionLifecycle":{"v":1,"kind":"request","executionId":"e\#(n)","phase":"ended","outcome":"error"}}}}}"#)
+        }
+        let begun = AcpJSON.parse(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""},"_meta":{"executionLifecycle":{"v":1,"kind":"request","executionId":"e1","phase":"started"}}}}}"#)!.text
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        func script(_ end: [AcpScript.Step]) -> AcpScript {
+            AcpScript([
+                .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+                .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Say hello"}]}}"#),
+                .agent(begun), failed(1), failed(2),
+            ] + end)
+        }
+        let trying = script([.app(#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#)])
+        let engine = AcpEngine(harness: "qwen") { _, _ in trying.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Say hello"))
+        var chat = await watch.wait { $0.acpNotices.first?.retry?.attempt == 3 }
+        let note = chat.acpNotices.first
+        check(chat.acpNotices.count == 1 && note?.level == .warning && note?.text == AcpEngine.retrying("qwen") && note?.retry?.attempt == 3
+              && chat.session.status == .retrying,
+              "acp: Qwen Code's failed requests say it is trying again, in one notice: \(chat.acpNotices) \(chat.session.status)")
+        await engine.stop()
+
+        let failing = script([.agent(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Connection error. (cause: connect ECONNREFUSED 127.0.0.1:18599)"}}"#)])
+        let second = AcpEngine(harness: "qwen") { _, _ in failing.connection }
+        let again = AcpWatch(second)
+        try await second.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask))
+        try await second.send(ChatUserMessage(text: "Say hello"))
+        chat = await again.wait { $0.turns.last?.stop != nil }
+        check(chat.turns.last?.stop == .error("Connection error. (cause: connect ECONNREFUSED 127.0.0.1:18599)")
+              && chat.acpNotices.map(\.text) == ["The model’s server did not answer 2 times."] && chat.acpNotices.first?.retry == nil,
+              "acp: the prompt's error ends the turn with it, and the notice says how many tries failed: \(chat.turns.last?.stop.map { "\($0)" } ?? "-") \(chat.acpNotices)")
+        await second.stop()
+    }
+
     /// One harness's real agent, run with the canned model server: SHELLSTAR_ACP_HARNESS names it, SHELLSTAR_ACP_COMMAND
     /// is its command as a JSON array, where "{words}" stands for the engine's words, and SHELLSTAR_ACP_PROJECT the folder.
     /// Only in the VM, with a throwaway home and the canned model server (see the research's `acp-live` folder).
@@ -899,6 +941,21 @@ extension Tests {
         await watch.quiet(.milliseconds(300))
         let session = watch.chat.session.id
         say("start", session != nil, "session \(session ?? "-")")
+
+        // SHELLSTAR_ACP_FAILING=1: the agent's model server is down. The turn says it is trying again, where the agent
+        // says so, and ends with the error.
+        if given["SHELLSTAR_ACP_FAILING"] == "1" {
+            try await first.send(ChatUserMessage(text: "Say hello"))
+            let retried = await watch.wait(.seconds(60)) { $0.session.status == .retrying || acpEnded($0) >= 1 }
+            say("retrying", retried.session.status == .retrying, "status \(retried.session.status) notices \(retried.acpNotices.map(\.text))")
+            let over = await watch.wait(.seconds(240)) { acpEnded($0) >= 1 }
+            let stop = over.turns.last?.stop
+            say("failed", { if case .error(let words)? = stop { words?.isEmpty == false } else { false } }(),
+                "stop \(stop.map { "\($0)" } ?? "-") notices \(over.acpNotices.map(\.text))")
+            await first.stop()
+            print("LIVE \(harness) done, \(failed) failed")
+            exit(failed == 0 ? 0 : 1)
+        }
         say("offers", true, "modes \(first.modes.map(\.id)) models \(first.models.map { "\($0.id)=\($0.engineModel ?? "-")" }) "
             + "efforts \(first.efforts) commands \(first.commands.prefix(12).map(\.name)) capabilities \(first.capabilities)")
 

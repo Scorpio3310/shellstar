@@ -263,7 +263,11 @@ final class ChatPipe: Sendable {
         }
         let complaints = Thread { [self] in
             Self.read(errors, limit: Self.errorLimit) { pieces in
-                for case .line(let line) in pieces { continuation.yield(.errorLine(String(decoding: line, as: UTF8.self))) }
+                // As plain text, for the engines to show: the launcher's banner is coloured (see `TerminalText.output`).
+                for case .line(let line) in pieces {
+                    let text = TerminalText.output(String(decoding: line, as: UTF8.self))
+                    if !text.isEmpty { continuation.yield(.errorLine(text)) }
+                }
             }
         }
         let waiter = Thread { [self] in collect() }

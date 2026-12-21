@@ -862,6 +862,33 @@ extension Tests {
               && state.shownContext(later) == nil,
               "A turn of the Chat view's own that ends without a count takes the terminal's away")
         state.terminals.close(later)
+
+        // To the terminal and back with no turn there: Qwen Code's and Mistral Vibe's terminals say no count, nor Copilot
+        // CLI's hooks before a turn. The Chat view's own count stands until the engine counts again (QA round 6, R11).
+        let made = Shared(0), qwenFirst = FakeChatEngine(harness: "qwen"), qwenAgain = FakeChatEngine(harness: "qwen")
+        state.terminals.chatMode.engine = { _, _ in
+            made.update { $0 += 1 }
+            return made.get() == 1 ? qwenFirst : qwenAgain
+        }
+        let resume = state.terminals.chatMode.resume
+        state.terminals.chatMode.resume = { _, _, _ in }
+        let qwen = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "qwen", mode: .resume, phase: .running, activity: .idle)
+        qwen.note(session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e76")
+        state.terminals.add(qwen)
+        await state.move(qwen, to: .chat)
+        func qwenFigure() -> String? { state.status(of: qwen).first { $0.kind == .context }?.text }
+        check(await until { qwen.running } && qwenFigure() == nil, "A Qwen Code chat in the Chat view, with no count yet")
+        await qwenFirst.say(.usage(ChatUsage(context: 16 * 1024, window: 32_768)))
+        check(await until { qwenFigure() == "16K of 32K" }, "Its engine counts: \(qwenFigure() ?? "-")")
+        await state.move(qwen, to: .terminal)
+        check(qwen.surface == .terminal && state.carriedContext[qwen.id]?.total == 16 * 1024, "To its terminal, the count goes with it")
+        await state.move(qwen, to: .chat)
+        check(await until { qwen.running } && qwen.conversation?.usage == nil && qwenFigure() == "16K of 32K",
+              "Back in the Chat view, before its engine counts again, the status bar says it: \(qwenFigure() ?? "-")")
+        await qwenAgain.say(.usage(ChatUsage(context: 17 * 1024, window: 32_768)))
+        check(await until { qwenFigure() == "17K of 32K" }, "The engine's new count takes its place: \(qwenFigure() ?? "-")")
+        state.terminals.close(qwen)
+        state.terminals.chatMode.resume = resume
         state.catalog = Catalog(state: .offline)
     }
 

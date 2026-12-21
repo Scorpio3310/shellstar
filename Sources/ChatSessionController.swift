@@ -173,6 +173,8 @@ final class ChatSessionController {
     /// The program is being ended to start again (see `restart`). A message waits for the next one.
     @ObservationIgnored private var restarting: Task<Void, Never>?
     @ObservationIgnored private var runs = 0
+    /// Whether a program of the conversation has started since the app did. One whose every start failed has not.
+    @ObservationIgnored private(set) var everStarted = false
     @ObservationIgnored private var state = ChatRunState()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
@@ -832,6 +834,7 @@ final class ChatSessionController {
     /// The program has started.
     private func started(_ run: Int) {
         guard run == runs, phase == .starting else { return }
+        everStarted = true
         phase = .running
         heard(.started)
     }

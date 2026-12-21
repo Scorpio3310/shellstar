@@ -522,7 +522,9 @@ struct Tests {
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
                       "Chat search field and one row per chat · " + name)
             }
-            if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
+            if name.hasPrefix("ChatView-Window") {
+                // The whole window's pictures have a state of their own, and widths where the switch gives way to its icons.
+            } else if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
                let span = reading.span {
                 // Chat | Terminal has the room the toolbar has, as in a window in use: in words, before the chat's tools, and no
                 // capsule in the middle while the engine runs.
@@ -751,6 +753,10 @@ struct Tests {
             }
             if only == "context" {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "chatwindow" {
+                try renderChatWindow(Store(store.dir.appendingPathComponent("window-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "slash" {

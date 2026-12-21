@@ -2015,7 +2015,8 @@ check_native() {
     case $5 in
       claude|codex|pi|omp|qwen|vibe|copilot) [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1 ;;
       opencode) [[ $6 =~ ^ses_[0-9A-Za-z]{4,60}$ ]] || return 1 ;;
-      hermes) [[ $6 =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{4,32}$ ]] || return 1 ;;
+      # Hermes Agent 1.0 names a conversation local-<hex>, in its terminal and over ACP alike; earlier ones by the time.
+      hermes) [[ $6 =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{4,32}$ || $6 =~ ^local-[0-9a-f]{16,64}$ ]] || return 1 ;;
       goose) [[ $6 =~ ^[0-9]{8}_[0-9]{1,6}$ ]] || return 1 ;;
       *) return 1 ;;
     esac

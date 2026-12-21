@@ -723,6 +723,10 @@ extension Tests {
     /// The app's panels for a harness are the ones it can use: an ACP agent's modes are its own, and Pi's are those of
     /// the app's extension for it (PiChat).
     static func chatCommandCapabilities() {
+        // The model's menu says what a change of effort costs in a conversation on a model of this Mac.
+        check(ChatEffort.heading(turns: 0, local: true) == "Effort" && ChatEffort.heading(turns: 3, local: false) == "Effort"
+              && ChatEffort.heading(turns: 1, local: true) == "Effort · a change makes the model read the conversation again",
+              "Effort says that the model reads the conversation again, once there is one and the model runs on this Mac")
         func names(_ harness: String, skills: Bool = false) -> [String] { ChatCommand.app(harness, skills: skills).map(\.name) }
         check(names("claude") == ["model", "permissions", "mcp", "skills", "status", "context", "resume", "rename"]
               && names("codex").first == "review", "Claude Code and Codex have every panel, and Codex has Review")

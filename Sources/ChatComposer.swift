@@ -546,7 +546,7 @@ struct ChatModelMenu: View {
     }
 
     private var efforts: some View {
-        Section("Effort") {
+        Section(ChatEffort.heading(turns: conversation.turns.count, local: (chat.engine ?? state.engine).local)) {
             ForEach(conversation.efforts, id: \.self) { effort in
                 Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
             }
@@ -594,6 +594,15 @@ struct ChatModelMenu: View {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
+    }
+}
+
+extension ChatEffort {
+    /// What the efforts stand under in the model's menu. Models' templates put the effort at the head of the prompt, so
+    /// that after a change nothing the engine kept of the prompt fits any more. On a model that runs on this Mac,
+    /// reading a long conversation again takes minutes, and the menu says so before.
+    static func heading(turns: Int, local: Bool) -> String {
+        turns > 0 && local ? "Effort · a change makes the model read the conversation again" : "Effort"
     }
 }
 

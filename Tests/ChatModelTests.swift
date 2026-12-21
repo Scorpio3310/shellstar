@@ -21,9 +21,11 @@ actor FakeChatEngine: ChatEngine {
     nonisolated let modes: [ChatModeOption]
 
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
+    /// `restartsFor`: a mode it takes only as it starts, as Claude Code does the one that never asks.
     init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
-         steers: Bool = false) {
+         steers: Bool = false, restartsFor: ChatPermission? = nil) {
         self.harness = harness
+        restarting = restartsFor
         self.modes = modes
         self.steers = steers
         levels = efforts
@@ -79,6 +81,8 @@ actor FakeChatEngine: ChatEngine {
         guard levels.contains(effort) else { throw ChatEngineError.unsupported("change the reasoning effort") }
         asked.append("effort \(effort)")
     }
+    private let restarting: ChatPermission?
+    func startsAgain(for permission: ChatPermission) async -> Bool { permission == restarting && starts.last?.permission != permission }
     func setPermission(_ permission: ChatPermission) async throws {
         asked.append("permission \(permission.rawValue)")
         continuation.yield(.session(id: nil, model: nil, permission: permission))

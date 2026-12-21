@@ -72,11 +72,11 @@ struct ChatConversationView: View {
     var body: some View {
         let pinnedPlan = conversation.pinnedPlan
         // The plan of steps that shows over the composer is not shown in the column too.
-        let placed = ChatBlock.ending(ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted).filter { $0.id != pinnedPlan?.id }, phase: conversation.phase,
-                                     setup: conversation.setup)
+        let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks)
+        let placed = ChatBlock.ending(made.filter { $0.id != pinnedPlan?.id }, phase: conversation.phase, setup: conversation.setup)
         let blocks = placed.map(\.block)
         let looking = conversation.find.looking
-        let matches = looking.map { ChatFinding.matches(blocks, $0) } ?? []
+        let matches = looking.map { ChatFinding.matches(blocks, $0, kept: conversation.found) } ?? []
         let chosen = matches.isEmpty ? nil : matches[min(conversation.find.current, matches.count - 1)]
         // The newest reply's actions always show; the others' while the pointer is over their turn.
         let newest = placed.last { if case .footer = $0.block { true } else { false } }?.turn
@@ -1055,10 +1055,8 @@ struct ChatCodeBlock: View {
             .frame(height: 28)
             Divider().opacity(0.6)
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(ChatFinding.marked(code, mark, first: first, on: ChatSyntax.code(code, in: markdown)))
-                    .font(.system(size: 12, design: .monospaced)).lineSpacing(2)
+                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first))
                     .fixedSize().padding(10)
-                    .textSelection(.enabled)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

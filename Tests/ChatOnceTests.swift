@@ -29,8 +29,11 @@ extension Tests {
         _ = await watch.wait { $0.pendingApproval != nil }
         let refused = try await answeredTwice(engine, "approval:call_1")
         await engine.stop()
-        let answers = script.written.compactMap { $0 }.filter { $0["result"]?["decision"] != nil }
-        check(refused && answers.count == 1, "Codex: an approval is answered once, and a second answer to it is refused: \(answers.count) written")
+        // The session goes on after the first answer: the next approval in it may have come by now, and Stop answers that one.
+        let answers = script.written.compactMap { $0 }.filter { $0["result"]?["decision"] != nil }.map { "\($0["id"] ?? .null)" }
+        let first = answers.first ?? ""
+        check(refused && answers.count { $0 == first } == 1 && Set(answers).count == answers.count,
+              "Codex: an approval is answered once, and a second answer to it is refused: \(answers) answered")
     }
 
     private static func chatOncePi() async throws {

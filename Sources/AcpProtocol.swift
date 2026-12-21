@@ -63,7 +63,7 @@ enum Acp {
     }
 
     static func read(_ line: Data) -> Incoming {
-        guard let value = try? JSONDecoder().decode(AcpJSON.self, from: line), case .object = value else { return .unreadable }
+        guard let value = try? JSONDecoder().decode(AcpJSON.self, from: ChatJSON.mended(line)), case .object = value else { return .unreadable }
         if let method = value["method"]?.string {
             let params = value["params"] ?? .object([:])
             if let id = value["id"], id != .null { return .request(id: id, method: method, params: params) }

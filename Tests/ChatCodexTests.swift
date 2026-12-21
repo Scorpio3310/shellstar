@@ -56,6 +56,7 @@ extension Tests {
         try chatCodexInterrupt()
         try chatCodexResume()
         try chatCodexUnknown()
+        try chatCodexReverts()
         try await chatCodexEngine()
         try await chatCodexReal()
     }
@@ -202,15 +203,20 @@ extension Tests {
         let session = try CodexSession("approvals.jsonl")
         let requests = session.requests
         guard requests.count == 3, case .commandApproval(let first) = requests[0].request, case .commandApproval(let second) = requests[1].request,
-              case .unknown(let method, let params) = requests[2].request else {
-            return check(false, "Codex: the server's requests read as two command approvals and one the app does not know")
+              case .elicitation(let elicitation) = requests[2].request else {
+            return check(false, "Codex: the server's requests read as two command approvals and an MCP server's elicitation")
         }
         check(requests.map { $0.id } == [.int(0), .int(1), .int(2)] && first.itemId == "call_1" && first.command == "npm run test:contrast"
               && first.kind == "command" && first.approvalId == nil && first.proposedExecpolicyAmendment == ["npm", "run", "test:contrast"]
               && second.proposedExecpolicyAmendment == nil && second.cwd == "/Users/person/project",
               "Codex: a command's approval names its item, the command, where it runs and the rule the server proposes")
-        check(method == "mcpServer/elicitation/request" && params["serverName"]?.string == "docs",
-              "Codex: a request the app does not know keeps its method and params")
+        check(elicitation.serverName == "docs" && elicitation.mode == "url" && !elicitation.approvesTool && elicitation.persist.isEmpty,
+              "Codex: an MCP server's own elicitation is told from the approval of a tool")
+        if case .unknown(let method, let params) = CodexAppServer.ServerRequest(method: "item/tool/call", params: .object(["tool": .string("x")])) {
+            check(method == "item/tool/call" && params["tool"]?.string == "x", "Codex: a request the app does not know keeps its method and params")
+        } else {
+            check(false, "Codex: a request the app does not know keeps its method and params")
+        }
         // The model's questions (request_user_input), as Codex 0.179.0 sends them, and their answer.
         let asked = CodexAppServer.ServerRequest(method: "item/tool/requestUserInput", params: try JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(
             #"{"threadId":"t","turnId":"u","itemId":"call_9","questions":[{"id":"colour","header":"Colour","question":"Which colour?","isOther":true,"isSecret":false,"options":[{"label":"Violet","description":"The agent colour"}]}],"isBlocking":false,"autoResolutionMs":null}"#.utf8)))
@@ -231,9 +237,13 @@ extension Tests {
             try CodexAppServer.line(.turnStart(.init(threadId: first.threadId, input: [.text("Run the contrast check")])), id: .int(5)),
             try CodexAppServer.answer(requests[0].id, command: .accept),
             try CodexAppServer.answer(requests[1].id, command: .decline),
-            try CodexAppServer.refuse(requests[2].id, message: "Shellstar does not answer \(method)."),
+            try CodexAppServer.answer(requests[2].id, elicitation: .decline),
         ]
-        check(written.map(value) == session.app.map(value), "Codex: one command is accepted, one declined, and the unknown request refused")
+        check(written.map(value) == session.app.map(value), "Codex: one command is accepted, one declined, and the server's page to sign in on declined")
+        check(try value(CodexAppServer.refuse(.int(4), message: "No.")) == value(#"{"id":4,"error":{"code":-32601,"message":"No."}}"#)
+              && value(CodexAppServer.answer(.int(5), elicitation: .accept, remember: .always))
+                == value(#"{"id":5,"result":{"action":"accept","content":{},"_meta":{"persist":"always"}}}"#),
+              "Codex: a request the app does not know is refused as JSON-RPC does it, and a tool is allowed for good with the elicitation's own word")
 
         let notes = session.notifications
         let resolved = notes.compactMap { note -> CodexAppServer.RequestID? in

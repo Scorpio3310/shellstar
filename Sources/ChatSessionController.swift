@@ -188,6 +188,14 @@ final class ChatSessionController {
     /// Whether a program of the conversation has started since the app did. One whose every start failed has not.
     @ObservationIgnored private(set) var everStarted = false
     @ObservationIgnored private var state = ChatRunState()
+    /// Pieces that have come and are not taken yet, with when they came, and the wait until they are (see `hear`).
+    @ObservationIgnored private var waiting: [(event: ChatEvent, came: Date)] = []
+    @ObservationIgnored private var taking: Task<Void, Never>?
+    @ObservationIgnored private var takenAt = ContinuousClock.now
+    /// The finished turns' blocks, for the column.
+    @ObservationIgnored let blocks = ChatBlock.Kept()
+    /// The matches of what find looks for, for the column.
+    @ObservationIgnored let found = ChatFinding.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
     /// When the engine last said anything.
@@ -501,7 +509,7 @@ final class ChatSessionController {
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
         let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: recorded ? session : nil,
-                                          effort: effort, named: recorded ? nil : session)
+                                          effort: effort, named: recorded ? nil : session, trusted: gate != nil)
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
@@ -525,7 +533,8 @@ final class ChatSessionController {
         rewinding = made.rewinding
         let events = made.events, hold = hold
         listening = Task { [weak self] in
-            for await event in events { self?.take(event, run: run) }
+            for await event in events { self?.hear(event, run: run) }
+            self?.takeWaiting(run)
             self?.over(run)
         }
         starting = Task { [weak self] in
@@ -689,7 +698,17 @@ final class ChatSessionController {
     }
     /// How far the harness may go without asking, for the program that runs and for the next one.
     func setPermission(_ next: ChatPermission) async throws {
-        if let engine { try await engine.setPermission(next) }
+        if let engine {
+            if await engine.startsAgain(for: next) {
+                guard !busy else {
+                    throw ChatEngineError.refused("\(ChatPermissionMode.named(next, harness: harness).title) starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
+                }
+                permission = next
+                await restart()
+                return
+            }
+            try await engine.setPermission(next)
+        }
         permission = next
     }
     /// One of the modes the harness offers in its own words (`modes`), by its id: the chat's permission from then on.
@@ -750,6 +769,7 @@ final class ChatSessionController {
     private func settled() async {
         let clock = ContinuousClock(), now = clock.now, limit = now + .seconds(1)
         while clock.now < limit, clock.now - max(heardAt, now) < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
+        takeWaiting(runs)
     }
 
     /// What the engine offers now: efforts, modes, models and what it can do. Once the program has `said` what it has,
@@ -770,19 +790,47 @@ final class ChatSessionController {
 
     // MARK: What the engine says
 
-    private func take(_ event: ChatEvent, run: Int) {
-        guard run == runs else { return }
+    /// The least time between two pieces of what streams in that show by themselves. Each has the column laid out again,
+    /// a fast model writes 80 or more in a second, and nobody reads them one by one.
+    static let pace = Duration.milliseconds(40)
+
+    /// Takes what the engine says as it comes. Pieces that follow one another faster than `pace` are taken together, and
+    /// anything else at once, after the pieces before it.
+    private func hear(_ event: ChatEvent, run: Int) {
         heardAt = ContinuousClock.now
+        guard event.piece, run == runs, heardAt - takenAt < Self.pace else {
+            takeWaiting(run)
+            take(event, run: run)
+            return
+        }
+        waiting.append((event, Date()))
+        guard taking == nil else { return }
+        taking = Task { [weak self, due = takenAt + Self.pace] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            if !Task.isCancelled { self?.takeWaiting(run) }
+        }
+    }
+    private func takeWaiting(_ run: Int) {
+        taking?.cancel()
+        taking = nil
+        takenAt = ContinuousClock.now
+        let pieces = waiting
+        waiting = []
+        for (event, came) in pieces { take(event, run: run, came: came) }
+    }
+
+    private func take(_ event: ChatEvent, run: Int, came: Date = Date()) {
+        guard run == runs else { return }
         // Codex goes on with a conversation by saying its turns again: they replace the ones read from its records.
         if replaying, case .turnStarted = event, !earlier.isEmpty {
             shown = earlier
             earlier = []
         }
         transcript.apply(event)
-        time(event)
+        time(event, at: came)
         if !replaying {
             stamp(event)
-            meter.take(event, turn: transcript.openTurn?.id)
+            meter.take(event, turn: transcript.openTurn?.id, at: came)
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
@@ -856,8 +904,7 @@ final class ChatSessionController {
     static func ends(_ event: ChatEvent) -> Bool { if case .turnEnded = event { true } else { false } }
 
     /// Notes when a turn began and how long the model thought, as the events come.
-    private func time(_ event: ChatEvent) {
-        let now = Date()
+    private func time(_ event: ChatEvent, at now: Date) {
         if transcript.openTurn == nil {
             if turnBegan != nil { turnBegan = nil }
         } else if turnBegan == nil {
@@ -891,6 +938,7 @@ final class ChatSessionController {
     private func over(_ run: Int) {
         guard run == runs else { return }
         if case .ended = phase { return }
+        takeWaiting(run)
         var error: String?
         if case .ended(let said) = transcript.session.status { error = said }
         if stopping { error = nil }
@@ -909,6 +957,7 @@ final class ChatSessionController {
     /// The program could not be made or started. Whatever it still says is of a run that is over.
     private func failed(_ error: any Error, run: Int) {
         guard run == runs else { return }
+        takeWaiting(run)
         if case ChatEngineError.setup(let problem) = error { setup = problem }
         // The engine has said why already, as it went.
         if case .ended = phase { return }

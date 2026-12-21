@@ -5,7 +5,7 @@ import AppKit
 
 // The composer's `@`: the project's files and folders in a list above the composer, as the `/` menu is, found as the
 // person types. The one chosen goes in the text as `@path`, the way Claude Code takes a file in its prompt and the
-// way the other harnesses read a path; the composer shows the files the text mentions as chips above it.
+// way the other harnesses read a path. The text is where it shows, once: no chip repeats it.
 
 /// The project's files, as git knows them where the folder is in a repository (tracked and untracked ones, without
 /// what `.gitignore` leaves out), and as found on the disk elsewhere. Changed files first.
@@ -249,44 +249,6 @@ enum ChatMention {
         guard let (at, _) = ChatMentionMenu.query(draft) else { return draft + token(path) + " " }
         return String(draft[..<at]) + token(path) + " "
     }
-
-    /// The paths the text mentions with `@`, in order, each once: `@path` and `@"a path"`. Only those `exists` says
-    /// are there count, so an e-mail address or a handle is no mention.
-    static func paths(in text: String, exists: (String) -> Bool) -> [String] {
-        var found: [String] = []
-        let pattern = /(?:^|\s)@(?:"([^"\n]+)"|([^\s"]+))/
-        for match in text.matches(of: pattern) {
-            guard let path = (match.output.1 ?? match.output.2).map(String.init) else { continue }
-            let clean = path.hasSuffix("/") || path.count < 2 ? path : String(path.trimmingSuffix { ",.;:!?)".contains($0) })
-            if !found.contains(clean), exists(clean) { found.append(clean) }
-        }
-        return found
-    }
-
-    /// The paths the text mentions that are in `folder`.
-    static func paths(in text: String, folder: String) -> [String] {
-        paths(in: text) { path in
-            let full = path.hasPrefix("/") ? path : (folder as NSString).appendingPathComponent(path)
-            return FileManager.default.fileExists(atPath: full)
-        }
-    }
-
-    /// The text without the mention of `path`.
-    static func remove(_ path: String, from text: String) -> String {
-        var text = text
-        for token in [token(path) + " ", token(path)] {
-            if let range = text.range(of: token) { text.removeSubrange(range); break }
-        }
-        return text
-    }
-}
-
-private extension String {
-    func trimmingSuffix(while drop: (Character) -> Bool) -> Substring {
-        var end = endIndex
-        while end > startIndex, drop(self[index(before: end)]) { end = index(before: end) }
-        return self[..<end]
-    }
 }
 
 // MARK: Views
@@ -414,31 +376,3 @@ struct ChatMentionRow: View {
     }
 }
 
-/// The files the text mentions, above it, each a chip with its name; × takes the mention out of the text.
-struct ChatMentionChips: View {
-    let paths: [String]
-    let remove: (String) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(paths, id: \.self) { path in
-                    HStack(spacing: 4) {
-                        Image(systemName: path.hasSuffix("/") ? "folder" : ChatMentionRow.symbol(path)).foregroundStyle(.secondary)
-                        Text(path.hasSuffix("/") ? (String(path.dropLast()) as NSString).lastPathComponent + "/" : (path as NSString).lastPathComponent)
-                            .lineLimit(1)
-                        Button("Remove", systemImage: "xmark.circle.fill") { remove(path) }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                            .help("Take the mention out")
-                    }
-                    .font(.caption)
-                    .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
-                    .help(path)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Mentions " + path)
-                }
-            }
-        }
-    }
-}

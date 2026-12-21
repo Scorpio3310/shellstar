@@ -49,13 +49,6 @@ extension Tests {
         check(ChatMention.insert("src/cart.js", into: "Fix @ca") == "Fix @src/cart.js "
               && ChatMention.insert("My Notes/a b.md", into: "@my") == #"@"My Notes/a b.md" "#,
               "The chosen file takes the place of what was typed, in quotes when it has a space")
-        let exists: (String) -> Bool = { ["src/cart.js", "My Notes/a b.md", "src/"].contains($0) }
-        check(ChatMention.paths(in: #"Look at @src/cart.js, then @"My Notes/a b.md" and @src/ but not someone@example.com or @nothing"#, exists: exists)
-              == ["src/cart.js", "My Notes/a b.md", "src/"],
-              "The text's mentions are the files that are there, without what follows a path or an address")
-        check(ChatMention.remove("src/cart.js", from: "Fix @src/cart.js now") == "Fix now"
-              && ChatMention.remove("My Notes/a b.md", from: #"See @"My Notes/a b.md""#) == "See ",
-              "Taking a chip away takes its mention out of the text")
     }
 
     /// git's list for a project in a repository: tracked and new files, without what .gitignore leaves out, the

@@ -44,13 +44,12 @@ struct ChatComposer: View {
     var body: some View {
         let action = ChatComposerAction.of(conversation.status, draft: conversation.draft, attachments: conversation.attachments.count)
         let menu = menu, mentions = mentions
-        let mentioned = ChatMention.paths(in: conversation.draft, folder: chat.folder)
         VStack(alignment: .leading, spacing: 10) {
             // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
             // taken out.
             if !conversation.queued.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(ChatQueuedRow.header(conversation.queued.count, harness: chat.harness.name))
+                    Text(ChatQueuedRow.header(conversation.queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
                         .font(.system(size: 11)).foregroundStyle(ChatInk.secondary)
                         .frame(height: 18)
                     ForEach(Array(conversation.queued.enumerated()), id: \.element.id) { place, message in
@@ -64,10 +63,6 @@ struct ChatComposer: View {
             }
             ChatContextNote(state: state, chat: chat, conversation: conversation)
             ChatAttachmentTray(conversation: conversation)
-            // The files the text mentions with `@`.
-            if !mentioned.isEmpty {
-                ChatMentionChips(paths: mentioned) { conversation.draft = ChatMention.remove($0, from: conversation.draft) }
-            }
             TextField(conversation.hint(chat.harness.name), text: $conversation.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1 ... 10)
@@ -367,8 +362,8 @@ struct ChatQueuedRow: View {
     static let height: CGFloat = 28
 
     /// The line over the queue: "2 queued · sent when Claude Code finishes".
-    static func header(_ count: Int, harness: String) -> String {
-        "\(count) queued · sent when \(harness) finishes"
+    static func header(_ count: Int, harness: String, starting: Bool = false) -> String {
+        "\(count) queued · sent when \(harness) " + (starting ? "has started" : "finishes")
     }
 
     var body: some View {

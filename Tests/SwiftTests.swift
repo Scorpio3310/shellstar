@@ -2691,7 +2691,9 @@ struct Tests {
               "The line under a running Codex chat follows the conversation its process writes, which may be another by now")
         for _ in 0 ..< 5 { await window.remember() }
         await window.settled()
-        check(first.session == plain && store.openChats() == [KeptChat(folder: shop.path, harness: "codex", model: large, session: plain)],
+        // Its name is kept with it, as it was given to the chat when it was chosen from the list.
+        check(first.session == plain && store.openChats().map { KeptChat(folder: $0.folder, harness: $0.harness, model: $0.model, session: $0.session) }
+              == [KeptChat(folder: shop.path, harness: "codex", model: large, session: plain)],
               "and that is the conversation the next start would go on with")
         window.select(Project(path: notes.path))
         check(await until { window.chats.map(\.id) == [elsewhere, other] } && window.tool == "opencode" && asks.get().contains("opencode:notes")

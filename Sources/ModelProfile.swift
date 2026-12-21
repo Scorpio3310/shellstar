@@ -239,7 +239,9 @@ extension PickerState {
     /// and from the model's family alone otherwise.
     func profile(of chat: OpenChat, model: String? = nil) -> ModelProfile {
         let id = model ?? chat.conversation?.model ?? chat.model
-        guard let engine = chat.engine, engine.identity == self.engine.identity else { return ModelProfile(id: id) }
+        // A chat from last time has no engine until it goes on, which it does on the one chosen now: what that one's
+        // list says of the model holds for it meanwhile, its window too.
+        guard chat.engine.map({ $0.identity == self.engine.identity }) ?? true else { return ModelProfile(id: id) }
         return ModelProfile.of(id, in: catalog)
     }
 

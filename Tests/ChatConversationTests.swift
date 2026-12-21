@@ -140,6 +140,21 @@ extension Tests {
         let blocks = ChatBlock.of(chat.turns)
         check(blocks.filter { if case .footer = $0 { true } else { false } }.map(\.id) == ["footer:t1", "footer:t2", "footer:t3"],
               "Each finished reply ends with its actions, and the turn that runs has none yet")
+        // A turn stopped before it said anything still ends with its footer, which says it was stopped (QA round 3, L8).
+        var stopped = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
+        stopped.apply(.turnStarted(id: "s1"))
+        stopped.apply(.user(id: "su1", ChatUserMessage(text: "Write a long story")))
+        stopped.apply(.turnEnded(.cancelled, usage: nil))
+        stopped.apply(.turnStarted(id: "s2"))
+        stopped.apply(.user(id: "su2", ChatUserMessage(text: "Again")))
+        stopped.apply(.text(id: "sa2", "Once upon"))
+        stopped.apply(.turnEnded(.cancelled, usage: nil))
+        let ends = ChatBlock.of(stopped.turns).compactMap { block -> String? in if case .footer(let turn, let words) = block { turn + ":" + words } else { nil } }
+        check(ends == ["s1:", "s2:Once upon"], "A stopped turn ends with its footer, words or not: \(ends)")
+        // A call an agent names by its title alone says the title once (QA round 3, L5: OpenCode's "2 todos 2 todos").
+        check(ChatToolWords.verb(ChatToolCall(name: "2 todos", kind: .other, title: "2 todos", status: .done)) == "Tool"
+              && ChatToolWords.verb(ChatToolCall(name: "mcp__shop__orders", kind: .other, title: "shop: orders", status: .done)) == "orders",
+              "A nameless call's row says Tool before its title, and a named one its name")
         check(blocks.contains { if case .approval(_, let found) = $0 { found.plan == "1. Test" } else { false } }
               && !blocks.contains { if case .tools(let items) = $0 { items.contains { $0.id == "plan-call" } } else { false } },
               "A plan's call is shown by its card alone")

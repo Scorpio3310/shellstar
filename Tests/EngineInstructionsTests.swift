@@ -278,6 +278,14 @@ extension Tests {
     // MARK: The sheet
 
     static func instructionSheet(_ base: URL) async throws {
+        // The editor keeps what is typed: smart dashes made `--test` "—test" in the saved AGENTS.md (QA round 3, L10).
+        let typed = NSTextView()
+        PlainTextEditor.plain(typed)
+        typed.insertText("Run `swift test --test` and \"quote\" it", replacementRange: NSRange(location: NSNotFound, length: 0))
+        typed.checkTextInDocument(nil)
+        check(!typed.isAutomaticDashSubstitutionEnabled && !typed.isAutomaticQuoteSubstitutionEnabled && !typed.isAutomaticTextReplacementEnabled
+              && !typed.isAutomaticSpellingCorrectionEnabled && !typed.isRichText && typed.string == "Run `swift test --test` and \"quote\" it",
+              "The instructions' editor changes no dash or quote of what is typed: \(typed.string)")
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         let store = Store(base.appendingPathComponent("sheet-config"))
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] },

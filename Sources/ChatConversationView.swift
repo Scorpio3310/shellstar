@@ -439,20 +439,33 @@ struct ChatReplyFooter: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            ChatCopyButton(text: words, label: "Copy Reply")
-            if let began = conversation.seen[turn] {
-                let took = conversation.took[turn], figures = conversation.meter.figures[turn]
-                let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), took.map(ChatTimes.length), figures?.speed]
-                Text(parts.compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 11)).monospacedDigit().foregroundStyle(ChatInk.secondary).padding(.leading, 6)
-                    .help(ChatReplyFooter.help(took: took, figures: figures))
+            // Stopped, whether or not the pointer is over it: a reply cut short reads as whole otherwise.
+            if Self.stopped(turn, in: conversation) {
+                Label("Stopped", systemImage: "stop.circle")
+                    .font(.system(size: 11)).foregroundStyle(ChatInk.secondary).padding(.trailing, 6)
+                    .help("You stopped this turn")
             }
+            Group {
+                if !words.isEmpty { ChatCopyButton(text: words, label: "Copy Reply") }
+                if let began = conversation.seen[turn] {
+                    let took = conversation.took[turn], figures = conversation.meter.figures[turn]
+                    let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), took.map(ChatTimes.length), figures?.speed]
+                    Text(parts.compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(ChatInk.secondary).padding(.leading, 6)
+                        .help(ChatReplyFooter.help(took: took, figures: figures))
+                }
+            }
+            .opacity(shown ? 1 : 0)
             Spacer(minLength: 0)
         }
         .frame(height: 20)
         .padding(.top, -8)
-        .opacity(shown ? 1 : 0)
         .animation(.easeOut(duration: 0.12), value: shown)
+    }
+
+    /// Whether the person stopped the turn.
+    static func stopped(_ turn: String, in conversation: ChatSessionController) -> Bool {
+        conversation.turns.last { $0.id == turn }?.stop == .cancelled
     }
 
     /// "The turn took 12 s. First word after 2.1 s · wrote 1,204 tokens at 38 tok/s".

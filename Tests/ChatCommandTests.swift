@@ -487,7 +487,8 @@ extension Tests {
         try render(window, "Mention-Filter-" + suffix, Self.chatViewSize)
         cart.draft = "Compare @src/cart.js with @src/checkout/total.js and tell me why the totals differ."
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        try render(window, "Mention-Chips-" + suffix, Self.chatViewSize)
+        // Each mention shows once, in the text: no chip repeats it (QA round 3, L6).
+        try render(window, "Mention-Inline-" + suffix, Self.chatViewSize)
         // Messages queued while a turn runs, each with Edit, Send Now and Remove, and a handle to move it.
         cart.draft = ""
         cart.queued = [ChatQueuedMessage(text: "Then check it on a phone-sized window too."),

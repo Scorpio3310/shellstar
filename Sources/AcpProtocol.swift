@@ -180,13 +180,15 @@ enum Acp {
         }
         return .other
     }
+    /// With the words a title leads with, as Copilot CLI's "Viewing /path" and "Editing /path" do.
     private static let kinds: [(ChatToolCall.Kind, Set<String>)] = [
         (.other, ["todo", "todowrite", "todoread", "todos", "plan", "think", "task", "question", "ask"]),
-        (.execute, ["shell", "bash", "exec", "command", "terminal", "run", "sh", "zsh"]),
-        (.edit, ["write", "edit", "multiedit", "patch", "replace", "create", "delete", "move", "rename", "apply"]),
-        (.search, ["grep", "glob", "search", "find", "list", "ls", "rg"]),
-        (.fetch, ["fetch", "web", "http", "browse", "url", "curl"]),
-        (.read, ["read", "view", "cat", "open", "image"]),
+        (.execute, ["shell", "bash", "exec", "command", "terminal", "run", "sh", "zsh", "running", "executing"]),
+        (.edit, ["write", "edit", "multiedit", "patch", "replace", "create", "delete", "move", "rename", "apply",
+                 "writing", "editing", "patching", "replacing", "creating", "deleting", "moving", "renaming"]),
+        (.search, ["grep", "glob", "search", "find", "list", "ls", "rg", "searching", "finding", "listing"]),
+        (.fetch, ["fetch", "web", "http", "browse", "url", "curl", "fetching", "browsing"]),
+        (.read, ["read", "view", "cat", "open", "image", "reading", "viewing", "opening"]),
     ]
 
     static func status(_ word: String?) -> ChatToolCall.Status? {

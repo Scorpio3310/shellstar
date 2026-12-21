@@ -106,10 +106,19 @@ enum SidebarWords {
     /// The chat's own title, without its program's mark: nil while it has none, and the row says what kind of chat it is.
     @MainActor static func own(_ chat: OpenChat) -> String? {
         for own in [chat.title, chat.topic] where !own.isEmpty && !OpenChat.namesOnly(chat.name, own) {
-            let text = String(own.drop(while: mark))
-            if !text.isEmpty && !namesProgram(chat, text) { return text }
+            let text = String(unmarked(own, harness: chat.tool).drop(while: mark))
+            if !text.isEmpty && !namesProgram(chat, text) && !untitled(text, harness: chat.tool) { return text }
         }
         return nil
+    }
+    /// A title without what its program leads every title with: OpenCode's terminal says "OC | " before its
+    /// conversation's.
+    static func unmarked(_ title: String, harness: String) -> Substring {
+        harness == "opencode" && title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+    }
+    /// The name a harness gives a conversation until it has one: OpenCode's "New session - " and the time it began.
+    static func untitled(_ title: String, harness: String) -> Bool {
+        harness == "opencode" && title.hasPrefix("New session - ")
     }
     /// A mark a program leads its title with: a sign, such as Claude Code's turning one, or a dot. A bracket, a quote or a
     /// slash is the conversation's own first word, as in "[think] Say hi".

@@ -126,7 +126,9 @@ struct ChatConversationView: View {
             pinned = next.pinned
             if next.scroll { position.scrollTo(edge: .bottom) }
         }
-        .onChange(of: conversation.turns.count) { toEnd() }
+        // The turns read from the records come after the column has appeared, all at once: once the lazy column has laid
+        // them out, it goes to its end again.
+        .onChange(of: conversation.turns.count) { before, _ in toEnd(settled: before == 0) }
         // At a turn's end the last words settle, the line under them goes and the composer's button changes: the
         // column goes to its end again once that has been laid out.
         .onChange(of: conversation.status) { if pinned { toEnd(settled: true) } }
@@ -267,6 +269,9 @@ struct ChatScrollEnd: Equatable {
     /// its end follows to the point: neither a line short of it nor past it, where nothing shows.
     static func follow(_ old: ChatScrollEnd, _ new: ChatScrollEnd, pinned: Bool, scrolling: Bool) -> (pinned: Bool, scroll: Bool) {
         if scrolling { return (new.reached, false) }
+        // Past its end, with nothing under the last lines, the column goes back to its end whether it kept to it or not:
+        // as when it was guessed longer than it is.
+        if new.gap < -1, new.length > new.room { return (true, true) }
         let kept: Bool
         if new.length != old.length || new.room != old.room {
             kept = pinned

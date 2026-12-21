@@ -572,6 +572,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         case .report(let report, let window):
             if let window { limit = window }
             hookReported(report)
+        case .compacted:
+            // The count from before the compaction goes, with the row's warning, until the harness counts again.
+            if usage?.context ?? 0 > 0 { usage?.context = 0 }
+            if crowded { crowded = false }
+            counted(self)
         case .ended(let error):
             endPipeRun()
             guard !over else { return }

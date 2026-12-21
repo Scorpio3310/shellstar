@@ -27,6 +27,7 @@ extension Tests {
         try contextUsageReports()
         try await contextChatModeExact(root)
         try await contextChatModeStale(root)
+        try await contextOneSource(root)
         try contextActions(root)
     }
 
@@ -944,7 +945,7 @@ extension Tests {
         try await chat.conversation?.send("Check the cart")
         check(await until { ContextPanel.busy(chat.activity) }, "A turn begins")
         await engine.say(.usage(ChatUsage(context: 60_000, window: 1_000_000)))
-        check(await until { report()?.total == 60_000 } && report()?.source == .total && asks.asked == 2 && line()?.text == "58K of 1M",
+        check(await until { report()?.total == 60_000 } && report()?.source == .total && asks.asked == 2 && line()?.text == "59K of 1M",
               "During a turn nothing is asked: the engine's total stands alone, in the status bar too")
         await engine.say(.turnEnded(.endTurn, usage: ChatUsage(context: 61_000, window: 1_000_000)))
         check(await until { report()?.source == .claudeCode && !ContextPanel.busy(chat.activity) } && asks.asked == 3,
@@ -965,13 +966,13 @@ extension Tests {
         // had after it, is what the status bar says, and the chat's row with it, almost full or not.
         asks.answer(with: try pastContextUsage())
         await engine.say(.usage(ChatUsage(context: 5_000, window: 131_072)))
-        check(await until { report()?.total == 123_676 } && line()?.text == "120K of 128K" && line()?.pressure == .warning && chat.crowded
+        check(await until { report()?.total == 123_676 } && line()?.text == "121K of 128K" && line()?.pressure == .warning && chat.crowded
               && state.contextPanel(chat).percent == "94%",
               "The status bar follows Claude Code's count when it is newer than the engine's, with its warning, as the popover does")
         try await chat.conversation?.send("Compact it")
         check(await until { ContextPanel.busy(chat.activity) }, "A turn begins")
         await engine.say(.usage(ChatUsage(context: 6_000, window: 131_072)))
-        check(await until { report()?.total == 6_000 } && line()?.text == "5K of 128K" && line()?.pressure == .normal && !chat.crowded,
+        check(await until { report()?.total == 6_000 } && line()?.text == "6K of 128K" && line()?.pressure == .normal && !chat.crowded,
               "Then the engine counts a request: the newest count is the engine's again")
 
         state.terminals.close(chat)
@@ -1030,6 +1031,60 @@ extension Tests {
         asks.release(new)
         check(await until { report()?.source == .claudeCode } && report()?.total == fresh.total && asks.asked == 2,
               "The answer to that is: \(String(describing: report()?.total)) \(fresh.total)")
+        state.terminals.close(chat)
+    }
+
+    /// The status bar, the context's popover, the strip over the composer, the chat's row and the /status panel say one
+    /// count against one window (QA round 3, L4: the bar said the engine's newest, the popover an older count).
+    static func contextOneSource(_ root: URL) async throws {
+        check(Chat.size(15_327) == "15K" && Chat.size(15_000) == "15K" && Chat.size(1_000) == "1000" && Chat.size(1_048_100) == "1.0M",
+              "Tokens round to the nearest K, as the popover's rows do: 15,327 are 15K, not 14K")
+        let config = Store(root.appendingPathComponent("context-one-source"))
+        let state = PickerState(store: config, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let engine = FakeChatEngine()
+        var host = ChatModeHost()
+        host.engine = { _, _ in engine }
+        host.history = { _, _, _ in nil }
+        host.retire = { _ in }
+        state.terminals.chatMode = host
+        let chat = OpenChat.still(folder: root.path, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c43")
+        state.terminals.add(chat)
+        _ = await chat.switchToChat()
+        func until(_ done: () -> Bool) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while !done() {
+                if clock.now >= end { return false }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
+        guard await until({ chat.running }), let conversation = chat.conversation,
+              let usage = try recordedContextUsage("controls"), let older = ContextReport.claudeCode(usage, at: Date()) else {
+            return check(false, "A Claude Code chat in the Chat view, and a count of Claude Code's")
+        }
+        /// What each of them says: the bar's text, the popover's total and window, the strip, the row and /status.
+        func said() -> (bar: String?, total: Int, window: Int?, strip: Bool, row: Bool, status: String?) {
+            state.markCrowded(chat)
+            let panel = state.contextPanel(chat)
+            return (state.status(of: chat).first { $0.kind == .context }?.text, panel.total, panel.window,
+                    ChatContextStrip.shown(panel, putAway: nil), chat.crowded,
+                    ChatStatusPanel.lines(state: state, chat: chat, conversation: conversation).first { $0.0 == "Context" }?.1)
+        }
+        await engine.say(.usage(ChatUsage(context: 20_000, window: 1_000_000)))
+        check(await until { conversation.usage?.context == 20_000 }, "The engine counts the conversation")
+        // Claude Code's count from before the engine's newest: its window holds, its total does not.
+        state.chatContext[chat.id] = older
+        let now = said()
+        check(older.total == 13_352 && now.bar == "20K of 1M" && now.total == 20_000 && now.window == 1_000_000 && !now.strip && !now.row
+              && now.status == "20K of 1M", "Each says the engine's newest count: \(now)")
+        await engine.say(.usage(ChatUsage(context: 120_000, window: 131_072)))
+        check(await until { conversation.usage?.context == 120_000 }, "The context fills up")
+        state.chatContext[chat.id] = ContextReport.total(120_000, window: 131_072, harnessWindow: true, at: Date())
+        let full = said()
+        check(full.bar == "117K of 128K" && full.total == 120_000 && full.window == 131_072 && full.strip && full.row
+              && full.status == "117K of 128K" && state.contextPanel(chat).percent == "92%",
+              "Nearly full, each says the same, and the strip and the row say it is: \(full)")
         state.terminals.close(chat)
     }
 
@@ -1183,7 +1238,7 @@ extension Tests {
         // Claude Code's own count past the point, as the Chat view has it: Free space 0, and what is left of the buffer.
         if let usage = try pastContextUsage(), let past = ContextReport.claudeCode(usage, at: at) {
             try picture(claude, past, "Past", open: [])
-            check(state.status(of: claude).contains { $0.text == "120K of 128K" } && state.contextPanel(claude).percent == "94%",
+            check(state.status(of: claude).contains { $0.text == "121K of 128K" } && state.contextPanel(claude).percent == "94%",
                   "Past the point the status bar and the popover say the same · " + suffix)
         }
         // Codex: only the total is exact, and it fills 95% of the model's window.

@@ -562,8 +562,9 @@ struct ChatStatusPanel: View {
         lines.append(("Folder", shortened(conversation.folder)))
         if let title = conversation.transcript.title { lines.append(("Conversation", title)) }
         if let id = conversation.session { lines.append(("ID", id)) }
-        if let usage = conversation.usage, let context = usage.context {
-            lines.append(("Context", Chat.size(context) + (usage.window.map { " of " + Chat.size($0) } ?? "")))
+        // As the status bar and the context's popover say it (see `PickerState.shownContext`).
+        if let context = state.shownContext(chat) {
+            lines.append(("Context", Chat.size(context.total) + (context.window.map { " of " + StatusItem.window($0) } ?? "")))
         }
         let state: String = switch conversation.status {
         case .idle: conversation.active ? "Ready" : "Not running: starts with the next message"

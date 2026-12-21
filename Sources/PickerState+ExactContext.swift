@@ -61,11 +61,27 @@ extension PickerState {
         return report
     }
 
-    /// The chat's row says that its context is almost full by the count the status bar shows: Claude Code's own while it
-    /// is the newest, else the engine's or the hooks'.
+    /// What fills a chat's context, one count against one window, for everything that says it: the status bar, the
+    /// context's popover, the strip over the composer, the chat's row and the Chat view's /status panel. In the Chat view
+    /// it is Claude Code's own count while that is the newest (`newestExact`), else the engine's newest total (or the
+    /// hooks'), against the window the chat's report or its harness says (`harnessWindow`), else the engine's list's. An
+    /// older count of Claude Code's lends only its window: the parts it found are of a conversation that has gone on since.
+    /// In the terminal, the report read from the harness's records. Nil while nothing is known.
+    func shownContext(_ chat: OpenChat) -> ContextReport? {
+        guard let conversation = chat.conversation else { return chatContext[chat.id] }
+        if let exact = newestExact(chat) { return exact }
+        let tokens = StatusItem.tokens(facts: conversation.facts, usage: chat.usage), report = chatContext[chat.id]
+        if let report, report.source != .claudeCode, report.total == tokens { return report }
+        // Before any report, Claude Code's window is the one its engine or its records said, as `chatModeTotal` has it.
+        let harness = harnessWindow(chat), said = chat.tool == "claude" ? conversation.usage?.window : nil
+        return ContextReport.total(tokens, window: report?.window ?? harness?.size ?? said ?? listedWindow(chat),
+                                   harnessWindow: report?.harnessWindow ?? harness?.said ?? false, at: report?.measuredAt ?? .distantPast)
+    }
+
+    /// The chat's row says that its context is almost full by the count the status bar shows (`shownContext`).
     func markCrowded(_ chat: OpenChat) {
-        let tokens = newestExact(chat)?.total ?? StatusItem.tokens(facts: chat.conversation?.facts, usage: chat.usage)
-        let full = StatusItem.crowded(tokens: tokens, limit: chatContext[chat.id]?.window ?? harnessWindow(chat)?.size ?? chat.limit)
+        let shown = shownContext(chat)
+        let full = StatusItem.crowded(tokens: shown?.total ?? 0, limit: shown?.window ?? chat.limit)
         if chat.crowded != full { chat.crowded = full }
     }
 

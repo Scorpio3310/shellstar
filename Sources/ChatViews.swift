@@ -125,7 +125,10 @@ struct ChatDetail: View {
             if let conversation = chat.conversation {
                 // In Chat mode the conversation takes the terminal's place. A chat from last time whose turns only its
                 // program says begins it once shown (see `OpenChat.wakeInChat`).
+                // A column of its own for each conversation: one shown in another's place does not begin scrolled to
+                // where that one was, past its own end with nothing in view (QA round 3, M10).
                 ChatConversationView(state: state, chat: chat, conversation: conversation)
+                    .id(ObjectIdentifier(conversation))
                     .task(id: conversation.asleep) { if conversation.asleep { chat.wakeInChat() } }
             } else if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,

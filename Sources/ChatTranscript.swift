@@ -230,9 +230,17 @@ struct ChatTranscript: Equatable, Sendable {
                 content = .notice(note)
             }
         case .compaction(let id, let compaction):
+            let finished = if case .compaction(let before)? = item(id)?.content { before.done } else { false }
             put(id, parent: parent, .compaction(compaction), opens: false) { content in
                 guard case .compaction = content else { return }
                 content = .compaction(compaction)
+            }
+            // What the conversation took before it was compacted is no more: the count is the one the program says next
+            // (as the engines say it after the compaction where they know it), and unknown until then.
+            if parent == nil, compaction.done, !finished {
+                var counted = usage ?? ChatUsage()
+                counted.context = nil
+                usage = counted
             }
         case .child(let of, let inner):
             apply(inner, parent: of)

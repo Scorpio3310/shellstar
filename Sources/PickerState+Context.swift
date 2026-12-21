@@ -31,11 +31,8 @@ extension PickerState {
         let facts = chat.conversation?.facts ?? chatFacts[chat.id]
         let known = StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)
         let said = facts?.model ?? "", tokens = StatusItem.tokens(facts: facts, usage: chat.usage)
-        // Another harness's total in the Chat view counts against the window it has (see `harnessWindow`).
-        let report = chatContext[chat.id] ?? harnessWindow(chat).flatMap { window in
-            ContextReport.total(tokens, window: window.size, harnessWindow: window.said, at: .distantPast)
-        }
-        return ContextPanel.make(report, ContextPanel.Facts(
+        // The count and the window the status bar says too (see `shownContext`).
+        return ContextPanel.make(shownContext(chat), ContextPanel.Facts(
             tool: chat.tool, model: known?.id ?? (said.isEmpty ? chat.model : said), engine: (chat.engine ?? engine).name,
             engineWindow: listedWindow(chat), tokens: tokens,
             folder: chat.folder, running: chat.running, chatMode: chat.conversation != nil,

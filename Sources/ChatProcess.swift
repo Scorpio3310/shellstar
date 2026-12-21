@@ -232,8 +232,8 @@ enum TerminalText {
                 space = !result.isEmpty
                 continue
             // Direction overrides and other invisible marks could make a title read as something else.
-            // The joiner inside an emoji is the one that stays.
-            case .format where scalar.value != 0x200D: continue
+            // The joiners stay: the one inside an emoji, and the two that some scripts write words with.
+            case .format where scalar.value != 0x200D && scalar.value != 0x200C: continue
             case .privateUse, .surrogate, .unassigned: continue
             default: break
             }

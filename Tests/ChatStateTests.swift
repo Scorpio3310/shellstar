@@ -1706,11 +1706,13 @@ extension Tests {
             private let continuation: AsyncStream<ChatEvent>.Continuation
             private(set) var asked: [String] = []
             private var open = false
-            init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+            private let fails: Bool
+            init(fails: Bool = false) { self.fails = fails; (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
             func go() { open = true }
             func start(_ start: ChatStart) async throws {
                 asked.append("start")
                 while !open { try await Task.sleep(for: .milliseconds(10)) }
+                if fails { throw ChatEngineError.refused("The model's server did not answer.") }
                 continuation.yield(.session(id: "ses_slow_1", model: start.model, permission: start.permission))
             }
             func send(_ message: ChatUserMessage) async throws {
@@ -1756,6 +1758,26 @@ extension Tests {
         }
         let expected = ["start", "send Hi OpenCode, what is here?", "queued [cmd] echo made", "send [cmd] echo made"]
         check(orders.allSatisfy { $0 == expected }, "Messages sent while it starts go one by one, in the order sent: \(Set(orders.map { $0.joined(separator: " | ") }))")
+        // A program that could not start gives every message that waited back to the composer, in order, before what is
+        // written there now: one of them was lost when the composer held something (code review 2).
+        var drafts: Set<String> = []
+        for _ in 0..<8 {
+            let failing = SlowEngine(fails: true)
+            let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: "m") { _ in failing }
+            conversation.draft = "First"
+            let first = Task { try await conversation.submit() }
+            _ = await until { conversation.queued.count == 1 }
+            conversation.draft = "Second"
+            let second = Task { try await conversation.submit() }
+            _ = await until { conversation.queued.count == 2 }
+            conversation.draft = "Still typing"
+            await failing.go()
+            _ = try? await first.value
+            _ = try? await second.value
+            drafts.insert(conversation.draft + " | queued \(conversation.queued.count)")
+            await conversation.end()
+        }
+        check(drafts == ["First\n\nSecond\n\nStill typing | queued 0"], "When the start fails, nothing that was sent is lost: \(drafts)")
         let engine = SlowEngine()
         let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: "m") { _ in engine }
         conversation.draft = "Fix the cart"
@@ -1844,20 +1866,25 @@ extension Tests {
         check(noted?.folder == project.path && noted?.harness == "claude" && noted?.session == session && noted?.title == "Brew the coffee",
               "A Chat-view chat that has had a message is in the app's record, called by its first line: \(noted?.title ?? "none")")
         check(store.viewChats() == state.viewChatRecord(), "The record is in the settings folder as the app has it: \(store.viewChats())")
+        check(noted?.model == large, "And the model it ran on")
         if let kept { state.terminals.close(kept) }
         _ = await until { !state.terminals.chats.contains { $0 === kept } }
-        state.stillThere = { _ in true }
+        state.stillThere = { _ in .there }
         state.loadChats()
         _ = await until { state.chats.contains(where: \.inView) }
         let listedNow = state.chats.map { "\($0.title)\($0.inView ? " (Chat view)" : "")" }
         check(listedNow == ["Brew the coffee (Chat view)", "Fix the cart"], "The project's list has it, beside Claude Code's own: \(listedNow)")
         let before = state.terminals.chats.count
+        state.pickModel(medium)
+        await state.settled()
         state.continueLast()
         await state.settled()
         let reopened = state.terminals.chats.last
         check(state.terminals.chats.count == before + 1 && reopened?.surface == .chat && reopened?.conversationID == session
               && state.terminals.shown === reopened && reopened?.subtitle == "Brew the coffee" && state.notice.isEmpty,
               "Continue opens it in the Chat view again, with nothing of Claude Code's own continue: \(reopened?.subtitle ?? "none")")
+        check(reopened?.model == large && state.chosen?.id == medium,
+              "On the model it ran on, not the one chosen now (code review 2): \(reopened?.model ?? "none")")
         _ = await until { reopened?.conversation?.loaded == true }
         check(reopened?.conversation?.turns.count == 1, "Its turns are read from Claude Code's records")
         if let entry = state.chats.first(where: \.inView) { state.resume(entry) }
@@ -1868,12 +1895,85 @@ extension Tests {
         state.loadChats()
         check(await until { state.chats.count == 2 && state.chats.first?.inView == true && state.chats.filter({ $0.id == session }).count == 1 },
               "Listed by its harness too, it is listed once, as the Chat view's")
+        // Forgotten only when its harness's records say it is not there, and never while its chat is open (code review 2).
+        state.forget(state.viewChatRecord())
+        state.noteViewChats()
+        check(state.viewChatRecord().map(\.session) == [session], "A chat forgotten while it is open is noted again")
         listed.set([])
-        state.stillThere = { _ in false }
+        state.stillThere = { _ in .gone }
         state.loadChats()
-        check(await until { state.chats.isEmpty && state.viewChatRecord().isEmpty }, "A conversation its harness has no more leaves the record")
+        check(await until { state.chats.count == 1 && state.chats.first?.inView == true } && state.viewChatRecord().count == 1,
+              "While its chat is open, a conversation its harness has no more stays")
+        if let reopened { state.terminals.close(reopened) }
+        _ = await until { !state.terminals.chats.contains { $0 === reopened } }
+        state.stillThere = { _ in .unknown }
+        listed.set([Chat(id: "0b6f3d2e-8a41-4c5e-9f7a-2d1c3b4a5e60", title: "Fix the cart", time: .distantPast)])
+        state.loadChats()
+        check(await until { state.chats.count == 2 } && state.viewChatRecord().count == 1,
+              "One whose records could not be read stays, open or not")
+        state.stillThere = { _ in .gone }
+        listed.set([])
+        state.loadChats()
+        check(await until { state.chats.isEmpty && state.viewChatRecord().isEmpty }, "Closed, one its harness has no more leaves the record")
         await state.settled()
         check(store.viewChats().isEmpty, "And its file")
+
+        // A chat from last time left in Never Ask comes back in it, and says so once.
+        state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e71",
+                                          surface: .chat, mode: ChatPermission.bypass.rawValue)])
+        let daring = state.terminals.chats.last?.conversation
+        check(await until { daring?.loaded == true && daring?.notice != nil } && daring?.permissionMode.title == ChatPermissionMode.neverAsk
+              && daring?.notice == ChatPermissionMode.stillNeverAsk, "A chat kept in Never Ask comes back in it, and says so: \(daring?.notice ?? "nothing")")
+
+        // What each harness's records say of a conversation: there, not there, or not to be told.
+        let homes = base.appendingPathComponent("homes")
+        var places = ViewChatPresence.Places()
+        places.claude = homes.appendingPathComponent("claude/projects")
+        places.codex = homes.appendingPathComponent("codex")
+        places.acp.opencode = homes.appendingPathComponent("opencode.db")
+        places.acp.copilot = homes.appendingPathComponent("copilot/session-state")
+        let id = "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e72"
+        func presence(_ harness: String, _ session: String = id) -> ViewChatPresence {
+            ViewChatPresence.of(ViewChat(folder: project.path, harness: harness, session: session, title: "x", time: Date()), places: places)
+        }
+        check(presence("claude") == .unknown && presence("codex") == .unknown && presence("opencode") == .unknown && presence("copilot") == .unknown,
+              "Without the harness's folder or database, nothing can be told")
+        let claudeFolder = places.claude.appendingPathComponent(Sessions.folderName(project.path))
+        try FileManager.default.createDirectory(at: claudeFolder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: places.codex.appendingPathComponent("sessions/2026/12/21"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: places.acp.copilot.appendingPathComponent(id), withIntermediateDirectories: true)
+        let opencode = database(places.acp.opencode, ["CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)", "INSERT INTO session VALUES ('ses_other', 'x')"])
+        sqlite3_close(opencode)
+        check(presence("claude") == .gone && presence("codex") == .gone && presence("opencode", "ses_mine") == .gone && presence("copilot", UUID().uuidString) == .gone,
+              "Where the harness keeps the others, its records say this one is not there")
+        try Data("{}\n".utf8).write(to: claudeFolder.appendingPathComponent(id + ".jsonl"))
+        try Data("{}\n".utf8).write(to: places.codex.appendingPathComponent("sessions/2026/12/21/rollout-2026-12-21T10-00-00-\(id).jsonl"))
+        check(presence("claude") == .there && presence("codex") == .there && presence("opencode", "ses_other") == .there && presence("copilot") == .there,
+              "And there it is")
+        let unreadable = database(places.acp.opencode.deletingLastPathComponent().appendingPathComponent("other.db"), ["CREATE TABLE notes (body TEXT)"])
+        sqlite3_close(unreadable)
+        places.acp.opencode = places.acp.opencode.deletingLastPathComponent().appendingPathComponent("other.db")
+        check(presence("opencode", "ses_mine") == .unknown && presence("openclaw") == .unknown,
+              "A database in another form, and a harness whose records are not read, cannot tell")
+
+        // Titles with a joiner, a tab or a direction mark: cleaned, and the chat kept (code review 2).
+        check(printableTitle("Fix 👩‍💻 login") && printableTitle("می\u{200C}خواهم") && !printableTitle("Fix\tit") && !printableTitle("a\u{202E}b")
+              && !printable("Fix 👩‍💻 login") && !printable("می\u{200C}خواهم"),
+              "In a title joiners are text, a tab and a direction override are not; a folder, branch or model keeps the stricter check")
+        let joined = KeptChat(folder: project.path, harness: "claude", model: large, session: id, title: "Fix 👩‍💻 login")
+        let tabbed = KeptChat(folder: project.path, harness: "claude", model: large, session: id, title: "Fix\tthe\u{200F} cart")
+        check(joined.sound && !tabbed.sound && tabbed.mended.sound && tabbed.mended.title == "Fix the cart" && tabbed.mended.session == id,
+              "A title with a joiner is kept as it is; one with a tab or a mark is cleaned, and the chat kept: \(tabbed.mended.title ?? "none")")
+        let typed = ChatHistory.of([.turnStarted(id: "t"), .user(id: "u", ChatUserMessage(text: "\u{200F}Fix\tthe cart 👩‍💻\nmore")), .turnEnded(.endTurn, usage: nil)],
+                                   harness: "claude", folder: project.path)
+        check(PickerState.prompt(typed.turns) == "Fix the cart 👩‍💻", "A first line read as a title is cleaned too: \(PickerState.prompt(typed.turns) ?? "none")")
+        let keptStore = Store(base.appendingPathComponent("kept-titles"))
+        try FileManager.default.createDirectory(at: keptStore.dir, withIntermediateDirectories: true)
+        try Data(#"[{"folder":"\#(project.path)","harness":"claude","model":"m","session":"\#(id)","title":"Fix\tit"}]"#.utf8).write(to: keptStore.file(Store.chats))
+        try Data(#"[{"folder":"\#(project.path)","harness":"claude","session":"\#(id)","title":"Brew\tit","time":"2026-12-21T10:00:00Z"}]"#.utf8)
+            .write(to: keptStore.file(Store.viewChats))
+        check(keptStore.openChats().map { $0.title ?? "" } == ["Fix it"] && keptStore.viewChats().map(\.title) == ["Brew it"],
+              "Read back, a title the app could not have written is cleaned, not the chat dropped")
 
         // The record itself: only what the app could have written, the newest few hundred, and a file it cannot read is put aside.
         let records = Store(base.appendingPathComponent("records"))

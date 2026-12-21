@@ -12,6 +12,13 @@ let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "Shellst
 func printable(_ text: String) -> Bool {
     !text.isEmpty && text.rangeOfCharacter(from: .controlCharacters) == nil
 }
+/// A title as `TerminalText.plain` leaves one: printable but for the joiners that emoji and some scripts need in
+/// ordinary words (U+200C, U+200D), so a title with 👩‍💻 or in Persian is a title. Only titles: a folder, a branch, a
+/// model or a host keeps the stricter `printable`.
+func printableTitle(_ text: String) -> Bool {
+    !text.isEmpty && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) && !joiners.contains($0.value) }
+}
+private let joiners: Set<UInt32> = [0x200C, 0x200D]
 func folder(_ path: String) -> Bool {
     var dir: ObjCBool = false
     return fm.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
@@ -87,8 +94,19 @@ struct KeptChat: Codable, Equatable, Sendable {
             && (session.map(KeptChat.named) ?? true)
             && (surface != .chat || ChatSurface.offered(harness) && session != nil)
             && (composer?.sound ?? true)
-            && (title.map { printable($0) && $0.count <= 300 } ?? true)
+            && (title.map { printableTitle($0) && $0.count <= 300 } ?? true)
             && (mode.map { printable($0) && $0.count <= 200 && !$0.hasPrefix("-") } ?? true)
+    }
+    /// The chat with what is wrong in its name and composer left out rather than the chat: a title the app could not
+    /// have written loses the chat its conversation, its draft and its mode otherwise (code review 2).
+    var mended: KeptChat {
+        var chat = self
+        if let title, !(printableTitle(title) && title.count <= 300) {
+            let plain = TerminalText.plain(title, limit: 300)
+            chat.title = plain.isEmpty ? nil : plain
+        }
+        if chat.composer?.sound == false { chat.composer = nil }
+        return chat
     }
 }
 
@@ -105,20 +123,89 @@ struct ViewChat: Codable, Equatable, Sendable {
     var title: String
     /// When it was last at work here.
     var time: Date
+    /// The model it last ran on here, which it goes on with. Nil in a record from before it was kept.
+    var model: String? = nil
 
     /// Whether everything in it is something the app could have written.
     var sound: Bool {
         folder.hasPrefix("/") && printable(folder) && ChatSurface.offered(harness) && KeptChat.named(session)
-            && !title.isEmpty && printable(title) && title.count <= 300
+            && printableTitle(title) && title.count <= 300
+            && (model.map { $0.isEmpty || printable($0) && !$0.hasPrefix("-") && $0.count <= 300 } ?? true)
     }
     /// The same conversation.
     func same(_ other: ViewChat) -> Bool { harness == other.harness && session == other.session }
 }
 
-/// One entry of the record as it is read: nil when it is not one the app could have written.
+/// One entry of the record as it is read: nil when it is not one the app could have written. A title it could not
+/// have written is cleaned, not the entry dropped.
 private struct ViewChatEntry: Decodable {
     var chat: ViewChat?
-    init(from decoder: any Decoder) throws { chat = try? ViewChat(from: decoder) }
+    init(from decoder: any Decoder) throws {
+        chat = try? ViewChat(from: decoder)
+        if let title = chat?.title, !printableTitle(title) || title.count > 300 {
+            let plain = TerminalText.plain(title, limit: 300)
+            chat?.title = plain.isEmpty ? "Untitled chat" : plain
+        }
+        if let model = chat?.model, !model.isEmpty, !printable(model) || model.hasPrefix("-") || model.count > 300 { chat?.model = nil }
+    }
+}
+
+/// Whether a harness still has a conversation that the record has, as its records say it.
+enum ViewChatPresence: Sendable, Equatable {
+    case there
+    /// Its records say it is not there: its file is not in the folder that holds the others, or a database that was read
+    /// has no row of it.
+    case gone
+    /// It could not be told: the harness's folder or database is not where the app looks, or it could not be read.
+    case unknown
+
+    static func of(_ record: ViewChat) -> ViewChatPresence {
+        of(record, places: Places())
+    }
+    /// Where each harness keeps its conversations. The checks give folders of their own.
+    struct Places: Sendable {
+        var claude = Sessions.root
+        var codex = CodexStore.root
+        var pi = PiStore.pi.root
+        var acp = AcpHistory.Places()
+    }
+    static func of(_ record: ViewChat, places: Places) -> ViewChatPresence {
+        let session = record.session
+        func file(_ there: Bool, root: URL) -> ViewChatPresence {
+            there ? .there : fm.fileExists(atPath: root.path) ? .gone : .unknown
+        }
+        func row(_ database: URL, _ table: String) -> ViewChatPresence {
+            let found: Bool? = Usage.consult(database) { database in
+                guard Histories.columns(of: table, in: database).contains("id") else { return nil }
+                return Histories.rows(database, "SELECT 1 FROM \(table) WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty }
+            }
+            return found.map { $0 ? .there : .gone } ?? .unknown
+        }
+        switch record.harness {
+        case "claude":
+            return file(LiveSession.transcript(LiveSession.Entry(id: session, folder: record.folder), in: places.claude) != nil, root: places.claude)
+        case "codex":
+            return file(CodexStore.rollout(of: session, in: places.codex) != nil, root: places.codex.appendingPathComponent("sessions"))
+        case "pi":
+            return file(PiStore.pi.file(of: session, folder: record.folder, in: places.pi) != nil, root: places.pi)
+        case "omp":
+            return file(PiStore.omp.file(of: session, folder: record.folder, in: places.acp.omp) != nil, root: places.acp.omp)
+        case "copilot":
+            return file(fm.fileExists(atPath: places.acp.copilot.appendingPathComponent(session).path), root: places.acp.copilot)
+        case "vibe":
+            let unified = places.acp.vibe.appendingPathComponent("unified")
+            return file(fm.fileExists(atPath: unified.appendingPathComponent(session).path), root: unified)
+        case "qwen":
+            let projects = places.acp.qwen.appendingPathComponent("projects")
+            let name = session + ".jsonl"
+            let folders = (try? fm.contentsOfDirectory(atPath: projects.path)) ?? []
+            return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects)
+        case "opencode": return row(places.acp.opencode, "session")
+        case "hermes": return row(places.acp.hermes, "sessions")
+        case "goose": return row(places.acp.goose, "sessions")
+        default: return .unknown
+        }
+    }
 }
 
 /// One entry of the kept list as it is read: nil when it is not a chat the launcher could have written, so that the
@@ -357,8 +444,7 @@ struct Store {
             return []
         }
         let chats = list.compactMap { entry -> KeptChat? in
-            guard var chat = entry.chat else { return nil }
-            if chat.composer?.sound == false { chat.composer = nil }
+            guard let chat = entry.chat?.mended else { return nil }
             return chat.sound ? chat : nil
         }
         return Array(chats.prefix(Store.mostChats))

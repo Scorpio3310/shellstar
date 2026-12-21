@@ -731,6 +731,8 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     static let plan = "Plan"
     static let auto = "Auto"
     static let neverAsk = "Never Ask"
+    /// The line over a chat from last time that comes back in Never Ask.
+    static let stillNeverAsk = "This chat is still in Never Ask, as it was left: its tools run without asking."
     static let never = "Never asks before it acts"
 
     static func modes(_ harness: String) -> [ChatPermissionMode] {
@@ -867,12 +869,10 @@ extension ChatSessionController {
             let waiting = ChatQueuedMessage(text: text, attachments: files)
             queued.append(waiting)
             do { _ = try await ready() } catch {
-                // A program that could not start gives the queue back to the composer; else it is put back here.
-                if queued.contains(where: { $0.id == waiting.id }) {
-                    queued.removeAll { $0.id == waiting.id }
-                    if draft.isEmpty { draft = text }
-                    if attachments.isEmpty { attachments = files }
-                }
+                // A program that could not start gives every message that waited for it back to the composer, in the
+                // order sent and before what is written there now: the first to hear of it lost the others (code review 2).
+                opening = false
+                unqueue()
                 throw error
             }
             // Taken out, changed or sent with Send Now meanwhile. The messages sent while it started go in the order
@@ -886,9 +886,10 @@ extension ChatSessionController {
             if let editing { try await rewind(editing) }
             try await send(text, attachments: files)
         } catch {
+            // What did not go comes back first, with what still waited after it, before what is written now.
             opening = false
-            if draft.isEmpty { draft = text }
-            if attachments.isEmpty { attachments = files }
+            queued.insert(ChatQueuedMessage(text: text, attachments: files), at: 0)
+            unqueue()
             throw error
         }
     }

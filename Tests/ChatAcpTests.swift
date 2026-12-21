@@ -350,6 +350,7 @@ extension Tests {
         try await acpCompactAndWords()
         acpWriters()
         try acpHistories()
+        try acpListed()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }

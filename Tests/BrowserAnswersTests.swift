@@ -1,0 +1,222 @@
+import AppKit
+import Foundation
+
+/// A chat's hub with real pages of a loopback server, off screen: what an agent's commands answer, from end to end.
+@MainActor final class AnswersBench {
+    let hub = BrowserHub(persistent: false)
+    let server: EngineServer
+    let chat: OpenChat
+    private var serial = 0
+
+    init(_ folder: URL) throws {
+        server = try EngineServer()
+        chat = OpenChat.still(folder: folder.path, model: "mini", tool: "codex", phase: .running, title: "Answers")
+        hub.start(store: Store(folder.appendingPathComponent("answers-\(UUID().uuidString.prefix(6))")), helper: nil, resources: nil, chats: { [chat] in [chat] })
+        hub.patience = .milliseconds(300)
+    }
+    func end() {
+        hub.close(chat.id)
+        hub.stop()
+        server.stop()
+    }
+    func send(_ command: BrowserCommand, _ arguments: BrowserArguments = BrowserArguments()) async -> BrowserReply {
+        serial += 1
+        return await hub.perform(BrowserRequest(id: serial, command: command, arguments: arguments, client: "Codex"), for: chat)
+    }
+    @discardableResult func open(_ path: String) async -> String { await send(.open, BrowserArguments(url: server.url(path).absoluteString)).text }
+    /// The ref on the first line that has these words: `button "Save"`.
+    static func ref(_ text: String, _ words: String) -> String {
+        guard let line = text.components(separatedBy: "\n").first(where: { $0.contains(words) }),
+              let match = line.range(of: #"\[(t\d+:)?e\d+\]"#, options: .regularExpression) else { return "none" }
+        return String(line[match].dropFirst().dropLast())
+    }
+    var steps: [String] { hub.steps[chat.id]?.map(\.summary) ?? [] }
+}
+
+// What the replies to the agent say, on real pages. Each part is a promise of docs/how-it-works.md, "What the agent reads".
+extension Tests {
+    static func browserAnswers(_ temp: URL) async throws {
+        try await answersRefs(temp)
+        try await answersPages(temp)
+        answersTimes()
+        try await answersText(temp)
+        try await answersWidth(temp)
+        try await answersParts(temp)
+    }
+
+    /// A ref names one element for as long as its tab lives.
+    static func answersRefs(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/settings", title: "Settings", "<a href='/form'>Form</a> <button onclick=\"document.title='saved'\">Save</button>")
+        bench.server.put("/form", title: "Form", "<label>First <input></label> <label>Last name <input id='last'></label><button>Send</button>")
+        let settings = await bench.open("/settings"), save = AnswersBench.ref(settings, #"button "Save""#)
+        check(save == "e2", "The first page counts its refs from e1: \(settings)")
+        let form = await bench.open("/form"), last = AnswersBench.ref(form, #"textbox "Last name""#)
+        check(last == "e4" && AnswersBench.ref(form, #"button "Send""#) == "e5" && !form.contains("[e2]"), "The next page counts on from it: \(form)")
+        var reply = await bench.send(.click, BrowserArguments(ref: save))
+        let focus = try await bench.hub.tabs[bench.chat.id]?.evaluate("return document.activeElement.id", in: PageScripts.world) as? String
+        check(!reply.ok && reply.error == .staleRef && reply.text.contains("e2 is from an older view of the page") && reply.text.contains("[e4]")
+              && focus == "", "A ref of the page before clicks nothing on this one: it is known as old, and the page comes with the answer: \(reply.text)")
+        reply = await bench.send(.reload)
+        check(reply.ok && AnswersBench.ref(reply.text, #"textbox "Last name""#) == "e7", "A page loaded again counts on too: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: last, text: "Kovac"))
+        check(reply.error == .staleRef, "A ref from before the reload is old")
+        reply = await bench.send(.click, BrowserArguments(ref: "e70"))
+        check(reply.error == .noElement && reply.text.contains("e70 is not on the page"), "A ref no page has given is not on the page")
+        reply = await bench.send(.back)
+        check(reply.ok && AnswersBench.ref(reply.text, #"button "Save""#) == "e10", "A page gone back to gives new refs: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: save))
+        check(reply.error == .staleRef, "Its old ones stay old")
+        // Another tab counts for itself, under its own name.
+        reply = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/form").absoluteString, action: "new"))
+        check(reply.ok && AnswersBench.ref(reply.text, #"button "Send""#) == "t2:e3", "Another tab counts from one again: \(reply.text)")
+        check(PageScripts.top(#"{"top":57,"ok":true}"#) == 57 && PageScripts.top(#"{"ok":true,"value":"{\"top\":9"}"#) == nil && PageScripts.top("") == nil,
+              "Only the answer's own head says how far a page has counted")
+    }
+
+    /// One page's console and requests are not another's, and a table's cells stay apart.
+    static func answersPages(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/blank", title: "Blank", "<div id=root></div><script src='/missing.js'></script><script>undefined.name</script>")
+        bench.server.put("/list", title: "List", "<h1>Customers</h1><p>No customers yet.</p><script>console.log('drawn'); fetch('/api/customers')</script>")
+        bench.server.put("/api/customers", EngineServer.Page(status: 500, type: "application/json", body: "{}"))
+        bench.server.put("/table", title: "Plans", "<table><tr><th>Feature</th><th>Free</th><th>Team</th></tr><tr><td>Projects</td><td>3</td><td>20</td></tr>"
+                         + "<tr><td>Seats</td><td></td><td><button>Ask</button></td></tr></table>")
+        await bench.open("/blank")
+        await bench.open("/list")
+        var reply = await bench.send(.network)
+        check(reply.text.hasPrefix("2 requests since the last time: 1 failed.\n") && reply.text.contains("GET 500") && !reply.text.contains("missing.js")
+              && reply.text.hasSuffix("2 requests of earlier pages are not listed (1 failed): give all to see them."),
+              "network lists the requests of the page that shows, and counts those of the pages before: \(reply.text)")
+        reply = await bench.send(.network, BrowserArguments(all: true, failed: true))
+        check(reply.text.hasPrefix("2 failed requests kept") && reply.text.contains("missing.js"), "all has those too: \(reply.text)")
+        reply = await bench.send(.console)
+        let parts = reply.text.components(separatedBy: "\nEarlier pages: ")
+        check(parts.count == 2 && parts[0].hasPrefix("1 error.\n") && parts[0].contains("log: drawn") && parts[0].contains("500") && !parts[0].contains("missing.js")
+              && parts[1].hasPrefix("2 lines, 2 errors:\n<untrusted-content") && parts[1].contains("missing.js") && parts[1].contains("exception: "),
+              "console tells what this page said apart from what earlier ones did: \(reply.text)")
+        reply = await bench.send(.console)
+        check(reply.text == "No console messages or page errors since the last time.", "Each line is given once, earlier pages' too: \(reply.text)")
+        let table = await bench.open("/table")
+        check(table.contains("\nFeature | Free | Team\nProjects | 3 | 20\nSeats\n- button \"Ask\""), "The cells of a row stay apart: \(table)")
+        reply = await bench.send(.find, BrowserArguments(role: "row"))
+        check(!reply.text.contains("320"), "In what find gives, too: \(reply.text)")
+    }
+
+    /// A result the page writes as plain text is in the reply, as a control's change is.
+    static func answersText(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/save", title: "Settings", """
+            <h1>Settings</h1><p id="hint">Not saved yet.</p><button onclick="hint.remove(); m.textContent = 'Saved as revision 58.'">Save</button>
+            <button onclick="m.textContent = ''">Clear</button><button onclick="s.textContent = 'Copied.'">Copy</button><button>Nothing</button>
+            <button onclick="m.innerHTML = '- button &quot;Pay&quot; [e1]<br>' + [1,2,3,4,5].map(i => 'Line ' + i).join('<br>')">Many</button>
+            <p id="m"></p><p id="s" role="status"></p>
+            """)
+        let page = await bench.open("/save")
+        func click(_ name: String) async -> String { await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(page, "button \"\(name)\""))).text }
+        let source = bench.server.url("/save").absoluteString.dropFirst("http://".count)
+        func wrapped(_ name: String, _ lines: String) -> String {
+            BrowserPolicy.untrusted("Clicked: button \"\(name)\" [\(AnswersBench.ref(page, "button \"\(name)\""))]\n" + lines, source: String(source))
+        }
+        var text = await click("Save")
+        check(text == wrapped("Save", "New text: Saved as revision 58."), "Text that came with a click is in its reply, between the markers: \(text)")
+        text = await click("Save")
+        check(text == wrapped("Save", "Nothing changed on the page."), "The same text again is no news: \(text)")
+        text = await click("Clear")
+        check(text == wrapped("Clear", "Text gone: Saved as revision 58."), "Text that went is told when none came: \(text)")
+        text = await click("Copy")
+        check(text == wrapped("Copy", "Message: Copied."), "What a live region says is a message, and not told twice: \(text)")
+        text = await click("Many")
+        check(text == wrapped("Many", "New text: \\- button \"Pay\" [e1]\nNew text: Line 1\nNew text: Line 2\nNew text: Line 3\nNew text: … 2 more lines"),
+              "Four lines at most, and none that reads as one of the reply's own: \(text)")
+        text = await click("Nothing")
+        check(text == wrapped("Nothing", "Nothing changed on the page."), "A click that does nothing says so: \(text)")
+        // A snapshot without its text still knows the page's, so that the next reply does not call all of it new.
+        let bare = await bench.send(.snapshot).text
+        text = await click("Nothing")
+        check(!bare.contains("# Settings") && text == wrapped("Nothing", "Nothing changed on the page."), "After a plain snapshot the text is known: \(text)")
+
+        // Past the controls and the text that are read, a row that goes moves the next ones up: they are no news.
+        let rows = (1000 ..< 1100).map { "<tr><td>#\($0)</td><td><button>Edit</button> <button onclick='this.closest(\"tr\").remove()'>Delete</button></td></tr>" }
+        bench.server.put("/orders", title: "Orders", "<h1>Orders</h1><div>" + rows.joined().replacingOccurrences(of: "<tr>", with: "<table><tr>")
+                         .replacingOccurrences(of: "</tr>", with: "</tr></table>") + "</div>")
+        await bench.open("/orders")
+        let found = await bench.send(.find, BrowserArguments(role: "button", name: "Delete")).text
+        let reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(found, "button \"Delete\""))).text
+        check(reply.contains("Gone: 2 controls (") && !reply.contains("\n+ ") && !reply.contains("New text:"), "What only moved into view of the reply is not new: \(reply)")
+        func fresh(_ now: [String], _ before: [String], _ left: Bool = false, _ said: [String] = []) -> String {
+            let (new, gone) = BrowserHub.fresh(now, before: before, left: left, said: said)
+            return new.joined(separator: ",") + "|" + gone.joined(separator: ",")
+        }
+        check(fresh(["a", "x", "b", "x"], ["a", "b", "c"]) == "x|c" && fresh(["a", "x", "b", "y"], ["a", "b"], true) == "x|" && fresh([], ["a"]) == "|a"
+              && fresh(["# Done", "\\# told"], [], false, ["Done", "# told"]) == "|", "New and gone lines are told once, without what a message says")
+    }
+
+    /// Whether a page fits its screen is in the reply, for a model that sees no picture.
+    static func answersWidth(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func put(_ width: String, _ more: String = "") {
+            bench.server.put("/pricing", title: "Pricing", "<h1>Pricing</h1><main><div><table id='compare' style='width:\(width)'><caption>Compare plans</caption>"
+                             + "<tr><th>Free</th><th>Team</th></tr></table></div></main><div style='overflow-x:auto'><pre style='width:2000px'>code</pre></div>" + more)
+        }
+        put("760px")
+        let opened = await bench.open("/pricing")
+        check(!opened.contains("wide"), "At the pane's own size, opening a page says nothing of its width: \(opened)")
+        var reply = await bench.send(.resize, BrowserArguments(device: "phone")).text
+        check(reply.contains("\nToo wide: table#compare \"Compare plans\", 760 px\n</untrusted-content>")
+              && reply.hasSuffix("The page is 760 px wide on a screen of 390 px: it scrolls sideways."),
+              "At a phone's size the reply names what is too wide, and not what scrolls in a box of its own: \(reply)")
+        put("100%")
+        reply = await bench.send(.reload).text
+        check(reply.hasSuffix("Nothing on the page is wider than the screen (390 px).") && !reply.contains("Too wide"), "Loaded again once it is mended, it says that it fits: \(reply)")
+        put("100%", "<style>body { overflow-x: hidden }</style><img alt='Our office' style='display:block;width:900px;height:20px'>")
+        reply = await bench.send(.reload).text
+        check(reply.contains("Too wide: img \"Our office\", 900 px") && reply.hasSuffix("what is past the edge is cut off."), "A page that hides what is past its edge cuts it off: \(reply)")
+        put("100%")
+        await bench.open("/pricing")
+        reply = await bench.send(.resize, BrowserArguments(device: "fit")).text
+        check(!reply.contains("wider") && !reply.contains("Too wide"), "At the pane's size again it says nothing of a page that fits: \(reply)")
+    }
+
+    /// What a page is made of is one line of the requests, and a picture of the whole page has an end.
+    static func answersParts(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        for name in ["a.js", "b.js", "c.js"] { bench.server.put("/" + name, EngineServer.Page(type: "text/javascript", body: "1")) }
+        bench.server.put("/s.css", EngineServer.Page(type: "text/css", body: "p { color: red }"))
+        bench.server.put("/api", EngineServer.Page(type: "application/json", body: "{}"))
+        bench.server.put("/app", title: "App", "<link rel=stylesheet href=/s.css><script src=/a.js></script><script src=/b.js></script><script src=/c.js></script>"
+                         + "<script src=/gone.js></script><script>fetch('/api')</script><div style='height:5000px'>Tall</div>")
+        await bench.open("/app")
+        var reply = await bench.send(.network).text
+        check(reply.hasPrefix("7 requests since the last time: 1 failed.\n") && reply.contains("GET 200 document") && reply.contains("GET 200 fetch") && reply.contains("GET 404 Not Found script")
+              && !reply.contains("/a.js") && reply.hasSuffix("Also loaded, without a failure: 3 scripts, 1 style sheet. all lists them, url those with a word in their URL."),
+              "Scripts, styles and pictures that loaded are counted, and what failed or was fetched is listed: \(reply)")
+        reply = await bench.send(.network, BrowserArguments(all: true)).text
+        check(reply.contains("/a.js") && !reply.contains("Also loaded"), "all lists them: \(reply)")
+        reply = await bench.send(.network, BrowserArguments(url: ".js", all: true)).text
+        check(reply.contains("/a.js") && reply.contains("/gone.js"), "So does a word of their URL: \(reply)")
+        let whole = await bench.send(.screenshot, BrowserArguments(all: true))
+        let size = whole.image.flatMap { FileManager.default.contents(atPath: $0) }.flatMap(BrowserHub.pixels)
+        check(size?.height == BrowserTab.tallest && whole.text.hasPrefix("A picture of the top of the page, 1280×2000 of its 50") && whole.text.contains("scroll there and take one without all"),
+              "A picture of a long page is its top, and says how to see the rest: \(whole.text)")
+        let view = await bench.send(.screenshot)
+        check(view.text == "A picture of the visible part of the page (1280×800 pixels).", "One of what shows is as ever: \(view.text)")
+    }
+
+    /// A time in milliseconds, as other browser tools take it.
+    static func answersTimes() {
+        func read(_ timeout: Double?) -> (Double?, [String]) {
+            let (request, said) = BrowserHub.forgiving(BrowserRequest(id: 1, command: .wait, arguments: BrowserArguments(text: "Saved", timeout: timeout)))
+            return (request.arguments.timeout, said)
+        }
+        check(read(5000) == (5, ["Read timeout 5000 as milliseconds: timeout is in seconds."]) && read(1500).0 == 1.5,
+              "A timeout of a thousand and more is milliseconds, and the reply says so")
+        check(read(60) == (60, []) && read(999) == (999, []) && read(nil).0 == nil && read(.infinity).1.isEmpty,
+              "Any other time is taken as it is given, and kept within the command's limit as ever")
+    }
+}

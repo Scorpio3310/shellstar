@@ -203,6 +203,7 @@ extension BrowserHub {
         func contains(_ text: String) async throws -> Bool { try await inner.contains(text) }
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
         func notices() async throws -> PageNotices { try await inner.notices() }
+        func wide() async throws -> PageWidth { try await inner.wide() }
     }
 
     // MARK: The chat's tabs

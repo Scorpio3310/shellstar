@@ -16,7 +16,8 @@
 #
 # Only in a virtual machine: it runs what it downloads. It needs Node.js and build/SwiftTests (Tests/build-checks.sh), or
 # another one in SHELLSTAR_LIVE_CHECKS. Everything is in ~/shellstar-check/live/<harness> (or in SHELLSTAR_LIVE_DIR): its
-# out folder keeps the wire, the shape, the steps and the server's requests. To have later runs compared with a green one,
+# out folder keeps the wire, the shape, the steps and the server's requests, and the harness and its home go at the end
+# (SHELLSTAR_LIVE_KEEP=1 leaves them). To have later runs compared with a green one,
 # copy its out/shape.txt to Tests/live/shapes/<harness>.txt. The green run's version goes into HarnessChecked.versions.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -83,7 +84,7 @@ port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", (
 case "$harness" in claude) server=fake-anthropic ;; codex) server=fake-openai ;; *) server=fake-chat ;; esac
 node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$project" > "$work/out/server/errors.log" 2>&1 &
 serving=$!
-trap 'kill $serving 2> /dev/null; rm -rf "$work/tools"' EXIT
+trap 'kill $serving 2> /dev/null; [ -n "${SHELLSTAR_LIVE_KEEP:-}" ] || rm -rf "$work/tools" "$work/home"' EXIT
 base=http://127.0.0.1:$port
 for _ in $(seq 50); do curl -fs "$base/v1/models" > /dev/null && break; sleep 0.1; done
 curl -fs "$base/v1/models" > /dev/null || fail "the canned server does not answer: $work/out/server/errors.log"

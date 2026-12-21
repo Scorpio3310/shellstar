@@ -687,6 +687,10 @@ struct Tests {
                 try renderSlash(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "approval" {
+                try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "instructions" {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -889,6 +893,7 @@ struct Tests {
 
     static func run(_ temp: URL) async throws {
         // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "security" { try await security(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
@@ -1744,6 +1749,7 @@ struct Tests {
         try await chatAttachments(temp)
         chatSyntax()
         try await instructions(temp)
+        try await security(temp)
     }
 
     // MARK: Which version a harness is, and its update

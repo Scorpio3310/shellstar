@@ -247,6 +247,22 @@ struct Tests {
             sleep(120)
             exit(0)
         }
+        // A stand-in for the app's helper as it becomes a harness (`EngineRun.perform`, from a task): it becomes the
+        // program its words name, with SHELLSTAR_TEST_THEN as this variable. See `acpSignals`.
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "become" {
+            var values = ProcessInfo.processInfo.environment
+            values["SHELLSTAR_TEST_STANDIN"] = values.removeValue(forKey: "SHELLSTAR_TEST_THEN")
+            let words = Array(CommandLine.arguments.dropFirst())
+            Task.detached { EngineRun.perform(.become(words[0], Array(words.dropFirst()), values)) }
+            dispatchMain()
+        }
+        // The signals this program was started with blocked, by number.
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "mask" {
+            var blocked = sigset_t()
+            pthread_sigmask(SIG_BLOCK, nil, &blocked)
+            print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
+            exit(0)
+        }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
         scratch.append(temp)

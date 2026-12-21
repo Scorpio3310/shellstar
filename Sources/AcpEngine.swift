@@ -89,6 +89,8 @@ actor AcpEngine: ChatEngine {
     /// The turn that runs.
     private var turn: String?
     private var turns = 0, messages = 0, texts = 0
+    /// The requests to the model of the turn that runs that failed, which the agent tries again by itself.
+    private var failedRequests = 0
     /// `session/load` is saying the session's turns again.
     private var loading = false
     /// The engine is starting its program again on the same session, after a model it was not started with, and what
@@ -639,6 +641,7 @@ actor AcpEngine: ChatEngine {
 
     /// A piece of the agent's text or thinking. Qwen Code says each request's tokens in the `_meta` of an empty one.
     private func chunk(_ update: AcpJSON, thought: Bool) {
+        if let request = update["_meta"]?["executionLifecycle"], !loading { lifecycle(request) }
         if let tokens = update["_meta"]?["usage"], !loading {
             let input = tokens["inputTokens"]?.int, output = tokens["outputTokens"]?.int, cached = tokens["cachedReadTokens"]?.int
             // Its input counts the cached tokens too, as OpenAI's prompt_tokens does: `input` is those read anew.
@@ -661,6 +664,20 @@ actor AcpEngine: ChatEngine {
         }
         guard let id = segment?.id else { return }
         emit(thought ? .thinkingDelta(id: id, text) : .textDelta(id: id, text))
+    }
+
+    /// Qwen Code's word of each request to the model, in an empty piece of its reply: one that failed it tries again by
+    /// itself, for a minute and a half or so, and only then answers the prompt with the error. Until then the turn
+    /// says so, as Pi's does, rather than seem to read the prompt for good.
+    private func lifecycle(_ request: AcpJSON) {
+        guard request["kind"]?.string == "request", request["phase"]?.string == "ended", request["outcome"]?.string == "error",
+              let turn else { return }
+        failedRequests += 1
+        emit(.notice(id: "\(turn)-retry", ChatNote(level: .warning, text: Self.retrying(harness),
+                                                    retry: ChatNote.Retry(attempt: failedRequests + 1, attempts: nil))))
+    }
+    static func retrying(_ harness: String) -> String {
+        "The model’s server did not answer. \(Harness.named(harness).name) is trying again"
     }
 
     /// The text or the thinking that was being written is whole.
@@ -793,6 +810,7 @@ actor AcpEngine: ChatEngine {
             emit(.toolInput(id: toolID, Acp.plain(input)))
         }
         look(toolID, call)
+        proposed(toolID, call)
         asking += 1
         if let parts = AcpHarness.question(call), !parts.isEmpty {
             let id = unique("question:" + toolID)
@@ -817,6 +835,22 @@ actor AcpEngine: ChatEngine {
         let id = unique("approval:" + toolID)
         approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking)
         emit(.approval(id: id, approval))
+    }
+
+    /// The change an edit asks to make, shown before it is allowed. Qwen Code says it as a diff in the request alone,
+    /// its call having said only "Edit" with no input; an agent that sends no diff has one from its input, which the
+    /// call's end makes again from what it wrote (see `tool`).
+    private func proposed(_ id: String, _ call: AcpJSON) {
+        guard let known = tools[id], !known.done, !known.diffed else { return }
+        let existed = known.existed
+        var diffs = Acp.diffs(call["content"]) { existed[$0] }
+        if !diffs.isEmpty {
+            tools[id]?.diffed = true
+        } else if known.kind == .edit {
+            diffs = AcpHarness.diffs(input: known.input, output: nil) { existed[$0] }
+        }
+        guard !diffs.isEmpty else { return }
+        emit(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs)))
     }
 
     private func unique(_ id: String) -> String {
@@ -862,14 +896,21 @@ actor AcpEngine: ChatEngine {
         turns += 1
         let id = "\(tag)-turn-\(turns)"
         turn = id
+        failedRequests = 0
         emit(.turnStarted(id: id))
         return id
     }
 
     private func close(_ stop: ChatTurn.Stop) {
-        guard turn != nil else { return }
+        guard let ending = turn else { return }
         endSegment()
         replayed = nil
+        // Once the turn is over, the word of the tries again says how many there were.
+        if failedRequests > 0 {
+            let times = failedRequests == 1 ? "once" : "\(failedRequests) times"
+            emit(.notice(id: "\(ending)-retry", ChatNote(level: .warning, text: "The model’s server did not answer \(times).")))
+        }
+        failedRequests = 0
         turn = nil
         tools = tools.filter { !$0.value.done }
         emit(.turnEnded(stop, usage: loading || usage == ChatUsage() ? nil : usage))

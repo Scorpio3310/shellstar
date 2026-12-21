@@ -353,15 +353,21 @@ extension ChatLaunch {
     /// Claude Code's stream-json options or Codex's `app-server`. Everything else stays as `make` set it: the shell,
     /// the environment, Block Internet's profile and the chat's proxy. Only a chat for the window can be one.
     /// `adding`: variables of the harness's own that only its stream takes, such as Claude Code's for its task list.
-    func piped(_ words: [String], adding extra: [String: String] = [:]) throws -> ChatLaunch {
-        guard !words.isEmpty, words.allSatisfy(printable) else { throw LauncherError.invalid }
-        guard extra.allSatisfy({ !$0.key.isEmpty && $0.key.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }
-                                 && printable($0.value) }) else { throw LauncherError.invalid }
+    /// The launch's environment by name.
+    var values: [String: String] {
         var values: [String: String] = [:]
         for entry in environment {
             guard let cut = entry.firstIndex(of: "=") else { continue }
             values[String(entry[..<cut])] = String(entry[entry.index(after: cut)...])
         }
+        return values
+    }
+
+    func piped(_ words: [String], adding extra: [String: String] = [:]) throws -> ChatLaunch {
+        guard !words.isEmpty, words.allSatisfy(printable) else { throw LauncherError.invalid }
+        guard extra.allSatisfy({ !$0.key.isEmpty && $0.key.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }
+                                 && printable($0.value) }) else { throw LauncherError.invalid }
+        var values = self.values
         guard values["SHELLSTAR_EMBEDDED"] == "1" else { throw LauncherError.invalid }
         values["SHELLSTAR_EMBEDDED"] = Self.pipes
         values[Self.pipeWordsVariable] = words.joined(separator: "\n")

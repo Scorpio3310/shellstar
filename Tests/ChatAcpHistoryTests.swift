@@ -226,6 +226,23 @@ extension Tests {
               "acp: the script makes the stand-in before the tool runs beside it, and its exit takes it away")
     }
 
+    /// A harness the app's helper becomes starts with no signal blocked, though the helper works out what to run on a
+    /// thread of the concurrency pool, whose signals are. Goose's agent, started with SIGCHLD blocked, never heard that
+    /// a command it ran had ended, and no harness heard the app's HUP or TERM.
+    static func acpSignals() throws {
+        let me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: me)
+        process.arguments = [me]
+        process.environment = ["SHELLSTAR_TEST_STANDIN": "become", "SHELLSTAR_TEST_THEN": "mask", "PATH": "/usr/bin:/bin"]
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        let blocked = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        check(process.terminationStatus == 0 && blocked == "\n", "acp: the harness the helper becomes has no signal blocked: \(blocked)")
+    }
+
     /// The folder's instructions reach Goose's agent on pipes through its Top Of Mind extension, after the person's own.
     static func acpGooseInstructions() throws {
         let script = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)

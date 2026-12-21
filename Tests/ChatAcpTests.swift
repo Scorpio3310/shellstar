@@ -353,6 +353,10 @@ extension Tests {
         try acpListed()
         try await acpOverwrites()
         try acpStandInFolder()
+        try acpSignals()
+        acpOpenCodeAsks()
+        try await acpQwenRetries()
+        try await acpProposedEdits()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }
@@ -828,6 +832,119 @@ private extension ChatTurn {
 }
 
 extension Tests {
+    /// OpenCode's Build agent asks before it edits or runs a command in the Chat view, and so does the General one it
+    /// hands tasks to; Plan asks before a command and still refuses edits, as its own rules come before the agent's.
+    /// What the launch has in OpenCode's variable already, the app's browser among it, stays as it was.
+    static func acpOpenCodeAsks() {
+        let variable = BrowserWiring.opencodeVariable
+        let made = AcpHarness.environment("opencode", existing: [:])[variable].flatMap(OrderedJSON.parse)
+        func rules(_ config: OrderedJSON?, _ agent: String) -> [String: String] {
+            guard case .object(let members)? = config, case .object(let agents)? = members[member: "agent"],
+                  case .object(let settings)? = agents[member: agent], case .object(let rules)? = settings[member: "permission"] else { return [:] }
+            return Dictionary(rules.compactMap { if case .string(let action) = $0.value { ($0.key, action) } else { nil } }) { $1 }
+        }
+        check(rules(made, "build") == ["edit": "ask", "bash": "ask"] && rules(made, "general") == ["edit": "ask", "bash": "ask"]
+              && rules(made, "plan") == ["bash": "ask"], "acp: OpenCode's Build and General agents ask before edits and commands, Plan before commands")
+        if case .object(let members)? = made {
+            check(members[member: "permission"] == nil, "acp: OpenCode gets no rules of the top level, which would undo Plan's refusal of edits")
+        }
+        let browser = BrowserWiring.opencodeRule
+        let existing = #"{"mcp":{"shellstar-browser":{"type":"local"}},"agent":{"build":{"permission":{"\#(browser)":"allow","bash":"allow"}},"plan":{"permission":"deny"}}}"#
+        let merged = AcpHarness.environment("opencode", existing: [variable: existing])[variable].flatMap(OrderedJSON.parse)
+        check(rules(merged, "build") == [browser: "allow", "bash": "ask", "edit": "ask"] && rules(merged, "plan") == ["*": "deny", "bash": "ask"],
+              "acp: the browser's allow stays, OpenCode's short form keeps its action, and the asks come last: \(rules(merged, "build")) \(rules(merged, "plan"))")
+        if case .object(let members)? = merged {
+            check(members.first?.key == "mcp" && members[member: "mcp"] == OrderedJSON.parse(#"{"shellstar-browser":{"type":"local"}}"#),
+                  "acp: the rest of the launch's configuration stays as it was")
+        }
+        check(AcpHarness.environment("opencode", existing: [variable: "[1]"]).isEmpty && AcpHarness.environment("qwen", existing: [:]).isEmpty,
+              "acp: a configuration that is not an object, and other agents, get nothing")
+    }
+
+    /// Qwen Code tries a failed request to the model again by itself, for a minute and a half or so, and says each failure
+    /// only in an empty piece of its reply: the chat says it is trying again, as Pi's does, and once Qwen Code answers
+    /// the prompt with the error, the turn ends with it, which shows its error card.
+    static func acpQwenRetries() async throws {
+        func failed(_ n: Int) -> AcpScript.Step {
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""},"_meta":{"executionLifecycle":{"v":1,"kind":"request","executionId":"e\#(n)","phase":"ended","outcome":"error"}}}}}"#)
+        }
+        let begun = AcpJSON.parse(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":""},"_meta":{"executionLifecycle":{"v":1,"kind":"request","executionId":"e1","phase":"started"}}}}}"#)!.text
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        func script(_ end: [AcpScript.Step]) -> AcpScript {
+            AcpScript([
+                .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+                .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Say hello"}]}}"#),
+                .agent(begun), failed(1), failed(2),
+            ] + end)
+        }
+        let trying = script([.app(#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#)])
+        let engine = AcpEngine(harness: "qwen") { _, _ in trying.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Say hello"))
+        var chat = await watch.wait { $0.acpNotices.first?.retry?.attempt == 3 }
+        let note = chat.acpNotices.first
+        check(chat.acpNotices.count == 1 && note?.level == .warning && note?.text == AcpEngine.retrying("qwen") && note?.retry?.attempt == 3
+              && chat.session.status == .retrying,
+              "acp: Qwen Code's failed requests say it is trying again, in one notice: \(chat.acpNotices) \(chat.session.status)")
+        await engine.stop()
+
+        let failing = script([.agent(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Connection error. (cause: connect ECONNREFUSED 127.0.0.1:18599)"}}"#)])
+        let second = AcpEngine(harness: "qwen") { _, _ in failing.connection }
+        let again = AcpWatch(second)
+        try await second.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask))
+        try await second.send(ChatUserMessage(text: "Say hello"))
+        chat = await again.wait { $0.turns.last?.stop != nil }
+        check(chat.turns.last?.stop == .error("Connection error. (cause: connect ECONNREFUSED 127.0.0.1:18599)")
+              && chat.acpNotices.map(\.text) == ["The model’s server did not answer 2 times."] && chat.acpNotices.first?.retry == nil,
+              "acp: the prompt's error ends the turn with it, and the notice says how many tries failed: \(chat.turns.last?.stop.map { "\($0)" } ?? "-") \(chat.acpNotices)")
+        await second.stop()
+    }
+
+    /// The change an edit asks to make is on its card before it is allowed: Qwen Code says it as a diff in the request
+    /// alone, and another agent's input says what it replaces.
+    static func acpProposedEdits() async throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-proposed-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        scratch.append(temp)
+        let file = temp.appendingPathComponent("edit-me.txt").path
+        try Data("canned line\nsecond line\n".utf8).write(to: URL(fileURLWithPath: file))
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        let options = #"[{"optionId":"proceed_once","name":"Allow","kind":"allow_once"},{"optionId":"cancel","name":"Reject","kind":"reject_once"}]"#
+        let call = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","status":"pending","title":"Edit","content":[],"locations":[],"kind":"edit","rawInput":{}}}}"#
+        let asked = #"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"ses_1","options":\#(options),"toolCall":{"toolCallId":"call_1","status":"pending","title":"edit-me.txt","content":[{"type":"diff","path":"\#(file)","oldText":"canned line\nsecond line\n","newText":"edited line\nsecond line\n"}],"locations":[{"path":"\#(file)"}]}}}"#
+        let goose = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call","toolCallId":"call_2","status":"pending","title":"edit","kind":"edit"}}}"#
+        let input = #"{"jsonrpc":"2.0","id":8,"method":"session/request_permission","params":{"sessionId":"ses_1","options":\#(options),"toolCall":{"toolCallId":"call_2","rawInput":{"path":"\#(file)","old_str":"second line","new_str":"last line"}}}}"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Edit it"}]}}"#),
+            .agent(call), .agent(asked),
+            .app(#"{"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"proceed_once"}}}"#),
+            .agent(goose), .agent(input),
+            .app(#"{"jsonrpc":"2.0","id":8,"result":{"outcome":{"outcome":"selected","optionId":"proceed_once"}}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
+        ])
+        let engine = AcpEngine(harness: "qwen") { _, _ in script.connection }
+        let watch = AcpWatch(engine, folder: temp.path)
+        try await engine.start(ChatStart(folder: temp.path, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Edit it"))
+        var chat = await watch.wait { $0.pendingApproval != nil }
+        var diff = chat.acpCalls.first?.diffs.first
+        check(chat.pendingApproval != nil && diff?.path == file && diff?.added == 1 && diff?.removed == 1 && diff?.created == false,
+              "acp: Qwen Code's edit shows its diff before it is allowed: \(chat.acpCalls.first?.diffs ?? [])")
+        if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
+        chat = await watch.wait { $0.pendingApproval?.approval.tool == "call_2" }
+        diff = chat.acpCalls.last?.diffs.first
+        check(chat.pendingApproval?.approval.tool == "call_2" && diff?.path == file && diff?.added == 1 && diff?.removed == 1,
+              "acp: an edit whose request says only its input shows the change it asks to make: \(chat.acpCalls.last?.diffs ?? [])")
+        if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
+        chat = await watch.wait { $0.turns.last?.stop != nil }
+        check(chat.turns.last?.stop == .endTurn && script.mismatches.isEmpty, "acp: the edits are allowed and the turn ends: \(script.mismatches)")
+        await engine.stop()
+    }
+
     /// One harness's real agent, run with the canned model server: SHELLSTAR_ACP_HARNESS names it, SHELLSTAR_ACP_COMMAND
     /// is its command as a JSON array, where "{words}" stands for the engine's words, and SHELLSTAR_ACP_PROJECT the folder.
     /// Only in the VM, with a throwaway home and the canned model server (see the research's `acp-live` folder).
@@ -841,7 +958,11 @@ extension Tests {
         // NAME for the agent again.
         var values = given.filter { !$0.key.hasPrefix("SHELLSTAR_ACP_") && $0.key != "SHELLSTAR_TEST_ONLY" }
         for (key, value) in given where key.hasPrefix("SHELLSTAR_ACP_SET_") { values[String(key.dropFirst("SHELLSTAR_ACP_SET_".count))] = value }
+        // What the app gives the agent's program over the launch's environment, as the Chat view starts it.
+        values.merge(AcpHarness.environment(harness, existing: values)) { $1 }
         let environment = values.map { "\($0.key)=\($0.value)" }
+        // SHELLSTAR_ACP_MUST_ASK=1: the agent is to ask before the command, in Ask First.
+        let mustAsk = given["SHELLSTAR_ACP_MUST_ASK"] == "1"
         var failed = 0
         func say(_ step: String, _ fine: Bool, _ detail: String = "") {
             if !fine { failed += 1 }
@@ -864,6 +985,21 @@ extension Tests {
         await watch.quiet(.milliseconds(300))
         let session = watch.chat.session.id
         say("start", session != nil, "session \(session ?? "-")")
+
+        // SHELLSTAR_ACP_FAILING=1: the agent's model server is down. The turn says it is trying again, where the agent
+        // says so, and ends with the error.
+        if given["SHELLSTAR_ACP_FAILING"] == "1" {
+            try await first.send(ChatUserMessage(text: "Say hello"))
+            let retried = await watch.wait(.seconds(60)) { $0.session.status == .retrying || acpEnded($0) >= 1 }
+            say("retrying", retried.session.status == .retrying, "status \(retried.session.status) notices \(retried.acpNotices.map(\.text))")
+            let over = await watch.wait(.seconds(240)) { acpEnded($0) >= 1 }
+            let stop = over.turns.last?.stop
+            say("failed", { if case .error(let words)? = stop { words?.isEmpty == false } else { false } }(),
+                "stop \(stop.map { "\($0)" } ?? "-") notices \(over.acpNotices.map(\.text))")
+            await first.stop()
+            print("LIVE \(harness) done, \(failed) failed")
+            exit(failed == 0 ? 0 : 1)
+        }
         say("offers", true, "modes \(first.modes.map(\.id)) models \(first.models.map { "\($0.id)=\($0.engineModel ?? "-")" }) "
             + "efforts \(first.efforts) commands \(first.commands.prefix(12).map(\.name)) capabilities \(first.capabilities)")
 
@@ -881,7 +1017,7 @@ extension Tests {
             say("asks", once != nil, "\(approval.kind) \"\(approval.summary)\" offers \(approval.choices.map { "\($0.option)=\($0.label ?? "-")" })")
             if let once { try await first.respond(to: asked.id, choosing: once.id) }
         } else {
-            say("asks", true, "no approval: it ran without asking")
+            say("asks", !mustAsk, "no approval: it ran without asking")
         }
         chat = await watch.wait(.seconds(60)) { acpEnded($0) >= 2 }
         let tool = chat.turns.last?.items.compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { call } else { nil } }.first
@@ -914,6 +1050,27 @@ extension Tests {
         try await second.send(ChatUserMessage(text: "After resuming, say hello"))
         chat = await again.wait(.seconds(60)) { $0.turns.last?.stop != nil && $0.acpUsers.last == "After resuming, say hello" }
         say("resume", chat.turns.last?.stop == .endTurn && again.chat.session.id == session, "session \(again.chat.session.id ?? "-")")
+
+        // SHELLSTAR_ACP_EDIT=1: an edit it asks about shows its change before it is allowed.
+        if given["SHELLSTAR_ACP_EDIT"] == "1" {
+            let ended = acpEnded(again.chat)
+            try await second.send(ChatUserMessage(text: "[edit edit-me.txt] Edit the file"))
+            chat = await again.wait(.seconds(60)) { $0.pendingApproval?.approval.kind == .edit || acpEnded($0) > ended }
+            if let asked = chat.pendingApproval {
+                let call = chat.acpItems.lazy.compactMap { item -> ChatToolCall? in
+                    guard item.id == asked.approval.tool, case .tool(let call) = item.content else { return nil }
+                    return call
+                }.first
+                say("proposed", call?.diffs.first.map { $0.added > 0 && $0.removed > 0 } == true,
+                    "\(asked.approval.summary): \(call?.diffs.map { "\(($0.path as NSString).lastPathComponent) +\($0.added) -\($0.removed)" } ?? [])")
+                if let once = asked.approval.choices.first(where: { $0.option == .once }) { try await second.respond(to: asked.id, choosing: once.id) }
+            } else {
+                say("proposed", false, "no approval for the edit")
+            }
+            chat = await again.wait(.seconds(60)) { acpEnded($0) > ended }
+            let edited = (try? String(contentsOfFile: project + "/edit-me.txt", encoding: .utf8)) ?? ""
+            say("edit", acpEnded(chat) > ended && edited.contains("edited line"), "file \(edited.prefix(30).debugDescription)")
+        }
         await second.stop()
         print("LIVE \(harness) done, \(failed) failed")
         exit(failed == 0 ? 0 : 1)

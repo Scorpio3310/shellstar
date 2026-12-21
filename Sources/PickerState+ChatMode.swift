@@ -80,7 +80,7 @@ extension PickerState {
             return AcpEngine(harness: tool, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, setup: setup)
-                return .pipe(try run.start(launch, words: words))
+                return .pipe(try run.start(launch, words: words, adding: AcpHarness.environment(tool, existing: launch.values)))
             })
         case "pi":
             let run = chat.pipeRun()

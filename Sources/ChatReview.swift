@@ -264,6 +264,14 @@ struct ChatChangesStrip: View {
         }
     }
 
+    /// What the strip shows: what the turn that runs has changed so far and the person has not taken back. Nothing
+    /// while an earlier message is written again, nor once the turn is over, also after a move to the terminal and
+    /// back or a relaunch: the turn's card in the column says it then.
+    @MainActor static func files(of conversation: ChatSessionController) -> [DiffModel] {
+        guard conversation.editing == nil, let open = conversation.transcript.openTurn else { return [] }
+        return ChatRevert.remaining(ChatChanges.of(open), reverted: conversation.reverted)
+    }
+
     /// The files' names, the first few.
     static func names(_ files: [DiffModel], folder: String) -> String {
         let names = files.prefix(3).map { ($0.path as NSString).lastPathComponent }

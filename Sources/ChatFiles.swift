@@ -78,24 +78,56 @@ enum ChatFiles {
         return link.flatMap(URL.init(string:))
     }
 
-    /// Whether a file is one to read in its own app rather than in an editor: a picture, a PDF, a movie.
+    /// Whether a file is one to read in its own app rather than in an editor: a picture, a PDF, a movie. Never code,
+    /// whatever the system takes it for.
     static func viewed(_ url: URL) -> Bool {
-        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        guard !written(url), let type = UTType(filenameExtension: url.pathExtension) else { return false }
         return [UTType.image, .pdf, .audiovisualContent].contains { type.conforms(to: $0) }
     }
 
-    /// Opens the file in the person's editor, at the line where it takes one, or in the app that opens it.
+    /// Code that the system takes for something else: TypeScript's `.ts` and `.mts` are MPEG transport streams to it,
+    /// which QuickTime Player opens, and Elixir's `.exs` a Logic sampler instrument.
+    static let mistaken: Set<String> = ["ts", "mts", "cts", "exs"]
+
+    /// Whether a file opens as text even where the system would choose another app for it, or none: code it takes for
+    /// something else, and a file of a kind it does not know, such as `.go`, `.rs`, `.vue` or a `Makefile`.
+    static func written(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if mistaken.contains(ext) { return true }
+        guard let type = UTType(filenameExtension: ext) else { return true }
+        return type.isDynamic
+    }
+
+    /// The app that opens code where the person has no editor: the one the Mac opens source code with, else its plain
+    /// text app, else TextEdit. Never the app the system would guess from the file's extension.
+    @MainActor static func textApp() -> URL {
+        let workspace = NSWorkspace.shared
+        return workspace.urlForApplication(toOpen: .sourceCode) ?? workspace.urlForApplication(toOpen: .plainText)
+            ?? URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+    }
+
+    /// Opens a file of code in the text app, or any other file in the app that opens it.
+    @MainActor private static func fallback(_ url: URL) {
+        guard written(url) else {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        NSWorkspace.shared.open([url], withApplicationAt: textApp(), configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// Opens the file in the person's editor, at the line where it takes one, or in the app that opens it. Code goes
+    /// to the editor, or to the text app where there is none (`written`).
     @MainActor static func open(_ url: URL, line: Int? = nil, editor: String?) {
         var directory: ObjCBool = false
         let folder = FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) && directory.boolValue
         guard let editor, !viewed(url), !folder else {
-            if folder { reveal(url) } else { NSWorkspace.shared.open(url) }
+            if folder { reveal(url) } else { fallback(url) }
             return
         }
         if let line, let link = lineLink(editor, path: url.path, line: line), NSWorkspace.shared.open(link) { return }
         let path = url.path
         Task {
-            if await !Editor.open(path, with: editor) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+            if await !Editor.open(path, with: editor) { fallback(URL(fileURLWithPath: path)) }
         }
     }
 

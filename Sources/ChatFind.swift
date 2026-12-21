@@ -146,15 +146,23 @@ struct ChatFindBar: View {
             .controlSize(.small)
             .fixedSize()
             .disabled(count == 0)
+            // Escape closes the bar wherever the keys are, as Safari's does; in the field it is the field's own.
             Button("Done") { close() }
                 .controlSize(.small)
+                .keyboardShortcut(.cancelAction)
         }
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
         .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
-        .onAppear { focused = true }
-        .onChange(of: conversation.find.asked) { focused = true }
+        // ⌘F puts the keys in the field, also when they were in the composer. A field that slides in may not be in the
+        // window yet when it appears, and focus asked then is lost: it is asked again as it comes in.
+        .task(id: conversation.find.asked) {
+            for wait in [0, 50, 100, 200] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                focused = true
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Find in Conversation")
     }

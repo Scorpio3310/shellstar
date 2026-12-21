@@ -24,6 +24,7 @@ extension Tests {
         try await chatStateSwitch(root)
         try await chatStateFresh(root)
         try await chatStateCodexAskFirst(root)
+        try await chatStateRevertsKept(root)
         try await chatStateRefused()
         try await chatStateCodex(root)
         try chatStateClaudeHistory(root)
@@ -360,6 +361,51 @@ extension Tests {
         _ = await chat.switchToChat()
         check(await until { chat.running } && chat.conversation?.permission == .bypass,
               "A mode the person chose in the terminal is the one it goes on in")
+        chats.close(chat)
+        _ = await until { !chats.busy }
+    }
+
+    /// QA round 3: a change taken back in the Review sheet came back as "1 file changed" after a move to the terminal
+    /// and back, and after a relaunch. The strip is only for the turn that runs, and what was taken back stays so.
+    static func chatStateRevertsKept(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let engine = FakeChatEngine()
+        chats.chatMode.engine = { _, _ in engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        chats.chatMode.resume = { _, _, _ in }
+        let folder = root.appendingPathComponent("reverts-kept").path
+        let chat = OpenChat.still(folder: folder, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "4b1c2d3e-5f6a-4b7c-8d9e-0f1a2b3c4d5e")
+        chats.add(chat)
+        _ = await chat.switchToChat()
+        guard let first = chat.conversation else { check(false, "The chat moves to the Chat view"); return }
+        _ = await until { chat.running }
+
+        // A turn edits the cart, and the strip over the composer says so while it runs.
+        let cart = DiffModel(path: folder + "/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
+            DiffModel.Line(kind: .removed, text: "const total = subtotal;"), DiffModel.Line(kind: .added, text: "const total = subtotal - discount;")])])
+        try await first.send("Take the discount off")
+        await engine.say(.toolStarted(id: "edit-1", name: "Edit", kind: .edit, title: "src/cart.ts"))
+        await engine.say(.toolUpdated(id: "edit-1", ChatToolUpdate(diffs: [cart])))
+        await engine.say(.toolFinished(id: "edit-1", output: "", failed: false))
+        check(await until { ChatChangesStrip.files(of: first).map(\.path) == [cart.path] }, "While the turn runs, the strip shows its change")
+        // Taken back as Review's Revert File does, while the turn still runs: the strip leaves it out.
+        first.reverted.insert(ChatRevert.whole(cart.path))
+        first.untold.append("src/cart.ts")
+        check(ChatChangesStrip.files(of: first).isEmpty && first.standing.isEmpty, "A file taken back leaves the strip and the chat's changes")
+        first.reverted = []
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { first.status == .idle } && ChatChangesStrip.files(of: first).isEmpty,
+              "Once the turn is over, the strip goes: the turn's card in the column says what it changed")
+        first.reverted.insert(ChatRevert.whole(cart.path))
+
+        // To the terminal and back: a new conversation, read again, that still has the file taken back.
+        _ = await chat.switchToTerminal()
+        _ = await chat.switchToChat()
+        guard let second = chat.conversation, second !== first else { check(false, "It moves to the Chat view again"); return }
+        check(second.reverted == first.reverted && second.untold == ["src/cart.ts"] && ChatChangesStrip.files(of: second).isEmpty,
+              "Back from the terminal, what was taken back stays taken back, and the harness is still to be told: \(second.reverted) \(second.untold)")
         chats.close(chat)
         _ = await until { !chats.busy }
     }

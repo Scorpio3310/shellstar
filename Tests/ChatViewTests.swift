@@ -122,6 +122,7 @@ extension Tests {
         try await chatViewMenu(root)
         try await chatViewKeys(root)
         chatViewScroll()
+        try await chatViewFollows(root)
         chatViewDiffWidth()
         try await chatViewMove(root)
         try await chatConversation()
@@ -290,6 +291,30 @@ extension Tests {
               && ChatApprovalWords.resolved(ChatApproval(tool: nil, kind: .execute, summary: "", resolution: .chosen(.always)), harness: "codex")
                 == "Allowed commands like this in all projects",
               "A rule kept for good says where: Claude Code's in the project's settings, Codex's for every project")
+        // QA round 3: Qwen's and Vibe's cards said Claude Code keeps the rule in .claude/settings.local.json.
+        let acpWords = ["qwen", "vibe", "omp", "goose", "opencode", "copilot", "hermes"].flatMap { harness in
+            [ChatApproval.Option.session, .always].flatMap { option in
+                [ChatToolCall.Kind.execute, .edit].flatMap { kind in
+                    [ChatApprovalWords.title(option, harness: harness, kind: kind), ChatApprovalWords.keeps(option, harness: harness, kind: kind) ?? ""]
+                }
+            }
+        }
+        check(acpWords.allSatisfy { !$0.contains(".claude") && !$0.contains("Claude Code") && !$0.contains("This Project") && !$0.contains(".codex") }
+              && ChatApprovalWords.keeps(.always, harness: "qwen") == "Qwen Code remembers this answer from now on."
+              && ChatApprovalWords.title(.always, harness: "vibe") == "Always Allow Commands Like This"
+              && ChatApprovalWords.resolved(ChatApproval(tool: nil, kind: .edit, summary: "", resolution: .chosen(.session)), harness: "qwen")
+                == "Always allowed edits like this",
+              "Another harness's answer that is remembered names that harness, and claims no file of Claude Code's or Codex's: \(acpWords)")
+        let named = ChatApproval(tool: nil, kind: .execute, summary: "Run echo", options: [.once, .session, .always, .deny], choices: [
+            ChatApprovalChoice(id: "proceed_once", label: "Allow", kind: .allowOnce, option: .once),
+            ChatApprovalChoice(id: "proceed_always_user", label: "Always Allow for user: echo *", kind: .allowAlways, option: .session),
+            ChatApprovalChoice(id: "proceed_always_project", label: "Always Allow in project: echo *", kind: .allowAlways, option: .always),
+            ChatApprovalChoice(id: "cancel", label: "Reject", kind: .rejectOnce, option: .deny)])
+        let qwenAnswers = ChatApprovalWords.answers(named, harness: "qwen")
+        let all = [qwenAnswers.deny].compactMap { $0 } + qwenAnswers.buttons + qwenAnswers.more
+        check(all.count == 4 && all.allSatisfy { $0.keeps == nil && !$0.help.contains("Claude") && !$0.title.contains("Claude") }
+              && all.map(\.title).contains("Always Allow in project: echo *"),
+              "Qwen's card has its own answers in its own words, and none says where Claude Code keeps a rule: \(all.map(\.help))")
         check(ChatApprovalWords.headline(both) == "Run this command?" && ChatApprovalWords.title(.session, harness: "claude") == "Allow Commands Like This for This Chat"
               && ChatApprovalWords.resolved(ChatApproval(tool: nil, kind: .execute, summary: "", resolution: .chosen(.deny)), harness: "claude") == "Denied",
               "The card's words")
@@ -730,6 +755,17 @@ extension Tests {
               "The person's own scroll away from the end, with a trackpad or with a mouse wheel's first tick, lets the column be")
         check(follow(at(1300, 500), pinned: false, from: at(1100, 500)) == (false, false),
               "Scrolled up to read, the column stays where it is as more comes in")
+        // QA round 3: the system's figures at the column's real end, as the offscreen window gives them: the container
+        // leaves out the composer's inset, which counted twice put the end 91 points too far.
+        let real = ChatScrollEnd(ScrollGeometry(contentOffset: CGPoint(x: 0, y: 2296), contentSize: CGSize(width: 760, height: 2725),
+                                                contentInsets: EdgeInsets(top: 0, leading: 0, bottom: 91, trailing: 0),
+                                                containerSize: CGSize(width: 760, height: 429)))
+        check(real.exact && real.reached && real.gap == 0, "At its real end, with the composer's inset under it, the column is at its end: \(real.gap)")
+        // A reply and an approval card went under the composer. A scroll phase the system had not ended, as
+        // a mouse wheel's can be, kept the column from following while words came in under it.
+        check(follow(at(1100, 600), scrolling: true) == (true, true) && follow(at(1000, 600, room: 300), scrolling: true) == (true, true)
+              && follow(at(1300, 500), pinned: false, scrolling: true, from: at(1100, 500)) == (false, false),
+              "A scroll phase left behind, with the column standing still, does not stop it following its end; scrolled up, it stays")
         check(follow(at(1100, 690), pinned: false, scrolling: true, from: at(1100, 500)) == (true, false)
               && follow(at(1100, 690), pinned: false, from: at(1100, 650)) == (true, true),
               "Scrolled back near the end, with a trackpad or a wheel, the column keeps to it again and goes the rest of the way")
@@ -746,6 +782,93 @@ extension Tests {
         ])])
         let fit = NSHostingController(rootView: ChatDiffView(diff: diff)).sizeThatFits(in: CGSize(width: 320, height: 2000))
         check(fit.width <= 320, "A diff's long line is cut at the column's edge, and the box is no wider than the column: \(fit.width)")
+    }
+
+    /// QA round 3: new replies and approval cards ended under the composer until the person scrolled. The real column,
+    /// in a window that is never shown, keeps its end in view as turns come, as words stream in and as a card asks.
+    static func chatViewFollows(_ root: URL) async throws {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("chat-view-follows")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = CartScript().folder
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "5e2d3c4b-6a7f-4c8d-9e0f-1a2b3c4d5e6f")
+        terminals.add(chat)
+        let fake = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(nil)
+        state.show(chat)
+
+        let host = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        host.frame = NSRect(x: 0, y: 0, width: 760, height: 520)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+            terminals.close(chat)
+        }
+        func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+        // How far the column's end is under the bottom of what shows, and the figures it is made of, for the message.
+        func gap() -> (CGFloat, String) {
+            host.layoutSubtreeIfNeeded()
+            guard let scroll = scrolls(host).max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
+                  let document = scroll.documentView else { return (.infinity, "no scroll view") }
+            let clip = scroll.contentView.bounds, insets = scroll.contentView.contentInsets
+            let end = document.frame.height + insets.bottom
+            let shown = document.isFlipped ? clip.maxY : end - clip.minY
+            return (end - shown, "document \(document.frame.height), clip \(clip), insets \(insets.bottom)")
+        }
+        func settled() async -> (CGFloat, String) {
+            var last = gap()
+            for _ in 0 ..< 30 {
+                try? await Task.sleep(for: .milliseconds(50))
+                let now = gap()
+                if abs(now.0 - last.0) < 0.5, abs(now.0) <= 2 { return now }
+                last = now
+            }
+            return last
+        }
+        let story = (0 ..< 40).map { "word\($0)" }.joined(separator: " ")
+        for number in 1 ... 6 {
+            try await conversation.send("Message \(number)")
+            for _ in 0 ..< 4 { await fake.say(.textDelta(id: "reply-\(number)", story + "\n\n")) }
+            await fake.say(.turnEnded(.endTurn, usage: nil))
+            _ = await soon { conversation.status == .idle }
+        }
+        let ended = await settled()
+        check(abs(ended.0) <= 2, "After turns of long replies, the column shows its end: \(ended.0) points under the composer (\(ended.1))")
+
+        try await conversation.send("Message 7")
+        let sent = await settled()
+        check(abs(sent.0) <= 2, "A message sent brings the column to its end: \(sent.0) (\(sent.1))")
+        for _ in 1 ... 6 {
+            await fake.say(.textDelta(id: "reply-7", story + "\n\n"))
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        let streamed = await settled()
+        check(abs(streamed.0) <= 2, "Words that stream in keep the column at its end: \(streamed.0) (\(streamed.1))")
+        await fake.say(.toolStarted(id: "bash-1", name: "Bash", kind: .execute, title: "npm test"))
+        await fake.say(.approval(id: "ask-1", ChatApproval(tool: "bash-1", kind: .execute, summary: "Run npm test", options: [.once, .session, .deny])))
+        _ = await soon { conversation.transcript.pendingApproval != nil }
+        let asked = await settled()
+        check(abs(asked.0) <= 2, "An approval card that comes is in view, over the composer: \(asked.0) (\(asked.1))")
+        // As in the QA's shot: a plan of steps and the turn's changes come over the composer, and the column's end
+        // stays over them.
+        await fake.say(.plan(id: "todo-1", [ChatTodo(text: "Read the notes", status: .active), ChatTodo(text: "Write the summary", status: .pending)]))
+        await fake.say(.toolStarted(id: "edit-1", name: "Edit", kind: .edit, title: "src/cart.ts"))
+        await fake.say(.toolUpdated(id: "edit-1", ChatToolUpdate(diffs: [DiffModel(path: folder + "/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
+            DiffModel.Line(kind: .removed, text: "a"), DiffModel.Line(kind: .added, text: "b")])])])))
+        _ = await soon { conversation.pinnedPlan != nil }
+        let panels = await settled()
+        check(abs(panels.0) <= 2 && panels.1.contains("insets") && !panels.1.contains("insets 91.0"),
+              "With the plan and the changes over the composer, the column's end is over them: \(panels.0) (\(panels.1))")
     }
 
     // MARK: Keys
@@ -867,6 +990,40 @@ extension Tests {
         sent = await asked()
         check(together && conversation.queued.isEmpty, "At the turn's end what was queued goes as one message, without what was taken back: \(sent)")
         window.contentView = nil
+
+        // ⌘F in the whole Chat view, with the keys in the composer: the find field takes them, and Escape closes the bar.
+        let whole = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        whole.frame = NSRect(x: 0, y: 0, width: 720, height: 480)
+        let finding = NSWindow(contentRect: whole.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        finding.isReleasedWhenClosed = false
+        finding.contentView = whole
+        func fields() -> [NSView] { whole.layoutSubtreeIfNeeded(); return editable(whole) }
+        func placeholder(_ view: NSView) -> String? {
+            (view as? NSTextField).flatMap { $0.placeholderString ?? $0.placeholderAttributedString?.string }
+        }
+        _ = await soon { !fields().isEmpty }
+        if let composing = fields().first { finding.makeFirstResponder(composing) }
+        conversation.find.query = ""
+        terminals.find()
+        let found = await soon {
+            guard let editor = finding.firstResponder as? NSTextView, editor.isFieldEditor else { return false }
+            return fields().contains { ($0 as? NSTextField)?.currentEditor() === editor && placeholder($0) == "Find in Conversation" }
+        }
+        check(conversation.find.shown && found, "⌘F opens the find bar with the keys in its field: \(String(describing: finding.firstResponder))")
+        finding.sendEvent(key("c", 8))
+        finding.sendEvent(key("a", 0))
+        let typedIn = await soon { conversation.find.query == "ca" }
+        check(typedIn && conversation.draft.isEmpty, "What is typed goes to the find field, not the composer: \(conversation.find.query.debugDescription)")
+        finding.sendEvent(key("\u{1B}", 53))
+        let closed = await soon { !conversation.find.shown }
+        check(closed, "Escape closes the find bar")
+        // With the keys anywhere else in the window, Escape closes it too.
+        terminals.find()
+        _ = await soon { conversation.find.shown }
+        finding.makeFirstResponder(nil)
+        finding.sendEvent(key("\u{1B}", 53))
+        check(await soon { !conversation.find.shown }, "Escape closes the find bar wherever the keys are")
+        finding.contentView = nil
         terminals.close(chat)
     }
 

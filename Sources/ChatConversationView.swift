@@ -62,6 +62,8 @@ struct ChatConversationView: View {
     @State private var pinned = true
     /// The person is scrolling the column now.
     @State private var scrolling = false
+    /// A count of the moves to the end asked, so that only the last one goes on asking again (see `follow`).
+    @State private var follows = 0
     /// The turn the pointer is over, whose reply's actions show; and a count that lets a move to the next block keep
     /// them, so that they do not flicker in the room between blocks.
     @State private var hovered: String?
@@ -124,7 +126,7 @@ struct ChatConversationView: View {
         .onScrollGeometryChange(for: ChatScrollEnd.self, of: ChatScrollEnd.init) { old, new in
             let next = ChatScrollEnd.follow(old, new, pinned: pinned, scrolling: scrolling)
             pinned = next.pinned
-            if next.scroll { position.scrollTo(edge: .bottom) }
+            if next.scroll { follow() }
         }
         // The turns read from the records come after the column has appeared, all at once: once the lazy column has laid
         // them out, it goes to its end again.
@@ -155,10 +157,8 @@ struct ChatConversationView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let pinnedPlan { ChatTodoPanel(conversation: conversation, todos: pinnedPlan.todos) }
                 // What the turn that runs has changed so far. Once it is over, its card in the column says it instead.
-                if let open = conversation.transcript.openTurn, conversation.editing == nil {
-                    let files = ChatChanges.of(open)
-                    if !files.isEmpty { ChatChangesStrip(state: state, conversation: conversation, files: files) }
-                }
+                let changed = ChatChangesStrip.files(of: conversation)
+                if !changed.isEmpty { ChatChangesStrip(state: state, conversation: conversation, files: changed) }
                 if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
                 if let notice = conversation.notice {
                     // On a ground of its own: the column's last lines pass under it.
@@ -215,12 +215,23 @@ struct ChatConversationView: View {
     /// learns its real length only then.
     private func toEnd(settled: Bool = false) {
         pinned = true
+        // A message sent, a turn begun or ended: the person is not scrolling now, whatever phase the system left.
+        scrolling = false
+        if settled { follow(again: [50, 250]) } else { follow() }
+    }
+
+    /// To the end now, and again once what changed has been laid out. A move asked while the scroll view lays out a
+    /// change, such as the plan of steps and the turn's changes coming over the composer together, can go to where the
+    /// end was before it, and nothing moves after it. Only the last move asked asks again, and not once the person
+    /// scrolls.
+    private func follow(again waits: [Int] = [16, 120]) {
         position.scrollTo(edge: .bottom)
-        guard settled else { return }
+        follows += 1
+        let count = follows
         Task { @MainActor in
-            for wait in [50, 250] {
+            for wait in waits {
                 try? await Task.sleep(for: .milliseconds(wait))
-                guard pinned, !scrolling else { return }
+                guard follows == count, pinned, !scrolling else { return }
                 position.scrollTo(edge: .bottom)
             }
         }
@@ -245,9 +256,13 @@ struct ChatScrollEnd: Equatable {
     var room: CGFloat
     var offset: CGFloat
 
+    /// The container's size leaves out the insets, such as the composer and the bars docked over it, which the column
+    /// passes under: what shows is the container and its insets. Counting the composer's inset in the column's length
+    /// alone put the end that much too far, and the column, kept back at its real end, let go of it as though the
+    /// person had scrolled away (QA round 3).
     init(_ geometry: ScrollGeometry) {
         length = geometry.contentSize.height + geometry.contentInsets.bottom
-        room = geometry.containerSize.height
+        room = geometry.containerSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
         offset = geometry.contentOffset.y
     }
     init(length: CGFloat, room: CGFloat, offset: CGFloat) {
@@ -268,7 +283,10 @@ struct ChatScrollEnd: Equatable {
     /// the records, a narrower or a wider window, or the lazy column learning its real length, a column that keeps to
     /// its end follows to the point: neither a line short of it nor past it, where nothing shows.
     static func follow(_ old: ChatScrollEnd, _ new: ChatScrollEnd, pinned: Bool, scrolling: Bool) -> (pinned: Bool, scroll: Bool) {
-        if scrolling { return (new.reached, false) }
+        // The person's scroll moves the column. A scroll phase the system has not ended, as a mouse wheel's or a
+        // trackpad's that stopped without lifting can be, while words come in under a column that stays where it is,
+        // is no scroll of theirs: the column follows its end as it would without it.
+        if scrolling, new.offset != old.offset { return (new.reached, false) }
         // Past its end, with nothing under the last lines, the column goes back to its end whether it kept to it or not:
         // as when it was guessed longer than it is.
         if new.gap < -1, new.length > new.room { return (true, true) }

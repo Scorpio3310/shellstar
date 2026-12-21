@@ -960,6 +960,11 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "attach" { try await chatAttachments(temp); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
+        // SHELLSTAR_TEST_ONLY=search runs the checks of Search Inside Chats alone. search-speed says how long it takes with
+        // 100,000 turns, and search-pictures draws it in every state.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search" { try await chatIndex(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-speed" { try await chatIndexSpeed(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-pictures" { try await chatIndexPictures(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
@@ -1777,6 +1782,7 @@ struct Tests {
         chatSyntax()
         try await instructions(temp)
         try await security(temp)
+        try await chatIndex(temp)
     }
 
     // MARK: Which version a harness is, and its update

@@ -60,30 +60,27 @@ struct ChatToolRow: View {
             .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
             .accessibilityValue(ChatToolSummary.of(call)?.text ?? "")
             .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
-            if open {
-                let tabs = ChatToolTab.tabs(call), chosen = tab ?? start, shown = tabs.contains(chosen) ? chosen : tabs.first ?? .input
-                VStack(alignment: .leading, spacing: 7) {
-                    if tabs.count > 1 {
-                        Picker("Show", selection: Binding(get: { shown }, set: { tab = $0 })) {
-                            ForEach(tabs, id: \.self) { Text($0.title(call)).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
-                        .accessibilityLabel("What the call shows")
-                    }
-                    switch shown {
-                    case .shown where call.kind == .edit && !call.diffs.isEmpty:
-                        VStack(spacing: 8) {
-                            ForEach(Array(call.diffs.enumerated()), id: \.offset) { _, diff in ChatDiffView(diff: diff) }
-                        }
-                    case .shown, .output:
-                        ChatOutputView(output: call.output, failed: call.status == .failed && !call.denied, tail: call.kind == .execute,
-                                       command: ChatToolWords.command(call, harness: conversation.harness))
-                    case .input:
-                        ChatOutputView(output: ChatToolTab.input(call))
-                    }
-                }
-                .padding(.horizontal, 10).padding(.bottom, 10)
+            if open { opened.padding(.horizontal, 10).padding(.bottom, 10) }
+        }
+    }
+
+    /// What the open call shows, in one box with one header: what else there is to see at its left, and Copy at its right.
+    @ViewBuilder private var opened: some View {
+        let tabs = ChatToolTab.tabs(call), chosen = tab ?? start, shown = tabs.contains(chosen) ? chosen : tabs.first ?? .input
+        let choice = ChatToolTabs(tabs: tabs, call: call, shown: Binding(get: { shown }, set: { tab = $0 }))
+        switch shown {
+        case .shown where call.kind == .edit && call.diffs.count == 1:
+            ChatDiffView(diff: call.diffs[0], tabs: choice)
+        case .shown where call.kind == .edit && !call.diffs.isEmpty:
+            // Several files each have their name over their lines.
+            VStack(alignment: .leading, spacing: 8) {
+                choice.padding(.leading, 12)
+                ForEach(Array(call.diffs.enumerated()), id: \.offset) { _, diff in ChatDiffView(diff: diff, path: true, folder: conversation.folder) }
             }
+        case .shown, .output:
+            ChatOutputView(output: call.output, tail: call.kind == .execute, command: ChatToolWords.command(call, harness: conversation.harness), tabs: choice)
+        case .input:
+            ChatOutputView(output: ChatToolTab.input(call), label: "Copy Input", tabs: choice)
         }
     }
 
@@ -138,62 +135,122 @@ struct ChatCounts: View {
     }
 }
 
-/// A tool call's output, in a well. A command's shows its end, where the result is; other output its start. Lines that
-/// a test runner marks as failed or passed are coloured. Long output opens to all of it, up to `most` lines; Copy, in
-/// the corner while the pointer is over it, takes the whole.
+/// The line over what a box holds, the same over code, output and a diff: what it is at the left, and at the right what
+/// to do with it, Copy at the end.
+struct ChatWellHeader<Leading: View, Trailing: View>: View {
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                leading().foregroundStyle(ChatInk.secondary)
+                Spacer(minLength: 8)
+                trailing()
+            }
+            .font(type.metaFont)
+            .padding(.leading, 12).padding(.trailing, 4)
+            .frame(minHeight: 28)
+            Divider().opacity(0.6)
+        }
+    }
+}
+
+/// What an open call can show, at the left of its box's header, where a code block has its language: the chosen one in
+/// the text's own ink, the others quiet. One alone is no choice, and says what the box holds.
+struct ChatToolTabs: View {
+    let tabs: [ChatToolTab]
+    let call: ChatToolCall
+    @Binding var shown: ChatToolTab
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        if tabs.count < 2 {
+            Text(shown.title(call)).font(type.metaFont).foregroundStyle(ChatInk.secondary).fixedSize()
+        } else {
+            HStack(spacing: 2) {
+                ForEach(tabs, id: \.self) { tab in
+                    Button { shown = tab } label: {
+                        // As wide chosen as not: the others stay where they are.
+                        Text(tab.title(call)).fontWeight(.medium).opacity(tab == shown ? 1 : 0)
+                            .overlay { Text(tab.title(call)).opacity(tab == shown ? 0 : 1) }
+                            .foregroundStyle(tab == shown ? Color.primary : ChatInk.secondary)
+                            .padding(.horizontal, 6).frame(minHeight: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.title(call))
+                    .accessibilityAddTraits(tab == shown ? .isSelected : [])
+                }
+            }
+            .font(type.metaFont).fixedSize()
+            // The words stand where one alone would.
+            .padding(.leading, -6)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("What the call shows")
+        }
+    }
+}
+
+/// A tool call's output, in a box with a header. A command's shows its end, where the result is; other output its start.
+/// Lines that a test runner marks as failed or passed are coloured. Long output opens to all of it, up to `most` lines,
+/// by the button in the header that says how many there are; Copy takes the whole.
 struct ChatOutputView: View {
     let output: String
-    var failed = false
     var tail = false
     /// The command it is the output of, for Copy Command.
     var command: String? = nil
+    /// What Copy copies.
+    var label = "Copy Output"
+    /// What else the call can show.
+    var tabs: ChatToolTabs? = nil
     static let lines = 40
     /// The most lines an output shows opened. Copy takes all of it.
     static let most = 2_000
     @State private var all = false
     @Environment(\.chatType) private var type
-    @State private var hovering = false
 
     var body: some View {
-        let every = output.split(separator: "\n", omittingEmptySubsequences: false)
+        // The line break that an output ends with is not a line of it.
+        let every = (output.hasSuffix("\n") ? output.dropLast() : output[...]).split(separator: "\n", omittingEmptySubsequences: false)
         let limit = all ? Self.most : Self.lines
         let shown = tail ? every.suffix(limit) : every.prefix(limit)
         let left = every.count - shown.count
-        ScrollView([.vertical, .horizontal]) {
-            VStack(alignment: .leading, spacing: 0) {
-                if tail, left > 0 { more(left) }
-                Text(Self.styled(shown.joined(separator: "\n")))
-                    .font(type.outputFont)
-                    .lineSpacing(2).fixedSize().textSelection(.enabled)
-                if !tail, left > 0 { more(left) }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxHeight: all ? 520 : 240)
-        .fixedSize(horizontal: false, vertical: true)
-        .chatInset()
-        .overlay(alignment: .topTrailing) {
-            HStack(spacing: 4) {
-                if every.count > Self.lines {
-                    Button(all ? "Show Less" : "Show All \(every.count) Lines") { withAnimation(ChatMotion.snappy) { all.toggle() } }
-                        .buttonStyle(ChatActionStyle(floating: true)).font(type.metaFont)
+        VStack(alignment: .leading, spacing: 0) {
+            ChatWellHeader {
+                if let tabs { tabs } else { Text("Output") }
+            } trailing: {
+                HStack(spacing: 2) {
+                    if every.count > Self.lines { ChatAllLines(count: every.count, all: $all) }
+                    ChatCopyButton(text: output, label: label)
                 }
-                ChatCopyButton(text: output, label: "Copy Output", floating: true)
             }
-            .padding(6)
-            .opacity(hovering ? 1 : 0)
+            ScrollView([.vertical, .horizontal]) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if tail, left > 0 { more(left) }
+                    Text(Self.styled(shown.joined(separator: "\n")))
+                        .font(type.outputFont)
+                        .lineSpacing(2).fixedSize().textSelection(.enabled)
+                    if !tail, left > 0 { more(left) }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // A command's result is at its end: the box opens there.
+            .defaultScrollAnchor(tail ? .bottomLeading : .topLeading)
+            .frame(maxHeight: all ? 520 : 240)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .onHover { hovering = $0 }
+        .chatInset()
         .contextMenu {
-            Button("Copy Output") { ChatCopy.put(output) }
+            Button(label) { ChatCopy.put(output) }
             if let command { Button("Copy Command") { ChatCopy.put(command) } }
         }
     }
 
     private func more(_ count: Int) -> some View {
-        Text(count == 1 ? "1 more line" : "\(count) more lines").font(type.metaFont).foregroundStyle(.tertiary).padding(.vertical, 2)
-            .padding(.horizontal, 4)
+        Text(count == 1 ? "1 more line" : "\(count) more lines").font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.vertical, 2)
     }
 
     /// Test runners' marks for what failed and passed, and their counts, in red and green.
@@ -221,16 +278,33 @@ struct ChatOutputView: View {
     }
 }
 
-/// A short diff: each line with its number, removed lines on red and added ones on green, edge to edge, scrolled
-/// sideways when a line is longer than the column. With `path`, a header names the file within the project, with its
-/// counts. A diff without the file's numbers, as an ACP harness's edit gives one, has no column for them.
+/// A header's button that shows all of a long output or diff in its box, by how many lines there are, or its part again.
+struct ChatAllLines: View {
+    let count: Int
+    @Binding var all: Bool
+
+    var body: some View {
+        Button { withAnimation(ChatMotion.snappy) { all.toggle() } } label: {
+            Text(all ? "Show Less" : "Show All \(count.formatted(.number.locale(Locale(identifier: "en_US")))) Lines")
+                .fixedSize().padding(.horizontal, 6).frame(minHeight: 22)
+        }
+        .buttonStyle(ChatActionStyle())
+    }
+}
+
+/// A short diff: each line with its number, removed lines on red and added ones on green, edge to edge and square, and
+/// scrolled sideways when a line is longer than the column. With `path`, the header names the file within the project,
+/// with its counts; with `tabs`, it has what else its call can show. A diff without the file's numbers, as an ACP
+/// harness's edit gives one, has no column for them.
 struct ChatDiffView: View {
     let diff: DiffModel
     var path: Bool = false
     /// The project's folder, which the header's path is said from.
     var folder = ""
-    /// The most lines it shows.
+    var tabs: ChatToolTabs? = nil
+    /// The most lines it shows, until all are asked for.
     var limit = 80
+    @State private var all = false
     /// Whether more of a line that scrolls sideways is to the right: the box's edge fades over it, so that a line cut
     /// there does not look ended.
     @State private var beyond = true
@@ -240,17 +314,25 @@ struct ChatDiffView: View {
     static let fade: CGFloat = 28
 
     var body: some View {
-        let (lines, more) = ChatDiffLine.lines(diff, limit: limit)
+        let headed = path || tabs != nil
+        let (lines, more) = ChatDiffLine.lines(diff, limit: all ? max(limit, ChatOutputView.most) : limit)
         VStack(alignment: .leading, spacing: 0) {
-            if path {
-                HStack(spacing: 8) {
-                    ChatPathLink(path: diff.path, shown: ChatToolWords.short(diff.path, folder: folder))
-                        .font(.system(size: type.meta, design: .monospaced)).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    ChatCounts(added: diff.added, removed: diff.removed).font(type.metaFont)
+            if headed {
+                ChatWellHeader {
+                    if path {
+                        ChatPathLink(path: diff.path, shown: ChatToolWords.short(diff.path, folder: folder))
+                            .font(.system(size: type.meta, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                    } else if let tabs {
+                        tabs
+                    }
+                } trailing: {
+                    HStack(spacing: 2) {
+                        if more > 0 || all { ChatAllLines(count: lines.count + more, all: $all) }
+                        // The call's own line has the counts of its one file.
+                        if path { ChatCounts(added: diff.added, removed: diff.removed).padding(.horizontal, 6) }
+                        if !diff.binary { ChatCopyButton(text: ChatDiffLine.text(diff), label: "Copy Changes") }
+                    }
                 }
-                .padding(.horizontal, 10).frame(height: 28)
-                Divider().opacity(0.6)
             }
             if diff.binary {
                 Text("A binary file changed.").font(type.stepFont).foregroundStyle(ChatInk.secondary).padding(8)
@@ -272,7 +354,7 @@ struct ChatDiffView: View {
             }
             .padding(.vertical, 5)
             if more > 0 {
-                Text(more == 1 ? "1 more line" : "\(more) more lines").font(type.metaFont).foregroundStyle(.tertiary).padding(.horizontal, 8).padding(.bottom, 8)
+                Text(more == 1 ? "1 more line" : "\(more) more lines").font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.horizontal, 12).padding(.bottom, 8)
             }
         }
         .font(type.outputFont)
@@ -290,22 +372,23 @@ struct ChatDiffView: View {
                         // Without the file's numbers there is no column for them. An empty one, in selectable text,
                         // hung below the line's baseline and made every row 28 points tall instead of 17.
                         if diff.numbered {
-                            Text(row.number.map(String.init) ?? "").foregroundStyle(.tertiary)
-                                .frame(width: 34, alignment: .trailing).padding(.trailing, 8)
+                            Text(row.number.map(String.init) ?? "").foregroundStyle(ChatInk.number)
+                                .frame(width: 34 + max(0, (type.code - 12) * 2.5), alignment: .trailing).padding(.trailing, 8)
                         }
                         Text(line.kind == .added ? "+" : line.kind == .removed ? "−" : " ")
                             .foregroundStyle(line.kind == .added ? ChatColumn.added : line.kind == .removed ? ChatColumn.removed : .secondary)
                             .frame(width: 14, alignment: .leading)
                         // An empty line is as tall as the others.
-                        Text(ChatSyntax.line(line.text.isEmpty ? " " : line.text, path: diff.path)).lineLimit(1).fixedSize()
+                        Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(line.text), path: diff.path)).lineLimit(1).fixedSize()
                             .padding(.trailing, end)
                     }
-                    .padding(.leading, diff.numbered ? 0 : 10)
+                    .padding(.leading, diff.numbered ? 0 : 12)
                     .padding(.vertical, 1.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(line.kind == .added ? ChatColumn.addedGround : line.kind == .removed ? ChatColumn.removedGround : .clear)
+                    // A colour given as a background takes the box's round corners, line for line: a shape is square.
+                    .background { Rectangle().fill(line.kind == .added ? ChatColumn.addedGround : line.kind == .removed ? ChatColumn.removedGround : .clear) }
                 } else {
-                    Text("⋯").foregroundStyle(.tertiary).padding(.leading, diff.numbered ? 30 : 10).padding(.vertical, 1)
+                    Text("⋯").foregroundStyle(ChatInk.number).padding(.leading, diff.numbered ? 30 : 12).padding(.vertical, 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

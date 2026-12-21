@@ -1054,8 +1054,8 @@ struct ChatMarkdownView: View {
     }
 }
 
-/// A code block: a header with its language and Copy, then its lines in the monospaced font, scrolled sideways when
-/// they are long, on an inset.
+/// A code block: the header every box has, with its language and Copy, then its lines in the monospaced font, scrolled
+/// sideways when they are long, on an inset.
 struct ChatCodeBlock: View {
     let code: String
     var mark: ChatFindMark? = nil
@@ -1067,17 +1067,14 @@ struct ChatCodeBlock: View {
     var body: some View {
         let language = ChatSyntax.fenced(markdown)[code] ?? ChatSyntax.guess(code)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(language.map(ChatCodeBlock.named) ?? "").font(type.metaFont).foregroundStyle(ChatInk.secondary)
-                Spacer(minLength: 8)
+            ChatWellHeader {
+                Text(language.map(ChatCodeBlock.named) ?? "Code")
+            } trailing: {
                 ChatCopyButton(text: code, label: "Copy Code")
             }
-            .padding(.leading, 10).padding(.trailing, 4)
-            .frame(height: 28)
-            Divider().opacity(0.6)
             ScrollView(.horizontal, showsIndicators: false) {
                 ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first, size: type.code))
-                    .fixedSize().padding(10)
+                    .fixedSize().padding(.horizontal, 12).padding(.vertical, 9)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

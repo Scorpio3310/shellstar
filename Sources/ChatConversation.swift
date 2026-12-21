@@ -962,6 +962,14 @@ struct ChatDiffLine: Equatable, Identifiable {
         }
         return (lines, max(0, total - lines.filter { $0.line != nil }.count))
     }
+
+    /// The change as text, each line behind its sign and the parts under "@@" as `diff -u` has them: what Copy copies.
+    static func text(_ diff: DiffModel) -> String {
+        diff.hunks.map { hunk in
+            let head = diff.numbered ? "@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@\n" : ""
+            return head + hunk.lines.map { ($0.kind == .added ? "+" : $0.kind == .removed ? "-" : " ") + $0.text }.joined(separator: "\n")
+        }.joined(separator: "\n")
+    }
 }
 
 extension ChatSessionController {

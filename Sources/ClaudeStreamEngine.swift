@@ -191,6 +191,8 @@ actor ClaudeStreamEngine: ChatEngine {
         // Claude Code takes the mode that never asks only when it is allowed to.
         if mode == .bypassPermissions { words.append("--allow-dangerously-skip-permissions") }
         if let effort = start.effort, !effort.isEmpty { words += ["--effort", effort] }
+        // One word for each rule: a rule may hold blanks and commas (`Bash(npm run test:*)`).
+        if start.trusted { words += ClaudeSettings.allowed(project: start.folder).map { "--allowedTools=" + $0 } }
         if start.resume == nil, let id = start.named, UUID(uuidString: id) != nil { words += ["--session-id", id] }
         return words
     }
@@ -1478,5 +1480,42 @@ extension ClaudeStreamEngine {
     /// refused.
     static func picture(at path: String) throws -> ClaudeStreamImage? {
         try ChatPicture.read(path).map { ClaudeStreamImage(mediaType: $0.mediaType, bytes: $0.data) }
+    }
+}
+
+extension ClaudeSettings {
+    /// The rules of a project's own settings that let tools run without asking: `permissions.allow` in its
+    /// `.claude/settings.json`, then in its `.claude/settings.local.json`, each once, in their order.
+    ///
+    /// Claude Code 2.1.353's `-p` leaves out those of `.claude/settings.json` while its own record does not trust the
+    /// folder ("Ignoring 3 permissions.allow entries from .claude/settings.json: this workspace has not been trusted"),
+    /// also where the person said Trust and Continue to the app's question, whose yes is in the app's record. In its
+    /// terminal they count, once the person has trusted the folder there. `--allowedTools` gives them back (see
+    /// `ClaudeStreamEngine.words`), for a folder the person trusts and no other. Deny and ask rules count without that,
+    /// and win over these.
+    static func allowed(project: String) -> [String] {
+        guard project.hasPrefix("/") else { return [] }
+        let folder = URL(fileURLWithPath: project, isDirectory: true).appendingPathComponent(".claude", isDirectory: true)
+        let largest = 1 << 20
+        var rules: [String] = []
+        for name in ["settings.json", "settings.local.json"] {
+            let url = folder.appendingPathComponent(name)
+            // A regular file only, and a small one: a pipe or a device in a project's folder would keep the read waiting.
+            var info = stat()
+            guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, Int(info.st_size) <= largest,
+                  let handle = try? FileHandle(forReadingFrom: url) else { continue }
+            defer { try? handle.close() }
+            guard let data = try? handle.read(upToCount: largest + 1), data.count <= largest,
+                  let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let allow = (settings["permissions"] as? [String: Any])?["allow"] as? [Any] else { continue }
+            for case let rule as String in allow {
+                let rule = rule.trimmingCharacters(in: .whitespaces)
+                // A rule is a tool's name and what it lets through, on one line.
+                guard !rule.isEmpty, rule.count <= 1000, rule.first?.isLetter == true, printable(rule),
+                      !rules.contains(rule), rules.count < 500 else { continue }
+                rules.append(rule)
+            }
+        }
+        return rules
     }
 }

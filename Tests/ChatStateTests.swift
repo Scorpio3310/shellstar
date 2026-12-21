@@ -2668,7 +2668,16 @@ extension Tests {
         await conversation.restart()
         _ = await until { conversation.running }
         check(log.asks == before && log.made == 2, "A trusted chat starts again without asking")
+        check(await engine.starts.map(\.trusted) == [true, true], "The harness is told that the folder is trusted, the next time too")
         await conversation.end()
+
+        // With no question asked nothing is said of the folder.
+        let bare = FakeChatEngine(harness: "claude")
+        let unasked = ChatSessionController(harness: "claude", folder: "/someone/repo", model: "m") { _ in bare }
+        unasked.begin()
+        _ = await until { unasked.running }
+        check(await bare.starts.map(\.trusted) == [false], "A folder nobody asked about is not said to be trusted")
+        await unasked.end()
 
         // A folder the harness trusts already starts at once, and is asked about once.
         let other = FolderTrustLog()

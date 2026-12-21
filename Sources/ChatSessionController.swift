@@ -146,6 +146,8 @@ final class ChatSessionController {
     /// Says whether to ask about the folder before the harness starts, and keeps a yes: the app's (`ChatFolderGate`).
     /// Nil asks nothing, as for the checks' chats, and once the folder is trusted.
     @ObservationIgnored var gate: ChatFolderGate?
+    /// The gate let the harness start (see `ChatStart.trusted`).
+    @ObservationIgnored private var folderTrusted = false
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
     /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
@@ -483,6 +485,7 @@ final class ChatSessionController {
                 return
             }
             self.gate = nil
+            folderTrusted = true
         }
         folderTrust = nil
         runs += 1
@@ -490,7 +493,7 @@ final class ChatSessionController {
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
         let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: recorded ? session : nil,
-                                          effort: effort, named: recorded ? nil : session)
+                                          effort: effort, named: recorded ? nil : session, trusted: folderTrusted)
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
@@ -618,6 +621,7 @@ final class ChatSessionController {
         guard let folderTrust else { return }
         gate?.keep(folderTrust)
         gate = nil
+        folderTrusted = true
         self.folderTrust = nil
         begin()
     }

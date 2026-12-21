@@ -14,6 +14,10 @@ struct ChatStart: Equatable, Sendable {
     /// one the chat knows from its terminal, for a conversation the harness had not written down yet. Only without
     /// `resume`. Nil lets the harness choose.
     var named: String? = nil
+    /// The app's question before the harness starts in the folder (`ChatFolderGate`) had nothing to ask, or was answered
+    /// with Trust and Continue. For Claude Code that is a folder the person trusts, in its own record or the app's; a folder
+    /// Codex was told not to trust is not asked about either. False where there is no question, as in the checks.
+    var trusted = false
 }
 
 enum ChatEngineError: LocalizedError, Equatable {

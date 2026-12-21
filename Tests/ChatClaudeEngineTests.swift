@@ -200,6 +200,7 @@ extension Tests {
         try await chatClaudeStops()
         try await chatClaudeSlowRewind()
         try await chatClaudeLeftWaiting()
+        try chatClaudeAllowed()
     }
 
     /// Claude Code's first line in a session, with what it can do.
@@ -284,6 +285,31 @@ extension Tests {
         try await engine.respond(to: log.chat.pendingApproval?.id ?? "", with: .once)
         check(script.answer(to: "child")?["response"]?["behavior"]?.string == "allow", "The answer goes to the request Claude Code made")
         await engine.stop()
+    }
+
+    /// The project's allow rules, which Claude Code's `-p` leaves out until its own record trusts the folder, go along in a
+    /// folder the person trusts, and in no other.
+    static func chatClaudeAllowed() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("shellstar-chatclaude-\(UUID().uuidString)")
+        scratch.append(root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = root.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
+        try Data(#"{"permissions":{"allow":["Bash(npm run test:*)","Read"," ","--model evil","Bash(a\nb)",7],"deny":["Bash(rm:*)"],"ask":["WebFetch"]}}"#.utf8)
+            .write(to: settings.appendingPathComponent("settings.json"))
+        try Data(#"{"permissions":{"allow":["Read","mcp__github__list_issues"]}}"#.utf8).write(to: settings.appendingPathComponent("settings.local.json"))
+        let rules = ["--allowedTools=Bash(npm run test:*)", "--allowedTools=Read", "--allowedTools=mcp__github__list_issues"]
+        var start = ChatStart(folder: root.path, model: small, permission: .ask)
+        let untrusted = ClaudeStreamEngine.words(start)
+        start.trusted = true
+        let trusted = ClaudeStreamEngine.words(start)
+        check(!untrusted.contains { $0.contains("allowedTools") }, "In a folder that is not trusted the project's allow rules are not passed on")
+        check(trusted.filter { $0.hasPrefix("--allowedTools") } == rules && trusted.filter { !$0.hasPrefix("--allowedTools") } == untrusted,
+              "In a trusted one they are, each a word of its own, and nothing else in the file is taken for a rule: \(trusted)")
+        try FileManager.default.removeItem(at: settings)
+        check(ClaudeStreamEngine.words(start) == untrusted, "A project without settings starts as before")
+        check(Darwin.mkdir(settings.path, 0o755) == 0 && mkfifo(settings.appendingPathComponent("settings.json").path, 0o600) == 0
+              && ClaudeStreamEngine.words(start) == untrusted, "A pipe in the settings' place is not waited on")
     }
 
     /// Half an emoji in what Claude Code says, as its own cutting of a long output leaves it.

@@ -645,7 +645,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func drop(_ urls: [URL]) -> Bool {
         let text = DroppedPaths.text(urls)
         guard !text.isEmpty, running else { return false }
-        if let conversation { Task { await conversation.attach(urls) }; return true }
+        if let conversation { ChatAdding.add(to: conversation) { await conversation.attach(urls) }; return true }
         view.pasteText(text)
         return true
     }

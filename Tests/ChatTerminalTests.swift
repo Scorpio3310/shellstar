@@ -338,6 +338,19 @@ extension Tests {
         check(await until { now.surface == .terminal && now.moving == nil && !now.over }, "Stop and Move moves at once")
         terminals.close(now)
 
+        // With no reply to stop the chat moves for the command, which is typed into this chat and no other one there.
+        let fourth = SlowChatEngineBox(SlowChatEngine())
+        await fourth.engine.end()
+        let typed = try await bench.conversing("asks-typed", fourth)
+        let typing = Task { await ChatComposer.typeInTerminal("/doctor", state: picker, chat: typed) }
+        _ = await until { typed.surface == .terminal && typed.moving == nil }
+        let near = bench.still(URL(fileURLWithPath: typed.folder), "claude")
+        terminals.show(near)
+        await typing.value
+        check(await until(.seconds(3)) { screen(typed).contains("/doctor") } && terminals.shown === near && !screen(near).contains("/doctor"),
+              "It is typed into the chat it was written in, also when the person looks at another one of the project")
+        for chat in [typed, near] { terminals.close(chat) }
+
         // The other way, and what each harness lets the app know.
         let place = try bench.project("asks-terminal", ""), id = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a71"
         let waiting = bench.still(place, "claude", activity: .waiting(ChatCall(text: "Approve Bash")), session: id)
@@ -368,6 +381,13 @@ extension Tests {
         picker.restoreChats()
         await engine.turn(true)
         _ = await until { chat.replying }
+        // A file dropped on the chat is on its way at once: Return waits for it.
+        if let conversation = chat.conversation {
+            let notes = URL(fileURLWithPath: chat.folder).appendingPathComponent("notes.txt")
+            try Data("notes".utf8).write(to: notes)
+            check(chat.drop([notes]) && ChatAdding.busy(conversation), "A dropped file is known to be on its way")
+            check(await ChatAdding.done(conversation) && conversation.attachments.map(\.path) == [notes.path], "and goes with the message")
+        }
         let picture = URL(fileURLWithPath: chat.folder).appendingPathComponent("shot.png")
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: picture)
         chat.conversation?.queued = [ChatQueuedMessage(text: "First"), ChatQueuedMessage(text: "Second")]

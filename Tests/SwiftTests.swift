@@ -5546,6 +5546,8 @@ extension Tests {
         check(await until { screen(hard).contains("STUBBORN") && screen(free).contains("WRITTEN") && left.phase == .ended(0) }
               && terminals.chats.count == 3 && terminals.live.count == 2 && terminals.quitQuestion == "Quit and end 2 running chats?",
               "Three chats at once, two of them running, and quitting would ask about those two")
+        // On a busy Mac a process can still be on its way out, or to its file.
+        _ = await until { number(stubborn, "grandchild") != nil && number(leaving, "left") != nil && gone(number(leaving, "pid")) }
         let doomed = [number(stubborn, "pid"), number(stubborn, "grandchild"), number(detached, "pid"), number(detached, "detached"), number(leaving, "left")]
         check(doomed.allSatisfy { $0 != nil && !gone($0) } && gone(number(leaving, "pid")),
               "A shell that ignores SIGHUP and SIGTERM, its grandchild, a process in a session of its own and one left behind by an ended chat are all running")
@@ -6613,7 +6615,9 @@ extension Tests {
             return chat
         }
         let acted = try pretend(.new)
-        check(await until { screen(acted).contains("╰") } && screen(acted).contains("Pretend Čaj") && screen(acted).contains("new chat")
+        // The tool starts after the card, and on a busy Mac a while after it.
+        _ = await until { !acted.view.keyboardEnhancementFlags.isEmpty && acted.title == "✳ Pretend chat" && screen(acted).contains("Pretend chat") }
+        check(screen(acted).contains("╰") && screen(acted).contains("Pretend Čaj") && screen(acted).contains("new chat")
               && screen(acted).contains("Qwen4") && screen(acted).contains("Pretend chat") && acted.title == "✳ Pretend chat" && acted.running
               && !acted.view.keyboardEnhancementFlags.isEmpty,
               "The script prints its card for the folder and the model, and starts the tool, which names the chat and asks for the keyboard protocol")

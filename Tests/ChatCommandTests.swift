@@ -180,6 +180,11 @@ extension Tests {
         check(long.isEmpty && named("clear")?.description == "Start a new conversation" && named("recap")?.description == "A one-line recap of the session"
               && codexMenu.first { $0.name == "init" }?.description == "Write AGENTS.md for this project" && named("init")?.description == "Write CLAUDE.md for this project",
               "The harnesses' own commands are said in the app's words, \(ChatCommand.shortest) characters at most: \(long)")
+        let files = ["claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md", "omp": "AGENTS.md", "qwen": "QWEN.md",
+                     "copilot": "copilot-instructions.md"]
+        check(files.allSatisfy { ChatCommand.own("init", harness: $0.key)?.contains($0.value) == true } && ChatCommand.own("init", harness: "hermes") == nil
+              && ChatCommand.initialized.values.allSatisfy { $0.count <= ChatCommand.shortest },
+              "/init names the file that the harness writes, and says the harness's own words where that is not known")
         check(named("effort")?.needsArguments == true && named("rename")?.needsArguments == false && named("compact")?.needsArguments == true,
               "A hint in angle brackets needs words")
         check(ChatComposerKeys.moved(0, by: -1, count: 5) == 4 && ChatComposerKeys.moved(4, by: 1, count: 5) == 0 && ChatComposerKeys.moved(2, by: 1, count: 0) == 0,

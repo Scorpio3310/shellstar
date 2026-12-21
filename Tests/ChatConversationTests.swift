@@ -315,8 +315,12 @@ extension Tests {
         conversation.cancelEdit()
         check(conversation.editing == nil && conversation.draft == "kept words" && conversation.turns.count == 2,
               "Cancel gives the composer back what it held, and the conversation stays")
+        // A draft with a file, held while an earlier message is written again.
+        let note = ChatAttachment(path: "/Users/person/project/note.txt", kind: .file)
+        conversation.attachments = [note]
         conversation.edit("user-2")
         _ = await waitFor { conversation.editing?.preview != nil }
+        check(conversation.attachments.isEmpty, "The composer holds only the message that is written again")
         conversation.editing?.files = true
         conversation.draft = "Second, better"
         try await conversation.submit()
@@ -325,8 +329,10 @@ extension Tests {
         check(resent && rewound,
               "Sending goes back to before the message, with the files as chosen, and sends the new words")
         check(await waitFor { conversation.turns.count == 2 && conversation.messages.map(\.item.id) == ["user-1", "user-3"] }
-              && conversation.editing == nil && conversation.draft.isEmpty,
+              && conversation.editing == nil,
               "The message and what came after it are gone, and the new one takes their place")
+        check(conversation.draft == "kept words" && conversation.attachments == [note] && conversation.messages.last?.item.id == "user-3",
+              "Once it is sent, the composer has again what it held before, its file too: \(conversation.draft)")
         check(!conversation.editable("user-3"), "A message cannot be written again while its turn runs")
         await engine.say(.turnEnded(.endTurn, usage: nil))
         check(await waitFor { conversation.editable("user-3") }, "Once the turn is over it can")

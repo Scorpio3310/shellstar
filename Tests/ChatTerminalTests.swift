@@ -583,6 +583,16 @@ extension Tests {
         check(!terminals.busy && terminals.chats.isEmpty, "Then it goes, and the move opens nothing")
         picker.thaw()
         for chat in terminals.chats { terminals.close(chat) }
+        // What ran has gone, and the terminal has not begun yet.
+        let between = bench.still(URL(fileURLWithPath: chat.folder), "claude", session: id)
+        await picker.remember()
+        between.leftChat()
+        between.moving = .terminal
+        await picker.remember()
+        await picker.settled()
+        check(bench.store.openChats().map(\.session) == [id], "Also in the moment between the two programs")
+        between.moving = nil
+        terminals.close(between)
     }
 
     // MARK: Keys

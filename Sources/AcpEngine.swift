@@ -213,6 +213,7 @@ actor AcpEngine: ChatEngine {
         if let effort = start.effort, efforts.contains(effort), effort != self.effort { try? await choose(effort: effort) }
         emit(.session(id: session, model: start.model, permission: mode.map(ChatPermission.init(rawValue:)) ?? start.permission))
         introduced = true
+        if start.resume == nil, let caveat = AcpHarness.caveat(harness) { emit(.notice(id: nil, ChatNote(level: .info, text: caveat))) }
     }
 
     func send(_ message: ChatUserMessage) async throws {
@@ -235,11 +236,23 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
-        let grace = grace
+        let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
-            try? await Task.sleep(for: grace)
+            if let again {
+                try? await Task.sleep(for: again)
+                cancelAgain(turn)
+                try? await Task.sleep(for: grace - again)
+            } else {
+                try? await Task.sleep(for: grace)
+            }
             await overdue(turn)
         }
+    }
+
+    /// The cancel once more, for an agent whose first one may not take (`AcpHarness.cancelsAgain`), while the turn runs.
+    private func cancelAgain(_ stopped: String) {
+        guard turn == stopped, !ended, !stopping, let session else { return }
+        write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {

@@ -176,6 +176,19 @@ enum AcpHarness {
     private static let never = "Never asks before it acts"
     private static let hermesCommands = "Runs commands without asking, unless it thinks them dangerous."
 
+    /// Whether the agent is told to cancel a turn a second time when the first did not end it soon. OpenCode's agent
+    /// cancels by aborting the session in its own server, which now and then fails ("failed to abort ACP backing
+    /// session") while the turn goes on; asked again, it aborts what runs by then. The program is ended only after that.
+    static func cancelsAgain(_ harness: String) -> Bool { harness == "opencode" }
+
+    /// What to know of a harness's agent before the first message, said once as a new conversation begins in the
+    /// Chat view. Hermes Agent's modes are about edits alone: none makes it ask before a command, and neither does any
+    /// setting of its own (`approvals.mode` is manual, smart or off, for the commands it thinks dangerous), so Ask
+    /// First asks before edits there.
+    static func caveat(_ harness: String) -> String? {
+        harness == "hermes" ? "Hermes Agent asks before it edits files, in its Default mode. " + hermesCommands : nil
+    }
+
     private static let known: [String: [ChatModeOption]] = [
         "copilot": [
             ChatModeOption(id: copilotModes + "agent", name: "Agent", description: "Asks before it changes files or runs commands", nearest: .ask),

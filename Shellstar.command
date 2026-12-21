@@ -71,6 +71,11 @@ QUIET_WORDS=()
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
+# With one of these set, as a shell file for work may do, Claude Code goes to that cloud provider with the chat, whatever
+# address it is given. They go for the harness, which is started on the engine's models (engine_only). The app's own list,
+# ClaudeSettings.providers, which the helper uses on the other engines and the app's warning names.
+CLAUDE_PROVIDERS=(CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE
+  CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_GATEWAY)
 # The folder of the harness's stand-in, which omlx-cli starts in its place (stand_in), while it is there.
 STAND_IN=""
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
@@ -810,6 +815,10 @@ network_proxy() {
   export https_proxy="$NET_PROXY" http_proxy="$NET_PROXY" all_proxy="$NET_PROXY"
   export NO_PROXY="$NET_NO_PROXY" no_proxy="$NET_NO_PROXY" NODE_USE_ENV_PROXY=1
 }
+
+# Takes what would send the chat past the engine out of the environment the harness starts with (CLAUDE_PROVIDERS). Run in
+# the subshell that becomes the harness, whatever the engine.
+engine_only() { [ "$TOOL" != claude ] || unset "${CLAUDE_PROVIDERS[@]}"; }
 
 # What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
 # the newest conversation (TI_CONT) and to show its own list of earlier ones (TI_RES), and how it is
@@ -1778,7 +1787,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     trap ':' INT QUIT
     stand_in "$TOOL"
     ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy &&
-      clear_of_project "$dir" && exec "${LAUNCHER[@]}" "${args[@]}" )
+      engine_only && clear_of_project "$dir" && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
     drop_stand_in
     trap on_int INT; trap 'exit 131' QUIT
@@ -1835,6 +1844,7 @@ embedded_chat() {  # DIR ARGS… — does not return
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
   network_proxy
+  engine_only
   clear_of_project "$1"
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
 }

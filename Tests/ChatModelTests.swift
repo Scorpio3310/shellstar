@@ -674,7 +674,7 @@ extension Tests {
         // The launcher script's own part: on pipes the harness gets them, and the script writes beside them, not on them.
         let driver = """
             eval "$(sed -n '/^pipe_words() {/,/^}/p; /^ask_yn() {/,/^}/p; /^embedded_chat() {/,/^}/p; /^embedded_tool() {/,/^}/p' Shellstar.command)"
-            network_proxy() { :; }; record_run() { :; }; stand_in() { :; }; clear_of_project() { :; }
+            network_proxy() { :; }; record_run() { :; }; stand_in() { :; }; clear_of_project() { :; }; engine_only() { :; }
             PIPED=1; NET_UNFENCED=0; NET_FENCE=(); RUN_OUT=""
             SHELLSTAR_PIPE_WORDS=$'--input-format\\nstream-json'
             pipe_words

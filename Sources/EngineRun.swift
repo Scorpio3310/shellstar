@@ -80,19 +80,24 @@ enum EngineRun {
                      codex: String? = nil) -> Result<Plan, Refusal> {
         if let why = refusal(launch.tool, on: engine, benchmark: benchmark) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
-        case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true:
+        case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true && launch.options.isEmpty:
             // Ollama's own launcher sets Claude Code up as oMLX's does and changes no file of Claude Code's.
-            // It gives no reply limit and no patience for a slow first answer, so those come from here.
+            // It gives no reply limit and no patience for a slow first answer, so those come from here. It has no word for
+            // a model for each of Claude Code's tiers or for messages between sessions, so a folder that asks for those
+            // (Launch Options) gets the app's own recipe.
             guard let ollama = OllamaEngine.program(environment) else {
                 return .failure(Refusal("Ollama's command-line tool isn't on the PATH. Install Ollama, then try again."))
             }
             var values = ["API_TIMEOUT_MS": "3000000", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"]
-            if let context { values["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(output(context)) }
+            if let context, (environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] ?? "").isEmpty {
+                values["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(output(context))
+            }
             if let base = (engine as? OllamaEngine)?.base, let host = base.host, let port = base.port {
-                values["OLLAMA_HOST"] = "\(host.contains(":") ? "[\(host)]" : host):\(port)"
+                values["OLLAMA_HOST"] = listening(host, port)
             }
             return .success(Plan(program: ollama, arguments: ["launch", "claude", "--model", launch.model]
-                                 + (launch.words.isEmpty ? [] : ["--"] + launch.words), environment: values))
+                                 + (launch.words.isEmpty ? [] : ["--"] + launch.words), environment: values,
+                                 removed: ClaudeSettings.providers))
         default:
             guard let target = engine.target else {
                 return .failure(Refusal("\(Harness.named(launch.tool).name) can't be set up for \(engine.name)."))
@@ -237,13 +242,16 @@ enum EngineRun {
 
     // MARK: Starting a server
 
+    /// `OLLAMA_HOST` for an address. One of IPv6 goes in brackets, or its last part would read as the port.
+    static func listening(_ host: String, _ port: Int) -> String { "\(host.contains(":") ? "[\(host)]" : host):\(port)" }
+
     /// Starts the engine's server, unless it answers already, and waits for it to answer.
     static func start(_ engine: any Engine, store: Store, environment: [String: String]) async -> Step {
         if await engine.catalog(for: Harness.standard).state != .offline { return .say("", 0) }
         guard let ollama = engine as? OllamaEngine else { return .say("\(engine.name) is not started by \(appName).", 1) }
         guard let program = OllamaEngine.program(environment) else { return .say("Ollama is not installed.", 1) }
         var values = environment
-        values["OLLAMA_HOST"] = "\(ollama.base.host ?? "127.0.0.1"):\(ollama.base.port ?? OllamaEngine.standardPort)"
+        values["OLLAMA_HOST"] = listening(ollama.base.host ?? "127.0.0.1", ollama.base.port ?? OllamaEngine.standardPort)
         // A context window that a person set themselves stays theirs.
         let context = Int(values["OLLAMA_CONTEXT_LENGTH"] ?? "") ?? OllamaEngine.context
         values["OLLAMA_CONTEXT_LENGTH"] = String(context)

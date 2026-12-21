@@ -251,9 +251,10 @@ extension Tests {
             functions += String(launcher[start.lowerBound ..< end.upperBound])
         }
         check(launcher.contains("\n  browser_path\n  network_words\n"), "The launcher reads the proxy's words as it starts, with the browser's")
-        check(launcher.contains(#"network_proxy && exec "${LAUNCHER[@]}" "${args[@]}" )"#)
+        // Only what else must not reach the harness, or its start, is taken away in between.
+        check(launcher.contains("network_proxy &&\n      engine_only && clear_of_project \"$dir\" && exec \"${LAUNCHER[@]}\" \"${args[@]}\" )")
               && launcher.contains("\nembedded_tool() {")
-              && launcher.contains("\n  network_proxy\n  exec \"${NET_FENCE[@]}\" /bin/zsh -fc 'trap - INT QUIT; cd \"$1\"")
+              && launcher.contains("\n  network_proxy\n  engine_only\n  clear_of_project \"$1\"\n  exec \"${NET_FENCE[@]}\" /bin/zsh -fc 'trap - INT QUIT; cd \"$1\"")
               && launcher.contains("embedded_tool \"$@\" <&3 >&4 3<&- 4>&- &") && launcher.contains("embedded_tool \"$@\" <&0 &"),
               "In Terminal and in the window alike, the proxy variables are set in the subshell that becomes the harness, just before it does")
         func ran(_ given: String) throws -> [String: String] {

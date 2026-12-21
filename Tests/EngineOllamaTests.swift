@@ -148,6 +148,28 @@ extension Tests {
               && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384" && environment["API_TIMEOUT_MS"] == "3000000"
               && environment["OLLAMA_HOST"] == "127.0.0.1:\(stub.port)" && environment["HOME"] == dir.path,
               "Claude Code starts through Ollama's own launcher, with a reply limit for its context window, and never with --yes")
+        // What the person's shell files say: a cloud provider for work, which would win over Ollama, and a reply limit.
+        var theirs = values
+        for name in ClaudeSettings.providers { theirs[name] = "1" }
+        theirs["AWS_BEARER_TOKEN_BEDROCK"] = "for their own programs"
+        theirs["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "5000"
+        if case .become(_, _, let environment) = await EngineRun.step(["launch", "claude", "--model", "gemma4:31b"], engine: engine,
+                                                                      store: Store(dir), environment: theirs) {
+            check(ClaudeSettings.providers.allSatisfy { environment[$0] == nil } && environment["AWS_BEARER_TOKEN_BEDROCK"] != nil
+                  && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "5000",
+                  "On Ollama no cloud provider wins over the chat's model, and the person's own reply limit stays")
+        } else { check(false, "A launch with the person's own variables becomes a program") }
+        // A model for each tier, from the folder's launch options, which Ollama's launcher has no word for.
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin.appendingPathComponent("claude"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.appendingPathComponent("claude").path)
+        if case .become(let program, _, let environment) = await EngineRun.step(["launch", "claude", "--model", "gemma4:31b", "--haiku", "qwen3:4b"],
+                                                                                engine: engine, store: Store(dir), environment: values) {
+            check(program == bin.appendingPathComponent("claude").path && environment["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "qwen3:4b"
+                  && environment["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "gemma4:31b" && environment["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:\(stub.port)",
+                  "On Ollama a folder's --haiku reaches Claude Code: \(environment["ANTHROPIC_DEFAULT_HAIKU_MODEL"] ?? "nothing")")
+        } else { check(false, "A launch with a model for each tier becomes a program") }
+        check(EngineRun.listening("::1", 11434) == "[::1]:11434" && EngineRun.listening("127.0.0.1", 1) == "127.0.0.1:1",
+              "OLLAMA_HOST has an IPv6 address in brackets")
         let refused = await EngineRun.step(["launch", "claude", "--model", "qwen3:0.6b"], engine: engine, store: Store(dir), environment: values)
         check(refused == .say("qwen3:0.6b is unavailable on Ollama: Requires 48K.", 1), "A model too small for the harness is refused")
         let other = await EngineRun.step(["launch", "hermes", "--model", "gemma4:31b"], engine: engine, store: Store(dir), environment: values)

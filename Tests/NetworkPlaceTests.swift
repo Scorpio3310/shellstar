@@ -355,6 +355,10 @@ extension Tests {
         // Its harness was told to go on with another model: the newest reply says which.
         picker.chatFacts[running.id] = ChatFacts(model: "qwen3")
         check(picker.modelPlace(running.id) == nil, "The model of the newest reply counts")
+        let own = FakeEngine(kind: .ollama, answer: { _ in list }), other = FakeEngine(kind: .endpoint, answer: { _ in list })
+        check(picker.modelHost(["glm-5:cloud"], on: own) == "ollama.com" && picker.modelHost(["qwen3-coder:480b-cloud"], on: own) == "ollama.com"
+              && picker.modelHost(["glm-5:cloud"], on: other) == nil && picker.modelHost(["my-cloud:8b"], on: own) == nil && picker.modelHost([], on: own) == nil,
+              "A cloud model that Ollama's list doesn't have yet is known by its tag")
         picker.terminals.endAll()
         _ = await until { !picker.terminals.busy }
     }

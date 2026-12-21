@@ -71,11 +71,16 @@ extension PickerState {
     func modelNames(_ chat: OpenChat) -> [String] {
         [chat.conversation?.model, chatFacts[chat.id]?.model, chat.model].compactMap { $0 }.filter { !$0.isEmpty }
     }
-    /// The host a model runs at when the engine only passes requests on to it. Nil for one that runs on the engine itself,
-    /// and while the engine's list has not been seen.
+    /// The host a model runs at when the engine only passes requests on to it, by the first of its names that says so.
+    /// Nil for one that runs on the engine itself. Ollama takes a name without its tag for the latest, and runs a cloud
+    /// model that its list does not have yet, by the tag they all carry.
     func modelHost(_ names: [String], on engine: any Engine) -> String? {
-        guard let known = modelHosts[engine.identity], let host = names.lazy.compactMap({ known[$0] }).first else { return nil }
-        return host.isEmpty ? nil : host
+        let known = modelHosts[engine.identity] ?? [:]
+        for name in names {
+            if let host = known[name] ?? known[name + ":latest"] { return host.isEmpty ? nil : host }
+            if engine.kind == .ollama, name.wholeMatch(of: /[A-Za-z0-9][\w.\/-]*:([\w.]+-)*cloud/) != nil { return "ollama.com" }
+        }
+        return nil
     }
     /// The same for a chat, with the engine's name (see `NetworkHub.modelPlace`).
     func modelPlace(_ id: UUID) -> (host: String, engine: String)? {

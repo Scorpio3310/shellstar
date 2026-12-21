@@ -167,7 +167,8 @@ enum Recipe {
             let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
             // Words that name the model already, as the benchmark's `run … -m` do, are not given a second: OpenCode
             // would read two as a list, and end with "e.split is not a function".
-            let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") }
+            // `opencode acp` takes no model of its own, and prints its help for one: the configuration names it.
+            let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") } || launch.words.first == "acp"
             return EngineRun.Plan(program: "opencode", arguments: (named ? [] : ["-m", provider + "/" + model]) + launch.words,
                                   environment: [BrowserWiring.opencodeVariable: String(decoding: data, as: UTF8.self)])
         case "pi":
@@ -337,10 +338,14 @@ enum Recipe {
             values["GOOSE_CONTEXT_LIMIT"] = String(context)
             if (environment["GOOSE_MAX_TOKENS"] ?? "").isEmpty { values["GOOSE_MAX_TOKENS"] = String(EngineRun.output(context)) }
         }
-        // `goose run`, as the benchmark starts it headless, takes the place of the session.
-        let headless = launch.words.first == "run"
-        return EngineRun.Plan(program: "goose", arguments: (headless ? [] : ["session", "--with-builtin", "developer"]) + launch.words,
-                              environment: values)
+        // `goose run`, as the benchmark starts it headless, takes the place of the session, and `goose acp`, as the
+        // Chat view starts it, too, with the same tools.
+        let arguments: [String] = switch launch.words.first {
+        case "run": launch.words
+        case "acp": ["acp", "--with-builtin", "developer"] + launch.words.dropFirst()
+        default: ["session", "--with-builtin", "developer"] + launch.words
+        }
+        return EngineRun.Plan(program: "goose", arguments: arguments, environment: values)
     }
 
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the
@@ -361,6 +366,10 @@ enum Recipe {
                       // Vibe sends its usage to Mistral unless told not to. A local model's chat has no business there.
                       "VIBE_ENABLE_TELEMETRY": "false"]
         if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
+        // Vibe's ACP agent, for the Chat view, is a program of its own, which takes no words: the variables say it all.
+        if launch.words.first == "acp" {
+            return EngineRun.Plan(program: "vibe-acp", arguments: [], environment: values, removed: asking ? [keyVariable] : [])
+        }
         return EngineRun.Plan(program: "vibe", arguments: launch.words, environment: values, removed: asking ? [keyVariable] : [])
     }
 

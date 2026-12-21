@@ -136,6 +136,9 @@ actor AcpEngine: ChatEngine {
         /// The parts of a question, as many as it asked.
         var parts = 0
         let number: Int
+        /// The approval's line is not the call's input, which had not said what the call does when it was asked: the call's
+        /// next update may say it (see `tool`).
+        var vague = false
     }
     private var asking = 0
     private var given: Set<String> = []
@@ -815,6 +818,22 @@ actor AcpEngine: ChatEngine {
         // A call that comes with no status runs: Goose and Hermes Agent say none, and only that it ended. One that is
         // to wait for an answer waits once it is asked about (see `permission`).
         if fresh, update["status"] == nil { status = .running }
+        if let (asked, waiting) = approvals.first(where: { $0.value.tool == id && $0.value.approval != nil }) {
+            // A call that waits for the person still waits when the agent says it runs, as OpenCode does for the second
+            // call of a turn it asks about: the answer says when it runs (`settle`).
+            if status == .running { status = .pending }
+            // Asked before it said what it does, the approval says it now: the card's line, the chat's row and the note
+            // of the answer name the command, not the tool.
+            if waiting.vague, var approval = waiting.approval, let known = tools[id],
+               let said = Self.said(known.kind, input: known.input, locations: update["locations"], folder: begun?.folder) {
+                approval.kind = known.kind
+                approval.summary = said
+                approval.detail = detail(known) ?? approval.detail
+                approvals[asked]?.approval = approval
+                approvals[asked]?.vague = false
+                emit(.approval(id: asked, approval))
+            }
+        }
         // An edit that ends without a diff of its own has one from what it wrote, where that says it.
         if status == .done, tools[id]?.diffed == false, tools[id]?.kind == .edit {
             diffs = AcpHarness.diffs(input: tools[id]?.input, output: update["rawOutput"]) { existed[$0] }
@@ -878,10 +897,28 @@ actor AcpEngine: ChatEngine {
             }
             tool(said)
             tools[toolID]?.asked = true
-        } else if tools[toolID]?.input == nil, let input = call["rawInput"], input != .null, input != .object([:]) {
-            // What the call is to do, which some agents say first here (Qwen Code).
-            tools[toolID]?.input = input
-            emit(.toolInput(id: toolID, Acp.plain(input)))
+        } else if let input = call["rawInput"], input != .null, input != .object([:]), let known = tools[toolID] {
+            // What the call is to do, which some agents say first here (Qwen Code), and OpenCode for a call that it asks
+            // about before it says the call runs: its call said only where, and the request says the command.
+            if known.input == nil {
+                tools[toolID]?.input = input
+                emit(.toolInput(id: toolID, Acp.plain(input)))
+            } else if Self.said(known.kind, input: known.input, locations: nil, folder: begun?.folder) == nil,
+                      case .object(var members)? = known.input, case .object(let more) = input {
+                for (key, value) in more where members[key] == nil { members[key] = value }
+                let merged = AcpJSON.object(members)
+                if Self.said(known.kind, input: merged, locations: nil, folder: begun?.folder) != nil {
+                    tools[toolID]?.input = merged
+                    emit(.toolInput(id: toolID, Acp.plain(merged)))
+                }
+            }
+        }
+        // A call whose title was only its tool's name ("bash") has the request's, which says what it does.
+        if let known = tools[toolID], !known.title.isEmpty, known.title.lowercased() == known.name.lowercased(),
+           let said = call["title"]?.string.flatMap({ AcpHarness.title($0, harness: harness, tool: known.name, input: known.input) }),
+           said.lowercased() != known.name.lowercased(), !AcpHarness.bare(said, tool: known.name, kind: known.kind) {
+            tools[toolID]?.title = said
+            emit(.toolUpdated(id: toolID, ChatToolUpdate(title: said)))
         }
         // A call that had only the row's verb for a title is about the file the request names (Qwen Code's "Edit").
         if let known = tools[toolID], known.title.isEmpty {
@@ -918,7 +955,8 @@ actor AcpEngine: ChatEngine {
                                     summary: summary(known, call: call), detail: detail(known) ?? reason,
                                     options: ChatApprovalChoice.options(choices), choices: choices)
         let id = unique("approval:" + toolID)
-        approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking)
+        let vague = Self.said(approval.kind, input: known?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) == nil
+        approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking, vague: vague)
         emit(.approval(id: id, approval))
     }
 
@@ -947,32 +985,37 @@ actor AcpEngine: ChatEngine {
 
     /// One line about what an approval would let the agent do.
     private func summary(_ tool: Tool?, call: AcpJSON) -> String {
-        let input = tool?.input ?? call["rawInput"]
-        switch tool?.kind {
-        case .execute?:
-            if let command = input?["command"]?.string ?? input?["cmd"]?.string { return "Run " + command }
-        case .edit?:
-            if let path = input?["path"]?.string ?? input?["file_path"]?.string ?? input?["filePath"]?.string ?? input?["fileName"]?.string
-                ?? Acp.locations(call["locations"])?.first?.path {
-                return "Edit " + name(path)
-            }
-        case .fetch?:
-            if let url = input?["url"]?.string { return "Fetch " + url }
-        default:
-            break
+        if let said = Self.said(tool?.kind, input: tool?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) {
+            return said
         }
         // A call whose title said only its verb, and that names no file (Oh My Pi's "edit" with a patch alone).
         if let title = tool?.title, !title.isEmpty { return title }
         if let title = call["title"]?.string, !title.isEmpty { return title }
         return tool?.kind == .edit ? "Edit a file" : tool?.kind == .read ? "Read a file" : "Use a tool"
     }
+    /// What a call's input says it does: the command it runs, the file it edits, the page it fetches. Nil when it says none.
+    static func said(_ kind: ChatToolCall.Kind?, input: AcpJSON?, locations: AcpJSON?, folder: String?) -> String? {
+        switch kind {
+        case .execute?:
+            if let command = input?["command"]?.string ?? input?["cmd"]?.string { return "Run " + command }
+        case .edit?:
+            if let path = input?["path"]?.string ?? input?["file_path"]?.string ?? input?["filePath"]?.string ?? input?["fileName"]?.string
+                ?? Acp.locations(locations)?.first?.path {
+                return "Edit " + named(path, in: folder ?? "")
+            }
+        case .fetch?:
+            if let url = input?["url"]?.string { return "Fetch " + url }
+        default:
+            break
+        }
+        return nil
+    }
     private func detail(_ tool: Tool?) -> String? {
         guard tool?.kind == .execute else { return nil }
         return tool?.input?["command"]?.string
     }
     /// A path inside the project as the project names it.
-    private func name(_ path: String) -> String {
-        let folder = begun?.folder ?? ""
+    static func named(_ path: String, in folder: String) -> String {
         let base = folder.hasSuffix("/") ? folder : folder + "/"
         return folder.isEmpty || !path.hasPrefix(base) ? path : String(path.dropFirst(base.count))
     }

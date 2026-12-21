@@ -25,6 +25,7 @@ extension Tests {
         try contextStatusItem()
         try await contextStatusNarrow()
         try await contextChatMode(root)
+        try contextEngineCap()
         try contextUsageReports()
         try await contextChatModeExact(root)
         try await contextChatModeStale(root)
@@ -829,6 +830,12 @@ extension Tests {
                   && state.contextPanel(chat).footer.first?.hasPrefix("Window 32,768 tokens from \(name); ") == true
                   && state.contextPanel(chat).footer.first?.hasSuffix(" lists 131,072.") == true,
                   "\(name)'s window is the one it says, 32K, in the status bar and the popover: \(line() ?? "-") \(state.contextPanel(chat).footer)")
+            // One larger than oMLX holds the model to is not the window: oMLX refuses a prompt past its own (QA round 7, R7-2).
+            await other.say(.usage(ChatUsage(context: 8 * 1024, window: 262_144)))
+            check(await until { line() == "8K of 128K" } && state.contextPanel(chat).window == 131_072
+                  && state.contextPanel(chat).percent == "6%" && state.shownContext(chat)?.claimed == 262_144
+                  && state.contextPanel(chat).footer.first == "Window 131,072 tokens, the most oMLX takes; \(name) counts against 262,144.",
+                  "\(name)'s 256K is more than oMLX takes, so the status bar and the popover count against oMLX's 128K: \(line() ?? "-") \(state.contextPanel(chat).footer)")
             state.terminals.close(chat)
         }
 
@@ -1248,6 +1255,38 @@ extension Tests {
     // MARK: Pictures
 
     /// The model of the pictures: a window of 131,072 tokens, as the mock of the popover has it.
+    /// oMLX's status for a model whose own context, 262,144, its settings cap at 32,768 (`max_context_window_policy`), as
+    /// oMLX 0.8.6 says it: `max_context_window` is what it holds the model to, and `model_context_length` the model's own.
+    nonisolated static let cappedList = Data(#"""
+    {"models":[
+      {"id":"Qwen3-4B-Instruct-2507-4bit","model_type":"llm","loaded":false,"max_context_window":32768,"model_context_length":262144}
+    ]}
+    """#.utf8)
+
+    /// The window oMLX holds a model to, rather than the model's own, in the list, the status bar and the popover; and the
+    /// report capped at it (QA round 7, R7-2).
+    static func contextEngineCap() throws {
+        let catalog = try Catalog.parse(cappedList, tool: "opencode", settings: LocalSettings(), defaultID: "")
+        let model = catalog.model("Qwen3-4B-Instruct-2507-4bit")
+        check(model?.limit == 32_768 && model?.context == "32K"
+              && StatusItem.line(launched: model?.id ?? "", facts: ChatFacts(model: model?.id ?? "", tokens: 11 * 1024), catalog: catalog)
+                .first { $0.kind == .context }?.text == "11K of 32K",
+              "Choose Model… and the status bar say the 32K oMLX holds the model to, not the model's own 256K")
+        let wide = ContextReport.total(11 * 1024, window: 262_144, harnessWindow: true, at: .distantPast)
+        let capped = wide?.capped(at: 32_768)
+        check(capped?.window == 32_768 && capped?.claimed == 262_144 && capped?.harnessWindow == false
+              && capped?.tokens(.freeSpace) == 32_768 - 11 * 1024 && wide?.capped(at: 300_000) == wide && wide?.capped(at: nil) == wide,
+              "A window past the engine's is capped at it, with its free space, and one within it stays")
+        var compacting = ContextReport.total(11 * 1024, window: 262_144, at: .distantPast)?.compacting(at: 229_000, exact: false)
+        check(compacting?.capped(at: 32_768).compactsAt == nil && compacting?.capped(at: 32_768).tokens(.autoCompactBuffer) == 0
+              && compacting?.capped(at: 32_768).tokens(.freeSpace) == 32_768 - 11 * 1024,
+              "Compacting past the engine's window goes: the engine refuses first")
+        compacting = ContextReport.total(11 * 1024, window: 262_144, at: .distantPast)?.compacting(at: 20_000, exact: true)
+        check(compacting?.capped(at: 32_768).compactsAt == 20_000 && compacting?.capped(at: 32_768).tokens(.autoCompactBuffer) == 12_768
+              && compacting?.capped(at: 32_768).tokens(.freeSpace) == 20_000 - 11 * 1024,
+              "Compacting within it keeps its room, of the engine's window")
+    }
+
     nonisolated static let contextList = Data(#"""
     {"final_ceiling":51539607552,"current_model_memory":20401094656,"models":[
       {"id":"Qwen4-35B-A3B","model_type":"llm","loaded":true,"max_context_window":131072,"estimated_size":19327352832,"actual_size":20401094656}

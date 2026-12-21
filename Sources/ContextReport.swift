@@ -91,6 +91,9 @@ struct ContextReport: Equatable, Sendable {
     /// The part of the window the harness fills, where it says one smaller than the model's window: Codex keeps the rest
     /// of it to itself (see `codexWindow`).
     var usable: Int? = nil
+    /// The larger window the harness counts against, where the engine holds the model to a smaller one, `window` (see
+    /// `capped`). Nil where there was none larger.
+    var claimed: Int? = nil
 
     /// Every part is counted, none estimated.
     var exact: Bool { categories.allSatisfy(\.exact) }
@@ -260,6 +263,29 @@ extension ContextReport {
         next.compactsAt = threshold
         return next
     }
+    /// The report against the window the engine holds the model to, where that is smaller than the one the harness or the
+    /// list counts against: oMLX refuses a prompt past its `max_context_window`, and Ollama runs a model at its own
+    /// `num_ctx`. The free space and the room kept for compacting are of that window, and a compacting point past it goes:
+    /// the engine refuses before the harness would compact. `claimed` keeps the larger window. Unchanged where the
+    /// engine's is not smaller, or not known.
+    func capped(at limit: Int?) -> ContextReport {
+        guard let limit, limit > 0, let window, limit < window else { return self }
+        var next = self
+        next.window = limit
+        next.claimed = claimed ?? window
+        next.harnessWindow = false
+        if let usable, usable > limit { next.usable = nil }
+        let point = compactsAt.flatMap { $0 < limit ? $0 : nil }
+        next.compactsAt = point
+        let room = categories.filter { !$0.kind.used }
+        guard !room.isEmpty else { return next }
+        let left = max(0, limit - total), buffer = point.map { limit - $0 } ?? 0, exact = room.allSatisfy(\.exact)
+        next.categories = Self.arranged(categories.filter(\.kind.used)
+            + [Part(kind: .freeSpace, tokens: max(0, left - buffer), exact: exact)]
+            + (point == nil ? [] : [Part(kind: .autoCompactBuffer, tokens: min(buffer, left), exact: exact)]))
+        return next
+    }
+
     /// Where Claude Code begins compacting by itself in a window, by its rule, for when nothing it said is known: it keeps
     /// 13,000 tokens and room for the summary, its replies' longest up to 20,000, at the window's end. Claude Code 2.1.353
     /// keeps 33,000 of 131,072 and of 1,000,000, 29,000 with replies of 16,000 at most, and 21,000 with 8,000. The

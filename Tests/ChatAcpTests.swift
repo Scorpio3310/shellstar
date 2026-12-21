@@ -370,6 +370,7 @@ extension Tests {
         try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
+        try await acpSecondAsk()
         try await acpWordsAndStates()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
@@ -1458,6 +1459,66 @@ extension Tests {
         if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
         chat = await watch.wait { $0.turns.last?.stop != nil }
         check(chat.turns.last?.stop == .endTurn && script.mismatches.isEmpty, "acp: the edits are allowed and the turn ends: \(script.mismatches)")
+        await engine.stop()
+    }
+
+    /// OpenCode asks about a turn's second call before it says that the call runs (QA round 7, R7-1): the call says only
+    /// "bash" and where, and the request, or the call's next update, says the command. The approval names the command
+    /// (the card, the chat's row and the note of the answer), and the call waits while the card does, also when OpenCode
+    /// says that it runs.
+    static func acpSecondAsk() async throws {
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        let options = #"[{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]"#
+        func call(_ id: String) -> String {
+            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call","toolCallId":"\#(id)","title":"bash","kind":"execute","status":"pending","locations":[{"path":"\#(acpProject)"}],"rawInput":{"cwd":"\#(acpProject)"}}}}"#
+        }
+        func runs(_ id: String) -> String {
+            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","toolCallId":"\#(id)","status":"in_progress","kind":"execute","title":"npm test","rawInput":{"command":"npm test","cwd":"\#(acpProject)"}}}}"#
+        }
+        func done(_ id: String) -> String {
+            #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","toolCallId":"\#(id)","status":"completed","title":"npm test","content":[{"type":"content","content":{"type":"text","text":"ok\n"}}]}}}"#
+        }
+        let named = #"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"call_1","title":"npm test","kind":"execute","status":"pending","rawInput":{"command":"npm test"}},"options":\#(options)}}"#
+        let unnamed = #"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"call_2","title":"bash","kind":"execute","status":"pending","rawInput":{}},"options":\#(options)}}"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("opencode"))}}"#),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Run the tests"}]}}"#),
+            .agent(call("call_1")), .agent(named), .agent(runs("call_1")),
+            .app(#"{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#),
+            .agent(done("call_1")), .agent(call("call_2")), .agent(unnamed), .agent(runs("call_2")),
+            .app(#"{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#),
+            .agent(done("call_2")), .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
+        ])
+        let engine = AcpEngine(harness: "opencode") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Run the tests"))
+        func row(_ call: ChatToolCall?) -> String { call.map { ChatToolWords.verb($0) + " " + ChatToolWords.title($0, folder: acpProject) } ?? "-" }
+        var chat = await watch.wait { $0.pendingApproval != nil && $0.acpCalls.first?.title == "npm test" }
+        await watch.quiet()
+        chat = watch.chat
+        var waiting = chat.pendingApproval?.approval
+        check(waiting?.summary == "Run npm test" && waiting?.detail == "npm test" && chat.acpCalls.first?.status == .pending
+              && chat.session.status == .waitingApproval,
+              "acp: a request that names the command it asks about says it, and its call waits while OpenCode says it runs: \(waiting?.summary ?? "-") \(row(chat.acpCalls.first)) \(chat.acpCalls.first.map { "\($0.status)" } ?? "-")")
+        if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
+        chat = await watch.wait { $0.pendingApproval?.approval.tool == "call_2" && $0.acpCalls.last?.title == "npm test" }
+        await watch.quiet()
+        chat = watch.chat
+        waiting = chat.pendingApproval?.approval
+        check(waiting?.summary == "Run npm test" && waiting?.detail == "npm test" && chat.acpCalls.last?.status == .pending
+              && { var state = ChatRunState(); return state.next(chat)?.activity == .waiting(ChatActivity.call(kind: "permission", message: "Run npm test")) }(),
+              "acp: one asked about before it said its command says it once its call does, for the card, the row and the note: \(waiting?.summary ?? "-") \(chat.acpCalls.last.map { "\($0.status)" } ?? "-")")
+        if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
+        chat = await watch.wait { $0.turns.last?.stop != nil }
+        let notes = chat.turns.last?.items.compactMap { item -> String? in
+            guard case .approval(let approval) = item.content else { return nil }
+            return ChatApprovalWords.resolved(approval, harness: "opencode") + ": " + ChatApprovalWords.summary(approval, call: nil)
+        } ?? []
+        check(notes == ["Allowed once: Run npm test", "Allowed once: Run npm test"] && chat.acpCalls.allSatisfy { $0.status == .done }
+              && script.mismatches.isEmpty,
+              "acp: both answers' notes name the command: \(notes) \(script.mismatches)")
         await engine.stop()
     }
 

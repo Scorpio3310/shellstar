@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Ollama, through its own HTTP API on this Mac.
 ///
@@ -68,10 +69,50 @@ struct OllamaEngine: Engine {
             struct Details: Decodable { let family: String?; let context_length: Int? }
             let name: String
             let size: Double?
+            let digest: String?
             let details: Details?
             let capabilities: [String]?
         }
         let models: [Entry]
+    }
+    private struct Shown: Decodable { let parameters: String? }
+    /// The context each model sets for itself, by its name and digest, as `/api/show` said it: asked once a model, and
+    /// again only when the model changes. Nil for one that sets none.
+    private static let own = Mutex<[String: Int?]>([:])
+
+    /// A model's own context, `PARAMETER num_ctx` in its Modelfile, from the parameters `/api/show` lists one a line.
+    /// Ollama runs the model at it whatever the server's window, and a chat's requests set none.
+    static func ownContext(_ parameters: String?) -> Int? {
+        for line in (parameters ?? "").split(whereSeparator: \.isNewline) {
+            let words = line.split(whereSeparator: \.isWhitespace)
+            if words.count == 2, words[0] == "num_ctx", let value = Int(words[1]), value > 0 { return value }
+        }
+        return nil
+    }
+
+    /// Ollama says which models answer a chat. Without that word, a model of an embedding family is left out.
+    private static func chats(_ entry: Tags.Entry) -> Bool {
+        if let can = entry.capabilities { return can.contains("completion") }
+        return !["bert", "nomic-bert"].contains(entry.details?.family ?? "")
+    }
+
+    /// The models' own contexts (`ownContext`), each asked of `/api/show` the first time the model is seen.
+    private func ownContexts(_ tags: Data, link: ServerLink) async -> [String: Int] {
+        let list = (try? JSONDecoder().decode(Tags.self, from: tags).models) ?? []
+        var found: [String: Int] = [:]
+        for entry in list where printable(entry.name) && !entry.name.hasPrefix("-") && Self.chats(entry) {
+            let key = entry.name + "@" + (entry.digest ?? entry.size.map { "\($0)" } ?? "")
+            if let known = Self.own.withLock({ $0[key] }) {
+                if let known { found[entry.name] = known }
+                continue
+            }
+            let body = try? JSONSerialization.data(withJSONObject: ["model": entry.name])
+            guard let (code, data) = try? await link.send("/api/show", method: "POST", body: body), code == 200 else { continue }
+            let value = Self.ownContext((try? JSONDecoder().decode(Shown.self, from: data))?.parameters)
+            Self.own.withLock { $0[key] = .some(value) }
+            if let value { found[entry.name] = value }
+        }
+        return found
     }
     private struct Running: Decodable {
         struct Entry: Decodable { let name: String; let size: Double?; let context_length: Int? }
@@ -94,27 +135,29 @@ struct OllamaEngine: Engine {
         return gigabytes < 24 ? 4096 : gigabytes < 48 ? 32768 : 262144
     }
 
-    /// The models, from `/api/tags` and `/api/ps`. `server` is the server's context window when it is known.
-    static func read(tags: Data, running: Data, tool: String, server known: Int?, memory: UInt64 = ProcessInfo.processInfo.physicalMemory) throws -> Catalog {
+    /// The models, from `/api/tags` and `/api/ps`. `server` is the server's context window when it is known, and `own` the
+    /// context each model that sets one runs at (`ownContext`).
+    static func read(tags: Data, running: Data, tool: String, server known: Int?, own: [String: Int] = [:],
+                     memory: UInt64 = ProcessInfo.processInfo.physicalMemory) throws -> Catalog {
         let harness = Harness.named(tool)
         let list = try JSONDecoder().decode(Tags.self, from: tags).models
         let loaded = (try? JSONDecoder().decode(Running.self, from: running).models) ?? []
-        // A loaded model with less context than it was trained for runs at the server's window.
+        // A loaded model with less context than it was trained for runs at the server's window, unless it sets its own.
         let seen = loaded.compactMap { entry -> Int? in
-            guard let context = entry.context_length, let trained = list.first(where: { $0.name == entry.name })?.details?.context_length,
-                  context < trained else { return nil }
+            guard own[entry.name] == nil, let context = entry.context_length,
+                  let trained = list.first(where: { $0.name == entry.name })?.details?.context_length, context < trained else { return nil }
             return context
         }.max()
         let server = known ?? seen, estimated = server == nil
         let window = server ?? standardContext(memory: memory)
         var items: [Model] = [], ids = Set<String>()
         for entry in list where printable(entry.name) && !entry.name.hasPrefix("-") && ids.insert(entry.name).inserted {
-            // Ollama says which models answer a chat. Without that word, a model of an embedding family is left out.
-            if let can = entry.capabilities { guard can.contains("completion") else { continue } }
-            else if ["bert", "nomic-bert"].contains(entry.details?.family ?? "") { continue }
+            guard chats(entry) else { continue }
             let running = loaded.first { $0.name == entry.name }
             let trained = entry.details?.context_length.flatMap { $0 > 0 ? $0 : nil }
-            let limit = running?.context_length.flatMap { $0 > 0 ? $0 : nil } ?? trained.map { min($0, window) } ?? window
+            // A model's own context is what Ollama loads it with, no more than it was trained for.
+            let set = own[entry.name].map { size in trained.map { min($0, size) } ?? size }
+            let limit = running?.context_length.flatMap { $0 > 0 ? $0 : nil } ?? set ?? trained.map { min($0, window) } ?? window
             var reason = "", blocked = false
             if let floor = harness.minimum, limit < floor {
                 blocked = true
@@ -122,7 +165,7 @@ struct OllamaEngine: Engine {
             }
             let size = entry.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil }
             items.append(Model(id: entry.name, alias: "", loaded: running != nil, loading: false, favorite: false, limit: limit,
-                               reason: reason, blocked: blocked, estimated: running == nil && (estimated || trained == nil),
+                               reason: reason, blocked: blocked, estimated: running == nil && set == nil && (estimated || trained == nil),
                                size: size, footprint: running?.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil },
                                traits: ModelTraits.ollama(entry.capabilities, family: entry.details?.family)))
         }
@@ -148,7 +191,8 @@ struct OllamaEngine: Engine {
             let (listed, tags) = try await link.send("/api/tags")
             guard listed == 200 else { return Catalog(state: .invalid, engine: name) }
             let (_, running) = try await link.send("/api/ps")
-            return try OllamaEngine.read(tags: tags, running: running, tool: tool, server: started())
+            let own = await ownContexts(tags, link: link)
+            return try OllamaEngine.read(tags: tags, running: running, tool: tool, server: started(), own: own)
         } catch is DecodingError {
             return Catalog(state: .invalid, engine: name)
         } catch { return Catalog(state: Catalog.failure(error), engine: name) }

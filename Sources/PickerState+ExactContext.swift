@@ -74,7 +74,24 @@ extension PickerState {
     /// hooks'), against the window the chat's report or its harness says (`harnessWindow`), else the engine's list's. An
     /// older count of Claude Code's lends only its window: the parts it found are of a conversation that has gone on since.
     /// In the terminal, the report read from the harness's records. Nil while nothing is known.
+    /// The window is never more than the engine holds the chat's model to (`engineCap`).
     func shownContext(_ chat: OpenChat) -> ContextReport? {
+        uncapped(chat)?.capped(at: engineCap(chat))
+    }
+
+    /// The window the engine holds the chat's model to, by its list: oMLX's `max_context_window`, which its settings lower
+    /// below the model's own (a model's own setting, the policy cap), and the context Ollama runs the model at. Nil while the
+    /// list does not say, for a chat on another engine than the list's, and where the engine only guesses it until it loads
+    /// the model, as for `CheckSetup`.
+    func engineCap(_ chat: OpenChat) -> Int? {
+        guard (chat.engine ?? engine).identity == engine.identity else { return nil }
+        let facts = chat.conversation?.facts ?? chatFacts[chat.id]
+        guard let model = StatusItem.model(launched: chat.model, facts: facts, catalog: catalog), let limit = model.limit, limit > 0,
+              engine.kind == .omlx || !model.estimated || model.loaded else { return nil }
+        return limit
+    }
+
+    private func uncapped(_ chat: OpenChat) -> ContextReport? {
         guard let conversation = chat.conversation else { return chatContext[chat.id] }
         if let exact = newestExact(chat) { return exact }
         let tokens = StatusItem.tokens(facts: conversation.facts, usage: chat.usage), report = chatContext[chat.id]

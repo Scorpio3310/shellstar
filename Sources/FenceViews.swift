@@ -2,8 +2,8 @@ import SwiftUI
 import AppKit
 
 // The project page's row for Keep to This Folder, the line in the Chat view that says what the fence kept the chat out
-// of, the two cards that tell of a chat that would not start or whose settings changed, and Check Setup's row. The
-// sheet that edits the setting is in FenceSheet.swift.
+// of, the cards for a chat that did not start, and Check Setup's row. The sheet that edits the setting is in
+// FenceSheet.swift.
 
 /// The project page's row, in the second card: a lock, "Keep to This Folder", what it is set to, and Edit…, which opens
 /// the sheet. "Not available" with a reason and no button for a harness that cannot be fenced. An orange line when the
@@ -19,7 +19,7 @@ struct FenceRow: View {
         let setting = { _ = reload; return state.store.fence(for: state.path) }()
         LabeledContent {
             switch availability {
-            case .available:
+            case .available, .firstStart:
                 HStack(spacing: 8) {
                     Text(value(setting)).foregroundStyle(.secondary).lineLimit(1)
                     Button("Edit…") { editing = true }
@@ -38,7 +38,7 @@ struct FenceRow: View {
                             Text(note).font(.subheadline).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         } icon: {
-                            if case .available = availability { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
+                            if availability.offered { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
                         }
                         .labelStyle(FenceNoteLabel())
                     }
@@ -56,16 +56,17 @@ struct FenceRow: View {
     private func value(_ setting: Fence.Setting) -> String {
         switch setting.choice { case .off: "Off"; case .keep: "On"; case .keepUnasked: "On · doesn't ask" }
     }
-    /// The second line under the title: why the harness can't be fenced, or that a Terminal chat can't be held.
+    /// The second line under the title: why the harness can't be fenced, what to do first, or that a Terminal chat can't
+    /// be held. What to do first only matters once this is on.
     private func note(_ availability: Fence.Availability) -> String? {
         switch availability {
-        case .gateway(let why): why
-        case .pending(let why): why
+        case .gateway(let why), .pending(let why): why
+        case .firstStart(let what): state.store.fence(for: state.path).on ? what : nil
         case .available: state.chatPlace == .terminal ? "Chats that open in Terminal can't be kept to a folder" : nil
         }
     }
     private func help(_ availability: Fence.Availability, _ setting: Fence.Setting) -> String {
-        if case .available = availability {
+        if availability.offered {
             return setting.on ? "Chats change files only in this folder and in temporary folders"
                 : "Chats can read and change whatever you can"
         }
@@ -118,9 +119,22 @@ struct FenceKeptOut: View {
     private var count: String { refusals.count == 1 ? "Kept out of 1 place" : "Kept out of \(refusals.count) places" }
 }
 
-/// The two cards the Chat view shows when something stopped a kept chat: it would not start because the fence did not
-/// hold, or Claude Code's own settings changed to send tools outside the folder. Each is a notice with its own buttons.
+/// The cards the Chat view shows in place of a kept chat that did not start, each with its own buttons.
 enum FenceNotice {
+    /// The harness has never been started without the fence, so its own files are not set up. Nothing is wrong with the fence.
+    struct FirstStart: View {
+        let harness: String
+        /// What to do, as `Fence.availability` says it.
+        let what: String
+        var startOnce: () -> Void
+        var tryAgain: () -> Void
+        var body: some View {
+            FenceCard(symbol: "info.circle.fill", tint: .accentColor, title: "\(harness) was not started yet", detail: what) {
+                Button("Start Once Without It", action: startOnce)
+                Button("Try Again", action: tryAgain).keyboardShortcut(.defaultAction)
+            }
+        }
+    }
     /// A chat that could not be kept to its folder, so it was not started.
     struct NotStarted: View {
         let folder: String
@@ -131,18 +145,6 @@ enum FenceNotice {
                       detail: "It could not be kept to \(URL(fileURLWithPath: folder).lastPathComponent) on this Mac: a test file outside the folder could be written.") {
                 Button("Start Without It", action: startAnyway)
                 Button("Try Again", action: tryAgain).keyboardShortcut(.defaultAction)
-            }
-        }
-    }
-    /// Claude Code's own MCP settings changed during a chat, so some tools would run outside the folder.
-    struct SettingsChanged: View {
-        var showInFinder: () -> Void
-        var ok: () -> Void
-        var body: some View {
-            FenceCard(symbol: "exclamationmark.triangle.fill", tint: .orange, title: "Claude Code's own settings changed during this chat",
-                      detail: "~/.claude.json lists other MCP servers than before. They would run outside the folder.") {
-                Button("Show in Finder", action: showInFinder)
-                Button("OK", action: ok).keyboardShortcut(.defaultAction)
             }
         }
     }

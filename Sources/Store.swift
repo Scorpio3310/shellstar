@@ -702,8 +702,19 @@ struct Store {
         if data.isEmpty { return [:] }
         return try? JSONDecoder().decode([String: Fence.Setting].self, from: data)
     }
-    /// One folder's setting: Off for a folder with no entry, and — when the file cannot be read — on and asking.
-    func fence(for path: String) -> Fence.Setting { fenceSettings().map { $0[path] ?? Fence.Setting(on: false) } ?? .fallback }
+    /// The entry for every folder without one of its own. Only there once a file could not be read: what the others were
+    /// set to is not known then, so they stay kept until the person says otherwise.
+    static let fenceOthers = "*"
+    /// A folder's repository, where it truly is: git names a worktree's that way, and a project's own path may go by a link.
+    static func fenceKey(_ path: String) -> String {
+        Fence.real(ProjectInstructions.owner(URL(fileURLWithPath: Fence.real(path)).standardizedFileURL.path))
+    }
+    /// One folder's setting, by its repository, so a linked worktree is kept as its project is: Off for a folder with no
+    /// entry, and on and asking when the file cannot be read.
+    func fence(for path: String) -> Fence.Setting {
+        guard let known = fenceSettings() else { return .fallback }
+        return known[Store.fenceKey(path)] ?? known[Store.fenceOthers] ?? Fence.Setting(on: false)
+    }
     func setFence(_ path: String, _ setting: Fence.Setting?) throws {
         guard path.hasPrefix("/"), printable(path), (setting?.also ?? []).allSatisfy({ $0.hasPrefix("/") && printable($0) }) else { throw LauncherError.invalid }
         try locked {
@@ -714,8 +725,10 @@ struct Store {
                 var copy = file("project-fence.damaged-\(stamp).json"), n = 1
                 while fm.fileExists(atPath: copy.path) { n += 1; copy = file("project-fence.damaged-\(stamp)-\(n).json") }
                 try fm.moveItem(at: file(Store.fence), to: copy)
+                values[Store.fenceOthers] = .fallback
             }
-            values[path] = (setting?.on == true || setting?.also.isEmpty == false) ? setting : nil
+            let setting = setting ?? Fence.Setting(on: false)
+            values[Store.fenceKey(path)] = setting.on || !setting.also.isEmpty || values[Store.fenceOthers] != nil ? setting : nil
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try encoder.encode(values).write(to: file(Store.fence), options: .atomic)

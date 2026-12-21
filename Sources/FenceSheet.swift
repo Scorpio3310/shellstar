@@ -47,6 +47,14 @@ struct FenceSheet: View {
             }
 
             if !home {
+                if case .firstStart(let what) = Fence.availability(state.tool), choice != .off {
+                    Label {
+                        Text(what).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline).padding(.top, 12)
+                }
                 alsoAllowed.padding(.top, 16)
                 worksDifferently.padding(.top, 8)
             }
@@ -126,7 +134,9 @@ struct FenceSheet: View {
                 row("Doesn't work", "git push, SSH, gh, sudo and Docker. Git's settings and hooks can't be changed.")
                 row("Slower once", "Programs download their packages again the first time.")
                 row("Swift packages", "Build only with --disable-sandbox.")
-                row("Stays open", "The internet, unless Block Internet is on. Servers on this Mac, such as a database. And what the chat leaves in the folder: it runs with your rights when you run it.")
+                row("Stays open", (closesInternet ? "Servers" : "The internet, unless Block Internet is on. Servers")
+                    + " on this Mac, such as a database. And what the chat leaves in the folder: it runs with your rights when you run it.")
+                ForEach(Fence.differences(state.tool), id: \.head) { row($0.head, $0.body) }
             }
             .padding(.top, 8)
         } label: {
@@ -134,6 +144,8 @@ struct FenceSheet: View {
         }
     }
 
+    /// The fence keeps this harness off the internet, as its own sandbox does.
+    private var closesInternet: Bool { Fence.harnesses[state.tool]?.offline == true }
     private func row(_ head: String, _ body: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(head).font(.subheadline.weight(.medium)).frame(width: 110, alignment: .leading)
@@ -150,7 +162,7 @@ struct FenceSheet: View {
         panel.prompt = "Allow"
         guard panel.runModal() == .OK, let url = panel.url, let folder = projectFolder(url) else { return }
         // A folder that is or holds the home folder, or that holds the person's keys, cannot be opened to a chat.
-        if Fence.holdsHome(folder) || Fence.looksLikeSecrets(folder) {
+        if Fence.holdsHome(folder) || Fence.holdsKeys(folder) {
             addError = "\(URL(fileURLWithPath: folder).lastPathComponent) holds your keys, so it can't be opened to a chat."
             return
         }
@@ -161,20 +173,5 @@ struct FenceSheet: View {
         try? state.store.setFence(state.path, Fence.Setting(choice, also: choice == .off ? [] : also))
         onSave()
         dismiss()
-    }
-}
-
-extension Fence {
-    /// Whether a folder the person would add beside the project is itself one that holds keys or settings the fence
-    /// keeps closed — the home folder's `.ssh`, `.aws`, the app's own folders, and the like — so it is refused with a
-    /// word rather than opened to a chat. A coarse check on the name; the profile is the true guard.
-    static func looksLikeSecrets(_ folder: String) -> Bool {
-        let path = real(folder)
-        let shut = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config/gh", ".config/gcloud", ".config/shellstar",
-                    "Library/Keychains", ".omlx", ".codex", ".claude", ".pi", ".gnupg"]
-        for home in Set([home, account]) {
-            if shut.contains(where: { path == home + "/" + $0 || path.hasPrefix(home + "/" + $0 + "/") }) { return true }
-        }
-        return path.hasSuffix("/Library") || path.hasSuffix("/Library/Keychains")
     }
 }

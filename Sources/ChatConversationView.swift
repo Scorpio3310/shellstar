@@ -1055,10 +1055,8 @@ struct ChatCodeBlock: View {
             .frame(height: 28)
             Divider().opacity(0.6)
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(ChatFinding.marked(code, mark, first: first, on: ChatSyntax.code(code, in: markdown)))
-                    .font(.system(size: 12, design: .monospaced)).lineSpacing(2)
+                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first))
                     .fixedSize().padding(10)
-                    .textSelection(.enabled)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

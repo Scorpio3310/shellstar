@@ -102,6 +102,17 @@ enum ChatFinding {
         return styled
     }
 
+    /// The same in a text view's text.
+    static func mark(_ text: NSMutableAttributedString, _ mark: ChatFindMark?, first: Int) {
+        guard let mark else { return }
+        let plain = text.string
+        for (number, range) in ranges(of: mark.query, in: plain).enumerated() {
+            let found = NSRange(range, in: plain), chosen = mark.current == first + number
+            text.addAttribute(.backgroundColor, value: chosen ? chosenGround : ground, range: found)
+            if chosen { text.addAttribute(.foregroundColor, value: NSColor.black, range: found) }
+        }
+    }
+
     /// The ground of a match, and of the chosen one: the system's find colour.
     static var ground: NSColor { NSColor.findHighlightColor.withAlphaComponent(0.38) }
     static var chosenGround: NSColor { NSColor.findHighlightColor }

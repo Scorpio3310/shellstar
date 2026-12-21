@@ -133,7 +133,7 @@ enum ChatProse {
         if caret {
             out.append(NSAttributedString(string: "\u{2060}▏", attributes: [.font: base, .foregroundColor: NSColor.controlAccentColor]))
         }
-        if let mark { self.mark(out, mark, first: first) }
+        ChatFinding.mark(out, mark, first: first)
         return out
     }
 
@@ -186,17 +186,6 @@ enum ChatProse {
         guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"), !trimmed.contains(" "),
               let url = URL(string: trimmed), url.host() != nil else { return nil }
         return url
-    }
-
-    /// Find's matches on the system's find colour, the chosen one brighter and in black.
-    private static func mark(_ text: NSMutableAttributedString, _ mark: ChatFindMark, first: Int) {
-        let plain = text.string
-        for (number, range) in ChatFinding.ranges(of: mark.query, in: plain).enumerated() {
-            let found = NSRange(range, in: plain)
-            let chosen = mark.current == first + number
-            text.addAttribute(.backgroundColor, value: chosen ? ChatFinding.chosenGround : ChatFinding.ground, range: found)
-            if chosen { text.addAttribute(.foregroundColor, value: NSColor.black, range: found) }
-        }
     }
 }
 

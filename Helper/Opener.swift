@@ -75,8 +75,8 @@ enum Opener {
 
     /// An http or https address of this Mac: 127.0.0.0/8, `[::1]` (and IPv4 loopback written as IPv6), `localhost`
     /// and the names under it, `.test` names, and `0.0.0.0` and `[::]`, which a server that listens on every address
-    /// prints and the app opens as loopback. Stricter than the app's policy, which judges it again: an address this
-    /// misses goes to the person's browser, as it did before Shellstar.
+    /// prints and the app opens as loopback. The app's policy judges it again, and knows whose a `.test` name is; an
+    /// address this misses, or the app turns down, goes to the person's browser, as it did before Shellstar.
     static func local(_ address: String) -> Bool {
         guard address.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F && $0 != UInt8(ascii: "\\") }) else { return false }
         let lower = address.lowercased()

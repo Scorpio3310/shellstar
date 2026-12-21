@@ -30,13 +30,23 @@ extension BrowserHub {
         case .printed, .mentioned:
             // The model server's address in a harness's own banner, not a page a program started.
             if let port = modelPort(), DevServerWatch.port(of: url) == port { return false }
-            if serving(id, url) != nil {
-                // Its server's page is open already in a tab, or on its way.
-            } else if source == .printed, owner(of: id) == .agent, let empty = emptyAgentTab(chat), !busy(empty) {
-                bring(chat, url, into: empty)
-            } else {
-                // Not over a page that is open, or one the person uses, nor an address in any other text: they choose.
-                offers[id] = url
+            guard answers != nil else {
+                take(chat, url, source)
+                return true
+            }
+            // Words that tell of a server do not start one: the pane opens, or offers, only what is there.
+            let key = id.uuidString + DevServerWatch.key(url)
+            guard serving(id, url) == nil, trying.insert(key).inserted else { return true }
+            Task {
+                let there = await answered(url, within: source == .printed ? Self.starting : Self.standing)
+                trying.remove(key)
+                guard there else {
+                    // Printed again once the server runs, it counts.
+                    chat.servers.forget(url)
+                    return
+                }
+                guard policy.enabled, policy.devServers, !chat.over else { return }
+                take(chat, url, source)
             }
         case .program:
             if let there = programTab(chat, url) {
@@ -47,6 +57,31 @@ extension BrowserHub {
             }
         }
         return true
+    }
+
+    /// How long a server that says where it listens may take until it does, and one named in other text.
+    static let starting: Duration = .seconds(15), standing: Duration = .seconds(2)
+    private func answered(_ url: URL, within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while let answers {
+            if await answers(url) { return true }
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return true
+    }
+    /// A server's page that was printed or named: it opens in an empty tab of the agent's, or is offered.
+    private func take(_ chat: OpenChat, _ url: URL, _ source: DevServerSource) {
+        let id = chat.id
+        if serving(id, url) != nil {
+            // Its server's page is open already in a tab, or on its way.
+        } else if source == .printed, owner(of: id) == .agent, let empty = emptyAgentTab(chat), !busy(empty) {
+            let opening = bring(chat, url, into: empty)
+            Task { if let error = await opening.value { unopened(empty, url, Self.reason(error)) } }
+        } else {
+            // Not over a page that is open, or one the person uses, nor an address in any other text: they choose.
+            offers[id] = url
+        }
     }
 
     /// `open` from a program in the chat (client `BrowserWire.openerClient`), as it would open a web browser.
@@ -134,7 +169,8 @@ extension BrowserHub {
         guard let url = offered(chat.id) else { return }
         offers[chat.id] = nil
         let record = offerOpensTab(chat.id) ? make(chat.id, project: chat.folder, by: .person) : front(chat)
-        bring(chat, url, into: record)
+        let opening = bring(chat, url, into: record)
+        Task { if let error = await opening.value { unopened(record, url, Self.reason(error)) } }
     }
     /// The offer's close button.
     func dismissOffer(_ chat: UUID) { offers[chat] = nil }
@@ -190,7 +226,7 @@ extension BrowserHub {
         let record = present(front) == nil || !roomForTab(id) ? front : make(id, project: chat.folder, by: .person)
         Self.arriving[Self.key(record)] = url
         Task {
-            _ = await navigate(record, to: url.absoluteString)
+            await go(record, url)
             if Self.arriving[Self.key(record)] == url { Self.arriving[Self.key(record)] = nil }
             withdraw(id)
         }

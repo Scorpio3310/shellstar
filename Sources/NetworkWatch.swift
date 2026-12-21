@@ -15,6 +15,8 @@ enum NetworkWiring {
         var upstream: @Sendable () -> NetUpstream? = { NetUpstream.current() }
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
         var ended: @Sendable (ChatNetwork) -> Void = { _ in }
+        /// A chat's programs keep the person's own proxy, which is not one the chat's proxy can hand on to.
+        var apart: @Sendable (UUID, String) -> Void = { _, _ in }
         /// A proxy could not be started: the chat runs unwatched.
         var trouble: @Sendable (String) -> Void = { _ in }
     }
@@ -29,7 +31,8 @@ enum NetworkWiring {
         let place = engine.flatMap(NetEngine.of)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
-                                                     report: setup.report, blocked: setup.blocked, began: setup.began, ended: setup.ended))
+                                                     report: setup.report, blocked: setup.blocked, began: setup.began, ended: setup.ended,
+                                                     apart: setup.apart))
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")
             return nil
@@ -143,20 +146,21 @@ enum NetworkWiring {
                     state.live[ObjectIdentifier(network)] = nil
                     return state.history
                 }
-                guard let chat = network.chat else { return }
+                guard network.chat != nil else { return }
                 // The connections' last news goes first, so that the history's last word on the chat is its end.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(600))
                     shared.flush()
-                    history?.ended(chat)
+                    history?.ended(network.run)
                 }
             },
+            apart: { [weak hub] chat, what in Task { @MainActor in hub?.apart(chat, what) } },
             trouble: { [weak hub] text in Task { @MainActor in hub?.problem = text } })
     }
 
     nonisolated static func record(_ network: ChatNetwork, chat: UUID, blocked: Bool) -> NetworkHistory.Chat {
         NetworkHistory.Chat(id: chat, project: network.setup.folder, harness: network.setup.tool, model: network.setup.model,
-                            engine: network.setup.engine?.name ?? "", started: Date(), ended: nil, blocked: blocked)
+                            engine: network.setup.engine?.name ?? "", started: Date(), ended: nil, blocked: blocked, run: network.run)
     }
 
     /// Follows the policy and Block Internet.
@@ -198,7 +202,7 @@ enum NetworkWiring {
         let shared = shared
         tidying = Task { [weak history] in
             while !Task.isCancelled {
-                let running = Set(shared.state.withLock { $0.live.values.compactMap(\.chat) })
+                let running = Set(shared.state.withLock { $0.live.values.filter { $0.chat != nil }.map(\.run) })
                 history?.tidy(running: running)
                 try? await Task.sleep(for: .seconds(6 * 3600))
             }
@@ -213,15 +217,31 @@ extension NetworkHub {
     /// have named it better; then the labeller has its say, and the history gets it.
     func watched(_ flow: NetFlow) {
         var flow = flow
-        if let known = flows[flow.chat]?.last(where: { $0.id == flow.id }) {
+        let known = flows[flow.chat]?.last(where: { $0.id == flow.id })
+        if let known {
             flow.cause = known.cause
             flow.detail = known.detail
+        }
+        // The connection ends at the engine on this Mac, and what it carries may not: it is told as where it goes on to.
+        // One that has carried something there stays so, whatever model the chat goes on with.
+        if flow.cause == .model, !flow.online {
+            if let known, known.modelElsewhere {
+                flow.host = known.host
+            } else if let place = modelPlace?(flow.chat) {
+                (flow.host, flow.detail) = (place.host, "Through \(place.engine) on this Mac")
+            }
         }
         if let labeller { flow = labeller(flow) }
         // The history gets the cause the hub keeps, which the chat's tool calls may have named. Recorded by itself:
         // with no history, what `history?.keep` is given is never worked out, and the hub would keep nothing.
         let kept = record(flow)
         history?.keep(kept)
+    }
+    /// The chat's programs go through a proxy of the person's own that Shellstar can't take part in: the chat is not
+    /// watched, and the Network tab says why.
+    func apart(_ chat: UUID, _ what: String) {
+        unwatched.insert(chat)
+        reasons[chat] = "your shell sends them through \(what), which stays in place"
     }
     /// Names a connection's cause from what an outside labeller learnt later, such as the tool call that made it.
     /// The history keeps the new cause; `detail` is shown while the chat runs and never written to disk.

@@ -1,0 +1,350 @@
+import SwiftUI
+
+// What a turn does while a local model is slow to answer, and how fast it was once it has answered. A local model may
+// take minutes to load and to read an agent's long prompt before its first word, and the line under the last words
+// says which of these it is doing (`ChatTurnPhase`): from what the engine reports where it reports it (oMLX's
+// `/admin/api/activity`, `EngineTurnActivity`), and otherwise from the events themselves: no first token yet after the
+// model was asked is a prompt being read. Each finished turn gets its figures (`ChatTurnFigures`): time to the first
+// token, the speeds of reading and writing, and how much of the prompt the engine's cache held.
+
+/// What the engine says it does for a chat's model at this moment. Only oMLX says: other engines leave it nil.
+struct EngineTurnActivity: Equatable, Sendable {
+    /// The model is being loaded, for so long, and about so long more where the engine has timed loads.
+    struct Loading: Equatable, Sendable {
+        var seconds: Double?
+        var left: Double?
+    }
+    var loading: Loading?
+    /// Requests ahead of it in the engine's queue, where it waits.
+    var queued: Int?
+    /// The prompt being read: tokens read of all of them, those the cache held, the speed, the seconds left.
+    struct Reading: Equatable, Sendable {
+        var done: Int
+        var total: Int
+        var cached: Int?
+        var speed: Double?
+        var left: Double?
+    }
+    var reading: Reading?
+    /// The reply being written: its tokens so far and the speed.
+    struct Writing: Equatable, Sendable {
+        var tokens: Int
+        var speed: Double?
+    }
+    var writing: Writing?
+
+    /// oMLX's live list (`/admin/api/activity`) for the model by any of its names. Of several requests on one model the
+    /// one furthest on is taken: the chats on one model cannot be told apart there. Nil when the list does not have it.
+    static func omlx(_ data: Data, model names: [String]) -> EngineTurnActivity? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = (json["active_models"] as? [String: Any])?["models"] as? [[String: Any]],
+              let entry = models.first(where: { names.contains($0["id"] as? String ?? "") }) else { return nil }
+        func number(_ value: Any?) -> Double? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite,
+                  number.doubleValue >= 0 else { return nil }
+            return number.doubleValue
+        }
+        func count(_ value: Any?) -> Int? { number(value).map { Int(min($0, 1e12)) } }
+        var found = EngineTurnActivity()
+        if entry["is_loading"] as? Bool == true {
+            found.loading = Loading(seconds: number(entry["loading_elapsed_seconds"]), left: number(entry["loading_remaining_seconds_estimate"]))
+        }
+        if let waiting = entry["waiting"] as? [[String: Any]], !waiting.isEmpty {
+            found.queued = waiting.compactMap { count($0["queue_position"]) }.min() ?? waiting.count
+        }
+        let rows = (entry["prefilling"] as? [[String: Any]] ?? []).compactMap { row -> Reading? in
+            guard let done = count(row["processed"]), let total = count(row["total"]), total > 0 else { return nil }
+            return Reading(done: min(done, total), total: total, cached: count(row["cached_tokens"]), speed: number(row["speed"]),
+                           left: number(row["eta"]))
+        }
+        found.reading = rows.max { Double($0.done) / Double($0.total) < Double($1.done) / Double($1.total) }
+        let writing = (entry["generating"] as? [[String: Any]] ?? []).compactMap { row -> Writing? in
+            count(row["generated_tokens"]).map { Writing(tokens: $0, speed: number(row["tokens_per_second"])) }
+        }
+        found.writing = writing.max { $0.tokens < $1.tokens }
+        return found
+    }
+
+    /// What the chat's engine says now. Asks only oMLX, on this Mac, as the status bar does; nil for the others.
+    static func read(_ engine: (any Engine)?, model names: [String]) async -> EngineTurnActivity? {
+        guard let engine, engine.kind == .omlx, let settings = try? LocalSettings.load(),
+              let data = await Catalog.admin("/admin/api/activity", settings: settings) else { return nil }
+        return omlx(data, model: names)
+    }
+}
+
+/// What the open turn does now, for the line under the last words.
+enum ChatTurnPhase: Equatable, Sendable {
+    case loading(left: Double?)
+    case queued(Int)
+    /// Reading the prompt: how far, where the engine says, and for how long so far.
+    case reading(EngineTurnActivity.Reading?)
+    case thinking
+    case writing
+    /// What the transcript says it does otherwise: "Waiting for you", "Running a command", "Working".
+    case other(String)
+
+    /// The phase from what the transcript says (`ChatProgress.doing`), what the engine says, and when the model was last
+    /// asked with no word of its answer yet. The engine's word counts while the model is asked and nothing streams (not
+    /// while a tool runs): it is loaded, queued or reads; without it, a model asked 2 seconds ago that has not answered
+    /// reads its prompt.
+    static func of(doing: String, engine: EngineTurnActivity?, waiting: TimeInterval?) -> ChatTurnPhase {
+        switch doing {
+        case "Thinking": return .thinking
+        case "Writing": return .writing
+        case "Working", "Starting": break
+        default: return .other(doing)
+        }
+        if let engine, waiting != nil || doing == "Starting" {
+            if let loading = engine.loading { return .loading(left: loading.left) }
+            if let reading = engine.reading { return .reading(reading) }
+            if let queued = engine.queued { return .queued(queued) }
+            if engine.writing != nil { return .writing }
+        }
+        if let waiting, waiting >= 2 { return .reading(nil) }
+        return .other(doing)
+    }
+
+    /// "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached", "Loading model · about 0:20 left", "Thinking".
+    var words: String {
+        switch self {
+        case .loading(let left):
+            guard let left, left >= 1 else { return "Loading model" }
+            return "Loading model · about \(ChatProgress.clock(left)) left"
+        case .queued(let ahead): return ahead > 1 ? "Waiting for the engine · \(ahead - 1) ahead" : "Waiting for the engine"
+        case .reading(let reading?):
+            let share = Int((Double(reading.done) / Double(max(1, reading.total)) * 100).rounded(.down))
+            var text = "Reading prompt \(reading.done.grouped) / \(reading.total.grouped) · \(share) %"
+            if let cached = reading.cached, cached > 0 { text += " · \(cached.grouped) cached" }
+            return text
+        case .reading(nil): return "Reading prompt"
+        case .thinking: return "Thinking"
+        case .writing: return "Writing"
+        case .other(let doing): return doing
+        }
+    }
+    /// The model's speed belongs on the line while it thinks or writes.
+    var writes: Bool { self == .thinking || self == .writing }
+}
+
+/// How one finished turn went, as far as it can be told.
+struct ChatTurnFigures: Equatable, Sendable {
+    /// From the person's message to the model's first token.
+    var firstToken: TimeInterval?
+    /// Prompt tokens read a second, and reply tokens written a second.
+    var prefill: Double?
+    var generation: Double?
+    /// The reply's tokens: the harness's count, else the engine's, else a guess from its characters.
+    var output: Int?
+    /// The part of the prompt that came from the engine's cache, from 0 to 1.
+    var cached: Double?
+
+    var empty: Bool { firstToken == nil && prefill == nil && generation == nil && output == nil && cached == nil }
+
+    /// "First token 21.4 s · prefill 1,450 tok/s · 38 tok/s · 1,204 tokens · cache 92 %".
+    var line: String {
+        var parts: [String] = []
+        if let firstToken { parts.append("First token " + Self.seconds(firstToken)) }
+        if let prefill { parts.append("prefill " + Speed.rounded(prefill) + " tok/s") }
+        if let generation { parts.append(Speed.rounded(generation) + " tok/s") }
+        if let output { parts.append(output == 1 ? "1 token" : "\(output.grouped) tokens") }
+        if let cached { parts.append("cache \(Int((cached * 100).rounded())) %") }
+        return parts.joined(separator: " · ")
+    }
+    static func seconds(_ value: TimeInterval) -> String {
+        value < 10 ? String(format: "%.1f s", value) : value < 60 ? "\(Int(value.rounded())) s" : ChatProgress.clock(value)
+    }
+}
+
+/// Times the turns of one chat as its events come (see ChatSessionController's `take`), and keeps what the engine said
+/// of the turn that runs (see `ChatPhaseLine`).
+@MainActor @Observable
+final class ChatTurnMeter {
+    /// When the model was last asked: the turn's start, or the end of a tool call or an answer to an approval, after which
+    /// the harness asks it again. Nil once it has begun to answer.
+    private(set) var asked: Date?
+    /// What the engine says now, while a turn runs.
+    private(set) var engine: EngineTurnActivity?
+    /// The figures of each finished turn of this run, by the turn's id.
+    var figures: [String: ChatTurnFigures] = [:]
+
+    @ObservationIgnored private var turn: String?
+    @ObservationIgnored private var began: Date?
+    @ObservationIgnored private var firstToken: TimeInterval?
+    /// When the model began to answer the current request, and when it last wrote.
+    @ObservationIgnored private var answering: Date?
+    @ObservationIgnored private var wrote: Date?
+    /// Seconds spent writing over the turn's requests, and the characters written.
+    @ObservationIgnored private var writing: TimeInterval = 0
+    @ObservationIgnored private var characters = 0
+    /// What the engine said during the turn: the prompt it read last, and the last speeds.
+    @ObservationIgnored private var read: EngineTurnActivity.Reading?
+    @ObservationIgnored private var prefill: Double?
+    @ObservationIgnored private var generation: Double?
+    @ObservationIgnored private var tokens: Int?
+
+    /// Notes an event at `now`, with the turn it went into.
+    func take(_ event: ChatEvent, turn open: String?, at now: Date = Date()) {
+        var inner = event
+        while case .child(_, let next) = inner { inner = next }
+        if let open, open != turn { begin(open, at: now) }
+        switch inner {
+        case .textDelta(_, let text), .thinkingDelta(_, let text), .thinkingSummaryDelta(_, let text):
+            answered(at: now)
+            characters += text.count
+        case .text, .thinking, .toolStarted, .toolInputDelta:
+            answered(at: now)
+        case .toolFinished, .approvalResolved, .questionResolved:
+            close(at: now)
+            if turn != nil { asked = now }
+        case .turnEnded(_, let usage):
+            finish(usage, at: now)
+        case .ended:
+            if turn != nil { finish(nil, at: now) }
+        default:
+            break
+        }
+    }
+
+    /// What the engine says now, for the turn that runs.
+    func heard(_ activity: EngineTurnActivity?) {
+        if engine != activity { engine = activity }
+        guard let activity, turn != nil else { return }
+        if let reading = activity.reading {
+            read = reading
+            if let speed = reading.speed, speed > 0 { prefill = speed }
+        }
+        if let writing = activity.writing {
+            if let speed = writing.speed, speed > 0 { generation = speed }
+            tokens = writing.tokens
+        }
+    }
+
+    /// The seconds since the model was asked, while it has not begun to answer.
+    func waiting(at now: Date) -> TimeInterval? { asked.map { now.timeIntervalSince($0) } }
+
+    private func begin(_ id: String, at now: Date) {
+        turn = id
+        began = now
+        asked = now
+        firstToken = nil
+        answering = nil
+        wrote = nil
+        writing = 0
+        characters = 0
+        read = nil
+        prefill = nil
+        generation = nil
+        tokens = nil
+        engine = nil
+    }
+    private func answered(at now: Date) {
+        guard turn != nil else { return }
+        if answering == nil {
+            answering = now
+            if firstToken == nil, let began { firstToken = now.timeIntervalSince(began) }
+        }
+        wrote = now
+        if asked != nil { asked = nil }
+    }
+    /// A request's answer is over: its writing time counts.
+    private func close(at now: Date) {
+        if let answering, let wrote { writing += max(0, wrote.timeIntervalSince(answering)) }
+        answering = nil
+        wrote = nil
+    }
+    private func finish(_ usage: ChatUsage?, at now: Date) {
+        close(at: now)
+        defer {
+            turn = nil
+            asked = nil
+            if engine != nil { engine = nil }
+        }
+        guard let turn else { return }
+        // A first token in no time is one whose wait the meter did not see, as words said all at once.
+        var result = ChatTurnFigures(firstToken: firstToken.flatMap { $0 >= 0.1 ? $0 : nil })
+        let output = usage?.output.flatMap { $0 > 0 ? $0 : nil } ?? tokens ?? (characters > 0 ? max(1, characters / 4) : nil)
+        result.output = output
+        result.generation = generation ?? output.flatMap { writing >= 1 ? Double($0) / writing : nil }
+        let input = usage?.input ?? 0, cached = usage?.cachedInput ?? 0
+        if input + cached > 0, usage?.cachedInput != nil { result.cached = Double(cached) / Double(input + cached) }
+        else if let read, let held = read.cached, read.total > 0 { result.cached = Double(held) / Double(read.total) }
+        // The engine's own speed, else the new tokens of the prompt over the wait for the first token.
+        result.prefill = prefill ?? (input > 0 ? firstToken.flatMap { $0 >= 0.5 ? Double(input) / $0 : nil } : nil)
+        if !result.empty { figures[turn] = result }
+    }
+}
+
+/// The line under the last words while a turn runs: what it does, how fast, and for how long. It asks the chat's
+/// engine what it does each second while it shows (see `EngineTurnActivity.read`).
+struct ChatPhaseLine: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let meter = conversation.meter
+            let phase = ChatTurnPhase.of(doing: ChatProgress.doing(conversation.transcript.openTurn), engine: meter.engine,
+                                         waiting: meter.waiting(at: context.date))
+            let speed = state.status(of: chat).first { $0.kind == .speed }?.text
+            let elapsed = conversation.turnBegan.map { context.date.timeIntervalSince($0) }
+            HStack(spacing: 6) {
+                Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating).foregroundStyle(.tint)
+                Text(([phase.words, phase.writes ? speed : nil] + [elapsed.map(ChatProgress.clock)]).compactMap { $0 }.joined(separator: " · "))
+                    .monospacedDigit()
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .help(Self.help(phase, waited: meter.waiting(at: context.date)))
+        }
+        .accessibilityElement(children: .combine)
+        .task(id: conversation.turnBegan) {
+            // Only oMLX says what it does; for the others the line goes by the events alone.
+            guard chat.engine?.kind == .omlx else { return }
+            let names = names()
+            while !Task.isCancelled, conversation.turnBegan != nil {
+                conversation.meter.heard(await EngineTurnActivity.read(chat.engine, model: names))
+                try? await Task.sleep(for: .seconds(1), tolerance: .milliseconds(200))
+            }
+        }
+    }
+
+    /// The chat's model by every name its engine may file it under.
+    private func names() -> [String] {
+        let id = conversation.model
+        guard let known = state.catalog.model(id) else { return [id] }
+        return [known.id, known.alias, id].filter { !$0.isEmpty }
+    }
+
+    static func help(_ phase: ChatTurnPhase, waited: TimeInterval?) -> String {
+        switch phase {
+        case .loading: return "The engine is loading the model into memory before it reads the prompt."
+        case .queued: return "The engine answers other requests first."
+        case .reading:
+            let long = (waited ?? 0) >= 20 ? " An agent's prompt is long, tens of thousands of tokens: on a local model this is normal." : ""
+            return "The model reads the prompt before its first word." + long
+        default: return ""
+        }
+    }
+}
+
+/// Under a finished turn: how fast the model was. Quiet, and only for a turn this run timed.
+struct ChatTurnFooter: View {
+    let figures: ChatTurnFigures
+
+    var body: some View {
+        Label {
+            Text(figures.line).monospacedDigit().textSelection(.enabled)
+        } icon: {
+            Image(systemName: "gauge.with.dots.needle.33percent")
+        }
+        .labelStyle(.titleAndIcon)
+        .font(.caption2).foregroundStyle(.tertiary)
+        .help("Time to the first token, the speeds of reading the prompt and of writing, the reply's tokens and the share of the prompt the engine's cache held")
+    }
+}
+
+private extension Int {
+    /// "12,400", as the app's other figures read whatever the Mac's region.
+    var grouped: String { formatted(.number.locale(Locale(identifier: "en_US"))) }
+}

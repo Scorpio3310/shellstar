@@ -41,6 +41,7 @@ extension Tests {
         try await engineWindow(temp)
         try await ollama(temp)
         try await recipes(temp)
+        try modelProfiles(temp)
         try await endpoint(temp)
         try await engineChoice(temp)
     }

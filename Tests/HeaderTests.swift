@@ -341,12 +341,12 @@ extension Tests {
 
         // No model, and no chat.
         state.catalog = Catalog(state: .ready)
-        let bare = OpenChat.still(folder: folder, model: "", tool: "hermes", phase: .running)
+        let bare = OpenChat.still(folder: folder, model: "", tool: "openclaw", phase: .running)
         terminals.add(bare)
         state.show(bare)
         try await settled()
         found = elements(window)
-        check(window.subtitle == "Hermes Agent · ~/Sites/" + name && lead()?.value == "oMLX" && picker() == nil,
+        check(window.subtitle == "OpenClaw · ~/Sites/" + name && lead()?.value == "oMLX" && picker() == nil,
               "A chat without a model: the status bar's item has the engine alone, and a harness without a Chat view has no Chat | Terminal")
         terminals.close(bare)
         terminals.close(chat)

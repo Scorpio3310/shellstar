@@ -52,6 +52,7 @@ actor AcpEngine: ChatEngine {
         var efforts: [String] = []
         var modes: [ChatModeOption] = []
         var models: [ChatModelOption] = []
+        var commands: [ChatCommand] = []
         var capabilities: ChatCapabilities
     }
     private let offered: Mutex<Offered>
@@ -59,6 +60,7 @@ actor AcpEngine: ChatEngine {
     nonisolated var modes: [ChatModeOption] { offered.withLock { $0.modes } }
     nonisolated var models: [ChatModelOption] { offered.withLock { $0.models } }
     nonisolated var capabilities: ChatCapabilities { offered.withLock { $0.capabilities } }
+    nonisolated var commands: [ChatCommand] { offered.withLock { $0.commands } }
 
     private var connection: Connection?
     private var reader: Task<Void, Never>?
@@ -571,8 +573,14 @@ actor AcpEngine: ChatEngine {
             if let size = update["size"]?.int, size > 0 { usage.window = size }
             if let cost = update["cost"]?["amount"]?.double { usage.cost = cost }
             if !loading { emit(.usage(usage)) }
+        case "available_commands_update":
+            let list = Acp.commands(update["availableCommands"])
+            offered.withLock { $0.commands = list }
+            emit(.commands(list))
+        case "session_info_update":
+            if let title = update["title"]?.string, !title.isEmpty { emit(.title(title)) }
         default:
-            // available_commands_update, session_info_update and the agents' own: nothing the transcript shows.
+            // The agents' own: nothing the transcript shows.
             break
         }
     }
@@ -622,8 +630,11 @@ actor AcpEngine: ChatEngine {
         } else if content?["type"]?.string == "image", let uri = content?["uri"]?.string, let url = URL(string: uri), url.isFileURL {
             piece.attachments = [ChatAttachment(path: url.path, kind: .image)]
         }
+        // A piece of the message before: one with the same id of the agent's, or, where the agent gives none, a picture
+        // or a file. Text without an id is a message of its own, as Copilot says one it stopped and the next.
         let agentID = update["messageId"]?.string
-        if var said = replayed, turn != nil, agentID == nil || said.agent == nil || said.agent == agentID {
+        let same = agentID != nil ? agentID == replayed?.agent : piece.text.isEmpty && replayed?.agent == nil
+        if var said = replayed, turn != nil, same {
             said.message.text += piece.text
             said.message.attachments += piece.attachments
             replayed = said

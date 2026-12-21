@@ -246,6 +246,20 @@ enum Acp {
         }
     }
 
+    /// The commands an agent offers (`available_commands_update`), which it runs when a prompt begins with one, as
+    /// its terminal does. Its model command opens the app's model menu, which changes the model the same way.
+    static func commands(_ list: AcpJSON?) -> [ChatCommand] {
+        var seen: Set<String> = []
+        return (list?.array ?? []).compactMap { command in
+            guard var name = command["name"]?.string?.trimmingCharacters(in: .whitespaces) else { return nil }
+            if name.hasPrefix("/") { name.removeFirst() }
+            guard !name.isEmpty, !name.contains(" "), seen.insert(name).inserted else { return nil }
+            return ChatCommand(name: name, description: command["description"]?.string ?? "",
+                               argumentHint: command["input"]?["hint"]?.string ?? "",
+                               kind: name == "model" ? .app(.model) : .engine)
+        }
+    }
+
     /// A value as text for a tool card: a string as it is, anything else as JSON.
     static func plain(_ value: AcpJSON?) -> String? {
         guard let value, value != .null else { return nil }

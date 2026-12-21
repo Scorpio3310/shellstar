@@ -12,7 +12,9 @@ extension AcpHistory {
         var built = Builder("copilot")
         for line in read.lines {
             guard let record = object(line), let type = record["type"] as? String, let data = record["data"] as? [String: Any] else { continue }
-            defer { built.at(record["timestamp"] as? String) }
+            // When each part of the conversation was: Copilot's own records of the session, as its shutdown when the
+            // app quits or the chat moves to its terminal, would make the last turn run up to then.
+            defer { if Self.copilotSaid(type) { built.at(record["timestamp"] as? String) } }
             switch type {
             case "user.message":
                 guard var typed = data["content"] as? String else { continue }
@@ -37,6 +39,12 @@ extension AcpHistory {
             }
         }
         return built.end()
+    }
+
+    /// Whether an event of Copilot's is the conversation's: the person's messages, the assistant's turns and messages,
+    /// the tools and their permissions, and a stop.
+    static func copilotSaid(_ type: String) -> Bool {
+        ["user.", "assistant.", "tool.", "permission."].contains(where: type.hasPrefix) || type == "abort"
     }
 
     /// A command's output without the line Copilot puts after it for the model, `<shellId: 0 completed with exit code 0>`.

@@ -107,6 +107,45 @@ extension Tests {
         check(vibes.count == 4 && near(vibes.first?.began, 1_797_820_800_000) && near(vibes.first?.ended, 1_797_820_801_400)
               && near(vibes.last?.began, 1_797_820_807_000) && near(vibes.last?.ended, 1_797_820_808_400),
               "acp history: Mistral Vibe's turns have the times of their entries: \(vibes.map { ($0.began, $0.ended) })")
+        // QA round 6, S4: Copilot CLI writes its session's own events after the last turn, its shutdown as the app quits.
+        // The turn ends where its last part does, not at the quit.
+        let copilotSession = "6d3cadcf-5420-48a2-a129-f4af17e529ce"
+        let copilotFolder = temp.appendingPathComponent("copilot-times/" + copilotSession, isDirectory: true)
+        try fm.createDirectory(at: copilotFolder, withIntermediateDirectories: true)
+        let copilotEvents: [[String: Any]] = [
+            ["type": "session.start", "timestamp": "2026-12-21T05:56:00.000Z", "data": [:]],
+            ["type": "user.message", "timestamp": "2026-12-21T05:57:10.000Z", "data": ["content": "Say hello again"]],
+            ["type": "assistant.turn_start", "timestamp": "2026-12-21T05:57:10.100Z", "data": [:]],
+            ["type": "assistant.message", "timestamp": "2026-12-21T05:57:10.900Z", "data": ["content": "hello again"]],
+            ["type": "assistant.turn_end", "timestamp": "2026-12-21T05:57:11.000Z", "data": [:]],
+            ["type": "session.usage_checkpoint", "timestamp": "2026-12-21T05:57:11.100Z", "data": [:]],
+            ["type": "session.mode_changed", "timestamp": "2026-12-21T06:07:04.000Z", "data": [:]],
+            ["type": "session.shutdown", "timestamp": "2026-12-21T06:07:05.000Z", "data": [:]],
+        ]
+        try (copilotEvents.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }.joined(separator: "\n") + "\n")
+            .write(to: copilotFolder.appendingPathComponent("events.jsonl"), atomically: true, encoding: .utf8)
+        var copilotPlaces = places
+        copilotPlaces.copilot = copilotFolder.deletingLastPathComponent()
+        let copilots = AcpHistory.read(harness: "copilot", session: copilotSession, places: copilotPlaces)?.turns ?? []
+        check(copilots.count == 1 && copilots.first?.began == Histories.moment("2026-12-21T05:57:10.000Z")
+              && copilots.first?.ended == Histories.moment("2026-12-21T05:57:11.000Z"),
+              "acp history: Copilot's turn ends with its last part, not with the session's shutdown: \(copilots.map { ($0.began, $0.ended) })")
+        // QA round 6, S5: Oh My Pi's stopped reply has the times of its records.
+        let ompLines: [[String: Any]] = [
+            ["type": "session", "timestamp": "2026-12-21T02:39:48.082Z"],
+            ["type": "message", "timestamp": "2026-12-21T02:39:49.543Z", "message": ["role": "user", "timestamp": 1_797_820_789_541.0,
+                                                                                     "content": [["type": "text", "text": "[slow] Write a long story"]]]],
+            ["type": "message", "timestamp": "2026-12-21T02:39:50.500Z", "message": ["role": "assistant", "timestamp": 1_797_820_789_543.0, "stopReason": "aborted",
+                                                                                     "content": [["type": "text", "text": "word0 word1 "]]]],
+            ["type": "mode_change", "timestamp": "2026-12-21T02:39:50.544Z"],
+            ["type": "message", "timestamp": "2026-12-21T02:39:52.182Z", "message": ["role": "user", "timestamp": 1_797_820_792_149.0,
+                                                                                     "content": [["type": "text", "text": "After resuming, say hello"]]]],
+        ]
+        let ompRead = ChatHistory.of(AcpHistory.pi(ompLines.map { Substring(String(decoding: try! JSONSerialization.data(withJSONObject: $0), as: UTF8.self)) },
+                                                    harness: "omp"), harness: "omp", folder: historyFolder).turns
+        check(ompRead.first?.stop == .cancelled && ompRead.first?.began == Histories.moment("2026-12-21T02:39:49.543Z")
+              && ompRead.first?.ended == Histories.moment("2026-12-21T02:39:50.500Z"),
+              "acp history: Oh My Pi's stopped reply has its times: \(ompRead.map { ($0.stop, $0.began, $0.ended) })")
         // A Qwen Code turn whose request failed ends in its error, with the words Qwen kept, and its times.
         let qwen = temp.appendingPathComponent("qwen-failed", isDirectory: true), id = "3fb09b38-2046-4d6e-95a3-d452d8a0ab4b"
         let chats = qwen.appendingPathComponent("projects/-somewhere/chats", isDirectory: true)

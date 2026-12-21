@@ -67,6 +67,9 @@ final class ChatSessionController {
     @ObservationIgnored private var shown: [ChatTurn] = []
     /// The turns the chat showed before it went to its terminal, until the records are read (see `keep`).
     @ObservationIgnored private var kept: [ChatTurn] = []
+    /// The same, until the harness has said the turns again: its calls have the ids they had live, which the records
+    /// may not (an ACP agent's), so what the column showed of them goes back over its own (see `replayed`).
+    @ObservationIgnored private var shownLeft: [ChatTurn] = []
     /// What the column showed of the turns that ended other than whole, kept across a quit (`KeptTurn`): a reply stopped
     /// part way, an error, the times. Never shown alone, only put over the turns the records or the harness say, each
     /// time they say them.
@@ -309,6 +312,7 @@ final class ChatSessionController {
     /// records, or the harness as it goes on, say the turns again, and may leave out some of it (see `carried`).
     func keep(_ left: ChatLeft) {
         kept = left.turns
+        shownLeft = left.turns
         marks = left.marks
         seen.merge(left.seen) { mine, _ in mine }
         took.merge(left.took) { mine, _ in mine }
@@ -396,17 +400,19 @@ final class ChatSessionController {
         let now = calls(turn.items)
         var same: [String: String] = [:], used = Set<String>()
         for (id, call) in calls(old.items) {
-            if now.contains(where: { $0.id == id }), !used.contains(id) {
-                same[id] = id
+            // The records of an ACP agent name a call by the agent's id for it, after their own tag (`AcpHistory.Builder`).
+            if let match = now.first(where: { ($0.id == id || $0.id.hasSuffix("-tool-" + id)) && !used.contains($0.id) }) {
+                same[id] = match.id
             } else if let match = now.first(where: { !used.contains($0.id) && same[$0.id] == nil && $0.call.kind == call.kind && $0.call.title == call.title }) {
                 same[id] = match.id
             } else { continue }
             used.insert(same[id]!)
         }
         for (id, call) in calls(old.items) {
+            // A denied call that is said again as one that was stopped, as Qwen Code's "was canceled by the user" reads.
             guard let place = same[id], call.status == .cancelled || call.denied,
                   let index = turn.items.firstIndex(where: { $0.id == place }), case .tool(var told) = turn.items[index].content,
-                  told.status == .failed, !told.denied else { continue }
+                  told.status == .failed || call.denied && told.status == .cancelled, !told.denied else { continue }
             told.status = call.status
             told.denied = call.denied
             turn.items[index].content = .tool(told)
@@ -425,9 +431,11 @@ final class ChatSessionController {
     /// The harness has said the turns again as it went on: what the column showed before that they leave out is put
     /// back (see `carried`).
     private func replayed() {
-        defer { shown = [] }
-        guard !shown.isEmpty || !marks.isEmpty, !transcript.turns.isEmpty else { return }
-        let turns = carry(marks, into: carry(shown, into: transcript.turns))
+        defer { shown = []; shownLeft = [] }
+        guard !shown.isEmpty || !marks.isEmpty || !shownLeft.isEmpty, !transcript.turns.isEmpty else { return }
+        // The column's own turns from before the terminal first: the harness says its calls under the ids they had
+        // live, which the records may not keep (QA round 6, S1).
+        let turns = carry(marks, into: carry(shown, into: carry(shownLeft, into: transcript.turns)))
         if turns != transcript.turns { transcript.carry(turns) }
     }
 
@@ -961,13 +969,18 @@ struct ChatChanges: Equatable, Sendable {
     static func of(_ turn: ChatTurn, in folder: String) -> [DiffModel] {
         of(turn).filter { !own($0.path, folder: folder) }
     }
-    /// Where the harnesses keep their own files that their tools write: Claude Code's plans.
-    static let harnessFolders = ["~/.claude/plans"]
-    /// Whether a changed file is one of the harness's own (see `of(_:in:)`), by its path as written, its "." and ".."
-    /// taken out: a path that goes out of the folder again with ".." is not.
-    static func own(_ path: String, folder: String) -> Bool {
-        let full = plain(absolute(path, folder: folder))
-        return harnessFolders.contains { full.hasPrefix(plain(($0 as NSString).expandingTildeInPath) + "/") }
+    /// Where Claude Code keeps the plans its tools write: `plans` in its folder, which is `CLAUDE_CONFIG_DIR`, else
+    /// `.claude` in `$HOME`, as for its transcripts (`Sessions.root`). A chat's Claude Code runs with the app's
+    /// environment, and the app sets neither for it, endpoint chats too; `$HOME` may be another than the account's.
+    static func plans(_ environment: [String: String] = env) -> String {
+        let custom = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
+        let home = environment["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? NSHomeDirectory()
+        return plain(custom ?? home + "/.claude") + "/plans"
+    }
+    /// Whether a changed file is one of the harness's own (see `of(_:in:)`), in `plans`, by its path as written, its
+    /// "." and ".." taken out: a path that goes out of the folder again with ".." is not.
+    static func own(_ path: String, folder: String, plans: String = plans()) -> Bool {
+        plain(absolute(path, folder: folder)).hasPrefix(plain(plans) + "/")
     }
     /// Whether a changed file is outside the chat's folder, where Review does not take changes back. Both are compared
     /// as the disk has them: a relative path from the folder, "." and ".." taken out, links followed, and /tmp and
@@ -980,9 +993,9 @@ struct ChatChanges: Equatable, Sendable {
     static func within(_ path: String, _ root: String) -> Bool {
         root == "/" || path == root || path.hasPrefix(root + "/")
     }
-    /// A path from the root: "~" expanded, and a relative one from the folder.
+    /// A path from the root: "~" expanded, to `$HOME` as the harness has it, and a relative one from the folder.
     static func absolute(_ path: String, folder: String) -> String {
-        let expanded = (path as NSString).expandingTildeInPath
+        let expanded = path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : (path as NSString).expandingTildeInPath
         return expanded.hasPrefix("/") ? expanded : folder + "/" + expanded
     }
     /// A path as the disk has it: the links of the part of it that is there followed, as `realpath` does, and the rest,

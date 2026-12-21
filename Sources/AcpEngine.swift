@@ -781,9 +781,17 @@ actor AcpEngine: ChatEngine {
             tools[id]?.done = true
             let output = text ?? Acp.output(update["rawOutput"])
             emit(.toolFinished(id: id, output: output, failed: status == .failed))
-            // A call the person stopped, said again as a session loads: the agent keeps it as one that failed, as its
-            // records do (Goose's "Tool call was interrupted before completing"), and it reads Stopped as it did live.
-            if loading, status == .failed, let output, AcpHistory.stopped(output) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
+            // A call the person or the mode refused reads Denied, also said again as a session loads, where no question
+            // came with it (Oh My Pi's "Tool call rejected by user"). One the person stopped, said again, comes as one
+            // that failed, as the records keep it (Goose's "Tool call was interrupted before completing"), and reads
+            // Stopped as it did live.
+            if status == .failed, let output {
+                if AcpHistory.refused(output) {
+                    emit(.toolUpdated(id: id, ChatToolUpdate(denied: true)))
+                } else if loading, AcpHistory.stopped(output) {
+                    emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+                }
+            }
         }
     }
 

@@ -865,7 +865,7 @@ actor ClaudeStreamEngine: ChatEngine {
         // A plan is started on accepting edits or asking before them, or planned on (see `respond`).
         let plan = permission.toolName == ClaudeStreamTools.planning ? permission.input["plan"]?.string ?? "" : nil
         let options: [ChatApproval.Option] = plan != nil ? [.session, .once, .deny]
-            : [.once] + ClaudeStreamTools.rememberable(permission.suggestions) + [.deny]
+            : [.once] + ClaudeStreamTools.rememberable(permission.suggestions, outside: ClaudeStreamTools.outside(permission, within: folders)) + [.deny]
         asked[id] = Asked(permission: permission, parent: parent, question: false, options: options)
         if let toolID = permission.toolUseID, let tool, !tool.hidden, !tool.finished {
             item(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending)), parent: parent)
@@ -1327,9 +1327,18 @@ enum ClaudeStreamTools {
                                  added: answer["insertions"]?.int ?? 0, removed: answer["deletions"]?.int ?? 0, possible: true)
     }
 
-    static func rememberable(_ suggestions: [ClaudeStreamJSON]) -> [ChatApproval.Option] {
+    /// A call about a path outside the project is remembered for this chat only: a rule kept in the project's settings
+    /// would let it through "in This Project" for a file that is not in it.
+    static func rememberable(_ suggestions: [ClaudeStreamJSON], outside: Bool = false) -> [ChatApproval.Option] {
         if suggestions.isEmpty { return [] }
-        return suggestions.allSatisfy(isMode) ? [.session] : [.session, .always]
+        return suggestions.allSatisfy(isMode) || outside ? [.session] : [.session, .always]
+    }
+    /// Whether a call is about a path outside the chat's folders: the one Claude Code names, or the file of an edit,
+    /// compared as the disk has them (see `ChatChanges.outside`).
+    static func outside(_ permission: ClaudeStreamPermission, within folders: [String]) -> Bool {
+        let roots = folders.filter { !$0.isEmpty }, input = permission.input
+        let paths = [permission.blockedPath, input["file_path"]?.string, input["notebook_path"]?.string].compactMap { $0 }.filter { !$0.isEmpty }
+        return !roots.isEmpty && paths.contains { path in roots.allSatisfy { ChatChanges.outside(path, folder: $0) } }
     }
 
     private static func isMode(_ suggestion: ClaudeStreamJSON) -> Bool { suggestion["type"]?.string == "setMode" }

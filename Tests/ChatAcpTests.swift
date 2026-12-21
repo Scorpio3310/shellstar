@@ -707,6 +707,9 @@ extension Tests {
             update(#"{"sessionUpdate":"tool_call_update","toolCallId":"call_sleep","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Tool call was interrupted before completing"}}]}"#),
             update(#"{"sessionUpdate":"tool_call","toolCallId":"call_cat","title":"cat missing.txt","kind":"execute","status":"in_progress"}"#),
             update(#"{"sessionUpdate":"tool_call_update","toolCallId":"call_cat","status":"failed","content":[{"type":"content","content":{"type":"text","text":"cat: missing.txt: No such file or directory"}}]}"#),
+            // QA round 6, S3: one the person denied, as Oh My Pi says it again, with no question.
+            update(#"{"sessionUpdate":"tool_call","toolCallId":"call_echo","title":"$ echo omp","kind":"execute","status":"pending"}"#),
+            update(#"{"sessionUpdate":"tool_call_update","toolCallId":"call_echo","status":"failed","content":[{"type":"content","content":{"type":"text","text":"$ echo omp"}},{"type":"content","content":{"type":"text","text":"Tool call rejected by user (bash)"}}]}"#),
             .agent(#"{"jsonrpc":"2.0","id":2,"result":{}}"#),
         ])
         let engine = AcpEngine(harness: "qwen", grace: .milliseconds(100)) { _, _ in script.connection }
@@ -714,8 +717,9 @@ extension Tests {
         try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: "ses_1"))
         await watch.quiet()
         let calls = watch.chat.turns.flatMap(\.items).compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { call } else { nil } }
-        check(script.mismatches.isEmpty && calls.map(\.status) == [.cancelled, .failed],
-              "acp: a stopped call said again as the session loads reads Stopped; one that went wrong, Failed: \(calls.map(\.status)) \(script.mismatches)")
+        check(script.mismatches.isEmpty && calls.map(\.status) == [.cancelled, .failed, .failed] && calls.map(\.denied) == [false, false, true]
+              && calls.last.flatMap(ChatToolSummary.of)?.text == "Denied" && calls.last.map(ChatToolWords.verb) == "Run",
+              "acp: a stopped call said again as the session loads reads Stopped; one that went wrong, Failed; one refused, Run … Denied: \(calls.map(\.status)) \(script.mismatches)")
         await engine.stop()
     }
 

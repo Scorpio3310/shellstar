@@ -639,7 +639,8 @@ enum ContextReading {
 
 /// The instructions that Claude Code loads into every conversation in a folder, as files: an administrator's
 /// CLAUDE.md, the person's own and their rules, the CLAUDE.md, `.claude/CLAUDE.md` and CLAUDE.local.md of the folder
-/// and of each folder above it, the folder's rules, the files these import with `@path`, and the first 200 lines of
+/// and of each folder above it, and their AGENTS.md and `.claude/AGENTS.md`, which Claude Code reads beside them in the
+/// chats the app starts (`ProjectInstructions.claudeBridge`), the folder's rules, the files these import with `@path`, and the first 200 lines of
 /// the project's auto memory. Rules for some paths only, which load when Claude Code works on those, are left out, and
 /// so are the CLAUDE.md files of the folders below, which load when it reads their files. Only their sizes are kept.
 enum ClaudeMemory {
@@ -647,8 +648,8 @@ enum ClaudeMemory {
         let path: String
         let characters: Int
     }
-    /// Imports go this many files deep, as in Claude Code.
-    static let depth = 5
+    /// Imports are followed this many hops deep, as in Claude Code: a file it loads, its import, and so on, four times.
+    static let depth = 4
     /// A larger file is counted by its size and not read.
     static let largest = 1 << 20
     /// Of the auto memory's index Claude Code loads this many lines.
@@ -693,6 +694,8 @@ enum ClaudeMemory {
             add(place.appendingPathComponent("CLAUDE.md"))
             add(place.appendingPathComponent(".claude/CLAUDE.md"))
             add(place.appendingPathComponent("CLAUDE.local.md"))
+            add(place.appendingPathComponent("AGENTS.md"))
+            add(place.appendingPathComponent(".claude/AGENTS.md"))
         }
         if folder.hasPrefix("/") { rules(in: URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(".claude/rules", isDirectory: true)) }
         if let project = Sessions.folders(for: folder, in: projects).first {

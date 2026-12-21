@@ -37,8 +37,8 @@ extension PickerState {
     }
     /// MCP Settings…: the file the chat's harness keeps its MCP servers in (see `ContextFiles.mcp`).
     func openMCPSettings(_ chat: OpenChat) { openContextFile(ContextFiles.mcp(chat.tool, folder: chat.folder)) }
-    /// Open CLAUDE.md, or Open AGENTS.md for Codex: the project's own memory file.
-    func openMemoryFile(_ chat: OpenChat) { openContextFile(ContextFiles.memory(chat.tool, folder: chat.folder)) }
+    /// Instructions…: the Instructions sheet for the chat's folder, as the project page opens it.
+    func openMemoryFile(_ chat: OpenChat) { showInstructions(chat.folder) }
     private func openContextFile(_ path: String?) {
         guard let path else { notice = "That file is not there any more."; return }
         if !openFile(URL(fileURLWithPath: path)) { notice = "Could not open \(shortened(path))." }

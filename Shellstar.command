@@ -61,6 +61,9 @@ HOOK_WORDS=()
 NET_FENCE=(); NET_UNFENCED=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
+# The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
+# it. Also only in its window.
+INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
@@ -698,6 +701,22 @@ quiet_words() {  # → QUIET_WORDS
     done <<< "$SHELLSTAR_QUIET_WORDS"
   fi
   unset SHELLSTAR_QUIET_WORDS
+}
+
+# The project's instructions as the harness's words, from the app. A word may hold lines, so the words are separated by
+# the record separator (0x1E) rather than by lines. Nothing else unprintable comes through.
+instruction_words() {  # → INSTRUCTION_WORDS
+  local rest word sep=$'\x1e'
+  INSTRUCTION_WORDS=()
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_INSTRUCTION_WORDS:-}" ]; then
+    rest=$SHELLSTAR_INSTRUCTION_WORDS
+    while [ -n "$rest" ]; do
+      word=${rest%%"$sep"*}
+      if [ "$word" = "$rest" ]; then rest=""; else rest=${rest#*"$sep"}; fi
+      [ -n "$word" ] && INSTRUCTION_WORDS+=("$word")
+    done
+  fi
+  unset SHELLSTAR_INSTRUCTION_WORDS
 }
 
 # The words that start the harness in the mode and at the effort a chat had in the app's Chat view, one a line, on the
@@ -1720,6 +1739,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
+    ((${#INSTRUCTION_WORDS[@]})) && words+=("${INSTRUCTION_WORDS[@]}")
     ((${#MOVE_WORDS[@]})) && words+=("${MOVE_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
     # A chat on pipes: the harness's words for that go first, since Codex's app-server is a command of its own.
@@ -1974,7 +1994,8 @@ resize_window() {
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
 # harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words);
 # SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence), SHELLSTAR_QUIET_WORDS quiets it (see quiet_words),
-# and SHELLSTAR_MOVE_WORDS starts it as it was in the Chat view (see move_words).
+# SHELLSTAR_INSTRUCTION_WORDS gives it the project's instructions (see instruction_words), and SHELLSTAR_MOVE_WORDS
+# starts it as it was in the Chat view (see move_words).
 # With SHELLSTAR_EMBEDDED=pipes the chat is all that, and the app speaks with the harness over pipes rather than a
 # terminal: the script reads nothing from them and writes what it says itself to standard error, and the harness starts
 # with SHELLSTAR_PIPE_WORDS (see pipe_words) and gets the pipes.
@@ -2018,6 +2039,7 @@ main() {
   hook_words
   net_fence
   quiet_words
+  instruction_words
   move_words
   pipe_words
   browser_opener

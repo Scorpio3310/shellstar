@@ -59,7 +59,7 @@ enum ChatEnvironment {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS",
-        "SHELLSTAR_MOVE_WORDS",
+        "SHELLSTAR_MOVE_WORDS", InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
         "SHELLSTAR_BROWSER_PATH",
@@ -118,6 +118,11 @@ struct ChatSetup: Sendable {
     var steps: @Sendable () -> Bool = { HookWiring.steps }
     /// What gives the chat a proxy of its own, read as each chat starts: nil while the app does not watch.
     var network: @Sendable () -> NetworkWiring.Setup? = { NetworkWiring.active }
+    /// What the chat gets for its project's instructions, read as each chat starts: the harness, the folder and the
+    /// environment so far give the variables to add (see `InstructionWiring`).
+    var instructions: @Sendable (String, String, [String: String]) -> [String: String] = {
+        InstructionWiring.environment(tool: $0, path: $1, base: $2)
+    }
 }
 
 /// Everything that is needed to start one chat, checked before anything runs.
@@ -177,6 +182,8 @@ struct ChatLaunch: Equatable, Sendable {
                 values[HookPrint.keyVariable] = HookPrint.newKey()
             }
         }
+        // After the hooks': OpenCode's inline configuration then has their plugin and the instructions.
+        values.merge(setup.instructions(tool, path, values)) { $1 }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
         let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine)

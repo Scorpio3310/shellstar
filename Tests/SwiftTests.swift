@@ -322,7 +322,8 @@ struct Tests {
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
-        /// bar and of its popover, and =attachments only those of what goes with a message in the Chat view.
+        /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, and =instructions
+        /// those of a project's instructions on its page and in their sheet.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -658,6 +659,10 @@ struct Tests {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "instructions" {
+                try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)
@@ -877,6 +882,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "checksetup" { try await checkSetup(temp); return }
         // SHELLSTAR_TEST_ONLY=context runs the checks of what fills a chat's context alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
+        // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=chatcommands runs the checks of the composer's / menu alone.

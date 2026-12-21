@@ -3,7 +3,7 @@ import AppKit
 import SwiftTerm
 
 /// What the window shows over the list: nothing, or one sheet.
-enum Screen { case projects, models, chats, options, worktree }
+enum Screen { case projects, models, chats, options, worktree, instructions }
 
 /// Where the keyboard is when a key arrives. The window's bare keys apply only when nothing else wants them.
 enum KeyFocus {
@@ -280,6 +280,8 @@ final class PickerState {
     private(set) var extras: [String: String] = [:]
     /// What the sheet's field holds while the options are being changed.
     var optionsDraft = ""
+    /// The Instructions sheet's drafts, and what the project page says of each project's instructions.
+    let instructions = InstructionsEditor()
     /// The name of the new branch in the worktree sheet. What it leads to is worked out as it is typed.
     var worktreeDraft = "" {
         didSet { if worktreeDraft != oldValue { planWorktree() } }
@@ -476,7 +478,7 @@ final class PickerState {
     var launchPending: Bool { launching || seeking != nil }
     /// Counts what the person does to the selection and the sheets. A save can land seconds after it was
     /// asked for, and it moves the selection or closes a sheet only if this still reads the same.
-    private var touched = 0
+    var touched = 0
     private var seen: [Date?] = []
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
@@ -2889,7 +2891,7 @@ final class PickerState {
         case .chats: chatSearching = true
         case .projects: columns = .all; searching = true
         // These sheets have nothing to search.
-        case .options, .worktree: break
+        case .options, .worktree, .instructions: break
         }
     }
 
@@ -2921,7 +2923,7 @@ final class PickerState {
         case .projects:
             ids = sidebarRows.filter(\.selectable).map(\.id)
             current = sidebarSelection ?? ""
-        case .options, .worktree: return
+        case .options, .worktree, .instructions: return
         }
         guard !ids.isEmpty else { return }
         let i = screen == .projects
@@ -2933,7 +2935,7 @@ final class PickerState {
         case .projects:
             if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == ids[i] }) { show(chat) }
             else { terminals.show(nil); path = ids[i]; pendingPath = nil; touched &+= 1 }
-        case .options, .worktree: break
+        case .options, .worktree, .instructions: break
         }
     }
     /// The window's bare letters. Each stands for a menu command and is allowed exactly when that command is.
@@ -2990,7 +2992,7 @@ final class PickerState {
             return true
         }
         // A sheet with a field and buttons of its own takes every other key itself.
-        if [.options, .worktree].contains(screen) { return false }
+        if [.options, .worktree, .instructions].contains(screen) { return false }
         // While a chat is shown, the sidebar keeps the arrow keys and Return, and the letters do nothing:
         // a stray key next to a running chat must not start, pin or remove anything.
         if screen == .projects && terminals.shown != nil && !inSearch {

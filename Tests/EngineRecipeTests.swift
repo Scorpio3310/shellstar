@@ -44,7 +44,7 @@ extension Tests {
 
         // MARK: Claude Code, through its environment
         var claude = try plan(["claude", "--model", "qwen3-0.6b", "--", "--resume", "abc"])
-        check(claude.program == "claude" && claude.arguments == ["--disallowedTools", "LSP", "--settings", #"{"useAutoModeDuringPlan":false}"#,
+        check(claude.program == "claude" && claude.arguments == ["--disallowedTools", "LSP", "--settings", #"{"useAutoModeDuringPlan":false,"# + ProjectInstructions.claudeBridgeJSON + "}",
                                                                 "--resume", "abc"]
               && claude.environment["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:8080" && claude.environment["ANTHROPIC_AUTH_TOKEN"] == "shellstar"
               && claude.environment["ANTHROPIC_API_KEY"] == "" && claude.environment["ANTHROPIC_MODEL"] == "qwen3-0.6b"
@@ -370,7 +370,7 @@ extension Tests {
               && !secret(keyedClaude) && !settingsText.contains("s3cret") && settingsMode == 0o600
               && written?["apiKeyHelper"] as? String == #""$SHELLSTAR_HOOK_HELPER" key"#
               && (written?["statusLine"] as? [String: Any])?["command"] as? String == #""$SHELLSTAR_HOOK_HELPER" statusline"#
-              && written?["useAutoModeDuringPlan"] as? Bool == false,
+              && written?["useAutoModeDuringPlan"] as? Bool == false && written?["pluginConfigs"] != nil,
               "In a chat in the window Claude Code gets the endpoint's key from apiKeyHelper, in the app's settings with its status line, "
               + "and no variable or file carries the key, nor a token of the chat's own that would win")
         let theirsLast = await chat("claude", adding: ["--settings", "{}"])

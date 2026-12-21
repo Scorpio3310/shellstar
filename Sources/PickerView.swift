@@ -81,6 +81,7 @@ struct PickerView: View {
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
+        .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
         .modifier(CloseConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))

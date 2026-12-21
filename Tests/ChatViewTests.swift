@@ -986,7 +986,7 @@ extension Tests {
         try render(window, "ChatView-HookTrust-" + suffix, Self.chatViewSize)
         try render(AnyView(ChatHookTrustCard(conversation: review, listed: true).frame(width: ChatColumn.width).padding(20)
                     .background(ChatColumn.page)),
-                   "ChatView-HookTrustList-" + suffix, CGSize(width: ChatColumn.width + 40, height: 260))
+                   "HookTrustCard-" + suffix, CGSize(width: ChatColumn.width + 40, height: 260))
         terminals.close(hooked)
 
         // What fills the context, as Claude Code answers /context.

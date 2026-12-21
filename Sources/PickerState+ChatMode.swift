@@ -53,6 +53,11 @@ extension PickerState {
             return CodexAppServerEngine(launch: {
                 try ChatLaunch.make(mode: .new, path: $0.folder, model: $0.model, tool: "codex", engine: runs, switches: switches, setup: setup)
             })
+        case let tool where AcpHarness.harnesses.contains(tool):
+            // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
+            return AcpEngine(harness: tool, launch: {
+                try ChatLaunch.make(mode: .new, path: $0.folder, model: $0.model, tool: tool, engine: runs, switches: switches, setup: setup)
+            })
         default:
             throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view")
         }

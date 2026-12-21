@@ -69,9 +69,11 @@ extension OpenChat {
         }
     }
 
-    /// A controller for the conversation, whose engines the app makes.
+    /// A controller for the conversation, whose engines the app makes. One back from its terminal begins in the mode it
+    /// left the Chat view in, until its records say another: an ACP agent's records are read by the agent alone.
     private func conversation(_ id: String?) -> ChatSessionController {
-        ChatSessionController(harness: tool, folder: folder, model: model, session: id) { [weak self] start in
+        let left = leftChatView.flatMap { $0.session == id ? $0.permission : nil }
+        return ChatSessionController(harness: tool, folder: folder, model: model, permission: left, session: id) { [weak self] start in
             guard let self else { throw ChatEngineError.notRunning }
             return try self.chatMode.engine(self, start)
         }

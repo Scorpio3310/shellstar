@@ -52,6 +52,27 @@ enum AcpHarness {
         }
     }
 
+    /// The words that start the harness in its terminal in the mode the chat had in the Chat view, where its terminal
+    /// has an option for it: Copilot CLI's `--mode`, Qwen Code's `--approval-mode`, Mistral Vibe's `--approval-policy`
+    /// and OpenCode's `--agent`. The chat's permission is the agent's own mode, or one of the app's, which goes as the
+    /// mode nearest to it. Oh My Pi, Goose and Hermes Agent start in their own default.
+    static func terminalWords(_ harness: String, permission: ChatPermission) -> [String] {
+        let known = modes(harness)
+        guard let mode = known.first(where: { $0.id == permission.rawValue })?.id
+                ?? known.first(where: { $0.nearest == permission })?.id else { return [] }
+        let words: [String]
+        switch harness {
+        case "copilot":
+            let word = mode.hasPrefix(copilotModes) ? String(mode.dropFirst(copilotModes.count)) : mode
+            words = word == "agent" ? [] : ["--mode", word]
+        case "qwen": words = ["--approval-mode", mode]
+        case "vibe": words = ["--approval-policy", mode]
+        case "opencode": words = ["--agent", mode]
+        default: words = []
+        }
+        return words.allSatisfy(ChatHistory.plain) ? words : []
+    }
+
     // MARK: What it says
 
     /// The model on the chat's engine that one of the agent's models runs, or nil for one the engine does not

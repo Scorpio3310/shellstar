@@ -360,7 +360,7 @@ extension Tests {
         let pi = OpenChat.still(folder: "/p", model: "m", tool: "pi", phase: .running)
         pi.note(session: "s1")
         chats.add(pi)
-        check(await pi.switchToChat() == .refused("Pi has no Chat view. Only Claude Code and Codex chats can move there.") && pi.running,
+        check(await pi.switchToChat() == .refused("Pi has no Chat view yet. Its chats stay in their terminal.") && pi.running,
               "A harness without a Chat view does not move")
         let update = OpenChat.still(folder: "/p", model: "", tool: "claude", mode: .update, phase: .running)
         check(update.refusal(to: .chat)?.hasPrefix("An update of Claude Code") == true, "An update does not move")

@@ -8,8 +8,9 @@ enum ChatSurface: String, Codable, Sendable {
     case terminal
     case chat
 
-    /// The harnesses the app drives with structured events: Claude Code over stream-json, Codex over its app-server.
-    static let harnesses: Set<String> = ["claude", "codex"]
+    /// The harnesses the app drives with structured events: Claude Code over stream-json, Codex over its app-server,
+    /// and the ones that speak the Agent Client Protocol (`AcpHarness.harnesses`).
+    static let harnesses: Set<String> = Set(["claude", "codex"]).union(AcpHarness.harnesses)
     static func offered(_ harness: String) -> Bool { harnesses.contains(harness) }
     /// The mode a chat in this one moves to.
     var other: ChatSurface { self == .chat ? .terminal : .chat }
@@ -26,7 +27,7 @@ enum ChatSurface: String, Codable, Sendable {
             return surface == .chat ? "This chat is in the Chat view already." : "This chat is in its terminal already."
         }
         if mode == .update { return "An update of \(harness.name) is no conversation, so it has no Chat view." }
-        guard offered(harness.id) else { return "\(harness.name) has no Chat view. Only Claude Code and Codex chats can move there." }
+        guard offered(harness.id) else { return "\(harness.name) has no Chat view yet. Its chats stay in their terminal." }
         guard let session, KeptChat.named(session) else {
             return "\(harness.name) has not said which conversation runs in this chat yet, so it could not go on in the "
                 + (surface == .chat ? "Chat view" : "terminal") + ". Try again once it has replied."
@@ -62,7 +63,7 @@ enum ChatSurface: String, Codable, Sendable {
             }
             if let effort { words += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         default:
-            break
+            words += AcpHarness.terminalWords(harness, permission: permission)
         }
         return words
     }

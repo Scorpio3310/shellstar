@@ -187,6 +187,8 @@ final class ChatSessionController {
     /// Whether a program of the conversation has started since the app did. One whose every start failed has not.
     @ObservationIgnored private(set) var everStarted = false
     @ObservationIgnored private var state = ChatRunState()
+    /// The finished turns' blocks, for the column.
+    @ObservationIgnored let blocks = ChatBlock.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
     /// When the engine last said anything.

@@ -28,6 +28,8 @@ extension Tests {
     @MainActor static func chatSpeed(_ root: URL) async throws {
         try await chatSpeedCode()
         try await chatSpeedMarks()
+        chatSpeedBlocks()
+        try await chatSpeedCards(root)
     }
 
     /// A view in a window that never shows, and the window, to be closed.
@@ -112,5 +114,75 @@ extension Tests {
         let (still, last) = stage(Image(systemName: "sparkle").breathing(still: true))
         defer { close(last) }
         check(within(still, BreathingView.self).isEmpty, "With Reduce Motion the mark stays still")
+    }
+
+    // MARK: A long conversation
+
+    private static func talk(_ turns: Int) -> [ChatTurn] {
+        (0 ..< turns).map { number in
+            ChatTurn(id: "turn-\(number)", items: [
+                ChatItem(id: "user-\(number)", content: .user(ChatUserMessage(text: "Question \(number)"))),
+                ChatItem(id: "reply-\(number)", content: .assistant(ChatText(text: "Answer \(number)", streaming: false))),
+            ], stop: .endTurn)
+        }
+    }
+
+    @MainActor private static func chatSpeedBlocks() {
+        let kept = ChatBlock.Kept()
+        var turns = talk(50)
+        turns.append(ChatTurn(id: "open", items: [ChatItem(id: "live", content: .assistant(ChatText(text: "", streaming: true)))]))
+        var same = true
+        for word in 0 ..< 100 {
+            turns[50].items[0].content = .assistant(ChatText(text: String(repeating: "word ", count: word + 1), streaming: true))
+            same = same && ChatBlock.placed(turns, folder: "/p", kept: kept) == ChatBlock.placed(turns, folder: "/p")
+        }
+        check(same && kept.made == 50 + 100, "The blocks of finished turns are made once, not again at every word: \(kept.made) turns gone through for 100 words after 50 turns")
+        turns[3].items[1].content = .assistant(ChatText(text: "Another answer", streaming: false))
+        let changed = ChatBlock.placed(turns, folder: "/p", kept: kept)
+        check(changed == ChatBlock.placed(turns, folder: "/p") && kept.made == 152, "A finished turn that is not as it was is made again: \(kept.made)")
+        check(ChatBlock.placed(Array(turns.prefix(2)), folder: "/p", kept: kept).map(\.turn) == ["turn-0", "turn-0", "turn-0", "turn-1", "turn-1", "turn-1"],
+              "Turns that are gone leave nothing behind")
+        _ = ChatBlock.placed(turns, folder: "/p", reverted: ["x"], kept: kept)
+        let before = kept.made
+        _ = ChatBlock.placed(turns, folder: "/p", reverted: ["x", "y"], kept: kept)
+        check(kept.made == before + 51, "A part taken back has them all made again")
+    }
+
+    @MainActor private static func chatSpeedCards(_ root: URL) async throws {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("chat-speed")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let fake = FakeChatEngine(), folder = "/tmp/coffee-store"
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: nil) { _ in fake }
+        try await conversation.send("Go on")
+        await fake.say(.textDelta(id: "reply", "One"))
+        _ = await waits { conversation.transcript.item("reply") != nil }
+        let diff = DiffModel(path: folder + "/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
+            DiffModel.Line(kind: .removed, text: "a"), DiffModel.Line(kind: .added, text: "b")])])
+        let calls = [ChatItem(id: "bash", content: .tool(ChatToolCall(name: "Bash", kind: .execute, title: "npm test", status: .done)))]
+        let (host, window) = stage(VStack {
+            ChatToolGroup(conversation: conversation, items: calls)
+            ChatChangesCard(state: state, conversation: conversation, id: "changes:1", files: [diff])
+        })
+        defer { close(window) }
+        try await Task.sleep(for: .milliseconds(300))
+        host.layouts = 0
+        for word in 0 ..< 20 {
+            await fake.say(.textDelta(id: "reply", " word\(word)"))
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let came = await waits { if case .assistant(let text)? = conversation.transcript.item("reply")?.content { text.text.hasSuffix("word19") } else { false } }
+        host.layoutSubtreeIfNeeded()
+        check(came && host.layouts <= 2, "The cards of what is over are not gone through again as words come: \(host.layouts) layouts for 20 words")
+        await conversation.end()
+    }
+
+    @MainActor private static func waits(_ done: () -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + .seconds(20)
+        while !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
     }
 }

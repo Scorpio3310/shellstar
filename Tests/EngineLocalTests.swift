@@ -24,6 +24,7 @@ extension Tests {
         try await localStudio(temp)
         try await localKey(temp)
         try await localSwitch(temp)
+        try await localGap(temp)
     }
 
     /// Settings' look at each server: what it is and which ways it has, from the server's own answers.
@@ -283,5 +284,47 @@ extension Tests {
         check(stub.asked.withLock { $0 } == ["GET /v1/models | Authorization: Bearer sk-new"] && (window.engine as? EndpointEngine)?.key == "sk-new"
               && window.engine.identity != before && !window.engine.identity.contains("sk-"),
               "A key replaced in Settings is the one the window and new chats use at once, and no identity spells it: \(stub.asked.withLock { $0 })")
+    }
+
+    /// A model that runs with less context than its chat's harness counts on.
+    @MainActor private static func localGap(_ temp: URL) async throws {
+        @Sendable func model(_ limit: Int?, loaded: Bool = true, estimated: Bool = false) -> Model {
+            Model(id: "qwen3", alias: "", loaded: loaded, loading: false, favorite: false, limit: limit, reason: "", blocked: false, estimated: estimated)
+        }
+        let studio = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:1234", preset: .lmstudio), key: "", helper: "", live: EndpointLive())
+        check(ContextGap.of(model: model(8192), told: 65536, harness: "claude", engine: studio)?.text
+              == "LM Studio runs qwen3 with 8K of context, but Claude Code counts on 64K, so longer prompts are refused or cut. "
+              + "Unload the model, then start a new chat.", "LM Studio loaded the model again with a window of its own: the chat says so")
+        check(ContextGap.of(model: model(32768), told: 65536, harness: "opencode", engine: OMLXEngine(cli: "/nowhere"))?.remedy
+              == "Raise its context in oMLX, then start a new chat.", "Where the engine has a setting for it, the note names that")
+        check(ContextGap.of(model: model(65536), told: 65536, harness: "claude", engine: studio) == nil
+              && ContextGap.of(model: model(65536), told: 62259, harness: "codex", engine: studio) == nil
+              && ContextGap.of(model: model(60000), told: 65536, harness: "pi", engine: studio) == nil
+              && ContextGap.of(model: model(8192, loaded: false), told: 65536, harness: "claude", engine: studio) == nil
+              && ContextGap.of(model: model(8192, estimated: true), told: 65536, harness: "claude", engine: studio) == nil
+              && ContextGap.of(model: model(nil), told: 65536, harness: "claude", engine: studio) == nil
+              && ContextGap.of(model: model(8192), told: nil, harness: "claude", engine: studio) == nil,
+              "Nothing is said of the same window, a harness that counts on less, a small difference, or a window not known")
+
+        let store = Store(temp.appendingPathComponent("local-gap"))
+        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, services: inert,
+                                 engines: { kind, _ in FakeEngine(kind: kind, answer: { _ in Catalog(state: .ready, models: [model(8192)]) }) })
+        window.reload()
+        await window.refresh()
+        let fake = FakeChatEngine(), chat = OpenChat.still(folder: temp.path, model: "qwen3", mode: .new, phase: .running, title: "New chat", engine: window.engine)
+        let conversation = ChatSessionController(harness: "claude", folder: temp.path, model: "qwen3", permission: .ask) { _ in fake }
+        window.terminals.add(chat)
+        chat.enterChat(conversation, resting: false)
+        conversation.load(nil)
+        conversation.begin()
+        _ = await until { conversation.phase == .running }
+        check(window.contextGap(of: chat) == nil, "Before a reply nothing is known of what the harness counts on")
+        await fake.say(.turnStarted(id: "t"), .user(id: "u", ChatUserMessage(text: "Hi")), .text(id: "a", "Hello."), .usage(ChatUsage(context: 5000, window: 65536)))
+        _ = await until { conversation.transcript.usage?.window == 65536 }
+        check(window.contextGap(of: chat) == nil, "While the turn runs neither")
+        await fake.say(.turnEnded(.endTurn, usage: ChatUsage(context: 5000, window: 65536)))
+        check(await until { window.contextGap(of: chat)?.given == 8192 } && window.contextGap(of: chat)?.told == 65536,
+              "After the first reply the model's real window is held against the one the harness said")
+        window.terminals.close(chat)
     }
 }

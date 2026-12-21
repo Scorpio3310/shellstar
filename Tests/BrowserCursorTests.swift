@@ -155,6 +155,25 @@ extension Tests {
         return tint
     }
 
+    /// Whether the work is over before a sleep of `limit` that begins with it. On a busy Mac a clock counts the others' work
+    /// too. Both sleeps wait for that alike, and which of them ends first stays what it is.
+    private static func within(_ limit: Duration, _ work: @MainActor () async -> Void) async -> Bool {
+        var late = false
+        let sleep = Task { if (try? await Task.sleep(for: limit)) != nil { late = true } }
+        defer { sleep.cancel() }
+        await work()
+        return !late
+    }
+    /// Whether the work returns without waiting for anything: nothing else had its turn on the main thread meanwhile.
+    private static func atOnce(_ work: @MainActor () async -> Void) async -> Bool {
+        var others = false
+        let turn = Task { others = true }
+        await work()
+        let first = !others
+        await turn.value
+        return first
+    }
+
     private static func cursorPointer() async throws {
         let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
         let (window, page, cursor) = cursorStage(white)
@@ -182,13 +201,14 @@ extension Tests {
         // The first glide.
         let first = CGPoint(x: 100, y: 60)
         let clock = ContinuousClock()
-        let took = await clock.measure { await cursor.glide(to: first) }
+        var took = Duration.zero
+        let soon = await within(.seconds(1)) { took = await clock.measure { await cursor.glide(to: first) } }
         let glide = cursor.pointer.animation(forKey: "glide") as? CAKeyframeAnimation
         let fade = cursor.pointer.animation(forKey: "fade") as? CABasicAnimation
         check(cursor.spot == first && cursor.pointer.position == first && cursor.showing && cursor.pointer.opacity == 1,
               "A glide ends at the target, in the page's points from the top left")
         check(glide != nil && fade?.toValue as? Float == 1 && fade?.fromValue as? Float == 0 && (glide?.duration ?? 0) >= 0.08
-              && took >= .seconds(glide?.duration ?? 1) * 0.9 && took < .seconds(1),
+              && took >= .seconds(glide?.duration ?? 1) * 0.9 && soon,
               "The first glide fades in on its way, and returns when the pointer is there")
         if let path = glide?.path {
             var points: [CGPoint] = []
@@ -227,23 +247,28 @@ extension Tests {
 
         // A glide while it is up, and the durations.
         let second = CGPoint(x: 300, y: 200)
-        let again = await clock.measure { await cursor.glide(to: second) }
+        let expected = AgentCursorView.duration(for: hypot(second.x - first.x, second.y - first.y))
+        // A glide starts where the pointer is seen, and returns by the clock: on a busy Mac its picture can be a hair short
+        // of the target then. So the next is asked once the pointer is seen there.
+        check(await until(.seconds(3)) { (cursor.pointer.presentation() ?? cursor.pointer).position == first }, "The pointer is seen at the target")
+        var again = Duration.zero
+        let prompt = await within(.seconds(expected + 0.4)) { again = await clock.measure { await cursor.glide(to: second) } }
         let next = cursor.pointer.animation(forKey: "glide") as? CAKeyframeAnimation
         var start = CGPoint.zero
         next?.path?.applyWithBlock { element in if element.pointee.type == .moveToPoint { start = element.pointee.points[0] } }
-        let expected = AgentCursorView.duration(for: hypot(second.x - first.x, second.y - first.y))
         check(cursor.spot == second && start == first && abs((next?.duration ?? 0) - expected) < 0.001
-              && again >= .seconds(expected) * 0.9 && again < .seconds(expected + 0.4),
+              && again >= .seconds(expected) * 0.9 && prompt,
               "The next glide starts where the pointer is and takes as long as its distance asks")
         check(AgentCursorView.duration(for: 0) == 0.08 && AgentCursorView.duration(for: 5) < 0.1
               && AgentCursorView.duration(for: 300) > AgentCursorView.duration(for: 100)
               && abs(AgentCursorView.duration(for: 900) - 0.25) < 1e-9 && abs(AgentCursorView.duration(for: 5000) - 0.25) < 1e-9,
               "A glide takes 80 ms for a hop and 250 ms across a page at most, longer the further it goes")
-        let still = await clock.measure { await cursor.glide(to: second) }
-        check(cursor.pointer.animation(forKey: "glide") == nil && still < .milliseconds(50), "A glide to where it already is returns at once")
+        let still = await atOnce { await cursor.glide(to: second) }
+        check(cursor.pointer.animation(forKey: "glide") == nil && still, "A glide to where it already is returns at once")
 
         // A press.
-        let pressed = await clock.measure { await cursor.press() }
+        var pressed = Duration.zero
+        let quick = await within(.milliseconds(300)) { pressed = await clock.measure { await cursor.press() } }
         let squeeze = cursor.arrow.animation(forKey: "squeeze") as? CAKeyframeAnimation
         let ripple = cursor.ring.animation(forKey: "press") as? CAAnimationGroup
         check(cursor.presses == 1 && squeeze?.values?.contains { ($0 as? Double ?? 1) < 0.9 } == true
@@ -251,7 +276,7 @@ extension Tests {
               && ripple?.animations?.allSatisfy { $0.duration == ripple?.duration } == true && (ripple?.duration ?? 0) >= 0.4
               && cursor.ring.position == second && cursor.ring.opacity == 0,
               "A press squeezes the arrow and spreads a ring from the tip, which is gone afterwards")
-        check(pressed >= .milliseconds(45) && pressed < .milliseconds(300),
+        check(pressed >= .milliseconds(45) && quick,
               "A press returns at the deepest point of the squeeze, 50 ms in, when the click is sent")
 
         // Typing.
@@ -462,19 +487,18 @@ extension Tests {
         defer { window.close() }
         cursor.reduceMotion = { true }
         cursor.idle = .seconds(30)
-        let clock = ContinuousClock()
-        let jump = await clock.measure { await cursor.glide(to: CGPoint(x: 400, y: 260)) }
-        check(cursor.spot == CGPoint(x: 400, y: 260) && cursor.pointer.animation(forKey: "glide") == nil && jump < .milliseconds(60)
+        let jump = await atOnce { await cursor.glide(to: CGPoint(x: 400, y: 260)) }
+        check(cursor.spot == CGPoint(x: 400, y: 260) && cursor.pointer.animation(forKey: "glide") == nil && jump
               && (cursor.pointer.animation(forKey: "fade") as? CABasicAnimation)?.fromValue as? Float == 0,
               "With Reduce Motion the pointer does not travel: it shows at the target with a fade")
         await cursor.glide(to: CGPoint(x: 40, y: 30))
         check(cursor.pointer.position == CGPoint(x: 40, y: 30) && cursor.pointer.animation(forKey: "glide") == nil
               && (cursor.pointer.animation(forKey: "fade") as? CABasicAnimation)?.fromValue as? Float == 0.2,
               "And a jump while it is up is a fade, not a movement")
-        let pressed = await clock.measure { await cursor.press() }
+        let pressed = await within(.milliseconds(200)) { await cursor.press() }
         let ring = cursor.ring.animation(forKey: "press") as? CAKeyframeAnimation
         check(cursor.arrow.animation(forKey: "squeeze") == nil && ring?.keyPath == "opacity" && cursor.ring.transform.m11 == 1
-              && pressed < .milliseconds(200),
+              && pressed,
               "A press is a ring that fades, at its full size, without a squeeze")
         cursor.typing()
         check(cursor.keying && cursor.keys.sublayers?.allSatisfy { $0.animationKeys() == nil && $0.opacity == 1 } == true

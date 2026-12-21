@@ -153,8 +153,13 @@ actor ClaudeStreamEngine: ChatEngine {
     /// Claude Code on pipes, started as a terminal chat is: `launch` makes the chat's launch, as `launch(_:engine:…)`
     /// does with the app's engine, switches and setup.
     init(launch: @escaping @Sendable (ChatStart) throws -> ChatLaunch) {
-        self.init { start, words in ClaudeStreamLink(try ChatPipe.start(try launch(start).piped(words))) }
+        self.init { start, words in
+            ClaudeStreamLink(try ChatPipe.start(try launch(start).piped(words).setting(ClaudeStreamEngine.checkpoints, to: "true")))
+        }
     }
+    /// Makes Claude Code keep a copy of the files it changes at each message of the person's, which `rewind_files`
+    /// brings back (see `rewind`). Claude Code's SDKs turn it on with `enableFileCheckpointing`.
+    static let checkpoints = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"
 
     /// The words that make Claude Code speak stream-json on its pipes and ask the app for permissions, with the
     /// chat's permission mode, which `-p` does not keep for a chat it resumes. A new conversation the app has an id for
@@ -242,20 +247,60 @@ actor ClaudeStreamEngine: ChatEngine {
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
+        try await respond(to: approval, with: option, saying: "")
+    }
+
+    /// A plan's answers set the mode the work goes on in, as Claude Code's own do: accepting edits, or asking before
+    /// them; keep planning refuses ExitPlanMode with what the person wrote, and the model plans on. Other refusals
+    /// pass the person's words on as the reason.
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws {
         guard running else { throw ChatEngineError.notRunning }
         guard let ask = asked[approval], !ask.question else { throw ChatEngineError.unknown(approval) }
         guard ask.options.contains(option) else { throw ChatEngineError.unsupported("remember this approval") }
+        let planning = ask.permission.toolName == ClaudeStreamTools.planning
         let answer: ClaudeStreamPermissionAnswer = switch option {
+        case .once where planning: ask.permission.allow(remember: [ClaudeStreamTools.mode(.ask)])
+        case .session where planning, .always where planning: ask.permission.allow(remember: [ClaudeStreamTools.mode(.acceptEdits)])
+        case .deny where planning: ask.permission.deny(ClaudeStreamTools.keepPlanning(words))
         case .once: ask.permission.allow()
         case .session: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: false))
         case .always: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: true))
-        case .deny: ask.permission.deny()
+        case .deny: ask.permission.deny(words)
         }
         guard write(.permission(requestID: approval, answer)) else { throw ChatEngineError.notRunning }
         asked[approval] = nil
         say(.approvalResolved(id: approval, .chosen(option)))
         if option != .deny, let tool = ask.permission.toolUseID, let call = calls[tool], !call.hidden, !call.finished {
             item(.toolUpdated(id: tool, ChatToolUpdate(status: .running)), parent: call.parent)
+        }
+    }
+
+    /// Claude Code goes back to before a message of the person's (`rewind_conversation`), and, with `files`, puts the
+    /// files it changed since back as they were then (`rewind_files`, from the copies `checkpoints` makes it keep).
+    nonisolated var rewinding: ChatRewinding { [.conversation, .files] }
+
+    func rewindPreview(before message: String) async throws -> ChatRewindPreview {
+        do {
+            let answer = try await request(.rewindFiles(message, dryRun: true))
+            return ClaudeStreamTools.preview(answer)
+        } catch ChatEngineError.notRunning {
+            throw ChatEngineError.notRunning
+        } catch {
+            // No copy for that message: one from before the copies were kept, or a chat Claude Code began without them.
+            return ChatRewindPreview()
+        }
+    }
+
+    func rewind(before message: String, turn: String, files: Bool) async throws {
+        if files {
+            let answer = try await request(.rewindFiles(message, dryRun: false))
+            guard answer?["canRewind"]?.bool != false else {
+                throw ChatEngineError.refused(answer?["error"]?.string ?? "Claude Code kept no copy of the files from then.")
+            }
+        }
+        let answer = try await request(.rewindConversation(message))
+        guard answer?["rewound"]?.bool == true else {
+            throw ChatEngineError.refused(answer?["error"]?.string ?? "Claude Code did not go back to that message.")
         }
     }
 
@@ -741,14 +786,19 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         // Claude Code says which rules would allow calls like this one. Without them there is nothing to remember, and a
         // mode alone is for this session only (see `ClaudeStreamTools.remembered`).
-        let options: [ChatApproval.Option] = [.once] + ClaudeStreamTools.rememberable(permission.suggestions) + [.deny]
+        // A plan is started on accepting edits or asking before them, or planned on (see `respond`).
+        let plan = permission.toolName == ClaudeStreamTools.planning ? permission.input["plan"]?.string ?? "" : nil
+        let options: [ChatApproval.Option] = plan != nil ? [.session, .once, .deny]
+            : [.once] + ClaudeStreamTools.rememberable(permission.suggestions) + [.deny]
         asked[id] = Asked(permission: permission, parent: parent, question: false, options: options)
         if let toolID = permission.toolUseID, let tool, !tool.hidden, !tool.finished {
             item(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending)), parent: parent)
         }
         let (summary, detail) = ClaudeStreamTools.describe(permission, within: folders)
-        item(.approval(id: id, ChatApproval(tool: permission.toolUseID, kind: ClaudeStreamTools.kind(permission.toolName),
-                                            summary: summary, detail: detail, options: options)), parent: parent)
+        var approval = ChatApproval(tool: permission.toolUseID, kind: ClaudeStreamTools.kind(permission.toolName),
+                                    summary: summary, detail: plan == nil ? detail : nil, options: options)
+        approval.plan = plan
+        item(.approval(id: id, approval), parent: parent)
     }
 
     private func take(_ response: ClaudeStreamControlResponse) {
@@ -1065,6 +1115,25 @@ enum ClaudeStreamTools {
     }
 
     /// How a request that suggests these may be remembered, besides once and deny.
+    /// The tool with which the model asks to start on its plan.
+    static let planning = "ExitPlanMode"
+    /// A rule that puts the session in a mode, as Claude Code's own answer to a plan sends it.
+    static func mode(_ mode: ClaudeStreamPermissionMode) -> ClaudeStreamJSON {
+        .object(["type": .string("setMode"), "mode": .string(mode.rawValue), "destination": .string("session")])
+    }
+    /// What the model reads when the person keeps planning: their words, or that it is to ask what to change.
+    static func keepPlanning(_ words: String) -> String {
+        let said = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        return said.isEmpty ? "The person did not accept the plan yet and wants to keep planning. Ask what to change, or improve the plan."
+            : "The person did not accept the plan and wants to keep planning. They said: " + said
+    }
+    /// What `rewind_files` with `dry_run` says would change: the files, and the lines that would come and go.
+    static func preview(_ answer: ClaudeStreamJSON?) -> ChatRewindPreview {
+        guard let answer, answer["canRewind"]?.bool == true else { return ChatRewindPreview() }
+        return ChatRewindPreview(files: answer["filesChanged"]?.array?.compactMap(\.string) ?? [],
+                                 added: answer["insertions"]?.int ?? 0, removed: answer["deletions"]?.int ?? 0, possible: true)
+    }
+
     static func rememberable(_ suggestions: [ClaudeStreamJSON]) -> [ChatApproval.Option] {
         if suggestions.isEmpty { return [] }
         return suggestions.allSatisfy(isMode) ? [.session] : [.session, .always]

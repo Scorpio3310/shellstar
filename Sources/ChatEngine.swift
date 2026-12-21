@@ -64,10 +64,56 @@ protocol ChatEngine: AnyObject, Sendable {
     func setEffort(_ effort: String) async throws
     /// Ends the program and everything it started, as closing a chat in the window does.
     func stop() async
+
+    /// Answers an approval with the person's words beside it, such as what to change in a plan that is to be planned
+    /// further. An engine with no room for words answers as `respond(to:with:)` does.
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws
+    /// What the harness can take back of the conversation (see `rewind(before:turn:files:)`). It is the same for the
+    /// whole run.
+    var rewinding: ChatRewinding { get }
+    /// What going back to before the person's message `message` would put back in the project's files, without doing
+    /// it. One that cannot put them back says so (`ChatRewindPreview.possible`).
+    func rewindPreview(before message: String) async throws -> ChatRewindPreview
+    /// Goes back to before the person's message `message`, which began or is in `turn`: the harness forgets it and all
+    /// that came after, and the next message goes on from there. With `files`, where `rewinding` has `.files`, the
+    /// project's files are put back as they were before it too. Only while no turn runs.
+    func rewind(before message: String, turn: String, files: Bool) async throws
 }
 
 extension ChatEngine {
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     func setEffort(_ effort: String) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
+
+    func respond(to approval: String, with option: ChatApproval.Option, saying words: String) async throws {
+        try await respond(to: approval, with: option)
+    }
+    /// An engine that cannot go back offers no Edit on the person's messages.
+    nonisolated var rewinding: ChatRewinding { [] }
+    func rewindPreview(before message: String) async throws -> ChatRewindPreview { ChatRewindPreview() }
+    func rewind(before message: String, turn: String, files: Bool) async throws {
+        throw ChatEngineError.unsupported("go back to an earlier message")
+    }
+}
+
+/// What a harness can take back of a conversation: the person's messages and what came after them, and the changes
+/// its tools made to the project's files.
+struct ChatRewinding: OptionSet, Equatable, Sendable {
+    let rawValue: Int
+    init(rawValue: Int) { self.rawValue = rawValue }
+    static let conversation = ChatRewinding(rawValue: 1)
+    static let files = ChatRewinding(rawValue: 2)
+    /// It goes back by whole turns, as Codex does: only a message that begins its turn can be written again.
+    static let turns = ChatRewinding(rawValue: 4)
+}
+
+/// What going back to before a message would put back in the project's files, as the harness counts it.
+struct ChatRewindPreview: Equatable, Sendable {
+    /// The files it would change, by their paths.
+    var files: [String] = []
+    /// The lines it would add and take away.
+    var added = 0
+    var removed = 0
+    /// Whether the harness can put the files back: it kept them as they were (Claude Code's file checkpoints).
+    var possible = false
 }

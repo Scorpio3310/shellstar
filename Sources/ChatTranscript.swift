@@ -285,6 +285,28 @@ struct ChatTranscript: Equatable, Sendable {
             : retrying ? .retrying : .working
     }
 
+    /// Forgets the item `id` and everything after it, as a harness does that went back to before the person's message:
+    /// later turns go, and a turn left with nothing goes too. Nil forgets every turn. An id the transcript does not have
+    /// forgets nothing.
+    mutating func forget(from id: String?) {
+        guard let id else {
+            turns = []
+            places = [:]
+            settle()
+            return
+        }
+        guard let place = places[id] else { return }
+        turns.removeSubrange((place.turn + 1)...)
+        turns[place.turn].items.removeSubrange(place.item...)
+        if turns[place.turn].items.isEmpty { turns.removeLast() }
+        places = [:]
+        for (turn, made) in turns.enumerated() {
+            for (item, entry) in made.items.enumerated() { places[entry.id] = Place(turn: turn, item: item) }
+        }
+        retrying = false
+        settle()
+    }
+
     private func unique(turn id: String) -> String {
         guard turns.contains(where: { $0.id == id }) else { return id }
         var number = 2

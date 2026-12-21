@@ -371,6 +371,11 @@ final class OpenChats {
     }
     /// The find bar that SwiftTerm brings. It takes its order from a menu item's tag.
     func find() {
+        // A chat in the Chat view looks through its conversation.
+        if let shown, shown.surface == .chat, let conversation = shown.conversation {
+            conversation.find.open()
+            return
+        }
         guard let view = shown?.view else { return }
         let item = NSMenuItem()
         item.tag = Int(NSFindPanelAction.showFindPanel.rawValue)

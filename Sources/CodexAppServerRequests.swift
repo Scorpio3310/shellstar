@@ -22,6 +22,9 @@ extension CodexAppServer {
         case turnInterrupt(TurnInterruptParams)
         /// The models the server can use, with the reasoning efforts of each.
         case modelList(ModelListParams)
+        /// Takes the thread back to before a turn: it and every turn after it go from the thread's history, which the
+        /// model reads from the next turn on. The files the turns changed stay as they are. `thread/reverted` follows.
+        case threadRevert(ThreadRevertParams)
 
         /// Which request it is: its method.
         enum Kind: String, Sendable {
@@ -31,6 +34,7 @@ extension CodexAppServer {
             case turnStart = "turn/start"
             case turnInterrupt = "turn/interrupt"
             case modelList = "model/list"
+            case threadRevert = "thread/revert"
         }
 
         var kind: Kind {
@@ -41,6 +45,7 @@ extension CodexAppServer {
             case .turnStart: .turnStart
             case .turnInterrupt: .turnInterrupt
             case .modelList: .modelList
+            case .threadRevert: .threadRevert
             }
         }
         var method: String { kind.rawValue }
@@ -53,6 +58,7 @@ extension CodexAppServer {
             case .turnStart(let params): params
             case .turnInterrupt(let params): params
             case .modelList(let params): params
+            case .threadRevert(let params): params
             }
         }
     }
@@ -212,6 +218,12 @@ extension CodexAppServer {
     struct TurnInterruptParams: Encodable, Sendable {
         var threadId: String
         var turnId: String
+    }
+
+    struct ThreadRevertParams: Encodable, Sendable {
+        var threadId: String
+        /// The first turn that goes.
+        var beforeTurnId: String
     }
 
     struct ModelListParams: Encodable, Sendable {

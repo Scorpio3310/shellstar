@@ -309,6 +309,17 @@ actor CodexAppServerEngine: ChatEngine {
     /// the chat uses. These are the words every Responses server knows, and the provider decides what each does.
     nonisolated let efforts = ["low", "medium", "high"]
 
+    /// Codex goes back by whole turns (`thread/revert`), and leaves the files.
+    nonisolated var rewinding: ChatRewinding { [.conversation, .turns] }
+
+    func rewind(before message: String, turn: String, files: Bool) async throws {
+        guard let thread else { throw ChatEngineError.notRunning }
+        guard self.turn == nil else { throw ChatEngineError.refused("Wait for the turn to end, then send the message again.") }
+        if files { throw ChatEngineError.unsupported("put the files back") }
+        let reply = try await request(.threadRevert(.init(threadId: thread, beforeTurnId: turn)))
+        if case .failed(let error) = reply { throw ChatEngineError.refused(error.message) }
+    }
+
     /// From the next turn on, as the model.
     func setEffort(_ effort: String) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }

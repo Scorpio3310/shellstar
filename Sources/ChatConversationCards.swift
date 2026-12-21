@@ -45,6 +45,7 @@ struct ChatToolRow: View {
             }
             .buttonStyle(.plain)
             .allowsHitTesting(opens)
+            .contextMenu { ChatToolMenu(call: call, harness: conversation.harness) }
             .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
             .accessibilityValue(ChatToolSummary.of(call, harness: conversation.harness)?.text ?? "")
             .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
@@ -55,7 +56,8 @@ struct ChatToolRow: View {
                     }
                     .padding(.horizontal, 10).padding(.bottom, 10)
                 } else {
-                    ChatOutputView(output: call.output, failed: call.status == .failed, tail: call.kind == .execute)
+                    ChatOutputView(output: call.output, failed: call.status == .failed, tail: call.kind == .execute,
+                                   command: ChatToolWords.command(call, harness: conversation.harness))
                         .padding(.horizontal, 10).padding(.bottom, 10)
                 }
             }
@@ -112,17 +114,25 @@ struct ChatCounts: View {
 }
 
 /// A tool call's output, in a well. A command's shows its end, where the result is; other output its start. Lines that
-/// a test runner marks as failed or passed are coloured.
+/// a test runner marks as failed or passed are coloured. Long output opens to all of it, up to `most` lines; Copy, in
+/// the corner while the pointer is over it, takes the whole.
 struct ChatOutputView: View {
     let output: String
     var failed = false
     var tail = false
+    /// The command it is the output of, for Copy Command.
+    var command: String? = nil
     static let lines = 40
+    /// The most lines an output shows opened. Copy takes all of it.
+    static let most = 2_000
+    @State private var all = false
+    @State private var hovering = false
 
     var body: some View {
-        let all = output.split(separator: "\n", omittingEmptySubsequences: false)
-        let shown = tail ? all.suffix(Self.lines) : all.prefix(Self.lines)
-        let left = all.count - shown.count
+        let every = output.split(separator: "\n", omittingEmptySubsequences: false)
+        let limit = all ? Self.most : Self.lines
+        let shown = tail ? every.suffix(limit) : every.prefix(limit)
+        let left = every.count - shown.count
         ScrollView([.vertical, .horizontal]) {
             VStack(alignment: .leading, spacing: 0) {
                 if tail, left > 0 { more(left) }
@@ -134,13 +144,30 @@ struct ChatOutputView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 240)
+        .frame(maxHeight: all ? 520 : 240)
         .fixedSize(horizontal: false, vertical: true)
         .background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 4) {
+                if every.count > Self.lines {
+                    Button(all ? "Show Less" : "Show All \(every.count) Lines") { withAnimation(.snappy(duration: 0.2)) { all.toggle() } }
+                        .buttonStyle(ChatActionStyle(floating: true)).font(.caption)
+                }
+                ChatCopyButton(text: output, label: "Copy Output", floating: true)
+            }
+            .padding(6)
+            .opacity(hovering ? 1 : 0)
+        }
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Copy Output") { ChatCopy.put(output) }
+            if let command { Button("Copy Command") { ChatCopy.put(command) } }
+        }
     }
 
     private func more(_ count: Int) -> some View {
         Text(count == 1 ? "1 more line" : "\(count) more lines").font(.caption).foregroundStyle(.tertiary).padding(.vertical, 2)
+            .padding(.horizontal, 4)
     }
 
     /// Test runners' marks for what failed and passed, and their counts, in red and green.
@@ -336,6 +363,153 @@ struct ChatApprovalCard: View {
                 if option == .deny { try await conversation.deny(id) } else { try await conversation.approve(id, option) }
             } catch {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+}
+
+/// What a tool call's menu copies: its command, its output, the file it was about.
+struct ChatToolMenu: View {
+    let call: ChatToolCall
+    let harness: String
+
+    var body: some View {
+        if let command = ChatToolWords.command(call, harness: harness) {
+            Button("Copy Command") { ChatCopy.put(command) }
+        }
+        if !call.output.isEmpty {
+            Button("Copy Output") { ChatCopy.put(call.output) }
+        }
+        if let path = call.locations.first?.path ?? (call.kind == .read || call.kind == .edit ? (call.arguments?["file_path"] as? String) : nil) {
+            Button("Copy Path") { ChatCopy.put(path) }
+        }
+    }
+}
+
+/// A plan the model asks to start on, as Claude Code's ExitPlanMode asks: the plan in Markdown, room to say what to
+/// change, and the answers, each naming the mode the work goes on in. Once answered it is one line, which opens to the
+/// plan again.
+struct ChatPlanCard: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+    let id: String
+    let approval: ChatApproval
+    let plan: String
+    @State private var feedback = ""
+    @State private var sending = false
+    @FocusState private var writing: Bool
+
+    /// A plan longer than this scrolls inside the card.
+    static let tallest: CGFloat = 360
+
+    var body: some View {
+        if approval.pending {
+            card
+        } else {
+            ChatPlanLine(conversation: conversation, id: id,
+                         words: ChatApprovalWords.planned(approval, feedback: conversation.feedback[id]),
+                         accepted: approval.resolution.map { if case .chosen(let option) = $0 { option != .deny } else { false } } ?? false,
+                         plan: plan)
+        }
+    }
+
+    private var card: some View {
+        let words = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "list.bullet.clipboard").foregroundStyle(ChatColumn.asking).accessibilityHidden(true)
+                Text("Start on this plan?").fontWeight(.semibold)
+                Spacer(minLength: 8)
+                Text("\(chat.harness.name) has a plan").font(.callout).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                ChatMarkdownView(text: plan)
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+            }
+            .frame(maxHeight: Self.tallest)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ChatColumn.line))
+            TextField("Or tell \(chat.harness.name) what to change, and keep planning…", text: $feedback, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1 ... 5)
+                .focused($writing)
+                .onSubmit { if !words.isEmpty { answer(.deny) } }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            HStack(spacing: 8) {
+                let options = ChatApprovalWords.planning(approval)
+                if options.contains(.deny) {
+                    let button = Button(ChatApprovalWords.plan(.deny)) { answer(.deny) }
+                        .help(ChatApprovalWords.planHelp(.deny, harness: conversation.harness))
+                    if words.isEmpty { button.keyboardShortcut(.cancelAction) } else { button.buttonStyle(.borderedProminent) }
+                }
+                Spacer(minLength: 8)
+                ForEach(options.filter { $0 != .deny }, id: \.self) { option in
+                    let button = Button(ChatApprovalWords.plan(option)) { answer(option) }
+                        .help(ChatApprovalWords.planHelp(option, harness: conversation.harness))
+                    // Accept Edits is the default, as in Claude Code's terminal, until the person writes what to change.
+                    if option == .session, words.isEmpty { button.buttonStyle(.borderedProminent) } else { button }
+                }
+            }
+            .controlSize(.regular)
+            .disabled(sending)
+        }
+        .modifier(AskingCard())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Start on this plan?")
+    }
+
+    private func answer(_ option: ChatApproval.Option) {
+        let id = id, words = feedback
+        sending = true
+        Task {
+            do {
+                try await conversation.decide(id, option, feedback: option == .deny ? words : "")
+            } catch {
+                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+            sending = false
+        }
+    }
+}
+
+/// A plan that was answered, or one from the records: how it went, in a line that opens to the plan.
+struct ChatPlanLine: View {
+    let conversation: ChatSessionController
+    let id: String
+    let words: String
+    let accepted: Bool
+    let plan: String
+    @Environment(\.chatFindMark) private var mark
+
+    var body: some View {
+        // A match of find inside the plan opens it.
+        let found = mark.map { mark in ChatMarkdown.segments(plan).contains { $0.searchable.map { !ChatFinding.ranges(of: mark.query, in: $0).isEmpty } ?? false } } ?? false
+        let open = conversation.folds.shows(id, standard: false) || found
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(id) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: accepted ? "checkmark.circle" : "list.bullet.clipboard")
+                        .foregroundStyle(accepted ? AnyShapeStyle(ChatColumn.added) : AnyShapeStyle(.secondary))
+                    Text(words).lineLimit(1).truncationMode(.tail)
+                    Image(systemName: "chevron.right").imageScale(.small).font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(words)
+            .accessibilityHint(open ? "Hides the plan" : "Shows the plan")
+            if open {
+                ChatMarkdownView(text: plan)
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
             }
         }
     }

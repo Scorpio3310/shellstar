@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 // What the Chat view makes of a conversation before it draws it: the blocks in the reading column, which of them are
 // open, what each tool call's line says, and what the composer and the cards send. Nothing here draws, so the checks
@@ -17,62 +18,137 @@ enum ChatBlock: Identifiable, Equatable {
     case compaction(ChatItem, ChatCompaction)
     /// What a finished turn changed, file by file, when the harness says it as a whole or it was more than one file.
     case changes(turn: String, [DiffModel])
+    /// A plan the model put to the person that has no card of its own: Claude Code's ExitPlanMode as its records
+    /// have it, with the call, whose end says how it was answered.
+    case proposal(ChatItem, plan: String, ChatToolCall)
+    /// The end of a finished turn that said something: its words, to be copied whole, and when it ended.
+    case footer(turn: String, words: String)
 
     var id: String {
         switch self {
         case .user(let item, _), .text(let item, _), .thinking(let item, _), .approval(let item, _), .question(let item, _),
-             .plan(let item, _), .notice(let item, _), .compaction(let item, _): item.id
+             .plan(let item, _), .notice(let item, _), .compaction(let item, _), .proposal(let item, _, _): item.id
         case .tools(let items): "tools:" + (items.first?.id ?? "")
         case .changes(let turn, _): "changes:" + turn
+        case .footer(let turn, _): "footer:" + turn
         }
+    }
+
+    /// A block and the turn it is in.
+    struct Placed: Identifiable, Equatable {
+        var block: ChatBlock
+        var turn: String
+        var id: String { block.id }
     }
 
     /// The conversation's turns as blocks. What a subagent does stays inside the call that started it, and words that
     /// are only white space are left out.
-    static func of(_ turns: [ChatTurn]) -> [ChatBlock] {
-        var blocks: [ChatBlock] = []
+    static func of(_ turns: [ChatTurn]) -> [ChatBlock] { placed(turns).map(\.block) }
+
+    /// The blocks, each with its turn.
+    static func placed(_ turns: [ChatTurn]) -> [Placed] {
+        var placed: [Placed] = []
         for turn in turns {
-            var group: [ChatItem] = []
-            func flush() {
-                if !group.isEmpty { blocks.append(.tools(group)) }
-                group = []
+            var blocks: [ChatBlock] = []
+            of(turn, into: &blocks)
+            placed += blocks.map { Placed(block: $0, turn: turn.id) }
+        }
+        return placed
+    }
+
+    /// Claude Code's call that puts a plan to the person, whose input holds the plan.
+    static let proposing = "ExitPlanMode"
+
+    private static func of(_ turn: ChatTurn, into blocks: inout [ChatBlock]) {
+        var group: [ChatItem] = []
+        func flush() {
+            if !group.isEmpty { blocks.append(.tools(group)) }
+            group = []
+        }
+        // A plan's call that has its card is shown by the card alone.
+        let carded = Set(turn.items.compactMap { item -> String? in
+            guard case .approval(let approval) = item.content, approval.plan != nil else { return nil }
+            return approval.tool
+        })
+        for item in turn.items where item.parent == nil {
+            if case .tool(let call) = item.content {
+                if carded.contains(item.id) { continue }
+                if call.name == proposing, let plan = (call.arguments?["plan"] as? String), !plan.isEmpty {
+                    flush(); blocks.append(.proposal(item, plan: plan, call)); continue
+                }
+                group.append(item); continue
             }
+            switch item.content {
+            case .user(let message):
+                flush(); blocks.append(.user(item, message))
+            case .assistant(let text):
+                guard text.streaming || !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                flush(); blocks.append(.text(item, text))
+            case .thinking(let thinking):
+                guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
+                flush(); blocks.append(.thinking(item, thinking))
+            case .approval(let approval):
+                // An approval comes after the call it is about, which then waits in its group.
+                flush(); blocks.append(.approval(item, approval))
+            case .question(let question):
+                flush(); blocks.append(.question(item, question))
+            case .plan(let todos):
+                guard !todos.isEmpty else { continue }
+                // A plan that changes is shown once, where it is now.
+                blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
+                flush(); blocks.append(.plan(item, todos))
+            case .notice(let note):
+                flush(); blocks.append(.notice(item, note))
+            case .compaction(let compaction):
+                flush(); blocks.append(.compaction(item, compaction))
+            case .tool:
+                break
+            }
+        }
+        flush()
+        let files = ChatChanges.of(turn)
+        if turn.stop != nil, !files.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
+            blocks.append(.changes(turn: turn.id, files))
+        }
+        if turn.stop != nil, let words = ChatCopy.reply(turn) { blocks.append(.footer(turn: turn.id, words: words)) }
+    }
+}
+
+/// What the column's Copy buttons put on the pasteboard: Markdown, as the model wrote it and the person typed it.
+enum ChatCopy {
+    /// What the model said in a turn, its words one after another. Nil when it said nothing.
+    static func reply(_ turn: ChatTurn) -> String? {
+        let words = turn.items.compactMap { item -> String? in
+            guard item.parent == nil, case .assistant(let text) = item.content else { return nil }
+            let trimmed = text.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return words.isEmpty ? nil : words.joined(separator: "\n\n")
+    }
+
+    /// The whole conversation as Markdown: the person's messages as quotes under "You", each reply after them.
+    static func conversation(_ turns: [ChatTurn]) -> String {
+        var parts: [String] = []
+        for turn in turns {
             for item in turn.items where item.parent == nil {
-                if case .tool = item.content { group.append(item); continue }
                 switch item.content {
-                case .user(let message):
-                    flush(); blocks.append(.user(item, message))
-                case .assistant(let text):
-                    guard text.streaming || !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                    flush(); blocks.append(.text(item, text))
-                case .thinking(let thinking):
-                    guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
-                    flush(); blocks.append(.thinking(item, thinking))
-                case .approval(let approval):
-                    // An approval comes after the call it is about, which then waits in its group.
-                    flush(); blocks.append(.approval(item, approval))
-                case .question(let question):
-                    flush(); blocks.append(.question(item, question))
-                case .plan(let todos):
-                    guard !todos.isEmpty else { continue }
-                    // A plan that changes is shown once, where it is now.
-                    blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
-                    flush(); blocks.append(.plan(item, todos))
-                case .notice(let note):
-                    flush(); blocks.append(.notice(item, note))
-                case .compaction(let compaction):
-                    flush(); blocks.append(.compaction(item, compaction))
-                case .tool:
+                case .user(let message) where !message.text.isEmpty:
+                    parts.append("**You:**\n\n" + message.text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n"))
+                case .assistant(let text) where !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                    parts.append(text.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                default:
                     break
                 }
             }
-            flush()
-            let files = ChatChanges.of(turn)
-            if turn.stop != nil, !files.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
-                blocks.append(.changes(turn: turn.id, files))
-            }
         }
-        return blocks
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// Puts `text` on the general pasteboard.
+    @MainActor static func put(_ text: String) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
     }
 }
 
@@ -324,6 +400,48 @@ enum ChatApprovalWords {
         return approval.options.filter { $0 != .deny && !shown.contains($0) }
     }
 
+    /// A plan's answers, in the order of its card: Keep Planning at the left; Ask Before Edits, and Accept Edits last,
+    /// which is the default as in Claude Code's own terminal. Each names the mode the work goes on in.
+    static func planning(_ approval: ChatApproval) -> [ChatApproval.Option] {
+        [.deny, .once, .session].filter(approval.options.contains)
+    }
+    static func plan(_ option: ChatApproval.Option) -> String {
+        switch option {
+        case .session, .always: "Accept Edits"
+        case .once: "Ask Before Edits"
+        case .deny: "Keep Planning"
+        }
+    }
+    /// What starting on the plan does, for its button's help.
+    static func planHelp(_ option: ChatApproval.Option, harness: String) -> String {
+        switch option {
+        case .session, .always: "Start on the plan, and make its changes without asking"
+        case .once: "Start on the plan, and ask before each change"
+        case .deny: "Tell \(harness == "claude" ? "Claude" : "the model") what to change, and plan on"
+        }
+    }
+    /// One line for a plan that has been answered, with what the person wrote when they asked for more planning.
+    static func planned(_ approval: ChatApproval, feedback: String? = nil) -> String {
+        switch approval.resolution {
+        case .chosen(.session), .chosen(.always): return "Started on the plan, accepting edits"
+        case .chosen(.once): return "Started on the plan, asking before edits"
+        case .chosen(.deny):
+            let words = (feedback ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return words.isEmpty ? "Kept planning" : "Kept planning: " + words
+        case .cancelled: return "Plan not answered"
+        case nil: return "Waiting"
+        }
+    }
+    /// One line for a plan in the records, by how its call ended.
+    static func planned(_ call: ChatToolCall) -> String {
+        switch call.status {
+        case .done: "Plan accepted"
+        case .failed: "Kept planning"
+        case .pending, .running: "Plan"
+        case .cancelled: "Plan not answered"
+        }
+    }
+
     /// One line for an approval that has been answered.
     static func resolved(_ approval: ChatApproval, harness: String) -> String {
         switch approval.resolution {
@@ -554,13 +672,15 @@ struct ChatDiffLine: Equatable, Identifiable {
 
 extension ChatSessionController {
     /// Sends what the person wrote, and empties the field. Nothing happens while a turn runs or with nothing to send.
-    /// What could not be sent goes back into the field.
+    /// What could not be sent goes back into the field. A message written again in place of an earlier one first takes
+    /// the conversation back to before that one (see `edit`).
     func submit() async throws {
         guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
         do {
+            if let editing { try await rewind(editing) }
             try await send(text, attachments: files)
         } catch {
             if draft.isEmpty { draft = text }
@@ -613,5 +733,31 @@ extension ChatSessionController {
     /// The person's answer on a question's card. Skip answers nothing.
     func answer(_ id: String, _ answers: ChatAnswers?, question: ChatQuestion) async throws {
         try await answer(id, with: answers?.answers ?? ChatAnswers.skipped(question))
+    }
+
+    /// The person's answer on a plan's card: start on it in a mode, or keep planning, with what to change.
+    func decide(_ id: String, _ option: ChatApproval.Option, feedback: String = "") async throws {
+        let words = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
+        if option == .deny, !words.isEmpty {
+            try await respond(id, .deny, saying: words)
+            self.feedback[id] = words
+        } else if option == .deny {
+            try await deny(id)
+        } else {
+            try await approve(id, option)
+        }
+    }
+
+    /// The newest plan of steps while it matters: the turn that works on it runs, or steps are left. It shows over the
+    /// composer then, in place of its card in the column.
+    var pinnedPlan: (id: String, todos: [ChatTodo])? {
+        for turn in turns.reversed() {
+            for item in turn.items.reversed() where item.parent == nil {
+                guard case .plan(let todos) = item.content else { continue }
+                guard !todos.isEmpty, transcript.openTurn != nil || todos.contains(where: { $0.status != .done }) else { return nil }
+                return (item.id, todos)
+            }
+        }
+        return nil
     }
 }

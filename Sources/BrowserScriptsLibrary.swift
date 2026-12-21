@@ -505,6 +505,8 @@ extension PageScripts {
       // short text between them.
       function scan(root, o) {
         const out = [], context = [], anchors = [];
+        // With `els` the elements themselves are wanted, and only those the caller keeps get a ref.
+        const keep = (item, el) => { if (o.els) o.els.push(el); else item.ref = refFor(el); out.push(item); };
         let total = 0, run = '', chars = 0, left = false;
         // Headings go on a little past the text's limits: they say what else the page has.
         const line = (text, head) => {
@@ -533,7 +535,7 @@ extension PageScripts {
             return;
           }
           total++;
-          if (out.length < o.limit) { flush(); const item = unreadable(el, c.dx, c.dy); item.ref = refFor(el); out.push(item); }
+          if (out.length < o.limit) { flush(); const item = unreadable(el, c.dx, c.dy); keep(item, el); }
         };
         const visit = (node, c) => {
           const type = node.nodeType;
@@ -556,7 +558,7 @@ extension PageScripts {
             if (shows(el, style)) {
               if (out.length < o.limit) {
                 const item = describe(el, kind, c.dx, c.dy, false);
-                if (item) { total++; flush(item.name); item.ref = refFor(el); out.push(item); listed = true; }
+                if (item) { total++; flush(item.name); keep(item, el); listed = true; }
               } else if (kind !== 'weak' || wellNamed(el)) { total++; listed = true; }
             }
             if (listed && kind !== 'container') { next.mute = true; next.control = true; }
@@ -670,6 +672,93 @@ extension PageScripts {
         visit(modal || document.documentElement, { dx: 0, dy: 0, control: false, invisible: false, style: null });
         found.sort((p, q) => (q.exact - p.exact) || (p.order - q.order));
         return found.slice(0, limit).map(f => { f.item.ref = refFor(f.el); return f.item; });
+      }
+
+      // The element a model names by what is written on it: `Save`, `Sign In button`, or for one of several with a name,
+      // `Delete #1042`, the name and words that stand beside it. Only a name as a snapshot gives it counts, never part of
+      // one: of a page with Delete All, `Delete` names nothing. Two that fit are not chosen between.
+      const FIELDS = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox', 'checkbox', 'radio', 'switch', 'slider']);
+      const NAMED = { button: ['button'], link: ['link'], tab: ['tab'], field: [...TEXTISH], input: [...TEXTISH], textbox: [...TEXTISH],
+        checkbox: ['checkbox', 'switch'], switch: ['switch', 'checkbox'], toggle: ['switch', 'checkbox'], radio: ['radio'],
+        dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'], combobox: ['combobox', 'listbox'], menuitem: ['menuitem'], option: ['option'] };
+      const FILLER = new Set(['the', 'a', 'an', 'in', 'on', 'of', 'for', 'at', 'to', 'with', 'by', 'next', 'beside', 'row', 'from', 'and']);
+      const label = s => fold(s).replace(/\s*\((required|optional)\)$/, '').replace(/[\s:*…]+$/, '');
+      const wordsOf = s => fold(s).split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+      // For each of the elements the largest part of the page, up to a card or a row of some hundred letters, that holds
+      // none of the others: what stands beside it, and not beside them.
+      function parts(els) {
+        const count = new Map();
+        for (const el of els) for (let p = up(el); p; p = up(p)) count.set(p, (count.get(p) || 0) + 1);
+        return els.map(el => {
+          let at = el;
+          for (let p = up(el); p && p.localName !== 'body' && p.localName !== 'html'; p = up(p)) {
+            if (count.get(p) > 1 || (p.textContent || '').length > 600) break;
+            at = p;
+          }
+          return at;
+        });
+      }
+      function beside(part, item) {
+        const text = textFor(part), name = item.name;
+        const at = name ? text.lastIndexOf(name) : -1;
+        return clean(at < 0 ? text : text.slice(0, at) + ' ' + text.slice(at + name.length));
+      }
+      function locate(a) {
+        active = deepActive();
+        const els = [], found = scan(topModal() || document.documentElement, { all: false, limit: 5000, dx: 0, dy: 0, els });
+        const all = found.out.map((item, i) => ({ item, el: els[i] })).filter(c => !CONTAINERS.has(c.item.role) && c.item.role !== 'iframe' &&
+          c.item.name && (!a.field || FIELDS.has(c.item.role)));
+        const give = list => { const near = parts(list.map(c => c.el)); return list.map((c, i) => { c.item.ref = refFor(c.el); c.item.near = cut(beside(near[i], c.item), 60) || null; return c.item; }); };
+        const one = c => { c.item.ref = refFor(c.el); return { found: c.item, count: 1, some: [] }; };
+        // Two links to one address are the same to a click.
+        const same = list => list.length > 1 && list.every(c => c.el.localName === 'a' && c.el.href && c.el.href === list[0].el.href && !c.el.target) ? [list[0]] : list;
+        const settle = list => { list = same(list); return list.length === 1 ? one(list[0]) : { found: null, count: list.length, some: give(list.slice(0, 6)) }; };
+
+        let given = clean(a.name || ''), role = null;
+        // `button "Save"`, as a snapshot writes it, and `"Save" button`.
+        const quoted = given.match(/^(?:- )?(?:(\p{L}+) )?["“'‘](.+?)["”'’](?: (\p{L}+))?(?: \[.*)?$/u);
+        if (quoted && (quoted[1] || quoted[3] || true)) {
+          const word = fold(quoted[1] || quoted[3] || '');
+          if (!word || NAMED[word]) { given = quoted[2]; role = NAMED[word] || null; }
+        }
+        const fits = c => !role || role.includes(c.item.role);
+        let hits = all.filter(c => fits(c) && label(c.item.name) === label(given));
+        if (hits.length === 1) return one(hits[0]);
+        // The kind of element said with the name: `the Save button`, `Email field`, `link Home`.
+        let rest = wordsOf(given);
+        if (rest[0] === 'the') rest.shift();
+        if (!role && rest.length > 1) {
+          const last = rest[rest.length - 1], first = rest[0];
+          const kind = NAMED[last] ? last : NAMED[first] ? first : null;
+          if (kind) {
+            const bare = kind === last ? rest.slice(0, -1) : rest.slice(1), wanted = NAMED[kind];
+            const kinds = all.filter(c => wanted.includes(c.item.role) && wordsOf(c.item.name).join(' ') === bare.join(' '));
+            if (kinds.length) { hits = kinds; if (kinds.length === 1) return one(kinds[0]); }
+            if (!hits.length || kinds.length) { role = wanted; rest = bare; }
+          }
+        }
+        if (hits.length && same(hits).length === 1) return one(hits[0]);
+        // The name, before or after words that stand beside the one that is meant.
+        const names = new Map();
+        for (const c of all) if (fits(c)) { const key = wordsOf(c.item.name).join(' '); if (key) names.has(key) ? names.get(key).push(c) : names.set(key, [c]); }
+        const sorted = [...names.keys()].sort((p, q) => q.length - p.length);
+        for (const key of sorted) {
+          const own = key.split(' ');
+          if (own.length >= rest.length) continue;
+          const leads = own.every((w, i) => rest[i] === w), trails = own.every((w, i) => rest[rest.length - own.length + i] === w);
+          if (!leads && !trails) continue;
+          const more = (leads ? rest.slice(own.length) : rest.slice(0, -own.length)).filter(w => !FILLER.has(w));
+          if (!more.length) continue;
+          const list = names.get(key), near = parts(list.map(c => c.el));
+          const met = list.filter((c, i) => { const words = new Set(wordsOf(beside(near[i], c.item))); return more.every(w => words.has(w)); });
+          if (met.length) return settle(met);
+        }
+        if (hits.length) return settle(hits);
+        // Nothing has the name. What comes near it helps more than the whole page.
+        const wanted = new Set(rest.filter(w => !FILLER.has(w)));
+        const close = all.map(c => ({ c, score: wordsOf(c.item.name).filter(w => wanted.has(w)).length })).filter(s => s.score)
+          .sort((p, q) => q.score - p.score).slice(0, 5).map(s => s.c);
+        return { found: null, count: 0, some: give(close) };
       }
 
       // A few words for what is in the way of a click.
@@ -1179,7 +1268,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, placed, inspect, notices, wide };
+      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, placed, inspect, notices, wide, locate };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

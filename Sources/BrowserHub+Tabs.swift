@@ -204,6 +204,12 @@ extension BrowserHub {
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
         func notices() async throws -> PageNotices { try await inner.notices() }
         func wide() async throws -> PageWidth { try await inner.wide() }
+        func locate(_ name: String, field: Bool) async throws -> PageMatch {
+            var match = try await inner.locate(name, field: field)
+            match.found = match.found.map(named)
+            match.some = match.some.map(named)
+            return match
+        }
     }
 
     // MARK: The chat's tabs
@@ -576,7 +582,7 @@ extension BrowserHub {
         let named = try Self.word(request.arguments.tab).flatMap { try self.named($0, chat.id, lenient: true) }
         var owner: Record?
         for path in [\BrowserArguments.ref, \.scope] {
-            guard let given = Self.word(request.arguments[keyPath: path]) else { continue }
+            guard let given = Self.word(request.arguments[keyPath: path]), path == \.scope || Self.isRef(given) else { continue }
             let (tab, bare) = Self.split(given)
             let record: Record
             if let tab {
@@ -638,6 +644,8 @@ extension BrowserHub {
         }
         return (tab, String(text[text.index(after: colon)...]))
     }
+    /// `e12`, `@e12`, `[e12]` or `t2:e12`. Anything else given for a ref is a name.
+    nonisolated static func isRef(_ given: String) -> Bool { split(given).ref.wholeMatch(of: /[eE]\d+/) != nil }
     /// "The tabs are t1 and t2."
     nonisolated static func listing(_ names: [String]) -> String {
         switch names.count {

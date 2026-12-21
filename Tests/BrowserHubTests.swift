@@ -186,6 +186,11 @@ import WebKit
         return element(focus)
     }
     func notices() async throws -> PageNotices { PageNotices(said: said, busy: busy) }
+    /// By the name of a listed element, as the page library finds one.
+    func locate(_ name: String, field: Bool) async throws -> PageMatch {
+        let same = elements.filter { $0.name == name }
+        return PageMatch(found: same.count == 1 ? same[0] : nil, count: same.count, some: same.count == 1 ? [] : same)
+    }
     var width = PageWidth(screen: 800, page: 800, clipped: false, parts: [])
     func wide() async throws -> PageWidth { width }
     private func element(_ ref: String) -> PageElement? {
@@ -657,7 +662,7 @@ extension Tests {
         reply = await bench.send(.click, BrowserArguments(x: 900, y: 40))
         check(reply.error == .badRequest && reply.text.contains("outside the visible part"), "A point outside the page's visible part is refused")
         reply = await bench.send(.click)
-        check(reply.error == .badRequest && reply.text.contains("a ref from the latest snapshot"), "A click without a ref or a point says what it takes")
+        check(reply.error == .badRequest && reply.text.contains("its name on the page, a ref from the latest snapshot"), "A click without a ref or a point says what it takes")
 
         page.sites["http://localhost:5173/cart"] = "Cart"
         page.onClick = { [unowned page] _ in
@@ -750,10 +755,13 @@ extension Tests {
         check(!reply.ok && reply.text.contains("cannot upload files") && reply.text.contains("take over"), "A file chooser is not filled")
         page.probe = ["tag": "input", "type": "checkbox", "role": "", "name": "", "mark": "input"]
         reply = await bench.send(.fill, BrowserArguments(ref: "e5", text: "yes"))
-        check(!reply.ok && reply.text.contains("is a checkbox") && reply.text.contains("browser_click"), "A checkbox is clicked, not filled")
+        check(!reply.ok && reply.text.contains("e5 is covered"), "A checkbox that something covers is not clicked")
+        reply = await bench.send(.fill, BrowserArguments(ref: "e5", text: "Ada"))
+        check(!reply.ok && reply.text.contains("it takes true or false") && reply.text.contains("browser_click"), "A checkbox takes no words")
         page.targets["e6"] = PageTarget(x: 50, y: 450, visible: true, enabled: true, editable: false, covered: false, tag: "select")
+        page.options = ["blue": "Blue"]
         reply = await bench.send(.fill, BrowserArguments(ref: "e6", text: "Blue"))
-        check(!reply.ok && reply.text.contains("browser_select"), "A select is chosen in, not filled")
+        check(reply.ok && reply.text.hasPrefix(#"Chose "Blue" in e6."#) && page.values["e6"] == "Blue", "A select filled gets the option of that name: \(reply.text)")
         page.targets["e7"] = PageTarget(x: 50, y: 500, visible: true, enabled: true, editable: false, covered: false, tag: "div")
         reply = await bench.send(.fill, BrowserArguments(ref: "e7", text: "x"))
         check(!reply.ok && reply.text.contains("not a field that takes text"), "An element that takes no text is not filled")

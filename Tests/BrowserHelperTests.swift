@@ -275,11 +275,13 @@ extension Tests {
                 case "string": "s"
                 case "number": 1.5
                 case "integer": 3
+                // As the helper sends a form: in a list, which keeps the order.
+                case "object": [["name": "Email", "value": "s"]]
                 default: true
                 }
                 let decoded = try JSONDecoder().decode(BrowserArguments.self, from: JSONSerialization.data(withJSONObject: [parameter.name: sample]))
                 let back = try JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any]
-                fields = fields && back?[parameter.name] != nil && ["string", "number", "integer", "boolean"].contains(parameter.type)
+                fields = fields && back?[parameter.name] != nil && ["string", "number", "integer", "boolean", "object"].contains(parameter.type)
                     && tool.positional.allSatisfy { name in tool.parameters.contains { $0.name == name } }
             }
         }
@@ -319,15 +321,15 @@ extension Tests {
               && ["--json", "--socket <path>", "--mcp", "--version", BrowserWire.socketVariable, "Exit status",
                   "  shellstar-browser --browser <url> [--socket <path>]\n", "$" + BrowserWiring.fallbackVariable].allSatisfy(help.out.contains),
               "help, --help and -h print every command with its words and summary, the options, and --browser with its fallback")
-        check(["  fill <ref> <text> [--tab <tab>]\n", "  snapshot [scope] [--all] [--amount n] [--tab <tab>]\n",
+        check(["  fill [ref] [text] [--fields <json>] [--tab <tab>]\n", "  snapshot [scope] [--all] [--amount n] [--tab <tab>]\n",
                "  wait [text] [--ref <ref>] [--url <url>] [--timeout n] [--tab <tab>]\n",
                "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>] [--dialog <dialog>] [--tab <tab>]\n", "  resize [device] [--width n] [--height n] [--tab <tab>]\n",
                "  tabs [list | new [<url>] | select <tab> | close [<tab>]]\n",
                "  clear_data [site] [--kinds <kinds>] [--all] [--tab <tab>]\n"].allSatisfy(help.out.contains),
               "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
         let fillHelp = await run(["help", "fill"]), fillDashed = await run(["fill", "--help"])
-        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill <ref> <text> [--tab <tab>]\n\nReplace a field's text.\n")
-              && fillHelp.out.contains("--ref <ref>") && fillHelp.out.contains("field ref (required, or the first word)")
+        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill [ref] [text] [--fields <json>] [--tab <tab>]\n\nFill in a whole form")
+              && fillHelp.out.contains("--ref <ref>") && fillHelp.out.contains("one field's name or ref (or the first word)")
               && fillHelp.out.contains("browser_fill") && fillDashed.out == fillHelp.out,
               "help fill and fill --help describe one command and its options")
         let resizeHelp = await run(["help", "resize"]), resizeTool = BrowserTool.all.first { $0.command == .resize }
@@ -360,6 +362,8 @@ extension Tests {
             (["click", "--x", "left"], "--x must be a number."),
             (["resize", "--width", "wide"], "--width must be a whole number."),
             (["resize", "390", "700"], "resize takes 1 word (device), not 2."),
+            (["fill", "e3"], "fill needs <text>: its new text."),
+            (["fill", "--fields", "Email=a@b.c"], "--fields must be names with their values"),
         ] {
             let result = await run(["--socket", socket] + words)
             check(result.status == 2 && result.out.isEmpty && result.err.hasPrefix("shellstar-browser: ") && result.err.contains(says)
@@ -400,6 +404,8 @@ extension Tests {
             (["eval", "document.title + ' x'"], BrowserArguments(expression: "document.title + ' x'")),
             (["browser_open", "localhost:5173"], BrowserArguments(url: "localhost:5173")),
             (["fill", "e3", ""], BrowserArguments(ref: "e3", text: "")),
+            (["fill", "Email", "a@b.c"], BrowserArguments(ref: "Email", text: "a@b.c")),
+            (["fill", "--fields", #"{"Email": "a@b.c"}"#], BrowserArguments(fields: [BrowserField(name: "Email", value: "a@b.c")])),
             (["resize", "phone"], BrowserArguments(device: "phone")),
             (["resize", "tablet-landscape"], BrowserArguments(device: "tablet-landscape")),
             (["resize", "fit"], BrowserArguments(device: "fit")),
@@ -813,6 +819,27 @@ extension Tests {
             let answer = await call(number, name, given), command = app.last?.command.rawValue ?? ""
             check(answer.isError == false && app.last?.arguments == expected && answer.text == (said.isEmpty ? "" : said + "\n") + "did \(command)",
                   "\(name) \(given) is understood, and the reply says how: \(answer.text)")
+        }
+        // A form: names with their values, or the lists other tools take, or either as text.
+        let form = [BrowserField(name: "Age", value: "36"), BrowserField(name: "Email", value: "a@b.c"), BrowserField(name: "I agree", value: "true")]
+        for (number, given) in [
+            (231, #"{"fields":{"Email":"a@b.c","I agree":true,"Age":36,"Phone":null}}"#),
+            (232, #"{"fields":"{\"Email\":\"a@b.c\",\"I agree\":true,\"Age\":36}"}"#),
+            (233, #"{"fields":[{"name":"Age","type":"textbox","value":"36"},{"ref":"Email","text":"a@b.c"},{"label":"I agree","checked":true}]}"#),
+        ] {
+            let answer = await call(number, "browser_fill", given)
+            check(answer.isError == false && (app.last?.arguments.fields ?? []).sorted { $0.name < $1.name } == form, "browser_fill takes a form: \(given)")
+        }
+        let formless = app.count
+        for (number, given, words) in [
+            (241, #"{"fields":{}}"#, #""fields" of browser_fill must be names with their values, such as {"Email": "a@b.c"}."#),
+            (242, #"{"fields":{"Email":{"a":1}}}"#, #""fields" of browser_fill must be names"#),
+            (243, #"{"ref":"e3"}"#, #"browser_fill needs "text": its new text."#),
+            (244, "{}", #"browser_fill needs "ref""#),
+            (245, #"{"fields":{"Email":"a"},"submit":"Sign In"}"#, "browser_fill does not send a form."),
+        ] {
+            let answer = await call(number, "browser_fill", given)
+            check(answer.isError == true && answer.text.hasPrefix(words) && app.count == formless, "browser_fill \(given) says what it takes: \(answer.text)")
         }
         // What could mean something else is still refused: two elements, another button, a form to be sent.
         let sent = app.count

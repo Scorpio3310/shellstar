@@ -21,8 +21,10 @@ struct PageElement: Codable, Sendable, Equatable {
     /// A word after the states: the kind of field when it says how to fill it (`date`, `time`, `color`, `file`…),
     /// or `not readable` for a frame from another site.
     var note: String? = nil
+    /// Words that stand beside it, for one of several with its name: `#1042 Ada Lovelace`.
+    var near: String? = nil
 
-    enum CodingKeys: String, CodingKey { case ref, role, name, value, states, x, y, width, height, note }
+    enum CodingKeys: String, CodingKey { case ref, role, name, value, states, x, y, width, height, note, near }
 }
 
 struct PageSnapshot: Codable, Sendable, Equatable {
@@ -66,6 +68,16 @@ struct PageNotices: Codable, Sendable, Equatable {
     var said: [String] = []
     /// `list "Products" (aria-busy)`, `progressbar "Uploading" 40%`.
     var busy: [String] = []
+}
+
+/// What a page has under a name that was given in place of a ref.
+struct PageMatch: Codable, Sendable, Equatable {
+    /// The one element it names.
+    var found: PageElement?
+    /// How many it could mean.
+    var count = 0
+    /// Some of those, or, when it names none, the ones whose names come near.
+    var some: [PageElement] = []
 }
 
 /// How wide the page is against the screen it is laid out for.
@@ -170,6 +182,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func placed(_ tab: BrowserTab, ref: String) async throws -> PageTarget? { try await placed(evaluator(tab), ref: ref) }
     /// What the page tells the person without a control, and what says it is still busy: for the replies to actions.
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
+    /// The element a name stands for, as a snapshot names it: `field`: only among what can be filled in.
+    static func locate(_ tab: BrowserTab, name: String, field: Bool) async throws -> PageMatch { try await locate(evaluator(tab), name: name, field: field) }
     /// Whether the page is wider than its screen, and what makes it so.
     static func wide(_ tab: BrowserTab) async throws -> PageWidth { try await wide(evaluator(tab)) }
 
@@ -238,6 +252,9 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func shows(_ evaluate: Evaluate, ref: String) async throws -> Bool {
         try await call(evaluate, "showing", Arguments(ref: ref), as: Bool.self)
     }
+    static func locate(_ evaluate: Evaluate, name: String, field: Bool) async throws -> PageMatch {
+        try await call(evaluate, "locate", Arguments(name: name, field: field), as: PageMatch.self)
+    }
     static func wide(_ evaluate: Evaluate) async throws -> PageWidth {
         try await call(evaluate, "wide", Arguments(), as: PageWidth.self)
     }
@@ -259,6 +276,8 @@ struct PageTarget: Codable, Sendable, Equatable {
         var x: Double? = nil
         var y: Double? = nil
         var keep: Bool? = nil
+        /// `locate`: only what can be filled in.
+        var field: Bool? = nil
     }
     private struct Request: Encodable {
         let method: String
@@ -318,6 +337,8 @@ extension PageElement {
         if let note, !note.isEmpty { line += " (\(note))" }
         return line
     }
+    /// The line with what stands beside the element, where the lines around it do not say so.
+    var placedLine: String { near.map { $0.isEmpty ? line : line + " beside \"\(Self.quoted($0))\"" } ?? line }
     /// Quotes inside a name cannot end it early, and a name never runs onto another line.
     static func quoted(_ text: String) -> String {
         text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
@@ -339,6 +360,7 @@ extension PageElement {
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0
         height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0
         note = try c.decodeIfPresent(String.self, forKey: .note)
+        near = try c.decodeIfPresent(String.self, forKey: .near)
     }
 }
 

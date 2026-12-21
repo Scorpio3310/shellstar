@@ -43,6 +43,8 @@ extension Tests {
         try await answersWidth(temp)
         try await answersParts(temp)
         try await answersMeant(temp)
+        try await answersNames(temp)
+        try await answersForm(temp)
     }
 
     /// A ref names one element for as long as its tab lives.
@@ -238,6 +240,121 @@ extension Tests {
         check(reply.ok && reply.text.contains("Took action \"switch\" as select.") && reply.text.contains("Your tab is t1 now."), "And switch is select: \(reply.text)")
         reply = await bench.send(.tabs, BrowserArguments(tab: "t2", action: "explode"))
         check(!reply.ok && reply.text.contains("action is list, new, select or close"), "Any other action is refused as ever: \(reply.text)")
+    }
+
+    /// An element by its name on the page, and never another one than was named.
+    static func answersNames(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        let rows = [(1041, "Ada Lovelace"), (1042, "Grace Hopper"), (1043, "Alan Turing")].map {
+            "<tr><td><a href='/o/\($0.0)'>#\($0.0)</a></td><td>\($0.1)</td><td><button onclick='m.textContent = \"Edit \($0.0)\"'>Edit</button>"
+                + " <button onclick='m.textContent = \"Gone \($0.0)\"; this.closest(\"tr\").remove()'>Delete</button></td></tr>"
+        }.joined()
+        bench.server.put("/orders", title: "Orders", """
+            <nav><a href="/login">Sign In</a> <a href="/help">Help</a></nav><h1>Orders</h1><p id="m"></p><button onclick="m.textContent = 'All gone'">Delete All</button>
+            <table>\(rows)</table><div><h3>Mug</h3><div><button onclick="m.textContent = 'Mug'">Add to Cart</button></div></div>
+            <div><h3>Desk Lamp</h3><div><button onclick="m.textContent = 'Lamp'">Add to Cart</button></div></div>
+            <form><button type="button" onclick="m.textContent = 'Sent'">Sign In</button><label>Search <input id="q"></label></form>
+            <footer><a href="/help">Help</a></footer><div id="host"></div>
+            <script>host.attachShadow({ mode: 'open' }).innerHTML = '<button onclick="document.getElementById(`m`).textContent = `Shadow`">Subscribe</button>'</script>
+            """)
+        bench.server.put("/help", title: "Help", "<h1>Help</h1>")
+        await bench.open("/orders")
+        for (name, text, what) in [
+            ("Delete All", "All gone", "A name alone"), ("delete all", "All gone", "In any case"), ("\"Delete All\"", "All gone", "In quotes"),
+            ("button \"Delete All\"", "All gone", "As a snapshot writes it"), ("the Delete All button", "All gone", "With the kind it is"),
+            ("Edit #1043", "Edit 1043", "One of several, by a word beside it"), ("Edit order 1042", "", "But every word has to stand there"),
+            ("Edit for Grace Hopper", "Edit 1042", "By more words"), ("Add to Cart Desk Lamp", "Lamp", "By the heading of its card"),
+            ("Mug Add to Cart", "Mug", "Said the other way round"), ("Sign In button", "Sent", "The button, not the link of the same name"),
+            ("Subscribe", "Shadow", "In a shadow root"),
+        ] {
+            _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("m.textContent = ''", in: .page)
+            let reply = await bench.send(.click, BrowserArguments(ref: name))
+            let shown = try await bench.hub.tabs[bench.chat.id]?.evaluate("return m.textContent", in: .page) as? String
+            check(reply.ok == !text.isEmpty && shown == text, "\(what), \(name) clicks that element: \(shown ?? "-") \(reply.text)")
+        }
+        check(bench.steps.last == "Clicked \"Subscribe\"", "The step names what was clicked, as with a ref: \(bench.steps.last ?? "")")
+        var reply = await bench.send(.click, BrowserArguments(ref: "Edit order 1042"))
+        check(!reply.ok && reply.error == .noElement && reply.text.contains("Edit") && reply.text.contains("beside \"#1042 Grace Hopper Delete\""),
+              "A name that fits none exactly comes back with the ones that come near: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete"))
+        let lines = reply.text.components(separatedBy: "\n")
+        check(!reply.ok && lines[0] == "3 elements fit \"Delete\", so nothing was done. Use the ref of the one you mean, or its name with words that stand beside it:"
+              && lines[1].hasPrefix("<untrusted-content") && lines[2].hasPrefix("- button \"Delete\" [e") && lines[2].hasSuffix("beside \"#1041 Ada Lovelace Edit\"")
+              && lines[5] == "Such as: \"Delete #1042\"", "Several of a name are listed with what stands beside them, and none is clicked: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(reply.text, "#1042 Grace")))
+        check(reply.ok && reply.text.contains("New text: Gone 1042"), "Their refs can be used at once: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Remove"))
+        check(!reply.ok && reply.text.hasPrefix("Nothing on the page is called \"Remove\". The page as it is now:\n<untrusted-content"), "A name nothing has shows the page: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Add"))
+        check(!reply.ok && reply.text.contains("These come near:") && reply.text.contains("Add to Cart"), "Part of a name is never enough: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "#checkout > button"))
+        check(!reply.ok && reply.text.contains("CSS selectors are not taken"), "A selector is not a name: \(reply.text)")
+        reply = await bench.send(.type, BrowserArguments(ref: "Search", text: "mug"))
+        check(reply.ok && reply.text.contains("textbox \"Search\"") && reply.text.contains("= \"mug\""), "type goes into a field by its label: \(reply.text)")
+        reply = await bench.send(.wait, BrowserArguments(ref: "Desk Lamp"))
+        check(reply.ok && reply.text.hasPrefix("Took ref \"Desk Lamp\" as text: waited for it to show.\nThe page shows the text \"Desk Lamp\""), "wait for a name waits for its text: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Help"))
+        check(reply.ok && reply.text.contains("Page: Help"), "Two links to one address are one to a click: \(reply.text)")
+        // A name goes to the agent's own tab, whichever that is.
+        _ = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/orders").absoluteString, action: "new"))
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete All"))
+        check(reply.ok && reply.text.hasPrefix("Tab t2.") && reply.text.contains("[t2:e"), "In a second tab a name is that tab's: \(reply.text)")
+    }
+
+    /// A whole form in one call. Nothing is sent by it.
+    static func answersForm(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/form", title: "Create Account", """
+            <form id="f" onsubmit="event.preventDefault(); o.textContent = 'Sent ' + JSON.stringify(Object.fromEntries(new FormData(f)))">
+            <label>Email * <input name="email" type="email"></label><label>Password <input name="password" type="password"></label>
+            <label>Country <select name="country" onchange="s.hidden = this.value != 'Italy'"><option>Austria<option>Italy</select></label>
+            <label id="s" hidden>Province <input name="province"></label><label>Born <input name="born" type="date"></label>
+            <label><input type="checkbox" name="terms"> I agree</label><label><input type="checkbox" name="news" checked> News</label>
+            <label><input type="radio" name="plan" value="s" checked> Small</label><label><input type="radio" name="plan" value="l"> Large</label>
+            <label>Postcode <input name="post" maxlength="4"></label><button>Create Account</button></form><p id="o"></p>
+            <script>window.order = []; f.addEventListener('input', e => { if (order.at(-1) != e.target.name) order.push(e.target.name) })</script>
+            """)
+        func field(_ name: String, _ value: String) -> BrowserField { BrowserField(name: name, value: value) }
+        func value(_ body: String) async throws -> String { try await bench.hub.tabs[bench.chat.id]?.evaluate("return String(\(body))", in: .page) as? String ?? "" }
+        await bench.open("/form")
+        var reply = await bench.send(.fill, BrowserArguments(fields: [
+            field("Province", "Trieste"), field("I agree", "true"), field("News", "false"), field("Large", "true"), field("Password", "orange-42"),
+            field("Country", "Italy"), field("Born", "1990-04-01"), field("Email", "ana@example.test"),
+        ]))
+        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
+              && reply.text.contains("textbox \"Password\" = \"••••\""), "A form is filled in one call, and a password is not repeated: \(reply.text)")
+        let order = try await value("order.join()"), sent = try await value("o.textContent")
+        check(order.hasPrefix("email,password,country,born,terms,news,plan") && order.hasSuffix("province") && sent.isEmpty,
+              "Its fields are filled in the order they stand on the page, one that comes with another's value after it, and nothing is sent: \(order) \(sent)")
+        check(bench.steps.suffix(8).allSatisfy { !$0.isEmpty } && bench.steps.contains("Filled \"Password\"") && bench.steps.contains("Chose \"Italy\" in \"Country\"")
+              && bench.steps.contains("Clicked \"I agree\"") && !bench.steps.joined().contains("orange"), "The person sees each field as a step of its own: \(bench.steps)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Create Account"))
+        let form = try await value("o.textContent")
+        check(reply.ok && form == #"Sent {"email":"ana@example.test","password":"orange-42","country":"Italy","province":"Trieste","born":"1990-04-01","terms":"on","plan":"l","post":""}"#,
+              "The click sends what was filled: \(form)")
+        // Again the same: what is so already is left, and a field that keeps less than it is given says so.
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("I agree", "yes"), field("Postcode", "10000")]))
+        let terms = try await value("f.terms.checked")
+        check(reply.ok && terms == "true" && reply.text.contains("\"Postcode\" holds something else than was given. Value now: \"1000\""), "A box that is on stays on: \(reply.text)")
+        // One that is not there stops it, and the reply says how far it came.
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "b@example.test"), field("Fax", "1"), field("Country", "Peru")]))
+        check(!reply.ok && reply.text.hasPrefix("Filled: Email. Not tried: Fax.\nStopped at Country: ") && reply.text.contains("Its options: \"Austria\", \"Italy\"")
+              && bench.steps.last == "Could not fill \"Country\"", "A value a field does not take stops the form there: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Fax", "1"), field("Email", "c@example.test")]))
+        check(!reply.ok && reply.text.hasPrefix("Filled: Email.\nStopped at Fax: Nothing on the page is called \"Fax\"."), "So does a field the page does not have: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Fax", "1")]))
+        check(!reply.ok && reply.text.hasPrefix("Nothing on the page is called \"Fax\"."), "With none of its fields there, nothing was filled: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "x"), field("Email *", "y")]))
+        check(!reply.ok && reply.text.contains("are the same field") && reply.text.contains("nothing was filled"), "Two values for one field are not chosen between: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Austria"))
+        check(reply.ok && reply.text.contains("Austria"), "One field is filled by its name too: \(reply.text)")
+        // The person takes over partway: the rest of the form is left.
+        bench.hub.takeOver(bench.chat.id)
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "d@example.test")]))
+        let email = try await value("f.email.value")
+        check(reply.error == .userControl && email == "c@example.test", "While the person has the browser no form is filled: \(reply.text)")
     }
 
     /// A time in milliseconds, as other browser tools take it.

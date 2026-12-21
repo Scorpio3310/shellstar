@@ -112,6 +112,8 @@ extension BrowserTool {
         let properties = listed.map { parameter in
             var fields: [JSONValue.Member] = [.init(key: "type", value: .string(parameter.type)),
                                               .init(key: "description", value: .string(parameter.summary))]
+            // Its names are the page's, so the schema can't list them.
+            if parameter.type == "object" { fields.append(.init(key: "additionalProperties", value: .bool(true))) }
             if let standard = parameter.standard, let value = JSONValue.parse(Data(standard.utf8)) {
                 fields.append(.init(key: "default", value: value))
             }
@@ -154,6 +156,10 @@ extension BrowserTool {
             guard let typed = Self.coerce(member.value, to: parameter.type) else { throw .wrongType(key) }
             fields.removeAll { $0.key == key }
             fields.append(.init(key: key, value: typed))
+        }
+        // One field, or a form: the schema can't say that either will do.
+        if command == .fill, !fields.contains(where: { $0.key == "fields" }) {
+            for name in ["ref", "text"] where !fields.contains(where: { $0.key == name }) { throw .missing(name) }
         }
         for parameter in parameters where parameter.required && !fields.contains(where: { $0.key == parameter.name }) {
             throw .missing(parameter.name)
@@ -202,8 +208,38 @@ extension BrowserTool {
             case "false": return .bool(false)
             default: return nil
             }
+        case ("object", .object(let members)):
+            // A form in another tool's shape: {"ref": "e3", "value": "Ada"} alone is one field.
+            if let field = field(value) { return .array([field]) }
+            return pairs(members.map { ($0.key, $0.value) })
+        case ("object", .array(let list)):
+            let fields = list.compactMap(field)
+            return !fields.isEmpty && fields.count == list.count ? .array(fields) : nil
+        // The object as text, as some models send it and as the command line has it.
+        case ("object", .string(let words)):
+            guard let parsed = JSONValue.parse(Data(words.utf8)) else { return nil }
+            if case .string = parsed { return nil }
+            return coerce(parsed, to: type)
         default: return nil
         }
+    }
+    /// Names with their values as the app takes them. Nil when a value is none, or there is nothing.
+    private static func pairs(_ members: [(String, JSONValue)]) -> JSONValue? {
+        var fields: [JSONValue] = []
+        for (name, value) in members {
+            if case .null = value { continue }
+            guard let text = coerce(value, to: "string") else { return nil }
+            fields.append(.object(["name": .string(name), "value": text]))
+        }
+        return fields.isEmpty ? nil : .array(fields)
+    }
+    /// One field of a list, as Playwright's tools take them: its name or ref under one word, its value under another.
+    private static func field(_ item: JSONValue) -> JSONValue? {
+        guard case .object(let members) = item else { return nil }
+        func first(_ keys: [String]) -> JSONValue? { keys.lazy.compactMap { key in members.first { $0.key == key && $0.value != .null }?.value }.first }
+        guard let value = first(["value", "text", "checked"]), let name = first(["ref", "target", "name", "label", "field", "element"]),
+              case .string(let called) = name else { return nil }
+        return pairs([(called, value)]).flatMap { if case .array(let list) = $0 { list.first } else { nil } }
     }
 
     static func kind(_ type: String) -> String {
@@ -211,6 +247,7 @@ extension BrowserTool {
         case "integer": "a whole number"
         case "number": "a number"
         case "boolean": "true or false"
+        case "object": "names with their values, such as {\"Email\": \"a@b.c\"}"
         default: "text"
         }
     }
@@ -246,6 +283,6 @@ extension BrowserTool {
     }
 
     static func placeholder(_ parameter: Parameter) -> String {
-        parameter.type == "integer" || parameter.type == "number" ? "n" : "<\(parameter.name)>"
+        parameter.type == "integer" || parameter.type == "number" ? "n" : parameter.type == "object" ? "<json>" : "<\(parameter.name)>"
     }
 }

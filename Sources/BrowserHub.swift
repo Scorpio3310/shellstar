@@ -874,6 +874,11 @@ struct BrowserDoing: Sendable, Equatable {
             }
         }
         meant(&request, &said)
+        if request.command == .wait, let ref = word(request.arguments.ref), !isRef(ref),
+           word(request.arguments.text) == nil, word(request.arguments.url) == nil {
+            (request.arguments.ref, request.arguments.text) = (nil, ref)
+            said.append("Took ref \(quoted(ref, 40)) as text: waited for it to show.")
+        }
         if request.command == .wait, let ref = word(request.arguments.ref),
            word(request.arguments.text) != nil || word(request.arguments.url) != nil {
             request.arguments.ref = nil
@@ -1119,7 +1124,7 @@ struct BrowserDoing: Sendable, Equatable {
     private func click(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         let page = tab.page
         let mark = mark(tab)
-        if let ref = try Self.ref(arguments.ref, say) {
+        if let ref = try await place(arguments.ref, tab, say) {
             let target = try await page.target(ref)
             try await obstacle(target, ref, tab, say, acting: "clicked")
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
@@ -1140,7 +1145,7 @@ struct BrowserDoing: Sendable, Equatable {
             return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
-            throw Stop(.badRequest, "Say what to click: a ref from the latest snapshot (like e3), or x and y.")
+            throw Stop(.badRequest, "Say what to click: its name on the page, a ref from the latest snapshot (like e3), or x and y.")
         }
         guard x.isFinite, y.isFinite, x >= 0, y >= 0, x < 100_000, y < 100_000 else {
             throw Stop(.badRequest, "x and y are a point in the page's visible part, in CSS pixels from its top left, such as 120 and 340.")
@@ -1155,6 +1160,35 @@ struct BrowserDoing: Sendable, Equatable {
         let point = "\(Self.number(x)), \(Self.number(y))"
         let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
         return Outcome(text, step: "Clicked at \(point)")
+    }
+    /// The ref of what the agent named: a ref as it is, or the one element that has the name on the page, as a snapshot
+    /// writes it. Where several have it, or none, the reply says which there are, and nothing is done: the agent is
+    /// never given another element than the one it named.
+    private func place(_ given: String?, _ tab: Record, _ say: Speech, field: Bool = false) async throws -> String? {
+        guard let name = Self.word(given) else { return nil }
+        if Self.isRef(name) { return try Self.ref(name, say) }
+        let match = try await tab.page.locate(name, field: field)
+        if let found = match.found {
+            remember(tab, [found])
+            return found.ref
+        }
+        remember(tab, match.some)
+        let what = Self.quoted(name, 60), list = match.some.map(\.placedLine).joined(separator: "\n")
+        if match.count > 1 {
+            // An example with words of the second one's: they are the page's, so they go with the list.
+            let beside = match.some.dropFirst().first?.near.flatMap { near in near.split(separator: " ").first { $0.contains(where: \.isNumber) } ?? near.split(separator: " ").first }
+            let example = beside.map { "\nSuch as: " + Self.quoted("\(match.some[1].name) \($0)", 60) } ?? ""
+            let more = match.count > match.some.count ? "\n… \(match.count - match.some.count) more" : ""
+            throw Stop(.noElement, "\(match.count) \(field ? "fields" : "elements") fit \(what), so nothing was done. Use the ref of the one you mean, or its name with words that stand beside it:\n"
+                       + BrowserPolicy.untrusted(list + more + example, source: Self.display(tab.page.url)))
+        }
+        let selector = name.range(of: #"^[#.\[]|[>=]|^//"#, options: .regularExpression) != nil
+        let start = "Nothing on the page is called \(what)" + (selector ? ". CSS selectors are not taken: give a name as the page shows it, or a ref." : ".")
+        if !match.some.isEmpty {
+            throw Stop(.noElement, start + " These come near:\n" + BrowserPolicy.untrusted(list, source: Self.display(tab.page.url)))
+        }
+        guard let sight = await sight(tab) else { throw Stop(.noElement, start + " Take a snapshot to see what is there.") }
+        throw Stop(.noElement, start + " The page as it is now:\n" + sight)
     }
     /// Why an element cannot be acted on as a person would, or nothing.
     private func obstacle(_ target: PageTarget, _ ref: String, _ tab: Record, _ say: Speech, acting: String,
@@ -1176,14 +1210,102 @@ struct BrowserDoing: Sendable, Equatable {
     }
 
     private func fill(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
-        let page = tab.page
-        guard let ref = try Self.ref(arguments.ref, say) else {
-            throw Stop(.badRequest, "\(say.tool(.fill)) needs the ref of a field from the latest snapshot (like e4) and the text to put in it.")
+        if var fields = arguments.fields, !fields.isEmpty {
+            if let ref = Self.word(arguments.ref), let text = arguments.text { fields.append(BrowserField(name: ref, value: text)) }
+            return try await form(fields, chat, tab, say)
+        }
+        guard let ref = try await place(arguments.ref, tab, say, field: true) else {
+            throw Stop(.badRequest, "\(say.tool(.fill)) needs a field, by its name or ref (like e4), and the text to put in it, or fields for a whole form.")
         }
         guard let text = arguments.text else {
             throw Stop(.badRequest, "\(say.tool(.fill)) needs the text to put in \(ref). Give an empty text to clear the field.")
         }
         let mark = mark(tab)
+        let put = try await put(text, into: ref, tab, say)
+        let reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, facts: put.facts, say: say)
+        return Outcome(reply, step: put.step)
+    }
+    /// A whole form: each field as `fill` alone does it, seen by the person one by one, in the order they stand on the page.
+    /// Then one reply. Nothing is sent. The first field that does not take its value ends it, and the reply says what
+    /// was filled before.
+    private func form(_ fields: [BrowserField], _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
+        let page = tab.page, mark = mark(tab)
+        guard fields.count <= Self.mostFields else { throw Stop(.badRequest, "That is more than \(Self.mostFields) fields. Fill the form in parts.") }
+        func name(_ field: BrowserField) -> String { Self.clip(Self.line(field.name), 40) }
+        func go() throws {
+            if let stop = Turn.current?.stop { throw stop }
+            try Task.checkCancellation()
+        }
+        // Where each is. One that is not there yet may come with another's value, as a state does with its country.
+        var ready: [(field: BrowserField, ref: String)] = [], later: [BrowserField] = [], missing: [String: Error] = [:]
+        for field in fields {
+            do {
+                guard let ref = try await place(field.name, tab, say, field: true) else { throw Stop(.badRequest, "A field has no name.") }
+                if let twice = ready.first(where: { $0.ref == ref }) {
+                    throw Stop(.badRequest, "\(name(twice.field)) and \(name(field)) are the same field, \(ref), so nothing was filled.")
+                }
+                ready.append((field, ref))
+            } catch let stop as Stop where stop.failure == .noElement {
+                later.append(field)
+                missing[field.name] = stop
+            }
+        }
+        if ready.isEmpty, let first = later.first, let why = missing[first.name] { throw why }
+        let order = (try? await page.snapshot(scope: nil, all: false, limit: 1000))?.elements.map(\.ref) ?? []
+        let places = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        ready.sort { places[$0.ref] ?? .max < places[$1.ref] ?? .max }
+        var filled: [String] = [], facts: [String] = [], chosen = false
+        func fill(_ field: BrowserField, _ ref: String) async throws {
+            try go()
+            do {
+                let put = try await put(field.value, into: ref, tab, say)
+                try go()
+                filled.append(name(field))
+                facts += put.odd
+                chosen = chosen || put.chosen
+                step(chat.id, .fill, put.step, ok: true, tab: tab.name)
+            } catch let error where !(error is CancellationError) && Turn.current?.stop == nil {
+                throw partly(error, name(field))
+            }
+        }
+        /// What was filled, then why it stopped.
+        func partly(_ error: Error, _ name: String) -> Stop {
+            let (failure, text) = explain(error, BrowserRequest(id: 0, command: .fill, arguments: BrowserArguments(ref: name)), say)
+            let rest = fields.map { Self.clip(Self.line($0.name), 40) }.filter { !filled.contains($0) && $0 != name }
+            step(chat.id, .fill, "Could not fill \(Self.quoted(name, 40))", ok: false, tab: tab.name)
+            return Stop(failure, (filled.isEmpty ? "Nothing was filled." : "Filled: \(filled.joined(separator: ", ")).")
+                        + (rest.isEmpty ? "" : " Not tried: \(rest.joined(separator: ", ")).") + "\nStopped at \(name): " + text, logged: true)
+        }
+        for (field, ref) in ready { try await fill(field, ref) }
+        for field in later {
+            try go()
+            do {
+                guard let ref = try await place(field.name, tab, say, field: true) else { continue }
+                try await fill(field, ref)
+            } catch let stop as Stop where stop.failure == .noElement && !stop.logged {
+                throw partly(stop, name(field))
+            }
+        }
+        let reply = await finish(tab, mark, settle: chosen ? Self.long : Self.short,
+                                 done: "Filled \(filled.count == 1 ? "1 field" : "\(filled.count) fields"). The form is not sent: click its button to send it.", facts: facts, say: say)
+        return Outcome(reply)
+    }
+    static let mostFields = 60
+
+    /// What putting a value into a field came to, before the page is looked at.
+    private struct Put {
+        var done: String
+        /// What the page made of it, for between the markers.
+        var facts: [String] = []
+        var step: String
+        /// An option or a box, which a page may act on at once.
+        var chosen = false
+        /// For a form's reply: only what is not as it was given.
+        var odd: [String] = []
+    }
+    /// Puts a value into one field as a person would: text by keys, an option by its label, a box by a click.
+    private func put(_ text: String, into ref: String, _ tab: Record, _ say: Speech) async throws -> Put {
+        let page = tab.page
         let target = try await page.target(ref)
         try await obstacle(target, ref, tab, say, acting: "filled", covering: false)
         page.mark(target)
@@ -1195,15 +1317,20 @@ struct BrowserDoing: Sendable, Equatable {
         case "file":
             throw Stop(.failed, "\(ref) chooses a file, and the browser cannot upload files. Ask the person to choose it: they can take over the browser.")
         case "checkbox", "radio":
-            throw Stop(.failed, "\(ref) is a \(kind), not a text field. Click it with \(say.tool(.click)) to change it.")
+            guard let on = Self.flag(text) else {
+                throw Stop(.failed, "\(ref) is a \(kind), not a text field: it takes true or false. Or click it with \(say.tool(.click)) to change it.")
+            }
+            return try await turn(on, ref, target, kind: kind, tab, say)
         case "submit", "button", "reset", "image":
             throw Stop(.failed, "\(ref) is a button, not a text field. Click it with \(say.tool(.click)), or fill a textbox from the snapshot.")
         case _ where Self.keyless[kind] != nil:
-            return try await setting(kind, ref, text, point, tab, mark, element, say)
+            return try await setting(kind, ref, text, point, tab, element)
         default: break
         }
-        if target.tag.lowercased() == "select" {
-            throw Stop(.failed, "\(ref) is a select. Choose one of its options with \(say.tool(.select)).")
+        if target.tag.lowercased() == "select" { return try await pick(text, in: ref, target, tab) }
+        // A switch or a box a page draws itself says what it is by its role.
+        if ["checkbox", "switch", "radio"].contains(target.role), let on = Self.flag(text) {
+            return try await turn(on, ref, target, kind: target.role, tab, say)
         }
         guard target.editable else {
             if element?.states.contains("readonly") == true { throw Stop(.failed, "\(ref) is read-only: the page does not let it be changed.") }
@@ -1235,12 +1362,36 @@ struct BrowserDoing: Sendable, Equatable {
             facts.append("Value now: " + Self.quoted(current, 200))
         case nil: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref)."
         }
-        let reply = await finish(tab, mark, settle: Self.short, done: done, facts: facts, say: say)
-        return Outcome(reply, step: (wanted.isEmpty ? "Cleared " : "Filled ") + Self.called(element, ref))
+        return Put(done: done, facts: facts, step: (wanted.isEmpty ? "Cleared " : "Filled ") + Self.called(element, ref),
+                   odd: facts.map { Self.called(element, ref) + " holds something else than was given. " + $0 })
+    }
+    /// `true` for a box that is to be on, `false` for off, nil for words that are neither.
+    nonisolated static func flag(_ text: String) -> Bool? {
+        switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "yes", "on", "checked", "1": true
+        case "false", "no", "off", "unchecked", "0": false
+        default: nil
+        }
+    }
+    /// A box or a switch, on or off: clicked only when it is not so already.
+    private func turn(_ on: Bool, _ ref: String, _ target: PageTarget, kind: String, _ tab: Record, _ say: Speech) async throws -> Put {
+        let page = tab.page
+        func isOn() async -> Bool? {
+            guard let part = try? await page.snapshot(scope: ref, all: false, limit: 5), let element = part.elements.first(where: { $0.ref == ref }) else { return nil }
+            return element.states.contains("checked")
+        }
+        let element = recalled(tab, ref), state = on ? "on" : "off"
+        if await isOn() == on { return Put(done: "\(ref) is \(state) already.", step: "Left \(Self.called(element, ref)) \(state)", chosen: true) }
+        if kind == "radio", !on { throw Stop(.failed, "\(ref) is a radio button: it goes off when another of its group is chosen.") }
+        try await obstacle(target, ref, tab, say, acting: "clicked")
+        page.mark(target)
+        await page.click(at: CGPoint(x: target.x, y: target.y))
+        await page.follow(ref)
+        if await isOn() == !on { throw Stop(.failed, "\(ref) was clicked and is not \(state). The page may want something else first: see what it says.") }
+        return Put(done: "Turned \(ref) \(state).", step: "Clicked " + Self.called(element, ref), chosen: true)
     }
     /// A field keys cannot fill, such as a date: the page library sets its value instead.
-    private func setting(_ kind: String, _ ref: String, _ text: String, _ point: CGPoint, _ tab: Record, _ mark: Mark,
-                         _ element: PageElement?, _ say: Speech) async throws -> Outcome {
+    private func setting(_ kind: String, _ ref: String, _ text: String, _ point: CGPoint, _ tab: Record, _ element: PageElement?) async throws -> Put {
         let page = tab.page
         await page.point(at: point)
         try await page.setValue(ref, text: text)
@@ -1257,8 +1408,8 @@ struct BrowserDoing: Sendable, Equatable {
         } else {
             done = text.isEmpty ? "Cleared \(ref), a \(kind) field." : "Set \(ref), a \(kind) field, to \(Self.quoted(text))."
         }
-        let reply = await finish(tab, mark, settle: Self.short, done: done, facts: facts, say: say)
-        return Outcome(reply, step: "Filled " + Self.called(element, ref))
+        return Put(done: done, facts: facts, step: "Filled " + Self.called(element, ref),
+                   odd: facts.map { Self.called(element, ref) + " holds something else than was given. " + $0 })
     }
     /// The value a field holds now: the focused element's, else what a snapshot of it says.
     private func value(of ref: String, _ page: any Page) async -> String? {
@@ -1275,29 +1426,29 @@ struct BrowserDoing: Sendable, Equatable {
             throw Stop(.badRequest, "\(say.tool(.type)) needs the text to type. To press a single key such as Enter, use \(say.tool(.press)).")
         }
         let mark = mark(tab)
-        var place = ""
+        var into = ""
         var element: PageElement?
-        if let ref = try Self.ref(arguments.ref, say) {
+        if let ref = try await place(arguments.ref, tab, say, field: true) {
             let target = try await page.target(ref)
             try await obstacle(target, ref, tab, say, acting: "typed into")
             element = recalled(tab, ref)
             page.mark(target)
             refine(target.name.isEmpty ? nil : "Typing in " + Self.curly(target.name, 40), caption: Self.typing(text, into: target), tab)
             await page.click(at: CGPoint(x: target.x, y: target.y))
-            place = " into \(ref)"
+            into = " into \(ref)"
         }
         var before: PageElement?
-        if place.isEmpty { before = try? await page.focused() }
+        if into.isEmpty { before = try? await page.focused() }
         await page.type(text)
         var facts: [String] = []
         var warning: String?
         if let focused = try? await page.focused() {
             facts.append("Focus: " + Self.describe(focused))
-        } else if place.isEmpty, before == nil {
+        } else if into.isEmpty, before == nil {
             warning = "Nothing on the page had the focus, so the keys may have gone nowhere. Click a field first, or use \(say.tool(.fill))."
         }
         let count = text.count == 1 ? "1 character" : "\(text.count) characters"
-        var reply = await finish(tab, mark, settle: Self.short, done: "Typed \(count)\(place).", facts: facts, say: say)
+        var reply = await finish(tab, mark, settle: Self.short, done: "Typed \(count)\(into).", facts: facts, say: say)
         if let warning { reply += "\n" + warning }
         return Outcome(reply, step: "Typed \(count)" + (element.map { " into " + Self.called($0, $0.ref) } ?? ""))
     }
@@ -1317,12 +1468,17 @@ struct BrowserDoing: Sendable, Equatable {
         return Outcome(text, step: "Pressed \(key)")
     }
     private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
-        let page = tab.page
-        guard let ref = try Self.ref(arguments.ref, say), let value = arguments.value, !value.isEmpty else {
-            throw Stop(.badRequest, "\(say.tool(.select)) needs the ref of a select from the latest snapshot and the value or label of the option to choose.")
+        guard let ref = try await place(arguments.ref, tab, say, field: true), let value = arguments.value, !value.isEmpty else {
+            throw Stop(.badRequest, "\(say.tool(.select)) needs a select, by its name or ref, and the value or label of the option to choose.")
         }
         let mark = mark(tab)
-        let target = try await page.target(ref)
+        let put = try await pick(value, in: ref, try await tab.page.target(ref), tab)
+        let text = await finish(tab, mark, settle: Self.long, done: put.done, facts: put.facts, say: say)
+        return Outcome(text, step: put.step)
+    }
+    /// Chooses an option of a select by its value or label.
+    private func pick(_ value: String, in ref: String, _ target: PageTarget, _ tab: Record) async throws -> Put {
+        let page = tab.page
         guard target.enabled else {
             throw Stop(.failed, "\(ref) is disabled. The page may want something else first: take a new snapshot to see.")
         }
@@ -1344,14 +1500,13 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let element = recalled(tab, ref)
         let same = label.lowercased() == value.lowercased()
-        let text = await finish(tab, mark, settle: Self.long, done: same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref).",
-                                facts: same ? [] : ["Chosen: " + Self.quoted(label, 120)], say: say)
-        return Outcome(text, step: "Chose \(Self.quoted(Self.clip(label, 40)))" + (element.map { " in " + Self.called($0, $0.ref) } ?? ""))
+        return Put(done: same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref).", facts: same ? [] : ["Chosen: " + Self.quoted(label, 120)],
+                   step: "Chose \(Self.quoted(Self.clip(label, 40)))" + (element.map { " in " + Self.called($0, $0.ref) } ?? ""), chosen: true)
     }
     private func scroll(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         let page = tab.page
         let mark = mark(tab)
-        if let ref = try Self.ref(arguments.ref, say) {
+        if let ref = try await place(arguments.ref, tab, say) {
             let target = try await page.target(ref)
             guard target.visible else {
                 throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be scrolled to. It may be in a closed menu, tab or dialog.")
@@ -1848,7 +2003,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// the person has nothing to watch of: `status`, `show` and the tab list.
     nonisolated static func doing(_ request: BrowserRequest, _ element: PageElement?, tab: String) -> BrowserDoing? {
         let arguments = request.arguments
-        let name = arguments.element.map { named(element, clip(line($0), 20)) }
+        let name = arguments.element.map { isRef($0) ? named(element, clip(line($0), 20)) : curly($0, 40) }
         func be(_ words: String, _ verb: String) -> BrowserDoing { BrowserDoing(words: words, verb: verb, tab: tab) }
         switch request.command {
         case .status, .show: return nil
@@ -1922,7 +2077,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// The step for a command that failed: what it tried.
     private func attempt(_ request: BrowserRequest, _ tab: Record) -> String? {
         let arguments = request.arguments
-        let ref = arguments.element.map { Self.clip(Self.line($0), 20) }
+        let ref = arguments.element.map { Self.isRef($0) ? Self.clip(Self.line($0), 20) : Self.quoted($0, 40) }
         let name = ref.flatMap { ref in recalled(tab, ref).map { Self.called($0, ref) } } ?? ref
         switch request.command {
         case .status, .show: return nil
@@ -2106,6 +2261,7 @@ extension BrowserHub {
         func focused() async throws -> PageElement?
         func notices() async throws -> PageNotices
         func wide() async throws -> PageWidth
+        func locate(_ name: String, field: Bool) async throws -> PageMatch
     }
 
     /// A tab as the engine and the page library make it.
@@ -2156,6 +2312,7 @@ extension BrowserHub {
         func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
         func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
+        func locate(_ name: String, field: Bool) async throws -> PageMatch { try await PageScripts.locate(tab, name: name, field: field) }
     }
 }
 

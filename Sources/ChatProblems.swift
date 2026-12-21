@@ -180,6 +180,13 @@ extension ChatSessionController {
         return nil
     }
 
+    /// Whether the conversation ends in the card of a failure: of its newest turn, or of its program. No notice stands over
+    /// the composer then.
+    var endsInFailure: Bool {
+        guard transcript.openTurn == nil else { return false }
+        if case .ended(_?) = phase { return true }
+        return ChatProblem.of(turns.last?.stop) != nil
+    }
     /// Whether `turn` is the newest and nothing runs or waits: what its card sends goes on from it.
     func newest(_ turn: String) -> Bool { turns.last?.id == turn && transcript.openTurn == nil && queued.isEmpty }
 

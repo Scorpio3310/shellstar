@@ -487,9 +487,8 @@ struct ChatModelMenu: View {
         let current = conversation.model, models = Self.models(state, conversation)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
-        // Beside the name only what tells: a model that can't see pictures, one that reasons, and its window. The menu
-        // has them all.
-        let telling: [ModelProfile.Badge] = badges.filter { [.blind, .thinking, .window].contains($0.kind) }
+        let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
+                                   small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
@@ -511,6 +510,12 @@ struct ChatModelMenu: View {
         .help(fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
         .accessibilityLabel("Model")
         .accessibilityValue(said)
+    }
+
+    /// The badges beside the name, only what tells: a model that can't see pictures. Its window too where the status bar
+    /// does not say it, or where it is smaller than the harness needs or counts on. The menu has them all.
+    static func telling(_ badges: [ModelProfile.Badge], counted: Bool, small: Bool) -> [ModelProfile.Badge] {
+        badges.filter { $0.kind == .blind || $0.kind == .window && (!counted || small) }
     }
 
     private var efforts: some View {

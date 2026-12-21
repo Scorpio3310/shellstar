@@ -6,6 +6,17 @@ extension Tests {
     /// SHELLSTAR_TEST_ONLY=statusbar runs these alone.
     @MainActor static func statusBarChecks(_ temp: URL) async throws {
         inkChecks()
+        composerChecks()
+    }
+
+    /// What the bar says, the composer leaves out.
+    @MainActor private static func composerChecks() {
+        let badges = [ModelProfile.Badge.Kind.vision, .thinking, .tools, .window].map { ModelProfile.Badge(kind: $0, text: "", help: "") }
+        let blind = [ModelProfile.Badge(kind: .blind, text: "", help: "")]
+        check(ChatModelMenu.telling(blind + badges, counted: true, small: false).map(\.kind) == [.blind]
+              && ChatModelMenu.telling(badges, counted: false, small: false).map(\.kind) == [.window]
+              && ChatModelMenu.telling(badges, counted: true, small: true).map(\.kind) == [.window],
+              "Beside the model's name its window stands only where the bar does not say it, or where it is too small")
     }
 
     /// Every ink reads on every ground it stands on.

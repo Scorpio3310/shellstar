@@ -11,6 +11,9 @@ enum ChatSurface: String, Codable, Sendable {
     /// The harnesses the app drives with structured events: Claude Code over stream-json, Codex over its app-server.
     static let harnesses: Set<String> = ["claude", "codex"]
     static func offered(_ harness: String) -> Bool { harnesses.contains(harness) }
+    /// Whether a new chat of the harness can begin in the Chat view: the app drives it there, and its engine begins a
+    /// conversation of its own (`ChatCapabilities.begins`).
+    static func begins(_ harness: String) -> Bool { offered(harness) && ChatCapabilities.standard(harness).begins }
     /// The harnesses that write a conversation down only with its first message, and whose program in the Chat view says
     /// a new one's id as it starts, before any message: Codex, whose rollout comes with the first turn and whose
     /// `thread/start` answers with the thread. A chat of theirs whose conversation the app has not found in its terminal
@@ -134,6 +137,9 @@ struct ChatModeHost {
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.
     var retire: (@MainActor (OpenChat.Retired) async -> Void)?
+    /// Why the chat cannot open the conversation by this id: another chat or a program outside the app has it open (see
+    /// `OpenChats.writing`). Nil when nobody else writes it, and until `OpenChats` lists the chat.
+    var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?
 }
 
 /// How a run in Chat mode is doing, in the terms a chat in its terminal uses (see `ChatActivity`), so that its row, the

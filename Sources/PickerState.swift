@@ -2191,9 +2191,15 @@ final class PickerState {
             return
         }
         guard chat.map({ harness.names(session: $0) }) ?? true else { notice = LauncherError.invalid.rawValue; return }
+        // A conversation that another chat here runs, or a program outside the app has open, is not opened again: two
+        // programs writing it lose each other's messages.
+        if let chat, let writer = terminals.writing(chat, tool: harness.id, harness: harness.name, for: nil, besides: replacing) {
+            notice = writer
+            return
+        }
         // A new chat of a harness with a Chat view begins where Settings says, or with ⌥ in the other place. One that
         // takes another's place, or goes back to the terminal from the Chat view, begins in its terminal.
-        let surface = kind == .new && replacing == nil && words.isEmpty && ChatSurface.offered(harness.id)
+        let surface = kind == .new && replacing == nil && words.isEmpty && ChatSurface.begins(harness.id)
             ? (optionHeld() ? newChats.other : newChats) : ChatSurface.terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil

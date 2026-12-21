@@ -23,6 +23,8 @@ extension OpenChat {
         if let reason = refusal(to: .chat) { return .refused(reason) }
         let id = conversationID
         guard id != nil || ChatSurface.beginsUnknown.contains(tool) else { return .refused("The conversation is not known.") }
+        // Before the terminal ends: a conversation that another program writes stays where it is.
+        if let id, let writer = chatMode.writing?(self, id) { return .refused(writer) }
         moving = true
         defer { moving = false }
         let retired = discard(), retire = chatMode.retire
@@ -63,7 +65,7 @@ extension OpenChat {
     /// Begins a new chat's conversation in the Chat view, with no terminal first. Claude Code's is given its id as it
     /// begins, as a chat moved there before its first message is (see `ChatSurface.named`); another harness's says its own.
     func beginInChat() {
-        guard conversation == nil, phase == .starting, mode == .new, ChatSurface.offered(tool) else { return }
+        guard conversation == nil, phase == .starting, mode == .new, ChatSurface.begins(tool) else { return }
         let controller = conversation(ChatSurface.named.contains(tool) ? UUID().uuidString.lowercased() : nil)
         // Nothing is written down yet, and there is nothing to read.
         controller.recorded = false
@@ -88,6 +90,8 @@ extension OpenChat {
     private func conversation(_ id: String?) -> ChatSessionController {
         ChatSessionController(harness: tool, folder: folder, model: model, session: id) { [weak self] start in
             guard let self else { throw ChatEngineError.notRunning }
+            // A conversation that another program has open since, here or outside the app, is not opened a second time.
+            if let resumed = start.resume, let writer = self.chatMode.writing?(self, resumed) { throw ChatEngineError.refused(writer) }
             return try self.chatMode.engine(self, start)
         }
     }

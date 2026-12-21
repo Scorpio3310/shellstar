@@ -950,6 +950,20 @@ extension Tests {
         try render(window, "ChatView-Codex-" + suffix, Self.chatViewSize)
         terminals.close(codex)
 
+        // Nearly full: over the composer a strip says so, with Compact Now and New Chat from Summary.
+        let (full, nearly, _) = chat("claude", permission: .acceptEdits, message: "Add the gift card step to checkout.", events: [
+            .textDelta(id: "text-f", "The gift card step is in, between the address and the payment, and the cart tests pass."),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 900, cachedInput: 113_000, output: 240, context: 115 * 1024, window: 128 * 1024))])
+        spin { nearly.status == .idle && nearly.turns.last?.stop != nil && state.contextPanel(full).crowded }
+        state.show(full)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        let crowded = state.contextPanel(full)
+        check(ChatContextStrip.shown(crowded, putAway: nil) && crowded.percent == "90%" && crowded.compact.enabled
+              && state.summaryRefusal(full) == nil,
+              "At 90% of the window the strip offers Compact Now and New Chat from Summary · " + suffix)
+        try render(window, "ChatView-NearlyFull-" + suffix, Self.chatViewSize)
+        terminals.close(full)
+
         // What fills the context, as Claude Code answers /context.
         let (report, reportChat, _) = chat("claude", permission: .acceptEdits, message: "/context", events: [
             .notice(id: "context-1", ChatNote(level: .info, text: CartScript.context)),

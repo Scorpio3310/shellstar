@@ -246,6 +246,34 @@ final class ChatSessionController {
         replaying = false
         try await engine.send(ChatUserMessage(text: text, attachments: attachments))
     }
+    /// The harness compacts the conversation when asked: it says it does (`ChatCapabilities.compacts`), or it offers a
+    /// compact command of its own, as an ACP agent may.
+    var compacts: Bool { capabilities.compacts || transcript.commands.contains { $0.name == "compact" } }
+    /// A turn is at work, or waits for the person: what is asked now would go into it.
+    var busy: Bool {
+        switch status {
+        case .working, .waitingApproval, .waitingQuestion, .retrying: true
+        case .starting, .idle, .ended: false
+        }
+    }
+    /// Compact, from the context's popover or the strip over the composer: the harness compacts the conversation.
+    /// A chat with nothing running starts its harness first, as a message does. Not while a turn is at work.
+    func compact() async throws {
+        guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
+        guard !busy else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
+        if let restarting { await restarting.value }
+        if engine == nil { begin() }
+        guard let engine, let starting else { throw ChatEngineError.notRunning }
+        guard await starting.value, self.engine === engine else { throw ChatEngineError.notRunning }
+        if replaying { await settled() }
+        replaying = false
+        // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
+        if let command = transcript.commands.first(where: { $0.name == "compact" }) {
+            try await engine.run(command, arguments: "")
+        } else {
+            try await engine.compact()
+        }
+    }
     /// Stops the turn that runs. The program stays, for the next message.
     func stop() async { await engine?.interrupt() }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }

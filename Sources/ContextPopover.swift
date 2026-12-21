@@ -104,6 +104,8 @@ extension ContextPanel {
         var running = true
         /// In the Chat view rather than its terminal.
         var chatMode = false
+        /// In the Chat view, the harness compacts when asked (`ChatSessionController.compacts`).
+        var compacts = false
         /// The program is at work or waits for the person.
         var busy = false
         /// The project's memory file and the file of MCP servers, where they are there (see `ContextFiles`).
@@ -197,15 +199,20 @@ extension ContextPanel {
         if !second.isEmpty { footer.append(second.joined(separator: " · ")) }
         if let why { footer.append(why) }
 
-        // The buttons, and why Compact cannot be used now.
+        // The buttons, and why Compact cannot be used now. In the Chat view the harness compacts at once, its program
+        // started first if it rests; in the terminal its command waits there for Return.
         let command = harness.compact
         var note: String?
-        if !chat.running { note = "Compact works while the chat runs." }
-        else if chat.chatMode { note = "Compact works in the chat's terminal." }
+        if chat.chatMode {
+            if !chat.compacts { note = "\(harness.name) cannot compact in the Chat view." }
+            else if chat.busy { note = "Compact works when the chat is idle." }
+        }
+        else if !chat.running { note = "Compact works while the chat runs." }
         else if command.isEmpty { note = "\(harness.name) has no command to compact with." }
         else if chat.busy { note = "Compact works when the chat is idle." }
-        let compact = Action(title: "Compact", enabled: note == nil, help: note
-            ?? "Types \(command) into the chat, which has \(harness.name) summarize the conversation so far. Press Return to send it.")
+        let compact = Action(title: "Compact", enabled: note == nil, help: note ?? (chat.chatMode
+            ? "Has \(harness.name) summarize the conversation so far, and the summary takes its place in the context."
+            : "Types \(command) into the chat, which has \(harness.name) summarize the conversation so far. Press Return to send it."))
         let mcp = Action(title: "MCP Settings…", enabled: chat.mcpFile != nil, help: chat.mcpFile.map {
             "Opens \(Self.name($0, in: chat.folder)), where \(harness.name) keeps the MCP servers it starts"
         } ?? "\(harness.name) has no file of MCP servers for this project")
@@ -259,10 +266,20 @@ enum ContextFiles {
 }
 
 extension OpenChat {
-    /// Types the harness's own command that compacts the conversation, for the person to send with Return: from the
-    /// context popover, while the chat runs in its terminal and is not at work.
+    /// Compact, from the context popover or the strip over the Chat view's composer, while the chat is not at work. In
+    /// the Chat view the harness compacts at once, and what goes wrong is said over the composer. In the terminal its
+    /// own command is typed there, for the person to send with Return.
     func compactContext() -> Bool {
-        guard running, conversation == nil, !harness.compact.isEmpty, !ContextPanel.busy(activity) else { return false }
+        if let conversation {
+            guard conversation.compacts, !conversation.busy, !ContextPanel.busy(activity) else { return false }
+            Task { @MainActor in
+                do { try await conversation.compact() } catch {
+                    conversation.note((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+                }
+            }
+            return true
+        }
+        guard running, !harness.compact.isEmpty, !ContextPanel.busy(activity) else { return false }
         view.send(txt: harness.compact)
         return true
     }

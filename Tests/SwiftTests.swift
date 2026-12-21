@@ -274,6 +274,8 @@ struct Tests {
         setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
         // Most checks were written for chats in their terminals: a new one begins there unless a check chooses otherwise.
         setenv("SHELLSTAR_NEW_CHATS", "terminal", 1)
+        // Whether a program outside the app has a conversation open is asked of the checks' own stand-ins only.
+        setenv("SHELLSTAR_OTHER_WRITERS", "none", 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))

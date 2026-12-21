@@ -481,10 +481,10 @@ extension Tests {
                                       talk: ContextReport.Talk(user: 9_600, assistant: 17_000, calls: 8_400, count: 19), harnessWindow: codex)
     }
     static func contextFacts(_ tool: String = "claude", window: Int? = 131_072, busy: Bool = false, chatMode: Bool = false, running: Bool = true,
-                             files: Bool = true) -> ContextPanel.Facts {
+                             files: Bool = true, compacts: Bool = false) -> ContextPanel.Facts {
         let folder = "/Users/someone/Sites/coffee-store"
         return ContextPanel.Facts(tool: tool, model: "Qwen4-35B-A3B", engine: "oMLX", engineWindow: window, tokens: 0, folder: folder,
-                                  running: running, chatMode: chatMode, busy: busy,
+                                  running: running, chatMode: chatMode, compacts: compacts, busy: busy,
                                   memoryFile: files ? folder + "/" + ContextFiles.memoryName(tool) : nil,
                                   mcpFile: files ? (tool == "codex" ? home + "/.codex/config.toml" : folder + "/.mcp.json") : nil)
     }
@@ -574,14 +574,20 @@ extension Tests {
               "Compact, MCP Settings… and Open CLAUDE.md, each saying what it does")
         let busy = ContextPanel.make(contextOwnReport(at), contextFacts(busy: true))
         let viewed = ContextPanel.make(contextOwnReport(at), contextFacts(chatMode: true))
+        let compacting = ContextPanel.make(contextOwnReport(at), contextFacts(chatMode: true, running: false, compacts: true))
+        let viewedBusy = ContextPanel.make(contextOwnReport(at), contextFacts(busy: true, chatMode: true, compacts: true))
         let ended = ContextPanel.make(contextOwnReport(at), contextFacts(running: false))
         let bare = ContextPanel.make(contextOwnReport(at), contextFacts(files: false))
         check(!busy.compact.enabled && busy.note == "Compact works when the chat is idle." && busy.compact.help == busy.note
-              && !viewed.compact.enabled && viewed.note == "Compact works in the chat's terminal."
+              && !viewed.compact.enabled && viewed.note == "Claude Code cannot compact in the Chat view."
+              && compacting.compact.enabled && compacting.note == nil
+              && compacting.compact.help == "Has Claude Code summarize the conversation so far, and the summary takes its place in the context."
+              && !viewedBusy.compact.enabled && viewedBusy.note == "Compact works when the chat is idle."
               && !ended.compact.enabled && ended.note == "Compact works while the chat runs."
               && !bare.memory.enabled && bare.memory.help == "This project has no CLAUDE.md" && !bare.mcp.enabled
               && bare.mcp.help == "Claude Code has no file of MCP servers for this project" && bare.compact.enabled,
-              "Compact waits for an idle chat in its terminal, and a file that is not there cannot be opened")
+              "Compact waits for an idle chat, in its terminal or in a Chat view whose harness compacts (whose program starts for it "
+              + "if it rests), and a file that is not there cannot be opened")
         check(ContextPanel.busy(.working) && ContextPanel.busy(.waiting(ChatCall(headline: "Asks", text: "approve")))
               && !ContextPanel.busy(.done) && !ContextPanel.busy(.idle) && !ContextPanel.busy(nil),
               "A chat at work, or waiting for the person, is not idle")
@@ -710,9 +716,9 @@ extension Tests {
               && state.chatContext[chat.id]?.harnessWindow == true,
               "In the Chat view the engine's count is the chat's report: the total and the window, and nothing of what fills them")
         let panel = state.contextPanel(chat)
-        check(panel.percent == "41%" && panel.rows.isEmpty && !panel.compact.enabled && panel.note == "Compact works in the chat's terminal."
+        check(panel.percent == "41%" && panel.rows.isEmpty && panel.compact.enabled && panel.note == nil
               && panel.footer.first == "Window 131,072 tokens from Claude Code.",
-              "Its popover says the total, the window from the harness, and that Compact is the terminal's")
+              "Its popover says the total, the window from the harness, and Compact works there")
         await engine.say(.usage(ChatUsage(context: 60_000, window: 131_072)))
         check(await until { state.chatContext[chat.id]?.total == 60_000 }, "The next count replaces it")
         state.terminals.close(chat)

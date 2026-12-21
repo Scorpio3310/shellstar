@@ -39,6 +39,10 @@ extension Tests {
         try await chatStatePipeRun(root)
         try await chatStateCodexFresh()
         try await chatStateBeginsInChat(root)
+        chatStateSummary()
+        try chatStateOutsideWriters(root)
+        try await chatStateWriters()
+        try await chatStateCompacts(root)
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -1022,6 +1026,251 @@ extension Tests {
         state.restart(third)
         check(await until { third.running } && third.surface == .terminal && engines.starts.count == 2,
               "New Chat under an ended terminal chat begins in its terminal, ⌥ or not")
+        state.terminals.endAll()
+        _ = await until { !state.terminals.busy }
+    }
+
+    // MARK: Compact in the Chat view, and a new chat from a summary
+
+    /// What a conversation came to, as the first message of the chat that goes on from it.
+    static func chatStateSummary() {
+        let long = String(repeating: "word ", count: 400)
+        let turns = [
+            ChatTurn(id: "t1", items: [ChatItem(id: "u1", content: .user(ChatUserMessage(text: "Fix the cart\n  totals"))),
+                                       ChatItem(id: "a1", content: .assistant(ChatText(text: "Looking.", streaming: false))),
+                                       ChatItem(id: "s1", content: .user(ChatUserMessage(text: "A subagent's prompt")), parent: "task-1")],
+                     stop: .endTurn),
+            ChatTurn(id: "t2", items: [ChatItem(id: "u2", content: .user(ChatUserMessage(text: "/compact")))], stop: .endTurn),
+            ChatTurn(id: "t3", items: [ChatItem(id: "u3", content: .user(ChatUserMessage(text: "Then run the tests"))),
+                                       ChatItem(id: "a3", content: .assistant(ChatText(text: "All 12 pass.\n" + long, streaming: false)))],
+                     stop: .endTurn)]
+        let plan = [ChatTodo(text: "Fix the totals", status: .done), ChatTodo(text: "Run the tests", status: .active),
+                    ChatTodo(text: "Check the page", status: .pending)]
+        let text = ChatSummary.text(turns: turns, plan: plan, files: ["src/cart.ts", "src/cart.test.ts"], title: "Cart totals",
+                                    harness: "Claude Code")
+        let parts = text.components(separatedBy: "\n\n")
+        check(parts.first == "This goes on from an earlier Claude Code conversation in this folder, “Cart totals”, whose context was nearly full. What it came to:"
+              && parts.contains("What I asked, in order:\n1. Fix the cart totals\n2. Then run the tests")
+              && parts.contains("The plan:\n- [done] Fix the totals\n- [in progress] Run the tests\n- [to do] Check the page")
+              && parts.contains("Files changed: src/cart.ts, src/cart.test.ts.") && parts.last == "Go on from there.",
+              "A summary says the person's own messages but for commands and a subagent's, the plan and the files changed: \(parts)")
+        let reply = parts.first { $0.hasPrefix("Where it left off") } ?? ""
+        check(reply.hasPrefix("Where it left off, the last reply:\n> All 12 pass.\n> word word") && reply.hasSuffix("word…")
+              && reply.count < ChatSummary.replyLength + 80,
+              "and the last reply, quoted and cut after a word: \(reply.count)")
+        let many = (1...14).map { ChatTurn(id: "m\($0)", items: [ChatItem(id: "q\($0)", content: .user(ChatUserMessage(text: "Step \($0)")))]) }
+        let asked = ChatSummary.text(turns: many, plan: nil, files: (1...15).map { "f\($0).swift" }, title: "", harness: "Codex")
+        check(asked.hasPrefix("This goes on from an earlier Codex conversation in this folder, whose context")
+              && asked.contains("What I asked, in order:\n(4 earlier messages left out)\n1. Step 5\n")
+              && asked.contains("10. Step 14") && asked.contains("f12.swift, and 3 more.") && !asked.contains("Where it left off"),
+              "Only the newest ten messages and the first twelve files are named")
+    }
+
+    /// Programs outside the app that have a conversation open, as Claude Code's registry and Codex's open rollout say.
+    static func chatStateOutsideWriters(_ root: URL) throws {
+        let base = root.appendingPathComponent("outside-writers"), registry = base.appendingPathComponent("sessions")
+        try fm.createDirectory(at: registry, withIntermediateDirectories: true)
+        let session = "4d1adebe-a6fb-4ecb-8de7-3a48c16f3e17", other = "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d"
+        func listed(_ pid: pid_t, _ id: String) throws {
+            try #"{"pid":\#(pid),"sessionId":"\#(id)","cwd":"/Users/someone/shop","startedAt":1797816131000}"#
+                .write(to: registry.appendingPathComponent("\(pid).json"), atomically: true, encoding: .utf8)
+        }
+        try listed(200, session)
+        try listed(201, other)
+        try listed(202, session)
+        let table = [ProcessEntry(pid: 200, parent: 1, group: 200), ProcessEntry(pid: 201, parent: 1, group: 201),
+                     ProcessEntry(pid: 300, parent: 1, group: 300)]
+        func claude(own: Set<pid_t> = [], _ processes: [ProcessEntry] = table, id: String = session) -> pid_t? {
+            ChatWriters.outside("claude", session: id, own: own, table: processes, registry: registry, codex: base,
+                                executable: { _ in nil }, files: { _ in [] })
+        }
+        check(claude() == 200 && claude(id: session.uppercased()) == 200 && claude(own: [200]) == nil && claude(id: other) == 201,
+              "Claude Code's registry names the program that runs a conversation, unless the program is one of the app's")
+        check(claude([ProcessEntry(pid: 200, parent: 1, group: 200, zombie: true)]) == nil
+              && claude([ProcessEntry(pid: 200, parent: 1, group: 200, user: getuid() + 1)]) == nil && claude([]) == nil
+              && ChatWriters.outside("claude", session: "not-an-id", own: [], table: table, registry: registry) == nil,
+              "A file whose program has gone (202), a process that is ending or someone else's, and a name that is no id are no one")
+        let rollout = base.path + "/sessions/2026/12/21/rollout-2026-12-21T01-00-00-\(session).jsonl"
+        func codex(_ path: String, files: [String]) -> pid_t? {
+            ChatWriters.outside("codex", session: session, own: [], table: table, registry: registry, codex: base,
+                                executable: { $0 == 300 ? path : "/bin/zsh" }, files: { $0 == 300 ? files : [rollout] })
+        }
+        check(codex("/opt/homebrew/lib/node_modules/@openai/codex/vendor/codex/codex", files: ["/dev/null", rollout]) == 300
+              && codex("/usr/local/bin/node", files: [rollout]) == nil
+              && codex("/opt/homebrew/bin/codex", files: [base.path + "/sessions/2026/12/21/rollout-2026-12-21T01-00-00-\(other).jsonl"]) == nil
+              && codex("/opt/homebrew/bin/codex", files: ["/tmp/rollout-2026-12-21T01-00-00-\(session).jsonl"]) == nil,
+              "Codex has the conversation open while it keeps its rollout open; another program, rollout or folder is no one")
+        check(ChatWriters.outside("pi", session: session, own: [], table: table, registry: registry) == nil,
+              "Of another harness nothing is known")
+    }
+
+    /// A conversation that another chat here runs, or a program outside the app has open, is not opened a second time:
+    /// moving to the Chat view, going on in it, and resuming in a terminal all say where it runs instead.
+    static func chatStateWriters() async throws {
+        let (chats, _, _) = watched()
+        let engines = ChatStateLog()
+        chats.chatMode.engine = { chat, start in
+            engines.starts.append(start)
+            return FakeChatEngine(harness: chat.tool)
+        }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        let outside = Shared<pid_t?>(nil)
+        chats.outside = { _, _, _ in outside.get() }
+        let session = "4d1adebe-a6fb-4ecb-8de7-3a48c16f3e17"
+        let first = OpenChat.still(folder: "/p", model: "m", tool: "claude", phase: .running, title: "Cart totals")
+        first.note(session: session)
+        let second = OpenChat.still(folder: "/p", model: "m", tool: "claude", phase: .running)
+        second.note(session: session)
+        chats.add(first)
+        chats.add(second)
+        let here = ChatWriters.here(first)
+        check(here == "This conversation runs in another chat here, “Cart totals”. Close that chat first: two programs writing one conversation lose each other's messages."
+              && chats.writing(session, tool: "claude", harness: "Claude Code", for: second) == here
+              && chats.writing(session, tool: "codex", harness: "Codex", for: second) == nil
+              && chats.writing(session, tool: "claude", harness: "Claude Code", for: second, besides: first) == nil,
+              "A chat here that runs the conversation is the other writer, of the same harness, unless it is the one being replaced")
+        let moved = await second.switchToChat()
+        check(moved == .refused(here) && second.surface == .terminal && second.running && engines.starts.isEmpty,
+              "The second chat does not move to the Chat view, and its terminal runs on")
+        outside.set(4242)
+        let elsewhere = ChatWriters.elsewhere("Claude Code", pid: 4242)
+        let alone = OpenChat.still(folder: "/p", model: "m", tool: "claude", phase: .running)
+        alone.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+        chats.add(alone)
+        let away = await alone.switchToChat()
+        check(elsewhere == "This conversation is open in Claude Code outside \(appName), in process 4242. Quit it there first: two programs writing one conversation lose each other's messages."
+              && away == .refused(elsewhere) && alone.surface == .terminal,
+              "Nor does one whose conversation a program outside the app has open")
+        outside.set(nil)
+        // A chat from last time that rests in the Chat view: going on with it waits for the other writer to go.
+        chats.restore([KeptChat(folder: "/p", harness: "claude", model: "m", session: session, surface: .chat)])
+        guard let resting = chats.chats.last, let conversation = resting.conversation else {
+            return check(false, "A resting chat in the Chat view")
+        }
+        check(await until { conversation.loaded }, "Its turns are read")
+        do { try await conversation.send("Go on"); check(false, "Going on is refused") } catch {}
+        check(engines.starts.isEmpty && conversation.status == .ended(error: here),
+              "Going on with it is refused while the other chat runs the conversation: \(conversation.status)")
+        chats.close(first)
+        chats.close(second)
+        check(await until { !chats.chats.contains { $0 === first || $0 === second } }, "The other chats are closed")
+        try await conversation.send("Go on")
+        check(await until { engines.starts.count == 1 } && engines.starts.first?.resume == session,
+              "Once it has gone the conversation goes on in the Chat view")
+        for chat in chats.chats { chats.close(chat) }
+    }
+
+    /// Compact in the Chat view: the harness compacts, from the popover and from the strip over the composer as the
+    /// context fills; an ACP agent compacts when it offers the command. And New Chat from Summary goes on in a new chat.
+    static func chatStateCompacts(_ root: URL) async throws {
+        check(ChatCapabilities.standard("claude").compacts && !ChatCapabilities.standard("codex").compacts
+              && !ChatCapabilities.standard("pi").compacts && !ChatCapabilities.standard("gemini").compacts
+              && ChatCapabilities.standard("claude").begins && ChatSurface.begins("codex") && !ChatSurface.begins("pi"),
+              "Claude Code takes /compact as a message; Codex and the ACP agents compact with a command their engine offers, "
+              + "and Pi does not. Claude Code and Codex begin a chat in the Chat view")
+        // Codex compacts once its engine offers the command, as its engine runs it.
+        let threads = FakeChatEngine(harness: "codex")
+        let codex = ChatSessionController(harness: "codex", folder: "/p", model: "m") { _ in threads }
+        codex.begin()
+        check(await until { codex.running } && !codex.compacts, "A Codex engine that offers no compact command does not compact")
+        await threads.say(.commands([ChatCommand(name: "compact", description: "Summarize the conversation", kind: .engine)]))
+        check(await until { codex.compacts }, "One that offers it does")
+        await codex.end()
+        // An ACP agent that offers /compact compacts with it.
+        let agent = FakeChatEngine(harness: "qwen")
+        let acp = ChatSessionController(harness: "qwen", folder: "/p", model: "m") { _ in agent }
+        acp.begin()
+        check(await until { acp.running } && !acp.compacts, "An ACP agent that offers no compact command does not compact")
+        do { try await acp.compact(); check(false, "Compact is refused") } catch {
+            check(error as? ChatEngineError == .unsupported("compact the conversation in the Chat view"), "It cannot compact in the Chat view")
+        }
+        await agent.say(.commands([ChatCommand(name: "compact", description: "Compact the conversation", kind: .engine)]))
+        check(await until { acp.compacts }, "Once it offers /compact, it compacts")
+        try await acp.compact()
+        check(await until { await agent.asked.last == "send /compact" }, "with the command, as a message")
+        await acp.end()
+
+        let base = root.appendingPathComponent("compacts"), project = base.appendingPathComponent("shop")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        var setup = ChatSetup()
+        setup.script = { "/usr/bin/false" }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": base.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        let store = Store(base.appendingPathComponent("settings"))
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") },
+                                chats: { _ in [] }, fetch: { _, _ in result }, services: inert, setup: setup)
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let engines = Shared<[FakeChatEngine]>([]), starts = ChatStateLog()
+        state.terminals.chatMode.engine = { chat, start in
+            let made = FakeChatEngine(harness: chat.tool)
+            engines.set(engines.get() + [made])
+            starts.starts.append(start)
+            return made
+        }
+        state.catalog = result
+        state.choose(project.path)
+        state.pickModel(large)
+        state.optionHeld = { false }
+        await state.settled()
+        state.setNewChats(.chat)
+        await state.settled()
+        state.launch("new")
+        await state.settled()
+        guard let chat = state.terminals.chats.last, let conversation = chat.conversation, let engine = engines.get().first else {
+            return check(false, "A Claude Code chat in the Chat view")
+        }
+        check(await until { chat.running } && conversation.compacts && state.contextPanel(chat).compact.enabled
+              && state.contextPanel(chat).note == nil, "Idle in the Chat view, Compact can be used")
+        try await conversation.send("Fix the cart totals")
+        await engine.say(.textDelta(id: "a1", "The totals are fixed."),
+                         .plan(id: "plan-1", [ChatTodo(text: "Fix the totals", status: .done)]),
+                         .turnEnded(.endTurn, usage: ChatUsage(context: 60_000, window: 131_072)))
+        check(await until { conversation.status == .idle && conversation.turns.last?.stop != nil && state.chatContext[chat.id]?.total == 60_000 },
+              "A turn ends at 46% of the window")
+        check(!ChatContextStrip.shown(state.contextPanel(chat), putAway: nil), "Below 85% there is no strip")
+        await engine.say(.usage(ChatUsage(context: 115_000, window: 131_072)))
+        check(await until { state.chatContext[chat.id]?.total == 115_000 }, "The context fills up")
+        let full = state.contextPanel(chat)
+        check(full.crowded && full.percent == "88%" && ChatContextStrip.shown(full, putAway: nil)
+              && !ChatContextStrip.shown(full, putAway: 0.86) && ChatContextStrip.shown(full, putAway: 0.82),
+              "At 88% the strip shows over the composer; put away, it comes back five points further on")
+        // Compact Now, as the popover's Compact: the harness compacts at once.
+        check(chat.compactContext(), "Compact is asked for")
+        check(await until { await engine.asked.last == "send /compact" }, "Claude Code is sent /compact")
+        await engine.say(.compaction(id: "c1", ChatCompaction(automatic: false, before: 115_000, done: true)),
+                         .turnEnded(.endTurn, usage: ChatUsage(context: 9_000, window: 131_072)))
+        check(await until { state.chatContext[chat.id]?.total == 9_000 } && !state.contextPanel(chat).crowded,
+              "After the compaction the context is what it left, and the strip goes")
+        // While a turn works Compact waits.
+        try await conversation.send("Check the page")
+        check(await until { conversation.busy } && !chat.compactContext() && !state.contextPanel(chat).compact.enabled
+              && state.contextPanel(chat).note == "Compact works when the chat is idle.", "While a turn works Compact waits")
+        await engine.say(.textDelta(id: "a3", "Done."), .turnEnded(.endTurn, usage: nil))
+        check(await until { !conversation.busy }, "The turn ends")
+
+        // New Chat from Summary: a new chat in the Chat view, on the same model, with the summary in its composer.
+        state.newChatFromSummary(chat)
+        guard let next = state.terminals.chats.last, next !== chat, let summary = next.conversation else {
+            return check(false, "A new chat goes on from the summary")
+        }
+        check(await until { next.running } && next.surface == .chat && next.folder == chat.folder && next.tool == "claude"
+              && summary.model == large && starts.starts.count == 2 && starts.starts.last?.resume == nil
+              && starts.starts.last?.named != conversation.session && state.terminals.shown === next,
+              "It begins a conversation of its own in the same folder, shown")
+        check(summary.draft.hasPrefix("This goes on from an earlier Claude Code conversation in this folder")
+              && summary.draft.contains("1. Fix the cart totals\n2. Check the page") && summary.draft.contains("- [done] Fix the totals")
+              && summary.draft.contains("> Done.") && summary.items.isEmpty,
+              "Its composer holds what the first one came to, not sent: \(summary.draft)")
+        check(chat.conversation === conversation && chat.running, "The first chat stays as it was")
+        let bare = OpenChat.still(folder: project.path, model: large, tool: "claude", phase: .running)
+        state.terminals.add(bare)
+        check(state.summaryRefusal(bare) == "Only a chat in the Chat view goes on from a summary.", "A chat in its terminal does not")
         state.terminals.endAll()
         _ = await until { !state.terminals.busy }
     }

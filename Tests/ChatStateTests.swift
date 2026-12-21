@@ -104,7 +104,7 @@ extension Tests {
         check(state.next(chat)?.activity == .working, "Answered, it works again")
         chat.apply(.turnEnded(.maxTokens, usage: nil))
         let long = state.next(chat)
-        check(long?.activity == .failed && long?.reason == "The reply reached the most the model may write at once",
+        check(long?.activity == .failed && long?.reason == ChatProblem.cut.title("Codex"),
               "A reply cut at the most the model may write stopped the turn")
         chat.apply(.turnStarted(id: "b"))
         _ = state.next(chat)

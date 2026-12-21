@@ -232,6 +232,7 @@ final class PickerState {
         watch.engines = { [weak self] in self?.watchedEngines ?? [] }
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
+        terminals.unanswered = { [weak self] in self?.unanswered($0) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         // Writing to the agent in the chat gives it back the browser it waits for.
@@ -653,9 +654,28 @@ final class PickerState {
     }
     func available(_ path: String) -> Bool { !missing.contains(path) }
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
-    var unresponsive: Bool { misses >= 3 }
+    var unresponsive: Bool { misses >= 3 || doubted && misses > 0 }
     var status: String {
-        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running" : catalog.message
+        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running"
+            : doubted && catalog.state == .ready ? "Asking \(engine.name) again…" : catalog.message
+    }
+    /// The engine did not answer a chat, and has not answered the window since. What the window last heard, that it runs,
+    /// is from before that.
+    var doubted: Bool { doubt?.engine == engine.identity }
+    private var doubt: (engine: String, asked: Int)?
+    /// A chat's turn stopped because its engine did not answer: the engine is asked at once, and not only with the next
+    /// round. One that has stopped is offered for starting in the chat's own notification, which has said it already.
+    private func unanswered(_ chat: OpenChat) {
+        guard let engine = chat.engine else { return }
+        let shown = engine.identity == self.engine.identity
+        if shown { doubt = (engine.identity, retrievals) }
+        Task {
+            let found: Catalog.State
+            if shown { await renew(); found = catalog.state } else { found = await services.health(engine) }
+            guard found == .offline, startable(engine), let start = NoticeAction.start(engine.kind), terminals.notifies,
+                  chat.attention, let call = chat.call, call.unanswered else { return }
+            terminals.effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: false, action: start))
+        }
     }
 
     func begin() {
@@ -759,6 +779,8 @@ final class PickerState {
         switch trouble {
         case .server(let id):
             guard let asked = watchedEngines.first(where: { $0.identity == id }) else { return false }
+            // Every chat on it has said that it did not answer. Nothing is said twice.
+            if watched.filter({ $0.engine?.identity == id }).allSatisfy({ $0.trouble?.unanswered == true }) { return false }
             // Starting it is offered as the window offers it: when nothing answers, for an engine the app can start whose
             // own program is there.
             let start = startable(asked) && watch.found[id] == .offline ? NoticeAction.start(asked.kind) : nil
@@ -1164,6 +1186,8 @@ final class PickerState {
             guard turn == retrievals else { return }
             retrieval = nil
             if asked.identity == engine.identity { apply(answer) }
+            // Asked after the chat's request went unanswered, it says how the engine is now.
+            if let doubt, doubt.engine == asked.identity, turn > doubt.asked, answer.state != .timeout { self.doubt = nil }
         }
         retrieval = (asked.identity, task)
         await task.value

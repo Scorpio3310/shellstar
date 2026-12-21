@@ -34,12 +34,13 @@ enum ChatHeader {
         var help: String
 
         init(harness: String?, model: String?, engine name: String, startable: Bool, catalog: Catalog, starting: Bool,
-             unresponsive: Bool, absent: Bool, status: String) {
+             unresponsive: Bool, absent: Bool, status: String, doubted: Bool = false) {
             self.harness = harness
             self.model = model.flatMap { $0.isEmpty ? nil : $0 }
             self.name = name
             self.status = status
-            let waiting = starting || [.checking, .loading].contains(catalog.state)
+            // One that did not answer a chat is asked again: it is not called running until it has answered.
+            let waiting = starting || [.checking, .loading].contains(catalog.state) || doubted && catalog.state == .ready && !unresponsive
             if waiting {
                 (engine, words) = (.waiting, name)
             } else if catalog.state == .ready && !unresponsive {
@@ -66,7 +67,7 @@ enum ChatHeader {
             let chat = state.terminals.shown
             self.init(harness: chat?.harness.name, model: chat?.model, engine: state.engine.name, startable: state.engine.has(.start),
                       catalog: state.catalog, starting: state.starting, unresponsive: state.unresponsive, absent: state.absent,
-                      status: state.status)
+                      status: state.status, doubted: state.doubted)
         }
     }
 

@@ -318,6 +318,15 @@ struct ChatCall: Equatable, Sendable {
     var line: String { text.isEmpty ? headline : text }
     /// A bell says nothing more than that something happened.
     var plain: Bool { text.isEmpty && headline.hasSuffix(ChatCall.waits) }
+    /// The turn's engine did not answer.
+    var unanswered: Bool { stopped && TurnError.cause(of: text) == .connection }
+    /// The same call, with the chat's engine by its name in what stopped it (see `TurnError.named`).
+    func on(_ engine: String?) -> ChatCall {
+        guard stopped else { return self }
+        var next = self
+        next.text = TurnError.named(text, engine: engine)
+        return next
+    }
     /// The same call, said of the program that runs in the chat.
     func said(of name: String) -> ChatCall {
         guard name != ChatCall.program, headline.hasPrefix(ChatCall.program) else { return self }

@@ -10,6 +10,7 @@ extension Tests {
         wordChecks()
         let root = temp.appendingPathComponent("statusbar", isDirectory: true)
         try await countChecks(root)
+        try await silenceChecks(root)
     }
 
     /// What the bar says, the composer leaves out.
@@ -129,6 +130,69 @@ extension Tests {
 
         let typed = OpenChat.still(folder: root.path, model: medium, phase: .ended(0), engine: state.engine)
         check(!state.statusBar(under: typed), "Under a terminal that ended the bar goes, as ever")
+    }
+
+    /// An engine that does not answer: said once and in the same words by the card, the row and the notification, and the
+    /// engine's dot is not green beside it.
+    @MainActor private static func silenceChecks(_ root: URL) async throws {
+        let engine = "oMLX"
+        check(TurnError.named(TurnError.connection, engine: engine) == "oMLX did not answer" && TurnError.cause(of: "oMLX did not answer") == .connection
+              && TurnError.named("The model server had an error (502)", engine: "Ollama") == "Ollama had an error (502)"
+              && TurnError.named(TurnError.memoryExceeded, engine: engine) == TurnError.memoryExceeded && TurnError.named(TurnError.connection, engine: nil) == TurnError.connection,
+              "What stopped a turn names the engine, and keeps its cause")
+
+        // The engine answers the window until the chat's request fails.
+        let known = oneModel, answer = Shared(known), asked = Shared(0), held = Shared(false)
+        var notices: [ChatNotice] = []
+        var services = inert
+        services.health = { _ in answer.get().state }
+        services.present = { _ in true }
+        let (state, chat, talk, program) = try windowed(root, "pi", services: services, catalog: known, fetch: {
+            asked.update { $0 += 1 }
+            while held.get() { try? await Task.sleep(for: .milliseconds(2)) }
+            return answer.get()
+        }, notify: { notices.append($0) }, active: { false })
+        func dot() -> ChatHeader.Facts { ChatHeader.Facts(state) }
+        check(dot().engine == .running && dot().words == engine, "The engine runs, as far as the window knows")
+        try await talk.send("Fix it")
+        check(await until { talk.status == .working }, "The chat asks it")
+        held.set(true)
+        answer.set(Catalog(state: .offline, engine: engine))
+        let before = asked.get()
+        await program.say(.turnEnded(.error("Connection error: could not connect to 127.0.0.1:8000"), usage: nil))
+        check(await until { chat.trouble != nil } && dot().engine == .waiting && state.doubted,
+              "The turn failed for want of an answer: the engine is not called running any more, before it is asked again")
+        check(await until { asked.get() == before + 1 }, "It is asked at once")
+        held.set(false)
+        check(await until { dot().engine == .trouble } && dot().words == "oMLX stopped" && !state.doubted, "It gives no answer to the window either: \(dot().words)")
+        let title: String? = "oMLX did not answer"
+        check(talk.endsInFailure, "The conversation ends in the card of it")
+        check(SidebarWords.line(chat) == title && notices.last?.body == title && notices.last?.subtitle == "Pi stopped",
+              "The row and the notification say it in the same words: \(SidebarWords.line(chat)), \(notices.last?.body ?? "-")")
+        check(await until { notices.last?.action == .startOMLX } && Set(notices.map(\.id)) == [chat.id] && notices.filter(\.sound).count == 1,
+              "One notification, which offers to start the engine once it is known to have stopped")
+        state.watchChats()
+        for _ in 0 ..< ChatWatch.patience + 1 { await state.watch.round(now: Date().addingTimeInterval(120)) }
+        check(state.watch.misses[state.engine.identity] ?? 0 >= ChatWatch.patience && Set(notices.map(\.id)) == [chat.id],
+              "The watch over the engine does not say it a second time")
+        let resting = OpenChat.still(folder: root.path, model: medium, phase: .running, engine: state.engine)
+        state.terminals.add(resting)
+        await state.watch.round(now: Date().addingTimeInterval(240))
+        check(notices.last?.id == ChatWatch.Trouble.server(state.engine.identity).id, "With another chat on it that nobody told of it, it does")
+
+        // Back again, and one that takes too long.
+        answer.set(known)
+        await state.refresh()
+        check(dot().engine == .running, "It answers again, and is called running")
+        answer.set(Catalog(state: .timeout, engine: engine))
+        try await talk.send("Again")
+        check(await until { talk.status == .working }, "Asked again")
+        await program.say(.turnEnded(.error("Connection error."), usage: nil))
+        check(await until { dot().engine == .trouble } && dot().words == "oMLX not answering", "One that takes too long to answer the window as well is not called running: \(dot().words)")
+        answer.set(known)
+        await state.refresh()
+        check(dot().engine == .running && !state.doubted, "Until it answers")
+        for each in state.terminals.chats { state.terminals.close(each) }
     }
 
     /// Every ink reads on every ground it stands on.

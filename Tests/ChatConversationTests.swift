@@ -536,6 +536,15 @@ extension Tests {
               && ChatStop.call(code: nil, failure: "Codex could not be started", harness: "Codex")?.headline == "Codex could not be started",
               "The row and the notification say that the harness needs a sign-in, with its words")
 
+        // The step that comes next is the button that stands out: the terminal, and once the chat was there, Try Again.
+        let left = ChatLeft(session: "s", permission: .ask, turns: [ChatTurn(id: "t1")])
+        check(!ChatProblem.visited(nil, session: "s", turns: 1) && !ChatProblem.visited(nil, session: nil, turns: 0),
+              "Before the terminal was opened, Open in Terminal stands out")
+        check(ChatProblem.visited(left, session: "s", turns: 1), "and once the chat was there, Try Again")
+        check(!ChatProblem.visited(left, session: "s", turns: 2) && !ChatProblem.visited(left, session: "other", turns: 1)
+              && !ChatProblem.visited(ChatLeft(session: "s", permission: .ask), session: "s", turns: 1),
+              "A turn that failed since then has Open in Terminal again; so has what another conversation, or the app's last run, left")
+
         let first = FakeChatEngine(), second = FakeChatEngine()
         var engines = [first, second]
         let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engines.removeFirst() }

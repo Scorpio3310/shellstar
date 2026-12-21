@@ -377,4 +377,8 @@ enum ChatEvent: Equatable, Sendable {
     case compaction(id: String, ChatCompaction)
     /// An event of a subagent's, which belongs to the tool call `parent` that started it.
     indirect case child(of: String, ChatEvent)
+    /// The commands the harness offers now, all of them: the list replaces the one said before.
+    case commands([ChatCommand])
+    /// The conversation's name, as the harness gave it or the person changed it.
+    case title(String)
 }

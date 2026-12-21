@@ -950,6 +950,20 @@ extension Tests {
         try render(window, "ChatView-Codex-" + suffix, Self.chatViewSize)
         terminals.close(codex)
 
+        // Nearly full: over the composer a strip says so, with Compact Now and New Chat from Summary.
+        let (full, nearly, _) = chat("claude", permission: .acceptEdits, message: "Add the gift card step to checkout.", events: [
+            .textDelta(id: "text-f", "The gift card step is in, between the address and the payment, and the cart tests pass."),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 900, cachedInput: 113_000, output: 240, context: 115 * 1024, window: 128 * 1024))])
+        spin { nearly.status == .idle && nearly.turns.last?.stop != nil && state.contextPanel(full).crowded }
+        state.show(full)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        let crowded = state.contextPanel(full)
+        check(ChatContextStrip.shown(crowded, putAway: nil) && crowded.percent == "90%" && crowded.compact.enabled
+              && state.summaryRefusal(full) == nil,
+              "At 90% of the window the strip offers Compact Now and New Chat from Summary · " + suffix)
+        try render(window, "ChatView-NearlyFull-" + suffix, Self.chatViewSize)
+        terminals.close(full)
+
         // What fills the context, as Claude Code answers /context.
         let (report, reportChat, _) = chat("claude", permission: .acceptEdits, message: "/context", events: [
             .notice(id: "context-1", ChatNote(level: .info, text: CartScript.context)),
@@ -984,10 +998,12 @@ extension Tests {
         try? fm.removeItem(at: codexHome)
         try fm.createDirectory(at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: URL(fileURLWithPath: "Tests/Fixtures/codex-rollout/restored-0.179.0.jsonl"), to: rollout)
-        let reads = terminals.chatMode.history
+        let reads = terminals.chatMode.history, writtenDown = terminals.chatMode.recorded
         terminals.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: codexHome) }
+        terminals.chatMode.recorded = { ChatSurface.recorded(harness: $0, folder: $1, session: $2, codex: codexHome) }
         terminals.restore([KeptChat(folder: folder, harness: "codex", model: large, session: restoredID, surface: .chat)])
         terminals.chatMode.history = reads
+        terminals.chatMode.recorded = writtenDown
         if let restored = terminals.chats.last, let conversation = restored.conversation {
             spin { conversation.loaded }
             state.show(restored)

@@ -35,23 +35,46 @@ extension PickerState {
         }
     }
 
-    /// A new engine for a run of the chat's conversation. In Chat mode the engine's own events say what the hooks say
-    /// for a chat in its terminal, and the chat has no shell by which the hooks, the browser's helper or a proxy of its
-    /// own would know it, so none of them is set up. Block Internet and Quiet hold as they do in the terminal.
+    /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
+    /// there (see `OpenChat.beginInChat`).
+    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches) -> OpenChat {
+        notice = ""
+        let chat = OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
+        terminals.add(chat)
+        // Its engine is made with the chat's switches, as it begins.
+        network.set(chat.id, switches)
+        network.unwatched.remove(chat.id)
+        terminals.show(chat, focus: true)
+        chat.beginInChat()
+        return chat
+    }
+
+    /// A new engine for a run of the chat's conversation. Its program starts as a terminal chat's does, through the
+    /// launcher script, only on pipes, and gets what a terminal chat gets: the harness's hooks, the browser for agents
+    /// and the chat's own proxy, with Block Internet and Quiet. The chat knows its processes by the program on pipes, as
+    /// it knows a terminal's by its shell (see `ChatPipeRun`). The hooks then add only what a tool call was for, for the
+    /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat) throws -> any ChatEngine {
-        let runs = chat.engine ?? engine, switches = network.switches(of: chat.id)
-        var own = self.setup
-        own.hooks = { nil }
-        own.browser = { nil }
-        own.network = { nil }
-        let setup = own
+        let runs = chat.engine ?? engine, switches = network.switches(of: chat.id), setup = self.setup
         switch chat.tool {
         case "claude":
-            return ClaudeStreamEngine(launch: { try ClaudeStreamEngine.launch($0, engine: runs, switches: switches, setup: setup) })
+            let run = chat.pipeRun()
+            return ClaudeStreamEngine { start, words in
+                let launch = try ClaudeStreamEngine.launch(start, engine: runs, switches: switches, setup: setup)
+                return ClaudeStreamLink(try run.start(launch, words: words, adding: ClaudeStreamEngine.environment))
+            }
         case "codex":
+            let run = chat.pipeRun()
             // Codex goes on with a conversation through its app-server, which the engine asks, not on its command line.
-            return CodexAppServerEngine(launch: {
-                try ChatLaunch.make(mode: .new, path: $0.folder, model: $0.model, tool: "codex", engine: runs, switches: switches, setup: setup)
+            return CodexAppServerEngine(connect: { start, words in
+                let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "codex", engine: runs,
+                                                 switches: switches, setup: setup)
+                return .pipe(try run.start(launch, words: words))
+            })
+        case let tool where AcpHarness.harnesses.contains(tool):
+            // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
+            return AcpEngine(harness: tool, launch: {
+                try ChatLaunch.make(mode: .new, path: $0.folder, model: $0.model, tool: tool, engine: runs, switches: switches, setup: setup)
             })
         default:
             throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view")

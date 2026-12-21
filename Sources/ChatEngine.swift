@@ -82,6 +82,9 @@ protocol ChatEngine: AnyObject, Sendable {
     var capabilities: ChatCapabilities { get }
     /// Answers an approval with one of its `ChatApproval.offered` choices, by the choice's id.
     func respond(to approval: String, choosing choice: String) async throws
+    /// Has the harness compact the conversation now, as its /compact does in the terminal: a summary of the turns so far
+    /// takes their place in the model's context. It shows as a compaction the person asked for.
+    func compact() async throws
 }
 
 extension ChatEngine {
@@ -104,5 +107,13 @@ extension ChatEngine {
     func respond(to approval: String, choosing choice: String) async throws {
         guard let option = ChatApproval.Option(rawValue: choice) else { throw ChatEngineError.unknown(choice) }
         try await respond(to: approval, with: option)
+    }
+    /// The harness's own compact command, as `run` runs it (Codex's engine asks its app server with
+    /// `thread/compact/start`, an ACP agent takes /compact as a message), or /compact as a message for a harness that
+    /// takes it so (`ChatCapabilities.compacts`), as Claude Code does before it has listed its commands.
+    func compact() async throws {
+        if let command = commands.first(where: { $0.name == "compact" }) { return try await run(command, arguments: "") }
+        guard capabilities.compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
+        try await run(ChatCommand(name: "compact", description: "Compact the conversation", kind: .engine), arguments: "")
     }
 }

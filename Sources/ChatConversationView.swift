@@ -107,6 +107,7 @@ struct ChatConversationView: View {
                         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
                 }
+                ChatContextStrip(state: state, chat: chat, conversation: conversation)
                 ChatComposer(state: state, chat: chat, conversation: conversation)
             }
             .frame(maxWidth: ChatColumn.width + 16)

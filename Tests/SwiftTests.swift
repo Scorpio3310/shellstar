@@ -272,6 +272,10 @@ struct Tests {
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
         // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
         setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
+        // Most checks were written for chats in their terminals: a new one begins there unless a check chooses otherwise.
+        setenv("SHELLSTAR_NEW_CHATS", "terminal", 1)
+        // Whether a program outside the app has a conversation open is asked of the checks' own stand-ins only.
+        setenv("SHELLSTAR_OTHER_WRITERS", "none", 1)
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))
@@ -886,6 +890,9 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
+        // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp" { try await acp(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp-live" { try await acpLive(); return }
         // SHELLSTAR_TEST_ONLY=chatcommands runs the checks of the composer's / menu alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcommands" { try await chatCommands(temp); return }
         // SHELLSTAR_TEST_ONLY=attach runs the checks of what goes with a message in the Chat view alone.
@@ -1671,6 +1678,7 @@ struct Tests {
         try await chatModel(temp)
         try await chatCodex()
         try await chatCommands(temp)
+        try await acp()
         try await chatAttachments(temp)
     }
 

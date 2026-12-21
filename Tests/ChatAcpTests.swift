@@ -62,6 +62,12 @@ final class AcpScript: Sendable {
     var done: Bool { state.withLock { $0.next == $0.steps.count } }
     var stops: Int { state.withLock { $0.stops } }
     var position: Int { state.withLock { $0.next } }
+
+    /// A session's modes as its agent says them in the answer that opens it, in the one the app puts Ask First in.
+    static func asking(_ harness: String) -> String {
+        let id = AcpHarness.modes(harness).first { $0.nearest == .ask }?.id ?? "default"
+        return #""modes":{"currentModeId":"\#(id)","availableModes":[{"id":"\#(id)","name":"Default"}]}"#
+    }
     /// The line of the app's the session waits at, nil once it waits for none.
     var waiting: String? {
         state.withLock { state in
@@ -351,6 +357,8 @@ extension Tests {
         try await acpSignIn()
         try await acpModelRelaunch()
         try await acpModeKept()
+        try await acpModeRefused()
+        try acpAsksKept()
         try await acpCompactAndWords()
         acpWriters()
         try acpHistories()
@@ -673,7 +681,7 @@ extension Tests {
 
     /// An agent that goes on after the turn was stopped has its program ended, with a notice.
     static func acpStopFallback() async throws {
-        let session = #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#
+        let session = #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("qwen"))}}"#
         let script = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
             .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
@@ -714,7 +722,7 @@ extension Tests {
             // QA round 6, S3: one the person denied, as Oh My Pi says it again, with no question.
             update(#"{"sessionUpdate":"tool_call","toolCallId":"call_echo","title":"$ echo omp","kind":"execute","status":"pending"}"#),
             update(#"{"sessionUpdate":"tool_call_update","toolCallId":"call_echo","status":"failed","content":[{"type":"content","content":{"type":"text","text":"$ echo omp"}},{"type":"content","content":{"type":"text","text":"Tool call rejected by user (bash)"}}]}"#),
-            .agent(#"{"jsonrpc":"2.0","id":2,"result":{}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{\#(AcpScript.asking("qwen"))}}"#),
         ])
         let engine = AcpEngine(harness: "qwen", grace: .milliseconds(100)) { _, _ in script.connection }
         let watch = AcpWatch(engine)
@@ -789,13 +797,13 @@ extension Tests {
         let first = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
             .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
-            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/demo-model","options":[{"value":"shellstar/demo-model","name":"demo-model"}]}]}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("opencode")),"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/demo-model","options":[{"value":"shellstar/demo-model","name":"demo-model"}]}]}}"#),
         ])
         let second = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":3,"method":"initialize"}"#), .agent(#"{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
             .app(#"{"jsonrpc":"2.0","id":4,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
             .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Earlier"}}}}"#),
-            .agent(#"{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/big","options":[{"value":"shellstar/big","name":"big"}]}]}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":4,"result":{\#(AcpScript.asking("opencode")),"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/big","options":[{"value":"shellstar/big","name":"big"}]}]}}"#),
         ])
         let starts = Mutex<[ChatStart]>([])
         let engine = AcpEngine(harness: "opencode") { start, _ in
@@ -840,6 +848,151 @@ extension Tests {
               "acp: the mode the chat asked for stays when the agent says its options again: \(script.mismatches) \(watch.chat.session.permission)")
         await engine.stop()
     }
+
+    /// A variable of the person's shell files that has an ACP agent run its tools without asking whatever the chat's mode
+    /// goes for the Chat view, as the launcher starts it after them, and stays for the terminal: Copilot CLI's
+    /// COPILOT_ALLOW_ALL, Hermes Agent's HERMES_YOLO_MODE, and Mistral Vibe's bypass, set false over its config files.
+    static func acpAsksKept() throws {
+        let launcher = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)
+        guard let start = launcher.range(of: "\nacp_asks() {"), let end = launcher[start.upperBound...].range(of: "\n}\n") else {
+            return check(false, "acp: the launcher has acp_asks")
+        }
+        let function = String(launcher[start.lowerBound ..< end.upperBound])
+        func run(_ tool: String, piped: Bool = true) throws -> String {
+            let process = Process(), out = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = ["-c", function + """
+
+                PIPED=\(piped ? 1 : 0); acp_asks \(tool)
+                /usr/bin/env | /usr/bin/grep -E '^(COPILOT_ALLOW_ALL|HERMES_YOLO_MODE|VIBE_BYPASS_TOOL_PERMISSIONS|GOOSE_MODE)=' | /usr/bin/sort | /usr/bin/tr '\\n' ' '
+                """]
+            process.environment = ["PATH": "/usr/bin:/bin", "COPILOT_ALLOW_ALL": "true", "HERMES_YOLO_MODE": "1",
+                                   "VIBE_BYPASS_TOOL_PERMISSIONS": "true", "GOOSE_MODE": "auto"]
+            process.standardOutput = out
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        let all = "COPILOT_ALLOW_ALL=true GOOSE_MODE=auto HERMES_YOLO_MODE=1 VIBE_BYPASS_TOOL_PERMISSIONS=true "
+        let copilot = try run("copilot"), hermes = try run("hermes"), vibe = try run("vibe"), goose = try run("goose")
+        let terminal = try run("copilot", piped: false)
+        check(copilot == "GOOSE_MODE=auto HERMES_YOLO_MODE=1 VIBE_BYPASS_TOOL_PERMISSIONS=true "
+              && hermes == "COPILOT_ALLOW_ALL=true GOOSE_MODE=auto VIBE_BYPASS_TOOL_PERMISSIONS=true "
+              && vibe == "COPILOT_ALLOW_ALL=true GOOSE_MODE=auto HERMES_YOLO_MODE=1 VIBE_BYPASS_TOOL_PERMISSIONS=false "
+              && terminal == all && goose == all,
+              "acp: the Chat view drops the variables that would have its agent run tools without asking, and the terminal keeps them: "
+                + "\(copilot) | \(hermes) | \(vibe) | \(terminal)")
+        check(launcher.contains("acp_folder_words \"$TOOL\"\n    acp_asks \"$TOOL\"\n"), "acp: the launcher drops them as it makes the chat's words")
+    }
+
+    /// A mode the agent can't be put in as the chat begins, as the person's own settings may begin it in one that never
+    /// asks: the chat goes on in the agent's mode only where that asks as much, with a note; else it does not start, with
+    /// a setup card, and its program is ended.
+    static func acpModeRefused() async throws {
+        check(AcpHarness.reaches.map { AcpHarness.reach($0, in: []) } == [0, 1, 2, 3, 4]
+              && AcpHarness.reach(ChatPermission(rawValue: "auto"), in: AcpHarness.modes("goose")) == 4
+              && AcpHarness.reach(ChatPermission(rawValue: "dont_ask"), in: AcpHarness.modes("hermes")) == 3
+              && AcpHarness.reach(ChatPermission(rawValue: "chat"), in: []) == nil, "acp: how far each mode goes without asking")
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        let refusal = #"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"details":"Mode change is not allowed here."}}}"#
+        func opened(_ current: String?, _ ids: [String]) -> String {
+            guard let current else { return #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"# }
+            let modes = ids.map { #"{"id":"\#($0)","name":"\#($0)"}"# }.joined(separator: ",")
+            return #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1","modes":{"currentModeId":"\#(current)","availableModes":[\#(modes)]}}}"#
+        }
+        func run(_ harness: String, _ permission: ChatPermission, _ answer: String, set: String?) async
+            -> (failure: ChatEngineError?, watch: AcpWatch, script: AcpScript) {
+            var steps: [AcpScript.Step] = [.app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+                                           .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(answer)]
+            if let set {
+                steps += [.app(#"{"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"ses_1","modeId":"\#(set)"}}"#), .agent(refusal)]
+            }
+            let script = AcpScript(steps)
+            let engine = AcpEngine(harness: harness) { _, _ in script.connection }
+            let watch = AcpWatch(engine)
+            var failure: ChatEngineError?
+            do { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: permission)) } catch { failure = error as? ChatEngineError }
+            await watch.quiet()
+            await engine.stop()
+            return (failure, watch, script)
+        }
+        func told(_ watch: AcpWatch) -> [ChatPermission?] {
+            watch.events.compactMap { if case .session(_, _, let permission) = $0 { permission } else { nil } }
+        }
+
+        // Goose begun in its Auto by GOOSE_MODE, that refuses Approve: the chat does not start.
+        let goose = await run("goose", .ask, opened("auto", ["auto", "approve", "smart_approve"]), set: "approve")
+        let refused = AcpHarness.modeRefused("goose", chosen: ChatPermissionMode.askFirst, running: ChatPermissionMode.neverAsk,
+                                             why: "Mode change is not allowed here.")
+        check(goose.failure == .setup(refused) && refused.title == "Goose can’t start in Ask First"
+              && refused.words.hasPrefix("Goose runs in Never Ask and couldn’t be put in Ask First: Mode change is not allowed here. Shellstar")
+              && goose.watch.events.contains(.ended(error: refused.words)) && told(goose.watch).isEmpty
+              && goose.script.stops == 1 && goose.script.mismatches.isEmpty,
+              "acp: an agent left in a mode that asks less does not start, with a setup problem, and its program is ended: "
+                + "\(goose.failure.map { "\($0)" } ?? "-") \(goose.script.mismatches)")
+
+        // Plan that can't be set, in Copilot's Agent: that asks before it acts, but it may act.
+        let copilot = AcpHarness.modes("copilot").map(\.id)
+        let plan = await run("copilot", ChatPermission(rawValue: copilot[1]), opened(copilot[0], copilot), set: copilot[1])
+        if case .setup(let problem)? = plan.failure {
+            check(problem.title == "Copilot CLI can’t start in Plan" && problem.words.hasPrefix("Copilot CLI runs in Agent and"),
+                  "acp: Plan does not go on as a mode that may act: \(problem)")
+        } else {
+            check(false, "acp: Plan that can't be set does not start: \(plan.failure.map { "\($0)" } ?? "-")")
+        }
+
+        // Qwen Code that refuses Accept Edits stays in its Default, which asks more: it says so.
+        let qwen = await run("qwen", .acceptEdits, opened("default", ["plan", "default", "auto-edit", "auto", "yolo"]), set: "auto-edit")
+        let qwenNotes = qwen.watch.chat.acpNotices
+        check(qwen.failure == nil && told(qwen.watch) == [ChatPermission(rawValue: "default")] && qwen.script.done
+              && qwenNotes.map(\.level) == [.warning] && qwenNotes.first?.text == "Qwen Code couldn’t be put in Accept Edits (Mode change is "
+                + "not allowed here), so it stays in Ask First, which asks as much or more.",
+              "acp: an agent that stays in a mode that asks more goes on, and the chat says which: \(qwenNotes.map(\.text)) \(told(qwen.watch))")
+
+        // Oh My Pi has no mode near Accept Edits: it stays in its Default, and nothing is asked of it.
+        let omp = await run("omp", .acceptEdits, opened("default", ["default", "plan"]), set: nil)
+        check(omp.failure == nil && omp.script.done && omp.script.mismatches.isEmpty && told(omp.watch) == [ChatPermission(rawValue: "default")]
+              && omp.watch.chat.acpNotices.map(\.text) == ["Oh My Pi has no mode like Accept Edits, so it stays in Ask First, which asks as much or more."]
+              && omp.watch.chat.acpNotices.first?.level == .info,
+              "acp: a mode the agent has nothing near goes as its stricter own: \(omp.watch.chat.acpNotices.map(\.text)) \(omp.script.log)")
+
+        // An agent that says no mode at all is not taken to ask: only Never Ask starts it.
+        let silent = await run("qwen", .ask, opened(nil, []), set: nil)
+        if case .setup(let problem)? = silent.failure {
+            check(problem.words.hasPrefix("Qwen Code doesn’t say which mode it runs in and couldn’t be put in Ask First") && silent.script.stops == 1,
+                  "acp: an agent that says no mode does not start in Ask First: \(problem.words)")
+        } else {
+            check(false, "acp: an agent that says no mode does not start in Ask First: \(silent.failure.map { "\($0)" } ?? "-")")
+        }
+        let never = await run("qwen", ChatPermission(rawValue: "yolo"), opened(nil, []), set: nil)
+        check(never.failure == nil && never.watch.chat.acpNotices.isEmpty && told(never.watch) == [ChatPermission(rawValue: "yolo")],
+              "acp: in Never Ask it starts as it is: \(never.failure.map { "\($0)" } ?? "-") \(never.watch.chat.acpNotices.map(\.text))")
+
+        // A program started again on another model that can't be put back in the chat's mode ends the chat.
+        let model = #"{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/demo-model","options":[{"value":"shellstar/demo-model","name":"demo-model"},{"value":"shellstar/big","name":"big"}]}"#
+        let first = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("opencode"))}}"#),
+        ])
+        let second = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"initialize"}"#), .agent(#"{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":4,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":4,"result":{"modes":{"currentModeId":"yolo","availableModes":[{"id":"build","name":"Build"},{"id":"yolo","name":"yolo"}]},"configOptions":[\#(model)]}}"#),
+            .app(#"{"jsonrpc":"2.0","id":5,"method":"session/set_mode","params":{"sessionId":"ses_1","modeId":"build"}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"No such agent"}}"#),
+        ])
+        let starts = Mutex(0)
+        let engine = AcpEngine(harness: "opencode") { _, _ in starts.withLock { $0 += 1; return $0 } == 1 ? first.connection : second.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        var moved = true
+        do { try await engine.setModel("big") } catch { moved = false }
+        _ = await watch.wait(.seconds(3))
+        check(!moved && second.stops == 1 && second.mismatches.isEmpty && watch.done && watch.events.contains { if case .ended(let error) = $0 { error != nil } else { false } },
+              "acp: a program started again in a mode that asks less is ended: \(moved) \(second.stops) \(second.mismatches)")
+    }
 }
 
 extension Tests {
@@ -851,7 +1004,7 @@ extension Tests {
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
             .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
             .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
-            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"0b0e2c1a-0000-4000-8000-000000000001"}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"0b0e2c1a-0000-4000-8000-000000000001",\#(AcpScript.asking("qwen"))}}"#),
             .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"0b0e2c1a-0000-4000-8000-000000000001","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compress","description":"Compresses the context"},{"name":"compress-fast","description":"Fast"}]}}}"#),
             .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"0b0e2c1a-0000-4000-8000-000000000001","prompt":[{"type":"text","text":"/compress"}]}}"#),
             .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
@@ -1233,7 +1386,7 @@ extension Tests {
         func script(_ end: [AcpScript.Step]) -> AcpScript {
             AcpScript([
                 .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
-                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("qwen"))}}"#),
                 .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Say hello"}]}}"#),
                 .agent(begun), failed(1), failed(2),
             ] + end)
@@ -1278,7 +1431,7 @@ extension Tests {
         let input = #"{"jsonrpc":"2.0","id":8,"method":"session/request_permission","params":{"sessionId":"ses_1","options":\#(options),"toolCall":{"toolCallId":"call_2","rawInput":{"path":"\#(file)","old_str":"second line","new_str":"last line"}}}}"#
         let script = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
-            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("qwen"))}}"#),
             .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Edit it"}]}}"#),
             .agent(call), .agent(asked),
             .app(#"{"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"proceed_once"}}}"#),
@@ -1372,7 +1525,7 @@ extension Tests {
         let script = AcpScript([
             .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
             .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
-            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking("goose"))}}"#),
             .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Run it"}]}}"#),
             .agent(call("call_1", "sleep 5")), .agent(call("call_2", "rm x")), .agent(asked),
             .app(#"{"jsonrpc":"2.0","id":"p1","result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}"#),
@@ -1408,7 +1561,7 @@ extension Tests {
             let sized = AcpScript([
                 .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
                 .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
-                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+                .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking(harness))}}"#),
                 .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Hello"}]}}"#),
                 .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"usage_update","used":5000,"size":70656}}}"#),
                 .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),

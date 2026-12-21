@@ -193,6 +193,8 @@ actor AcpEngine: ChatEngine {
         let hello = try await request("initialize", Acp.initialize(name: Self.client, title: appName, version: version))
         agent = Acp.Agent(hello)
         let cwd = AcpJSON.string(start.folder), servers = AcpJSON.array([])
+        // A program started again on the session is in the mode it says, not in the last one's.
+        mode = nil
         let result: AcpJSON
         if let id = start.resume {
             if agent.load {
@@ -215,14 +217,48 @@ actor AcpEngine: ChatEngine {
         }
         if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         take(offer: Acp.Offer(result))
-        // The chat's mode, model and effort, set where the session has another: Qwen Code begins in its Auto and
-        // Mistral Vibe in Accept Edits, which the chat may not be in.
-        if let wanted = wantedMode(start.permission), wanted != mode { try? await setMode(wanted, saying: false) }
+        // The chat's mode, model and effort, set where the session has another.
+        let note = try await enter(start.permission)
         if let option = localModel(start.model), option.id != model { try? await choose(model: option.id) }
         if let effort = start.effort, efforts.contains(effort), effort != self.effort { try? await choose(effort: effort) }
         emit(.session(id: session, model: start.model, permission: mode.map(ChatPermission.init(rawValue:)) ?? start.permission))
         introduced = true
         if start.resume == nil, let caveat = AcpHarness.caveat(harness) { emit(.notice(id: nil, ChatNote(level: .info, text: caveat))) }
+        if let note { emit(.notice(id: nil, note)) }
+    }
+
+    /// Puts the session in the chat's mode as it begins, where it is in another: Qwen Code begins in its Auto and
+    /// Mistral Vibe in Accept Edits, and the person's own settings for the harness may begin any of them in a mode
+    /// that never asks. An agent that can't be put in it goes on in its own mode only where that asks as much, with
+    /// the note returned; else the chat does not start (`AcpHarness.modeRefused`), and its program is ended.
+    private func enter(_ chosen: ChatPermission) async throws -> ChatNote? {
+        let wanted = wantedMode(chosen)
+        var why: String?
+        if let wanted {
+            if wanted == mode { return nil }
+            do {
+                try await setMode(wanted, saying: false)
+                return nil
+            } catch {
+                why = Self.describe(error)
+            }
+        }
+        let modes = modes, harness = harness, name = Harness.named(harness).name
+        let asked = AcpHarness.modeName(wanted.map(ChatPermission.init(rawValue:)) ?? chosen, in: modes, harness: harness)
+        let running = mode.map(ChatPermission.init(rawValue:))
+        // A mode the app can't place is taken as the least far: only one that goes no further than a plan is in its place.
+        let most = AcpHarness.reach(chosen, in: modes) ?? 0
+        if let running, let reach = AcpHarness.reach(running, in: modes), reach <= most {
+            let stays = AcpHarness.modeName(running, in: modes, harness: harness)
+            let text = why.map { "\(name) couldn’t be put in \(asked) (\($0.trimmingCharacters(in: CharacterSet(charactersIn: "."))))" }
+                ?? "\(name) has no mode like \(asked)"
+            return ChatNote(level: why == nil ? .info : .warning, text: text + ", so it stays in \(stays), which asks as much or more.")
+        }
+        // In Never Ask whatever mode the agent is in asks as much.
+        if most == AcpHarness.reaches.count - 1 { return nil }
+        throw ChatEngineError.setup(AcpHarness.modeRefused(harness, chosen: asked, running: running.map {
+            AcpHarness.modeName($0, in: modes, harness: harness)
+        }, why: why))
     }
 
     func send(_ message: ChatUserMessage) async throws {
@@ -455,7 +491,15 @@ actor AcpEngine: ChatEngine {
         waiters = [:]
         tools = [:]
         segment = nil
-        try await open(start)
+        do {
+            try await open(start)
+        } catch {
+            // The chat does not go on in a program that opened the session in part, or in a mode it was not to.
+            stopping = true
+            finish(error: Self.describe(error))
+            await connection?.stop()
+            throw error
+        }
         engineModel = next
         begun = start
     }

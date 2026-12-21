@@ -1745,6 +1745,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     esac
     # An ACP agent, or Pi in its RPC mode, on pipes gets of the folder's words only those it takes.
     ((${#PIPE_WORDS[@]})) && acp_folder_words "$TOOL"
+    acp_asks "$TOOL"
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
@@ -1879,6 +1880,20 @@ acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS, GOOSE_MOIM_MESSA
   done
   if ((${#kept[@]})); then POST_WORDS=("${kept[@]}"); else POST_WORDS=(); fi
   ((${#left[@]})) && printf 'shellstar-left-out: %s\n' "${left[*]}" >&2
+  return 0
+}
+
+# The Chat view's modes are the app's to keep. A variable from the person's shell files, or from where Shellstar was
+# opened, that has an ACP agent run its tools without asking whatever mode the chat puts it in goes for the chat:
+# Copilot CLI's COPILOT_ALLOW_ALL and Hermes Agent's HERMES_YOLO_MODE approve every tool, and Mistral Vibe's
+# bypass_tool_permissions, set false here, also wins over its config files. Never Ask is each agent's own mode.
+acp_asks() {  # TOOL
+  ((PIPED)) || return 0
+  case $1 in
+    copilot) unset COPILOT_ALLOW_ALL ;;
+    hermes) unset HERMES_YOLO_MODE ;;
+    vibe) export VIBE_BYPASS_TOOL_PERMISSIONS=false ;;
+  esac
   return 0
 }
 

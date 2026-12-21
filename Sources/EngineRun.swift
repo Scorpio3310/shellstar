@@ -11,6 +11,10 @@ enum EngineRun {
         case say(String, Int32)
         /// The program to become, by its whole path, its arguments after its own name, and the whole environment.
         case become(String, [String], [String: String])
+        /// A harness of the Chat view that is not started, as its setup cannot be made safe: the mark for the app, on
+        /// standard output, which the app reads in order with the end, and the text for a person, on standard error.
+        /// The exit status is the launcher's for a chat that could start nothing.
+        case refuse(String, String)
     }
 
     /// A launch as `omlx-cli` takes it.
@@ -164,7 +168,10 @@ enum EngineRun {
     static let keylessNote = "Shellstar gives the endpoint's key only to chats in its own window."
 
     /// What `--run <engine> …` comes to. `keyless`: the endpoint's key could not be had.
-    static func step(_ args: [String], engine given: any Engine, store: Store, environment: [String: String], keyless: Bool = false) async -> Step {
+    /// `here`: the folder the helper was started in, the chat's.
+    static func step(_ args: [String], engine given: any Engine, store: Store, environment initial: [String: String], keyless: Bool = false,
+                     here: String = fm.currentDirectoryPath) async -> Step {
+        var environment = initial
         let run = proxied(given, environment: environment), benchmark = run != nil
         var engine = run ?? given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
@@ -177,6 +184,13 @@ enum EngineRun {
             return .say(list(engine) { find($0, in: environment) }, 0)
         case "launch":
             guard let launch = Launch.parse(Array(args.dropFirst())) else { return .say("Usage: launch <harness> --model <id> [-- arguments]", 2) }
+            // The Chat view's OpenCode asks as its composer says, after what the person's shell files set. See `OpenCodeRules.guarded`.
+            var rules: String?
+            if OpenCodeRules.guards(launch.tool, words: launch.words) {
+                guard let guarded = OpenCodeRules.guarded(environment, folder: here) else { return OpenCodeRules.refusal }
+                environment = guarded
+                rules = guarded[BrowserWiring.opencodeVariable]
+            }
             var catalog = await engine.catalog(for: launch.tool)
             guard catalog.state == .ready else { return .say(catalog.message + (keyless && catalog.state == .auth ? ". " + keylessNote : ""), 1) }
             // An unloaded model's window can be an estimate: Ollama's, when another started it, depends on what
@@ -208,6 +222,12 @@ enum EngineRun {
                 var values = environment
                 for key in plan.removed { values[key] = nil }
                 values.merge(plan.environment) { $1 }
+                // The recipe writes OpenCode's configuration again: the guarded rules go back in their order.
+                if let rules {
+                    guard let written = values[BrowserWiring.opencodeVariable], let kept = OpenCodeRules.restored(written, rules: rules)
+                    else { return OpenCodeRules.refusal }
+                    values[BrowserWiring.opencodeVariable] = kept
+                }
                 return .become(program, plan.arguments, values)
             }
         default:
@@ -290,6 +310,12 @@ enum EngineRun {
             execve(program, argv, envp)
             fputs("Could not start \(program): \(String(cString: strerror(errno)))\n", stderr)
             exit(127)
+        case .refuse(let mark, let text):
+            print(mark)
+            fflush(stdout)
+            fputs(text + "\n", stderr)
+            // The launcher's status for a chat that could start nothing (`OpenChat.unstarted`).
+            exit(78)
         }
     }
 }

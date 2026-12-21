@@ -286,13 +286,14 @@ enum AcpHarness {
     /// chat in `folder`. OpenCode's agents run commands and edit files without asking by default: its configuration
     /// of this run has them ask, as the composer's mode says, over the person's own rules (`OpenCodeRules`). The
     /// configuration the launch has already, with the app's browser in it, keeps the rest. One that the app cannot
-    /// read stops the chat from starting, as OpenCode would then not ask.
+    /// read stops the chat from starting, as OpenCode would then not ask. The person's shell files run after this:
+    /// the same configuration, in a variable of the app's, lets the helper make it again over what they set.
     static func environment(_ harness: String, existing: [String: String], folder: String) throws -> [String: String] {
         guard harness == "opencode" else { return [:] }
         let variable = BrowserWiring.opencodeVariable
         guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing))
         else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
-        return [variable: config]
+        return [variable: config, OpenCodeRules.ownVariable: config]
     }
 
     /// What to know of a harness's agent before the first message, said once as a new conversation begins in the

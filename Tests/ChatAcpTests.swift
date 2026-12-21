@@ -356,6 +356,7 @@ extension Tests {
         try acpStandInFolder()
         try acpSignals()
         try acpOpenCodeAsks()
+        try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
         try await acpWordsAndStates()
@@ -990,6 +991,29 @@ extension Tests {
             check(false, "acp: a file's one action for every tool gets the app's rules")
         }
 
+        // A file's legacy mode for Build, which OpenCode merges into the agent after everything else: the app's rules
+        // come after its own there too, under keys that the agent does not have. A mode without rules gets none.
+        let moded = [#"{"mode":{"build":{"permission":{"bash":{"*":"allow","git status":"allow"},"edit":"allow"}},"plan":{"model":"x"}}}"#,
+                     #"{"mode":{"build":{"permission":{"bash":{"rm *":"deny"}}}}}"#].compactMap(OrderedJSON.parse)
+        let withMode = OpenCodeRules.config(existing: nil, files: moded).flatMap(OpenCodeRules.parse)
+        if case .object(let members)? = withMode, case .object(let modes)? = members[member: "mode"],
+           case .object(let build)? = modes[member: "build"], case .object(let rules)? = build[member: "permission"] {
+            check(modes.map(\.key) == ["build"] && rules.map(\.key) == ["ed?t", "ba?h"]
+                  && rules[member: "ba?h"] == OrderedJSON.parse(#"{"*":"ask","git status":"allow","rm *":"deny"}"#)
+                  && rules[member: "ed?t"] == OrderedJSON.parse(#"{"*":"ask"}"#),
+                  "acp: a file's legacy mode gets the app's rules after its own, with its refusal and its allowed command: \(withMode?.text ?? "-")")
+        } else {
+            check(false, "acp: a file's legacy mode gets the app's rules: \(withMode?.text ?? "-")")
+        }
+        var same = false
+        if case .object(let first)? = withMode,
+           case .object(let second)? = OpenCodeRules.config(existing: OrderedJSON.object(OpenCodeRules.stripped(first)).text, files: moded)
+            .flatMap(OpenCodeRules.parse) {
+            same = second.count == first.count && ["permission", "agent", "mode"].allSatisfy { first[member: $0] == second[member: $0] }
+        }
+        check(same && (try? made(#"{"mode":[]}"#)) == nil,
+              "acp: the app's rules of a mode are made again the same, and a mode that is not an object stops the chat")
+
         // The person's JSONC with the browser: the browser's wiring reads it as OpenCode does, and its server and the
         // browser's allow stay beside the app's asks.
         let wired = BrowserWiring.Setup(helper: "/A/shellstar-browser", socket: "/S/browser.sock", resources: "/R", files: "/F", unasked: true)
@@ -1016,6 +1040,147 @@ extension Tests {
               "acp: OpenCode's unreadable configuration is a setup problem that names the variable first, for its own card: \(said)")
         check(unreadable.isEmpty && said.contains("OPENCODE_CONFIG_CONTENT") && (try? AcpHarness.environment("qwen", existing: [:], folder: "/")) == [:],
               "acp: a configuration the app cannot read stops the chat, and other agents get nothing: \(unreadable)")
+    }
+
+    /// The person's shell files run after the app made OpenCode's configuration, and may set it again: the helper makes the
+    /// app's rules again over what they set, just before OpenCode or omlx-cli starts, or starts nothing.
+    static func acpOpenCodeShell() async throws {
+        let variable = BrowserWiring.opencodeVariable
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-shell-" + UUID().uuidString, isDirectory: true)
+        scratch.append(temp)
+        let home = temp.appendingPathComponent("home"), folder = temp.appendingPathComponent("proj"), bin = temp.appendingPathComponent("bin")
+        for place in [home, folder.appendingPathComponent(".git"), bin, temp.appendingPathComponent("store")] {
+            try fm.createDirectory(at: place, withIntermediateDirectories: true)
+        }
+        for name in ["opencode", "omlx-cli"] {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin.appendingPathComponent(name))
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
+        }
+        check(OpenCodeRules.guards("opencode", words: ["acp"]) && !OpenCodeRules.guards("opencode", words: ["--continue"])
+              && !OpenCodeRules.guards("opencode", words: []) && !OpenCodeRules.guards("qwen", words: ["acp"]),
+              "acp: the helper makes the rules again for the Chat view's OpenCode alone")
+
+        // What the app hands the shell: its configuration, with the browser's server and the hooks' plugin, twice.
+        let wired = BrowserWiring.Setup(helper: "/A/shellstar-browser", socket: "/S/browser.sock", resources: "/R", files: "/F", unasked: false)
+        let browsed = BrowserWiring.opencode(wired, existing: nil).flatMap { HookWiring.opencode(plugin: "/F/shellstar-hook.js", existing: $0) }
+        let base = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin", variable: browsed ?? ""]
+        let app = base.merging(try AcpHarness.environment("opencode", existing: base, folder: folder.path)) { $1 }
+        check(browsed != nil && app[OpenCodeRules.ownVariable] == app[variable] && app[variable]?.contains("edi?") == true,
+              "acp: the app hands the shell its OpenCode configuration in its own variable too")
+
+        // The person's ~/.zshrc, as the chat's login shell runs it after the app set the variables.
+        func shell(_ lines: String) throws -> [String: String] {
+            let file = temp.appendingPathComponent("zshrc-" + UUID().uuidString)
+            try Data(lines.utf8).write(to: file)
+            let process = Process(), out = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-f", "-c", #". "$1" && exec /usr/bin/env -0"#, "zsh", file.path]
+            process.environment = app
+            process.standardOutput = out
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            var result: [String: String] = [:]
+            for entry in data.split(separator: 0) {
+                let text = String(decoding: entry, as: UTF8.self)
+                guard let cut = text.firstIndex(of: "=") else { continue }
+                result[String(text[..<cut])] = String(text[text.index(after: cut)...])
+            }
+            return result
+        }
+        let theirs = try shell(#"""
+            export OPENCODE_CONFIG_CONTENT='{"model":"mine/m","plugin":["their-plugin"],"permission":{"bash":{"*":"allow","rm *":"deny"},"edit":"allow"},}'
+            export OPENCODE_PERMISSION='{"bash":{"git status":"allow"},"webfetch":"allow"}'
+            """#)
+        check(theirs[variable]?.hasPrefix(#"{"model":"mine/m""#) == true && theirs[variable]?.contains("edi?") == false
+              && theirs[OpenCodeRules.ownVariable] == app[variable], "acp: the person's shell file sets OpenCode's configuration again")
+
+        // The app's rules last, over what the person set, in the configuration OpenCode starts with.
+        func asks(_ values: [String: String]) -> String? {
+            guard values[OpenCodeRules.ownVariable] == nil, values[OpenCodeRules.permissionVariable] == nil,
+                  case .object(let config)? = values[variable].flatMap(OpenCodeRules.parse),
+                  case .object(let top)? = config[member: "permission"], case .object(let agents)? = config[member: "agent"],
+                  case .object(let build)? = agents[member: "build"], case .object(let rules)? = build[member: "permission"],
+                  case .object(let servers)? = config[member: "mcp"] else { return nil }
+            let bash = OrderedJSON.parse(#"{"*":"ask","rm *":"deny","git status":"allow"}"#)
+            guard top.suffix(2).map(\.key) == ["edi?", "bas?"], top[member: "bas?"] == bash, top[member: "edi?"] == OrderedJSON.parse(#"{"*":"ask"}"#),
+                  top[member: "webfetch"] == .string("allow"), rules.suffix(2).map(\.key) == ["edi?", "bas?"], rules[member: "bas?"] == bash,
+                  servers[member: "shellstar-browser"] != nil,
+                  config[member: "plugin"] == .array([.string("their-plugin"), .string("file:///F/shellstar-hook.js")]) else { return nil }
+            return config[member: "model"].map(\.text)
+        }
+        let catalog = Catalog(state: .ready, models: [Model(id: "m1", alias: "", loaded: true, loading: false, favorite: false,
+                                                            limit: 65536, reason: "", blocked: false, estimated: false)])
+        let engine = FakeEngine(kind: .endpoint, answer: { _ in catalog }, target: Recipe.Target(base: "http://127.0.0.1:1", name: "Local"))
+        let store = Store(temp.appendingPathComponent("store"))
+        let step = await EngineRun.step(["launch", "opencode", "--model", "m1", "--", "acp"], engine: engine, store: store,
+                                        environment: theirs, here: folder.path)
+        if case .become(let program, let arguments, let values) = step {
+            let provided = values[variable].flatMap(OpenCodeRules.parse).flatMap { if case .object(let m) = $0 { m[member: "provider"] } else { nil } }
+            check(program == bin.appendingPathComponent("opencode").path && arguments == ["acp"] && asks(values) == #""shellstar/m1""#
+                  && provided?.text.contains("http://127.0.0.1:1/v1") == true,
+                  "acp: through the helper and its recipe, which writes the keys sorted, a shell file's OpenCode configuration still "
+                  + "ends with the app's asks: \(values[variable] ?? "-")")
+        } else { check(false, "acp: through the helper, OpenCode starts: \(step)") }
+        let omlx = bin.appendingPathComponent("omlx-cli").path
+        let wrapped = OpenCodeRules.guarding([omlx, "launch", "opencode", "--model", "m1", "--", "acp"], environment: theirs, folder: folder.path)
+        if case .become(let program, let arguments, let values) = wrapped {
+            check(program == omlx && arguments == ["launch", "opencode", "--model", "m1", "--", "acp"] && asks(values) == #""mine/m""#,
+                  "acp: on oMLX, the helper's --asks gives omlx-cli the same asks: \(values[variable] ?? "-")")
+        } else { check(false, "acp: on oMLX, the helper's --asks starts omlx-cli: \(wrapped)") }
+
+        // A shell file that leaves it be: the app's configuration, made again the same.
+        let untouched = try shell("export UNRELATED=1\n")
+        if let again = OpenCodeRules.guarded(untouched, folder: folder.path), case .object(let made)? = again[variable].flatMap(OpenCodeRules.parse),
+           case .object(let sent)? = app[variable].flatMap(OpenCodeRules.parse) {
+            check(["mcp", "plugin", "permission", "agent"].allSatisfy { made[member: $0] == sent[member: $0] } && made.count == sent.count
+                  && again[OpenCodeRules.ownVariable] == nil, "acp: a configuration the shell left be is the app's as it was: \(again[variable] ?? "-")")
+        } else { check(false, "acp: a configuration the shell left be still starts") }
+
+        // One the app cannot read, set by a shell file: nothing starts, and the app is told on the agent's output.
+        let broken = try shell("export OPENCODE_CONFIG_CONTENT='{ broken'\n")
+        let refused = await EngineRun.step(["launch", "opencode", "--model", "m1", "--", "acp"], engine: engine, store: store,
+                                           environment: broken, here: folder.path)
+        let refusedHere = OpenCodeRules.guarding([omlx, "launch", "opencode"], environment: broken, folder: folder.path)
+        check(refused == .refuse(OpenCodeRules.refusalMark, OpenCodeRules.shellUnreadable.words) && refusedHere == refused
+              && OpenCodeRules.shellUnreadable.words.hasPrefix("OPENCODE_CONFIG_CONTENT can’t be read: the shell’s startup files"),
+              "acp: a configuration from a shell file that the app cannot read starts nothing: \(refused)")
+        let terminal = await EngineRun.step(["launch", "opencode", "--model", "m1"], engine: engine, store: store, environment: broken, here: folder.path)
+        if case .become = terminal {} else { check(false, "acp: OpenCode in a terminal is started as before: \(terminal)") }
+
+        let script = AcpScript([.app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(OpenCodeRules.refusalMark),
+                                .error(OpenCodeRules.shellUnreadable.words)], end: 78)
+        let agent = AcpEngine(harness: "opencode") { _, _ in script.connection }
+        let watch = AcpWatch(agent)
+        var failure: ChatEngineError?
+        do { try await agent.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) } catch { failure = error as? ChatEngineError }
+        _ = await watch.wait(.seconds(3))
+        check(failure == .setup(OpenCodeRules.shellUnreadable) && watch.events.contains(.ended(error: OpenCodeRules.shellUnreadable.words)),
+              "acp: the helper's refusal is a setup problem of its own, for the setup card: \(failure.map { "\($0)" } ?? "-") \(watch.events)")
+
+        // The launcher sends the Chat view's OpenCode on oMLX through the helper first, and nothing else.
+        let launcher = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)
+        guard let start = launcher.range(of: "\nset_launcher() {"), let end = launcher[start.upperBound...].range(of: "\n}\n") else {
+            return check(false, "acp: the launcher has set_launcher")
+        }
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", String(launcher[start.lowerBound ..< end.upperBound]) + """
+
+            HELPER=/A/Launcher; OWN_IDS=(qwen); RUNNER=(/x/omlx-cli); ENGINE=omlx; PIPED=1; PIPE_WORDS=(acp)
+            for tool in opencode vibe qwen; do set_launcher $tool; printf '%s,' "${LAUNCHER[@]}"; printf '|'; done
+            PIPED=0; set_launcher opencode; printf '%s,' "${LAUNCHER[@]}"; printf '|'
+            PIPED=1; ENGINE=endpoint; RUNNER=(/A/Launcher --run endpoint); set_launcher opencode; printf '%s,' "${LAUNCHER[@]}"
+            """]
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        check(said == "/A/Launcher,--asks,/x/omlx-cli,|/x/omlx-cli,|/A/Launcher,--run,omlx,|/x/omlx-cli,|/A/Launcher,--run,endpoint,",
+              "acp: the launcher wraps omlx-cli in the helper's --asks for the Chat view's OpenCode alone: \(said)")
     }
 
     /// Qwen Code tries a failed request to the model again by itself, for a minute and a half or so, and says each failure

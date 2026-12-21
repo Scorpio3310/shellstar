@@ -37,6 +37,8 @@ actor AcpEngine: ChatEngine {
     static let errorLines = 20
     /// What the launcher writes to standard error before the words it left out (see `acp_folder_words` there).
     static let leftOutMark = "shellstar-left-out:"
+    /// The helper's line on the agent's output for an agent it did not start (see `OpenCodeRules.refusalMark`).
+    static let refusalMark = Data(OpenCodeRules.refusalMark.utf8)
     /// The largest picture sent with a message.
     static let imageLimit = 20 << 20
 
@@ -141,6 +143,8 @@ actor AcpEngine: ChatEngine {
     private var errors: [String] = []
     private var stopping = false, ended = false
     private var reason: String?
+    /// Why the helper did not start the agent, when it said so.
+    private var refused: ChatSetupProblem?
 
     /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
@@ -547,7 +551,11 @@ actor AcpEngine: ChatEngine {
     private func take(_ piece: ChatPipe.Output, of program: Int) {
         guard !ended, program == generation else { return }
         switch piece {
-        case .line(let data): read(Acp.read(data))
+        case .line(let data):
+            // The helper's word that it did not start the agent, whose setup it could not make safe. It is on the
+            // agent's output, which ends before the program's end is heard.
+            if data.elementsEqual(Self.refusalMark) { refused = OpenCodeRules.shellUnreadable; return }
+            read(Acp.read(data))
         case .errorLine(let text):
             // The launcher's word that it left out the folder's own words for the harness's terminal.
             if text.hasPrefix(Self.leftOutMark) {
@@ -960,17 +968,18 @@ actor AcpEngine: ChatEngine {
 
     private func exited(_ status: Int32) {
         guard !quiet else { return }
+        if let refused, !stopping { return finish(error: refused.words, failure: .setup(refused)) }
         guard !stopping, status != 0 else { return finish(error: nil) }
         if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
         let name = Harness.named(harness).name
         finish(error: ChatStop.ended(status, harness: name))
     }
 
-    private func finish(error: String?) {
+    private func finish(error: String?, failure given: ChatEngineError? = nil) {
         guard !ended else { return }
         ended = true
         reason = error
-        let failure = error.map(ChatEngineError.refused) ?? ChatEngineError.notRunning
+        let failure = given ?? error.map(ChatEngineError.refused) ?? ChatEngineError.notRunning
         for waiter in waiters.values { waiter.resume(throwing: failure) }
         waiters = [:]
         approvals = [:]

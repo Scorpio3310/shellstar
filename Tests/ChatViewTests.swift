@@ -127,6 +127,7 @@ extension Tests {
         try await chatViewMenu(root)
         try await chatViewKeys(root)
         chatReadingType()
+        chatReadingSteps()
         try await chatSpeed(root)
         chatViewScroll()
         try await chatViewFollows(root)
@@ -169,16 +170,16 @@ extension Tests {
               "The column: the message, the thinking, the read and the test in one group, the words, the edit and the command that waits, and the approval")
         guard case .tools(let first) = blocks[2], case .tools(let second) = blocks[4] else { return check(false, "Two groups of tool calls") }
         var folds = ChatFolds()
-        check(folds.opens("bash-1", in: first) && !folds.opens("read-1", in: first) && folds.opens("edit-1", in: second)
+        check(folds.opens("bash-1", in: first) && !folds.opens("read-1", in: first) && !folds.opens("edit-1", in: second)
               && !folds.opens("bash-2", in: second),
-              "Of the read and the test, the test that failed is open; of the edit and the waiting command, the edit")
+              "The test that failed is open by itself; the read, the edit and the waiting command are a line each")
         folds.toggle("read-1", in: first)
-        check(folds.opens("read-1", in: first) && !folds.opens("bash-1", in: first) && folds.opens("edit-1", in: second),
-              "Opening the read closes the test beside it, and leaves the other group as it was: only the one looked at is open")
+        check(folds.opens("read-1", in: first) && folds.opens("bash-1", in: first), "Opening the read leaves the test beside it as it was: nothing else moves")
         folds.toggle("read-1", in: first)
-        check(!folds.opens("read-1", in: first) && !folds.opens("bash-1", in: first), "Closed again, nothing in the group opens by itself")
+        folds.toggle("bash-1", in: first)
+        check(!folds.opens("read-1", in: first) && !folds.opens("bash-1", in: first) && !folds.opens("bash-1", in: first, live: true), "Closed, they stay closed")
         folds.toggle("edit-1", in: second)
-        check(!folds.opens("edit-1", in: second), "An edit that is open closes")
+        check(folds.opens("edit-1", in: second), "An edit opens")
         check(folds.shows("think-1", standard: false) == false && { var f = folds; f.flip("think-1"); return f.shows("think-1", standard: false) }(),
               "Thinking starts closed and opens")
         check(!ChatFolds.opensThinking(ChatThinking(text: "…", streaming: false)) && ChatFolds.opensThinking(ChatThinking(text: "", summary: "**Plan.**", streaming: false)),
@@ -189,9 +190,11 @@ extension Tests {
         running.apply(.toolFinished(id: "a", output: "boom", failed: true))
         running.apply(.toolStarted(id: "b", name: "Bash", kind: .execute, title: "npm run build"))
         running.apply(.toolOutputDelta(id: "b", "compiling…"))
-        check(ChatFolds.standard(running.turns[0].items) == "b", "A command that runs and prints is the one open, over one that failed before it")
+        check(ChatFolds.standard(running.turns[0].items, live: true) == ["a"] && ChatFolds.standard(running.turns[0].items) == ["a"],
+              "A command that failed is open while the next one runs")
         running.apply(.toolFinished(id: "b", output: "built", failed: false))
-        check(ChatFolds.standard(running.turns[0].items) == nil, "Once a later command goes well, the one that failed closes")
+        check(ChatFolds.standard(running.turns[0].items, live: true) == ["a"], "It stays open before the person's eyes once a later one goes well: nothing in view closes by itself")
+        check(ChatFolds.standard(running.turns[0].items).isEmpty, "And is closed when they have moved on, as it was put right")
 
         let codex = cartTranscript(CartScript().codex, harness: "codex")
         let ends = ChatBlock.of(codex.turns)
@@ -200,8 +203,11 @@ extension Tests {
         check(files.map(\.path) == [CartScript().folder + "/src/lib/cart.ts", CartScript().folder + "/src/lib/cart.test.ts"]
               && files.map(\.added) == [2, 4] && files.map(\.removed) == [1, 0],
               "A finished Codex turn ends with its changes, file by file")
-        check(!ChatBlock.of(cartTranscript(CartScript().claude).turns).contains { if case .changes = $0 { true } else { false } },
-              "A turn that runs has no list of changes yet, and one edit in Claude Code shows where it was made")
+        var one = cartTranscript(CartScript().claude)
+        func changes() -> [DiffModel]? { ChatBlock.of(one.turns).lazy.compactMap { if case .changes(_, let files) = $0 { files } else { nil } }.first }
+        check(changes() == nil, "A turn that runs has no list of changes yet")
+        one.apply(.turnEnded(.endTurn, usage: nil))
+        check(changes()?.count == 1, "Once it is over, one file that it edited is said too: the edit itself is a line among the steps")
         // A subagent's steps stay inside the call that started them, and a plan shows once, as it is now.
         var agent = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: large, permission: .ask))
         agent.apply(.toolStarted(id: "task", name: "Task", kind: .other, title: "Look through the tests"))
@@ -474,7 +480,7 @@ extension Tests {
         let denied = call("bash-1", chat)
         check(denied.map { $0.status == .failed && $0.denied } == true && denied.flatMap(ChatToolSummary.of) == ChatToolSummary(text: "Denied", tone: .plain),
               "A call the person denied reads Denied, in quiet ink: \(String(describing: denied.flatMap(ChatToolSummary.of)))")
-        check(ChatFolds.standard(chat.turns[0].items) == nil, "A denied call does not open by itself as a failure does")
+        check(ChatFolds.standard(chat.turns[0].items, live: true).isEmpty && ChatFolds.standard(chat.turns[0].items).isEmpty, "A denied call does not open by itself as a failure does")
         chat.apply(.toolStarted(id: "bash-2", name: "Bash", kind: .execute, title: "./build.sh"))
         chat.apply(.approval(id: "ask-2", ChatApproval(tool: "bash-2", kind: .execute, summary: "Run ./build.sh")))
         // The person stops the turn while it asks: the engine says so first, and Claude Code then gives the call back failed.

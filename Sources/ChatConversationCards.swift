@@ -4,26 +4,25 @@ import AppKit
 // The cards of the reading column: tool calls in groups, a short diff, an approval and a question in the flow of the
 // conversation, and what a turn changed.
 
-/// Tool calls one after another, in one card with a line each. One of them is open at most (see `ChatFolds`).
+/// Tool calls one after another, a line each, without a frame: they are how the answer came about, not the answer.
 struct ChatToolGroup: View {
     let conversation: ChatSessionController
     let items: [ChatItem]
+    /// The turn runs, or ended before the person's eyes: nothing in it closes by itself.
+    var live = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
                 if case .tool(let call) = item.content {
-                    if index > 0 { Divider().padding(.leading, 12) }
                     ChatToolRow(conversation: conversation, id: item.id, call: call,
-                                open: conversation.folds.opens(item.id, in: items),
+                                open: conversation.folds.opens(item.id, in: items, live: live),
                                 children: steps(under: item.id, call)) {
-                        withAnimation(ChatMotion.snappy) { conversation.folds.toggle(item.id, in: items) }
+                        withAnimation(ChatMotion.snappy) { conversation.folds.toggle(item.id, in: items, live: live) }
                     }
                 }
             }
         }
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
     }
 
     /// The steps of the agent that a call started. A command, a file or a search starts none, and does not ask: whoever
@@ -52,7 +51,7 @@ struct ChatToolRow: View {
         let opens = ChatToolWords.opens(call)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                line(opens: opens).contentShape(Rectangle())
+                ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens) { line }
             }
             .buttonStyle(.plain)
             .allowsHitTesting(opens)
@@ -60,7 +59,8 @@ struct ChatToolRow: View {
             .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
             .accessibilityValue(ChatToolSummary.of(call)?.text ?? "")
             .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
-            if open { opened.padding(.horizontal, 10).padding(.bottom, 10) }
+            // Under the words of its line, clear of the marks' column.
+            if open { opened.padding(.leading, ChatStep.indent).padding(.top, 2).padding(.bottom, 8) }
         }
     }
 
@@ -84,37 +84,28 @@ struct ChatToolRow: View {
         }
     }
 
-    private func line(opens: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: ChatToolWords.symbol(call.kind))
-                .font(type.stepFont).foregroundStyle(ChatInk.secondary).frame(width: 16)
-            Text(ChatToolWords.verb(call)).fontWeight(.semibold).fixedSize()
-            // Commands and paths in the code font; what a subagent was set to do in words.
-            Text(ChatToolWords.title(call, folder: conversation.folder))
-                .font(ChatToolWords.prose(call) ? type.stepFont : type.codeFont).foregroundStyle(ChatInk.secondary)
-                .lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 8)
-            if children > 0 {
-                Text(children == 1 ? "1 step" : "\(children) steps").foregroundStyle(ChatInk.secondary).fixedSize()
-            }
-            if call.status == .running || call.status == .pending && call.inputState == .streaming {
-                ProgressView().controlSize(.mini)
-            } else if call.status == .pending {
-                Text("Waiting").foregroundStyle(ChatColumn.asking).fixedSize()
-            }
-            if call.kind == .edit, call.status != .failed, !call.diffs.isEmpty {
-                ChatCounts(added: call.diffs.reduce(0) { $0 + $1.added }, removed: call.diffs.reduce(0) { $0 + $1.removed })
-            } else if let summary = ChatToolSummary.of(call) {
-                Text(summary.text).monospacedDigit().fixedSize()
-                    .foregroundStyle(summary.tone == .bad ? AnyShapeStyle(ChatColumn.removed) : summary.tone == .good ? AnyShapeStyle(ChatColumn.added) : AnyShapeStyle(ChatInk.secondary))
-            }
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .opacity(opens ? 1 : 0)
+    /// The call in a line: "Ran npm test  12 passed". What came of it follows what it was, for the eye to read on.
+    @ViewBuilder private var line: some View {
+        Text(ChatToolWords.verb(call)).fontWeight(.medium).fixedSize()
+        // Commands and paths in the code font; what a subagent was set to do in words.
+        Text(ChatToolWords.title(call, folder: conversation.folder))
+            .font(ChatToolWords.prose(call) ? type.stepFont : type.outputFont)
+            .lineLimit(1).truncationMode(.middle)
+            .padding(.leading, -3)
+        if children > 0 {
+            Text(children == 1 ? "1 step" : "\(children) steps").fixedSize()
         }
-        .font(type.stepFont)
-        .padding(.horizontal, 12).frame(minHeight: 32)
+        if call.status == .running || call.status == .pending && call.inputState == .streaming {
+            ProgressView().controlSize(.mini)
+        } else if call.status == .pending {
+            Text("Waiting").foregroundStyle(ChatInk.warning).fixedSize()
+        }
+        if call.kind == .edit, call.status != .failed, !call.diffs.isEmpty {
+            ChatCounts(added: call.diffs.reduce(0) { $0 + $1.added }, removed: call.diffs.reduce(0) { $0 + $1.removed })
+        } else if let summary = ChatToolSummary.of(call) {
+            Text(summary.text).monospacedDigit().fixedSize()
+                .foregroundStyle(summary.tone == .bad ? ChatColumn.removed : summary.tone == .good ? ChatColumn.added : ChatInk.secondary)
+        }
     }
 }
 
@@ -634,16 +625,13 @@ struct ChatApprovalCard: View {
     private var answered: some View {
         let allowed = approval.taken.map(\.kind.allows) ?? false
         let said = conversation.feedback[id].map { " · “\($0)”" } ?? ""
-        return Label {
+        return ChatStepLine(symbol: allowed ? "checkmark.circle" : "xmark.circle", opens: false) {
             // The harness's own words for the answer that was given, where it has them.
             Text((approval.taken?.label ?? ChatApprovalWords.resolved(approval, harness: conversation.harness)) + ": "
                  + ChatMarks.shown(ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder)) + said)
                 .lineLimit(1).truncationMode(.middle)
-        } icon: {
-            Image(systemName: allowed ? "checkmark.circle" : "xmark.circle")
-                .foregroundStyle(allowed ? AnyShapeStyle(ChatColumn.added) : AnyShapeStyle(ChatInk.secondary))
         }
-        .font(type.stepFont).foregroundStyle(ChatInk.secondary)
+        .accessibilityElement(children: .combine)
     }
 
     private func answer(_ answer: ChatApprovalWords.Answer) {
@@ -911,19 +899,13 @@ struct ChatPlanLine: View {
         // A match of find inside the plan opens it.
         let found = mark.map { mark in ChatMarkdown.segments(plan).contains { $0.searchable.map { !ChatFinding.ranges(of: mark.query, in: $0).isEmpty } ?? false } } ?? false
         let open = conversation.folds.shows(id, standard: false) || found
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Button {
                 withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: accepted ? "checkmark.circle" : "list.bullet.clipboard")
-                        .foregroundStyle(accepted ? AnyShapeStyle(ChatColumn.added) : AnyShapeStyle(ChatInk.secondary))
+                ChatStepLine(symbol: accepted ? "checkmark.circle" : "list.bullet.clipboard", open: open) {
                     Text(words).lineLimit(1).truncationMode(.tail)
-                    Image(systemName: "chevron.right").imageScale(.small).font(.caption.weight(.semibold))
-                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
-                .font(type.stepFont).foregroundStyle(ChatInk.secondary)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(words)
@@ -1004,8 +986,8 @@ struct ChatQuestionCard: View {
 
     var body: some View {
         if question.pending { card } else {
-            Label(ChatAnswers.resolved(question), systemImage: "questionmark.bubble")
-                .font(type.stepFont).foregroundStyle(ChatInk.secondary).lineLimit(2)
+            ChatStepLine(symbol: "questionmark.bubble", opens: false) { Text(ChatAnswers.resolved(question)).lineLimit(2) }
+                .accessibilityElement(children: .combine)
         }
     }
 
@@ -1092,15 +1074,20 @@ struct ChatChangesCard: View {
     @Environment(\.chatType) private var type
 
     var body: some View {
-        let open = conversation.folds.shows(id, standard: false)
+        let open = conversation.folds.shows(id, standard: false), one = files.count == 1 ? files[0] : nil
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) { conversation.folds.flip(id) }
+                    withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
-                        Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").fontWeight(.semibold)
+                        Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: ChatStep.mark).accessibilityHidden(true)
+                        // One file is named here, and has no line of its own under it.
+                        Text(one == nil ? "\(files.count) files changed" : "Changed").fontWeight(.medium).fixedSize()
+                        if let one {
+                            Text(ChatToolWords.short(one.path, folder: conversation.folder)).font(type.outputFont).foregroundStyle(ChatInk.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
                         ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
@@ -1110,7 +1097,8 @@ struct ChatChangesCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(open ? "Hides the changes" : "Shows the changes")
-                Spacer()
+                if let one, ChatChanges.outside(one.path, folder: conversation.folder) { ChatFileBadge(words: ChatFileBadge.outsideWords) }
+                Spacer(minLength: 8)
                 // With nothing taken back, what this turn changed stands. The whole chat's changes are not worked out for
                 // that: they are other ones at every word that comes.
                 if conversation.reverted.isEmpty || !conversation.standing.isEmpty {
@@ -1120,7 +1108,7 @@ struct ChatChangesCard: View {
                 }
             }
             .font(type.stepFont)
-            VStack(alignment: .leading, spacing: 4) {
+            if one == nil { VStack(alignment: .leading, spacing: 4) {
                 ForEach(files, id: \.path) { file in
                     HStack {
                         ChatPathLink(path: file.path, shown: ChatToolWords.short(file.path, folder: conversation.folder))
@@ -1135,7 +1123,7 @@ struct ChatChangesCard: View {
                     }
                 }
             }
-            .padding(.leading, 24)
+            .padding(.leading, ChatStep.indent) }
             if open {
                 ForEach(files, id: \.path) { file in ChatDiffView(diff: file, path: true, folder: conversation.folder) }
             }

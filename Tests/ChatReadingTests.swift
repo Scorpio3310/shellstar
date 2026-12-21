@@ -101,6 +101,43 @@ extension Tests {
         check(place == 0 && (again.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 15, "Code at another size is made again from its start")
     }
 
+    /// The steps of the work, a line each, and the room over what stands apart from them.
+    @MainActor static func chatReadingSteps() {
+        var chat = readingTranscript()
+        chat.call("a", .read, "/p/a.ts")
+        chat.apply(.thinking(id: "think", text: "Hm.", summary: nil))
+        chat.call("b", .execute, "npm test", failed: true)
+        chat.apply(.text(id: "say", "And now:"))
+        chat.call("c", .execute, "npm test")
+        chat.apply(.text(id: "done", "Fixed."))
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        chat.apply(.turnStarted(id: "t2"))
+        chat.apply(.user(id: "u2", ChatUserMessage(text: "Go on")))
+        let room = Dictionary(uniqueKeysWithValues: ChatBlock.placed(chat.turns).map { ($0.id, $0.above) })
+        check(room["u"] == 0 && room["tools:a"] == 14 && room["think"] == 0 && room["tools:b"] == 0 && room["say"] == 12 && room["tools:c"] == 12
+              && room["footer:t"] == 6 && room["u2"] == 18, "Steps are one list, words stand apart from it, and a message begins the next part: \(room)")
+        let kept = ChatBlock.Kept()
+        _ = ChatBlock.placed(chat.turns, kept: kept)
+        check(ChatBlock.placed(chat.turns, kept: kept) == ChatBlock.placed(chat.turns), "The room is the same with the blocks kept")
+        let last = ChatBlock.of(chat.turns).last
+        check(ChatRhythm.live(after: last) == 14 && ChatRhythm.live(after: ChatBlock.of([ChatTurn(id: "x", items: [chat.item("a")!])]).last) == 0,
+              "The line of what goes on is the next step under steps")
+
+        var folds = ChatFolds()
+        folds.watch("t")
+        folds.watch("t2")
+        folds.settle(but: "t2")
+        check(folds.watched == ["t2"], "A message sent settles the turns that are over, and not the one that runs")
+    }
+
+    /// A turn that a person's message began, to be filled.
+    static func readingTranscript(_ harness: String = "claude") -> ChatTranscript {
+        var chat = ChatTranscript(session: ChatSession(harness: harness, folder: "/p", model: large, permission: .ask))
+        chat.apply(.turnStarted(id: "t"))
+        chat.apply(.user(id: "u", ChatUserMessage(text: "Fix it")))
+        return chat
+    }
+
     static func renderReading(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
         let folder = state.projects.first { $0.path.hasSuffix("/coffee-store") }?.path ?? state.projects[0].path
         let terminals = state.terminals
@@ -244,5 +281,18 @@ extension Tests {
         try render(window, "ChatView-ReadPaths-" + suffix, CGSize(width: 740, height: 1000))
         terminals.close(paths)
         state.recent = [:]
+    }
+}
+
+private extension ChatTranscript {
+    /// A tool call that is over, which the person let through with `asks` when it asked.
+    mutating func call(_ id: String, _ kind: ChatToolCall.Kind, _ title: String, failed: Bool = false, asks: ChatApproval.Option? = nil) {
+        apply(.toolStarted(id: id, name: kind == .execute ? "Bash" : kind == .read ? "Read" : "Tool", kind: kind, title: title))
+        if kind == .execute { apply(.toolInput(id: id, "{\"command\":\"\(title)\"}")) }
+        if let asks {
+            apply(.approval(id: "ask-" + id, ChatApproval(tool: id, kind: kind, summary: title, options: [.once, .session, .deny])))
+            apply(.approvalResolved(id: "ask-" + id, .chosen(asks)))
+        }
+        apply(.toolFinished(id: id, output: failed ? "boom" : "fine", failed: failed))
     }
 }

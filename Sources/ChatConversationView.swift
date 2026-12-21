@@ -89,24 +89,28 @@ struct ChatConversationView: View {
         // Where the turns read from the harness's records end.
         let seam = conversation.restoredTurn.flatMap { turn in placed.last { $0.turn == turn }?.id }
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            // Each block has its own room over it (see `ChatRhythm`).
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if blocks.isEmpty { opening }
                 ForEach(placed) { entry in
                     VStack(alignment: .leading, spacing: 14) {
                         ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
-                                      shown: entry.turn == hovered || entry.turn == newest)
+                                      shown: entry.turn == hovered || entry.turn == newest,
+                                      live: conversation.folds.watched.contains(entry.turn))
                             .environment(\.chatFindMark, ChatFinding.mark(entry.id, query: looking, chosen: chosen))
                             .environment(\.chatEditing, edited)
                             .opacity(going.contains(entry.id) && entry.id != edited ? 0.4 : 1)
                             .onHover { inside in hover(entry.turn, inside) }
                         if entry.id == seam { ChatSeam(text: "Earlier, from the last session") }
                     }
+                    .padding(.top, entry.above)
                     .id(entry.id)
                 }
                 // Under the words that come: what the turn does, how fast and how long it has taken (see
                 // ChatTurnMeter.swift). A finished turn's figures are in its reply's row.
                 if conversation.running, conversation.turnBegan != nil {
-                    ChatPhaseLine(state: state, chat: chat, conversation: conversation).id("progress")
+                    ChatPhaseLine(state: state, chat: chat, conversation: conversation)
+                        .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
@@ -151,6 +155,13 @@ struct ChatConversationView: View {
             withAnimation(ChatMotion.snappy) { position.scrollTo(id: chosen.block, anchor: .center) }
         }
         .onAppear { toEnd(settled: true) }
+        // What opened by itself in a turn stays open while the person may be reading it: until they send a message, or
+        // open the chat again.
+        .onChange(of: conversation.transcript.openTurn?.id, initial: true) { _, open in
+            if let open { conversation.folds.watch(open) }
+        }
+        .onChange(of: conversation.sends) { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        .onAppear { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
         .overlay(alignment: .bottom) {
@@ -362,6 +373,8 @@ struct ChatBlockView: View {
     let block: ChatBlock
     /// The pointer is over the block's turn, or it is the newest: its reply's actions show.
     var shown = false
+    /// The block's turn runs, or ended before the person's eyes (`ChatFolds.watched`).
+    var live = false
 
     var body: some View {
         switch block {
@@ -377,7 +390,7 @@ struct ChatBlockView: View {
         case .thinking(let item, let thinking):
             ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking)
         case .tools(let items):
-            ChatToolGroup(conversation: conversation, items: items)
+            ChatToolGroup(conversation: conversation, items: items, live: live)
         case .approval(let item, let approval):
             if let plan = approval.plan {
                 ChatPlanCard(state: state, chat: chat, conversation: conversation, id: item.id, approval: approval, plan: plan)
@@ -483,7 +496,6 @@ struct ChatUserBubble: View {
                 }
             }
         }
-        .padding(.top, 6)
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Copy Message") { ChatCopy.put(said) }
@@ -513,28 +525,31 @@ struct ChatReplyFooter: View {
     @Environment(\.chatType) private var type
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: ChatStep.gap) {
             // Stopped, whether or not the pointer is over it: a reply cut short reads as whole otherwise.
             if Self.stopped(turn, in: conversation) {
-                Label("Stopped", systemImage: "stop.circle")
-                    .font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.trailing, 6)
-                    .help("You stopped this turn")
+                HStack(spacing: ChatStep.gap) {
+                    Image(systemName: "stop.circle").font(type.stepFont).frame(width: ChatStep.mark).accessibilityHidden(true)
+                    Text("Stopped").font(type.metaFont)
+                }
+                .foregroundStyle(ChatInk.secondary)
+                .help("You stopped this turn")
             }
-            Group {
-                if !words.isEmpty { ChatCopyButton(text: words, label: "Copy Reply") }
+            HStack(spacing: ChatStep.gap) {
+                // Its mark stands in the steps' column, and its ground under the pointer around it.
+                if !words.isEmpty { ChatCopyButton(text: words, label: "Copy Reply").padding(.horizontal, (ChatStep.mark - 24) / 2) }
                 if let began = conversation.seen[turn] {
                     let took = conversation.took[turn], figures = conversation.meter.figures[turn]
                     let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), took.map(ChatTimes.length), figures?.speed]
                     Text(parts.compactMap { $0 }.joined(separator: " · "))
-                        .font(type.metaFont).monospacedDigit().foregroundStyle(ChatInk.secondary).padding(.leading, 6)
+                        .font(type.metaFont).monospacedDigit().foregroundStyle(ChatInk.secondary)
                         .help(ChatReplyFooter.help(took: took, figures: figures))
                 }
             }
             .opacity(shown ? 1 : 0)
             Spacer(minLength: 0)
         }
-        .frame(height: 20)
-        .padding(.top, -8)
+        .frame(minHeight: 20)
         .animation(.easeOut(duration: 0.12), value: shown)
     }
 
@@ -651,25 +666,22 @@ struct ChatThinkingView: View {
     var body: some View {
         let summary = thinking.summary.flatMap { $0.isEmpty ? nil : $0 }
         let open = conversation.folds.shows(id, standard: ChatFolds.opensThinking(thinking))
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: summary == nil ? "brain" : "text.bubble").imageScale(.small)
-                    Text(summary == nil ? ChatProgress.thought(thinking, seconds: conversation.thought[id]) : "Reasoning summary")
-                    Image(systemName: "chevron.right").imageScale(.small).font(.caption.weight(.semibold))
-                        .rotationEffect(.degrees(open ? 90 : 0))
+                ChatStepLine(symbol: summary == nil ? "brain" : "text.bubble", open: open) {
+                    Text(summary == nil ? ChatProgress.thought(thinking, seconds: conversation.thought[id]) : "Reasoning summary").lineLimit(1)
                 }
-                .foregroundStyle(ChatInk.secondary).font(type.stepFont)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(open ? "Hide thinking" : "Show thinking")
             if open {
+                // Under the words of its line, behind a bar that goes down from the mark.
                 ChatMarkdownView(text: summary ?? thinking.text, streaming: false, secondary: true, size: type.step)
-                    .padding(.leading, 11)
-                    .overlay(alignment: .leading) { Capsule().fill(ChatColumn.bar).frame(width: 2) }
+                    .padding(.leading, ChatStep.indent)
+                    .overlay(alignment: .leading) { Capsule().fill(ChatColumn.bar).frame(width: 2).padding(.leading, ChatStep.mark / 2 - 1) }
+                    .padding(.top, 2).padding(.bottom, 8)
             }
         }
     }
@@ -817,15 +829,7 @@ struct ChatCallAsText: View {
             Button {
                 withAnimation(ChatMotion.snappy) { open.toggle() }
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "curlybraces").foregroundStyle(ChatInk.secondary).frame(width: 16).accessibilityHidden(true)
-                    Text("The model wrote a tool call as text").foregroundStyle(ChatInk.secondary)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                }
-                .font(type.stepFont).contentShape(Rectangle())
+                ChatStepLine(symbol: "curlybraces", open: open) { Text("The model wrote a tool call as text") }
             }
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Open" : "Closed")
@@ -842,6 +846,49 @@ struct ChatCallAsText: View {
     }
 }
 
+/// The grid of every line that is not the model's words: thinking, tool calls, notes, a reply's figures. A mark in a
+/// column of its own at the text's left edge, and the words after it, all at one place.
+enum ChatStep {
+    static let mark: CGFloat = 16
+    static let gap: CGFloat = 8
+    static var indent: CGFloat { mark + gap }
+    /// How far the ground under the pointer reaches past the column's edges.
+    static let reach: CGFloat = 8
+    static func height(_ type: ChatType) -> CGFloat { type.step + 14 }
+}
+
+/// A line of the work: its mark, its words, and under the pointer a ground and, where it opens, a chevron, which stays
+/// while it is open, or always on a line that stands for others (`holds`).
+struct ChatStepLine<Words: View>: View {
+    let symbol: String
+    var open = false
+    var opens = true
+    var holds = false
+    @ViewBuilder let words: () -> Words
+    @State private var over = false
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        HStack(spacing: ChatStep.gap) {
+            Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
+            words()
+            Image(systemName: "chevron.right").font(.system(size: type.step - 3, weight: .semibold))
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .opacity(opens && (open || over || holds) ? 1 : 0)
+                .accessibilityHidden(true)
+        }
+        .font(type.stepFont).foregroundStyle(ChatInk.secondary)
+        .frame(maxWidth: .infinity, minHeight: ChatStep.height(type), alignment: .leading)
+        .background {
+            if opens, over {
+                RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).fill(ChatColumn.well).padding(.horizontal, -ChatStep.reach)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { over = $0 }
+    }
+}
+
 /// Something the program or the app said about the chat.
 struct ChatNoteView: View {
     let note: ChatNote
@@ -852,13 +899,15 @@ struct ChatNoteView: View {
     }
 
     private var line: some View {
-        Label {
-            Text(words).textSelection(.enabled)
-        } icon: {
+        HStack(alignment: .firstTextBaseline, spacing: ChatStep.gap) {
             Image(systemName: note.level == .error ? "xmark.octagon.fill" : note.level == .warning ? "exclamationmark.triangle.fill" : "info.circle")
                 .foregroundStyle(note.level == .error ? ChatInk.critical : note.level == .warning ? ChatInk.warning : ChatInk.secondary)
+                .frame(width: ChatStep.mark)
+            Text(words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
         .font(type.stepFont).foregroundStyle(ChatInk.secondary)
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
     }
 
     private var words: String {

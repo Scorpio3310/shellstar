@@ -16,7 +16,7 @@ enum ChatBlock: Identifiable, Equatable {
     case plan(ChatItem, [ChatTodo])
     case notice(ChatItem, ChatNote)
     case compaction(ChatItem, ChatCompaction)
-    /// What a finished turn changed, file by file, when the harness says it as a whole or it was more than one file.
+    /// What a finished turn changed, file by file.
     case changes(turn: String, [DiffModel])
     /// A plan the model put to the person that has no card of its own: Claude Code's ExitPlanMode as its records
     /// have it, with the call, whose end says how it was answered.
@@ -45,6 +45,8 @@ enum ChatBlock: Identifiable, Equatable {
     struct Placed: Identifiable, Equatable {
         var block: ChatBlock
         var turn: String
+        /// The room over it (see `ChatRhythm`).
+        var above: CGFloat = 0
         var id: String { block.id }
     }
 
@@ -59,16 +61,22 @@ enum ChatBlock: Identifiable, Equatable {
     static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil) -> [Placed] {
         kept?.match(folder, reverted, turns)
         var placed: [Placed] = []
+        /// A turn's first block stands from the end of the turn before it.
+        func add(_ own: [Placed]) {
+            let first = placed.count, before = placed.last.map { ChatRhythm.part($0.block) }
+            placed += own
+            if placed.count > first { placed[first].above = ChatRhythm.gap(before, ChatRhythm.part(placed[first].block)) }
+        }
         for turn in turns {
             // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
-            if let known = kept?.turns[turn.id], known.turn == turn { placed += known.placed; continue }
+            if let known = kept?.turns[turn.id], known.turn == turn { add(known.placed); continue }
             var blocks: [ChatBlock] = []
             of(turn, folder: folder, reverted: reverted, into: &blocks)
-            let own = blocks.map { Placed(block: $0, turn: turn.id) }
+            let own = ChatRhythm.placed(blocks, turn: turn.id)
             kept?.made += 1
             // The turn that runs is another one at every word.
             if !turn.open || turn.id != turns.last?.id { kept?.turns[turn.id] = (turn, own) }
-            placed += own
+            add(own)
         }
         return placed
     }
@@ -154,7 +162,7 @@ enum ChatBlock: Identifiable, Equatable {
         let files = folder.map { ChatChanges.of(turn, in: $0) } ?? ChatChanges.of(turn)
         // A file taken back in Review is no longer what the turn changed; a card left with none goes.
         let left = ChatRevert.remaining(files, reverted: reverted)
-        if turn.stop != nil, !left.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
+        if turn.stop != nil, !left.isEmpty {
             blocks.append(.changes(turn: turn.id, left))
         }
         // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).
@@ -211,49 +219,99 @@ enum ChatCopy {
     }
 }
 
-/// What is open in the reading column. A group of tool calls has one call open at most: the one the person looks at,
-/// else the one that matters by itself (one that runs, else one that failed, else an edit). Thinking starts closed,
-/// a summary of reasoning open, and a turn's list of changes without its diffs.
+/// How far a block stands from the one before it. What belongs together is close: the steps of the work are a list, and
+/// what is said stands apart from them; a message of the person's begins the next part, with the most room over it.
+enum ChatRhythm {
+    enum Part { case person, words, step, card, foot }
+
+    static func part(_ block: ChatBlock) -> Part {
+        switch block {
+        case .user: .person
+        case .text: .words
+        case .thinking, .tools, .proposal, .notice: .step
+        case .approval(_, let approval): approval.pending ? .card : .step
+        case .question(_, let question): question.pending ? .card : .step
+        case .plan, .planned, .changes, .problem, .compaction: .card
+        case .footer: .foot
+        }
+    }
+
+    static func gap(_ before: Part?, _ after: Part) -> CGFloat {
+        switch (before, after) {
+        case (nil, _), (.step, .step): 0
+        case (.foot, .person): 18
+        case (_, .person): 28
+        case (.person, _): 14
+        case (_, .foot): 6
+        case (.words, .words), (.card, .card): 10
+        default: 12
+        }
+    }
+
+    /// The room over the line of what the turn does now: right under the steps it is the next of them.
+    static func live(after block: ChatBlock?) -> CGFloat { gap(block.map(part), .step) }
+
+    /// The turn's blocks, each with its room. A plan of steps is passed over, as it may be the one that shows over the
+    /// composer instead (`ChatSessionController.pinnedPlan`): the steps around it are one list then.
+    static func placed(_ blocks: [ChatBlock], turn: String) -> [ChatBlock.Placed] {
+        var before: Part?
+        return blocks.map { block in
+            let part = part(block), above = gap(before, part)
+            if case .plan = block {} else { before = part }
+            return ChatBlock.Placed(block: block, turn: turn, above: above)
+        }
+    }
+}
+
+/// What is open in the reading column. Every tool call is a line; one that failed opens by itself, and the person opens
+/// and closes any of them. Thinking starts closed, a summary of reasoning open, and a turn's list of changes without its
+/// diffs. Nothing closes by itself while the person may be looking at it.
 struct ChatFolds: Equatable, Sendable {
-    /// The tool call the person opened.
-    private(set) var looked: String?
-    /// Calls the person closed, which would open by themselves.
-    private(set) var shut: Set<String> = []
+    /// The calls the person opened or closed.
+    private(set) var chosen: [String: Bool] = [:]
     /// Blocks the person opened or closed against how they start.
     private(set) var flipped: Set<String> = []
+    /// The turns that ran while the column showed: what opened by itself in them stays open until the person has moved on
+    /// (`settle`).
+    private(set) var watched: Set<String> = []
 
-    /// The call that opens by itself in a group, while nobody has chosen.
-    static func standard(_ group: [ChatItem], shut: Set<String> = []) -> String? {
-        let calls = group.compactMap { item -> (String, ChatToolCall)? in
-            guard case .tool(let call) = item.content, !shut.contains(item.id) else { return nil }
-            return (item.id, call)
+    /// The calls that are open while nobody has chosen. In a turn before the person's eyes (`live`) every failure is, as
+    /// it was when it came. Afterwards only the one that still stands: a later call of its kind that went well, as a run
+    /// of the tests after the fix, put the others right.
+    static func standard(_ group: [ChatItem], live: Bool = false) -> Set<String> {
+        guard live else { return failure(group).map { [$0] } ?? [] }
+        return Set(group.compactMap { item in
+            guard case .tool(let call) = item.content, broke(call), !call.output.isEmpty else { return nil }
+            return item.id
+        })
+    }
+    /// The last failure among the calls that no later call of its kind put right.
+    static func failure(_ group: [ChatItem]) -> String? {
+        var right: [ChatToolCall.Kind] = []
+        for item in group.reversed() where item.parent == nil {
+            guard case .tool(let call) = item.content else { continue }
+            if call.status == .done { right.append(call.kind) }
+            if broke(call), !call.output.isEmpty, !right.contains(call.kind) { return item.id }
         }
-        if let running = calls.last(where: { $0.1.status == .running && $0.1.kind == .execute && !$0.1.output.isEmpty }) { return running.0 }
-        // A failure shows until a later call of its kind goes well, as a run of the tests after the fix does.
-        if let failed = calls.lastIndex(where: { $0.1.status == .failed && !$0.1.denied && !$0.1.output.isEmpty }),
-           !calls[(failed + 1)...].contains(where: { $0.1.kind == calls[failed].1.kind && $0.1.status == .done }) {
-            return calls[failed].0
-        }
-        // An edit of one file shows its short diff; one of several, as Codex makes them, says its counts and opens when asked.
-        if let edit = calls.last(where: { $0.1.kind == .edit && $0.1.diffs.count == 1 && $0.1.status != .failed }) { return edit.0 }
         return nil
     }
+    /// It failed, and not because it was refused.
+    private static func broke(_ call: ChatToolCall) -> Bool { call.status == .failed && !call.denied }
 
-    func opens(_ id: String, in group: [ChatItem]) -> Bool {
-        if let looked, group.contains(where: { $0.id == looked }) { return looked == id }
-        return Self.standard(group, shut: shut) == id
+    func opens(_ id: String, in group: [ChatItem], live: Bool = false) -> Bool {
+        chosen[id] ?? Self.standard(group, live: live).contains(id)
+    }
+    /// Opens the call, or closes it. The others stay as they are.
+    mutating func toggle(_ id: String, in group: [ChatItem], live: Bool = false) {
+        chosen[id] = !opens(id, in: group, live: live)
     }
 
-    /// Opens the call, which closes the one open beside it, or closes it. A group the person closed something in opens
-    /// nothing by itself again.
-    mutating func toggle(_ id: String, in group: [ChatItem]) {
-        if opens(id, in: group) {
-            if looked == id { looked = nil }
-            shut.formUnion(group.map(\.id))
-        } else {
-            looked = id
-            shut.remove(id)
-        }
+    /// A turn runs before the person's eyes.
+    mutating func watch(_ turn: String) { if !watched.contains(turn) { watched.insert(turn) } }
+    /// The person has moved on: they sent a message, or opened the chat again. The turn that runs (`open`) stays as it is.
+    mutating func settle(but open: String?) {
+        let left = watched.filter { $0 == open }
+        if left != watched { watched = left }
     }
 
     func shows(_ id: String, standard: Bool) -> Bool { flipped.contains(id) != standard }

@@ -91,6 +91,22 @@ enum Recipe {
     static var ompConfig: [String: Any] {
         ["startup": ["checkUpdate": false, "setupWizard": false], "update": ["auto": false], "marketplace": ["autoUpdate": "off"]]
     }
+    /// The same for a chat in the Chat view (`--mode acp`), in a file of its own, so a terminal that starts beside it
+    /// doesn't write over it: no tool runs because a settings file says so. A project's `.omp/config.yml`, which comes
+    /// with a cloned repository, could otherwise allow `bash`, `write` or any other tool by name (`tools.approval`), or
+    /// every command by a pattern (`bash.patterns`), and the chat would run them without asking. Tools whose names
+    /// can't be known before, an MCP server's or an extension's, are allowed the same way, so no list of names would do:
+    /// `null` and `[]` take the place of what the project and the person's own config.yml say, and each tool asks as
+    /// `--approval-mode always-ask` has it. Read-only tools run, every tool that writes or runs a command asks, and one
+    /// the person denies there asks in the chat instead. In the terminal Oh My Pi keeps the person's policies.
+    static let ompChatConfigFile = "omp-chat-config.yml"
+    static var ompChatConfig: [String: Any] {
+        ompConfig.merging(["tools": ["approval": NSNull()], "bash": ["patterns": [Any]()]]) { $1 }
+    }
+    /// Whether Oh My Pi starts for the Chat view: its ACP server, `--mode acp`.
+    static func ompChat(_ words: [String]) -> Bool {
+        words.contains("--mode=acp") || zip(words, words.dropFirst()).contains { $0 == "--mode" && $1 == "acp" }
+    }
 
     /// Claude Code's settings for a chat in the window on an engine with a key: the app's hooks' settings with
     /// `apiKeyHelper`, which asks the app for the key through its helper. In the app's folder.
@@ -350,9 +366,10 @@ enum Recipe {
     static func omp(_ launch: EngineRun.Launch, target: Target, context: Int?, folder: URL,
                     environment: [String: String], profile: ModelProfile? = nil) throws -> EngineRun.Plan {
         let model = launch.model
-        let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(ompConfigFile)
+        let chat = ompChat(launch.words)
+        let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(chat ? ompChatConfigFile : ompConfigFile)
         try write(Data(ompExtension.utf8), to: file)
-        try write(Data(try text(ompConfig).utf8), to: config)
+        try write(Data(try text(chat ? ompChatConfig : ompConfig).utf8), to: config)
         let entry = piModel(profile ?? ModelProfile(id: model, context: context), context: context)
         let asking = asks(target, environment: environment)
         let described: [String: Any] = ["baseUrl": target.openAI, "api": "openai-completions",

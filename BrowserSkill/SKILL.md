@@ -32,7 +32,7 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `back`, `forward`, `reload` | Go back, go forward, load the page again |
 | `snapshot [ref] [--all] [--amount 40]` | The page's controls, each with a ref |
 | `find [role] [name] [--text words]` | Elements by role and name, or by visible text, label or placeholder |
-| `click <ref> [--wait_for "text"]` | Click an element. `--wait_for` waits for the text afterwards, as `wait` does |
+| `click <ref> [--wait_for "text"] [--dialog accept]` | Click an element. `--wait_for` waits for the text afterwards, as `wait` does. `--dialog`: see below |
 | `fill <ref> "text"` | Replace the text in a field |
 | `type "text" [--ref <ref>]` | Type where the focus is |
 | `press <key> [--wait_for "text"]` | A key: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Meta+a` |
@@ -51,6 +51,11 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `--tab <tab>` on any command but `status` and `tabs` | Read or act in another tab without switching to it |
 
 Put text with spaces in quotes.
+
+## What a page asks
+
+- **Dialogs.** A page's `confirm` or `prompt` is answered Cancel, and the reply gives its words. If OK is right for the task, do the same step again with `--dialog accept`, or with the text for a prompt. `press` and `select` take it too.
+- **Files and passwords.** Only the person can choose a file, save a download or sign in to a site that asks for a password in a dialog. Ask them to do it in the browser beside the chat.
 
 ## Tabs
 

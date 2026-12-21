@@ -18,6 +18,8 @@ extension Tests {
     }
 
     static func chatSyntax() {
+        let closure = painted("items.map { $0.price * Decimal($1) }", "swift")
+        check(closure["0"] == nil && closure["1"] == nil && closure["Decimal"] == .type, "A closure's $0 is no number, and making a type is the type")
         let swift = painted("""
             @MainActor func total(_ items: [Item]) -> String {
                 let sum = items.reduce(0.5) { $0 + $1.price } // the cents
@@ -38,9 +40,10 @@ extension Tests {
         check(python["@cache"] == .attribute && python["def"] == .keyword && python["area"] == .call
               && python["\"\"\"The area.\n    Of r.\"\"\""] == .string && python["# pi"] == .comment && python["3.14"] == .number,
               "Python: decorators, a docstring over lines and # comments: \(python)")
-        let shell = painted("echo \"$HOME\" a#b 'c\\' # note\nexport PATH=$PATH:${HOME}/bin", "sh")
+        let shell = painted("echo \"$HOME\" a#b 'c\\' # note\nexport PATH=$PATH:${HOME}/bin\nnpm test", "sh")
         check(shell["echo"] == .keyword && shell["\"$HOME\""] == .string && shell["'c\\'"] == .string && shell["# note"] == .comment
-              && shell["#b"] == nil && shell["$PATH"] == .attribute && shell["${HOME}"] == .attribute && shell["export"] == .keyword,
+              && shell["#b"] == nil && shell["$PATH"] == .attribute && shell["${HOME}"] == .attribute && shell["export"] == .keyword
+              && shell["test"] == nil,
               "A shell: a # in a word begins no comment, a backslash in single quotes is itself, and variables stand out: \(shell)")
         let json = painted(#"{"name": "cart", "total": 12.5, "paid": true, "items": null}"#, "json")
         check(json[#""name""#] == .key && json[#""cart""#] == .string && json["12.5"] == .number && json["true"] == .keyword,

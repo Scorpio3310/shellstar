@@ -235,7 +235,7 @@ enum ChatSyntax {
             """), types: true, calls: true, marks: [UInt8(ascii: "@")])
         static let shell = Rules(name: "sh", lineComments: hash, keywords: words("""
             if then else elif fi case esac for while until do done in function return exit export local readonly declare unset shift \
-            source alias set trap break continue cd echo printf eval exec test sudo
+            source alias set trap break continue cd echo printf eval exec sudo
             """), marks: [UInt8(ascii: "$")], dashes: true)
         static let json = Rules(name: "json", lineComments: slash, blockComments: cBlock, quotes: [UInt8(ascii: "\"")],
                                 keywords: words("true false null"), keys: UInt8(ascii: ":"))
@@ -377,7 +377,8 @@ enum ChatSyntax {
                 let key = rules.keys.map { next(end) == $0 } ?? false
                 tokens.append(Token(start: i, end: end, kind: key ? .key : .string)); i = end; continue
             }
-            if (0x30 ... 0x39).contains(c) || c == 0x2E && i + 1 < n && (0x30 ... 0x39).contains(b[i + 1]), !word(previous) {
+            // Not the digits of a word, nor of `$0`.
+            if (0x30 ... 0x39).contains(c) || c == 0x2E && i + 1 < n && (0x30 ... 0x39).contains(b[i + 1]), !word(previous), previous != 0x24 {
                 var k = i + 1
                 while k < n, word(b[k]) && b[k] != 0x2D || b[k] == 0x2E && k + 1 < n && (0x30 ... 0x39).contains(b[k + 1]) { k += 1 }
                 tokens.append(Token(start: i, end: k, kind: .number)); i = k; continue
@@ -398,10 +399,11 @@ enum ChatSyntax {
                     tokens.append(Token(start: i, end: k, kind: .keyword))
                 } else if let key = rules.keys, after == key, !(key == UInt8(ascii: ":") && k + 1 < n && b[k + 1] == key) {
                     tokens.append(Token(start: i, end: k, kind: .key))
+                } else if rules.types, (0x41 ... 0x5A).contains(c) {
+                    // `Decimal(1)` makes a Decimal: a type, as Xcode shows it.
+                    tokens.append(Token(start: i, end: k, kind: .type))
                 } else if rules.calls, after == UInt8(ascii: "(") {
                     tokens.append(Token(start: i, end: k, kind: .call))
-                } else if rules.types, (0x41 ... 0x5A).contains(c) {
-                    tokens.append(Token(start: i, end: k, kind: .type))
                 }
                 i = k
                 continue

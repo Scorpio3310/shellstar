@@ -348,11 +348,12 @@ struct ProjectDetail: View {
                 }
             }
             HarnessesUnavailable(state: state, except: state.tool)
-            // The project's harness as it is installed: which version, and its own way to a newer one.
-            if state.harness.installed && !state.harness.update.isEmpty {
+            // The project's harness as it is installed: which version, and its own way to a newer one. A program that
+            // said no version is not there to update.
+            if state.updatable(state.harness), let version = state.installedVersions[state.tool] {
                 Divider()
                 // The version heads the section, as a line that cannot be chosen.
-                Section(state.installedVersions[state.tool].map { "Version \($0)" } ?? "") {
+                Section("Version \(version)") {
                     Button("Update \(state.harness.name)…") { state.requestUpdate() }
                 }
             }

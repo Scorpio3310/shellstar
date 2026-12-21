@@ -1892,10 +1892,16 @@ struct Tests {
         window.reload()
         let day = Date(timeIntervalSince1970: 1_700_000_000 + 25 * 3600)
         check(window.selected?.path == folder.path && window.updateChecks && window.upgrade == nil && window.newestVersions == ["claude": "2.1.340"]
-              && readings.get().isEmpty && questions.get().isEmpty && window.can(.updateHarness) && window.title(.updateHarness) == "Update Claude Code…",
+              && readings.get().isEmpty && questions.get().isEmpty && window.title(.updateHarness) == "Update Claude Code…",
               "A window that has not begun asks nothing by itself, and knows what the registry said the last time")
+        // QA round 7: before oMLX said what is installed, every harness counted as installed, and one that was not
+        // there was offered its update. Until its program says which version it is, none is offered.
+        window.requestUpdate()
+        check(!window.can(.updateHarness) && !window.updatable(window.harness) && window.updateRequest == nil,
+              "A harness whose program has said no version is offered no update, and asking for one does nothing")
         await window.checkVersion(now: day)
         check(readings.get() == [["claude", "--version", "unset", "Shellstar"]] && questions.get() == ["@anthropic-ai/claude-code"]
+              && window.can(.updateHarness) && window.updatable(window.harness)
               && window.installedVersions == ["claude": "2.1.332"] && window.newestVersions["claude"] == "2.1.346"
               && window.upgrade == Upgrade(harness: window.harness, installed: "2.1.332", newest: "2.1.346")
               && store.newestVersions()["claude"]?.version == "2.1.346" && store.newestVersions()["claude"]?.asked == Int(day.timeIntervalSince1970),

@@ -130,7 +130,7 @@ enum SettingsCatalog {
                     keywords: ["launcher", "Terminal menu", "project window", "launch", "login"]),
         SettingText(id: "appearance", pane: .general, section: "Appearance", title: "Appearance",
                     detail: "Light or dark for the window and its chats.",
-                    help: "System follows macOS. Light and Dark keep the window and every chat's terminal in that appearance.",
+                    help: "System follows macOS. Light and Dark keep the window and every chat, in the Chat view or its terminal, in that appearance.",
                     keywords: ["dark mode", "light mode", "theme", "colour", "color"]),
         SettingText(id: "menu-bar", pane: .general, section: "Menu Bar", title: "Show in Menu Bar",
                     detail: "Shows chats at work. Closing the window then keeps them running.",
@@ -218,8 +218,8 @@ enum SettingsCatalog {
 
     private static let after: [SettingText] = [
         SettingText(id: "browser", pane: .browser, section: "Browser", title: "Let Agents Use a Browser",
-                    detail: "Gives each chat a browser beside its terminal, for its agent.",
-                    help: "Gives each chat in this window a browser beside its terminal, which the agent opens, reads and uses through tools while you watch. Take Over hands it to you. Off, no new chat is told of it.",
+                    detail: "Gives each chat a browser beside it, for its agent.",
+                    help: "Gives each chat in this window a browser beside the chat, in the Chat view or its terminal, which the agent opens, reads and uses through tools while you watch. Take Over hands it to you. Off, no new chat is told of it.",
                     keywords: ["web", "pages", "agent", "MCP"]),
         SettingText(id: "browser-scripts", pane: .browser, section: "Browser", title: "Allow Scripts in Pages",
                     detail: "Lets agents run JavaScript of their own, beyond clicking and typing.",

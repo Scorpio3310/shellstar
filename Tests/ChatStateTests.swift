@@ -413,14 +413,14 @@ extension Tests {
               && first.turnDiff.map(\.path) == [cart.path],
               "While the turn runs, the strip shows its change, and neither it nor Review the plan outside the project: \(first.standing.map(\.path))")
         // Taken back as Review's Revert File does, while the turn still runs: the strip leaves it out.
-        first.reverted.insert(ChatRevert.whole(cart.path))
+        first.reverted.formUnion(ChatRevert.keyed(cart).map(\.key))
         first.untold.append("src/cart.ts")
         check(ChatChangesStrip.files(of: first).isEmpty && first.standing.isEmpty, "A file taken back leaves the strip and the chat's changes")
         first.reverted = []
         await engine.say(.turnEnded(.endTurn, usage: nil))
         check(await until { first.status == .idle } && ChatChangesStrip.files(of: first).isEmpty,
               "Once the turn is over, the strip goes: the turn's card in the column says what it changed")
-        first.reverted.insert(ChatRevert.whole(cart.path))
+        first.reverted.formUnion(ChatRevert.keyed(cart).map(\.key))
 
         // To the terminal and back: a new conversation, read again, that still has the file taken back.
         _ = await chat.switchToTerminal()

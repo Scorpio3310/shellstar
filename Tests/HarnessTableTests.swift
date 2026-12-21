@@ -13,10 +13,6 @@ extension Tests {
     nonisolated static let harnessGaps: [HarnessGap] = [
         HarnessGap("codex", "The folder's own words in the Chat view",
                    "They follow `codex app-server`, a command of its own. Read, not tried on a real Codex."),
-        HarnessGap("opencode", "Words for /init", "It writes AGENTS.md. `ChatCommand.own` has words for Claude Code and Codex alone."),
-        HarnessGap("copilot", "Words for /init", "It writes .github/copilot-instructions.md."),
-        HarnessGap("qwen", "Words for /init", "It writes QWEN.md."),
-        HarnessGap("omp", "Words for /init", "It writes AGENTS.md."),
     ]
 
     static func harnessTables(_ temp: URL) throws {

@@ -39,7 +39,7 @@ struct ChatEdit: Equatable, Sendable {
     var preview: ChatRewindPreview?
     /// The person chose to put the files back as well.
     var files = false
-    /// What the composer held before, which Cancel gives back.
+    /// What the composer held before, which comes back with Cancel, and once the message was sent.
     var held = ""
     var heldFiles: [ChatAttachment] = []
 
@@ -141,7 +141,11 @@ extension ChatSessionController {
         }
         try await engine.rewind(before: target.item.id, turn: target.turn, files: edit.files && rewinding.contains(.files))
         forget(from: target.item.id)
-        if editing?.message == edit.message { editing = nil }
+        guard editing?.message == edit.message else { return }
+        editing = nil
+        // What the composer held before comes back, as Cancel gives it back, before what is written there since.
+        draft = [edit.held, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        attachments = edit.heldFiles + attachments.filter { file in !edit.heldFiles.contains { $0.id == file.id } }
     }
 
     /// Notes when an item and a turn came, and how long a finished turn took (see `seen`, `took`).

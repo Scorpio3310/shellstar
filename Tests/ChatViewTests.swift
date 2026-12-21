@@ -126,6 +126,7 @@ extension Tests {
         try await chatViewController()
         try await chatViewMenu(root)
         try await chatViewKeys(root)
+        chatReadingType()
         try await chatSpeed(root)
         chatViewScroll()
         try await chatViewFollows(root)

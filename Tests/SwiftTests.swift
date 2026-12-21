@@ -741,6 +741,10 @@ struct Tests {
                 try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "reading" {
+                try renderReading(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "attachments" {
                 try renderChatAttachments(state, suffix) { try render($0, $1, $2, appearance) }
                 continue

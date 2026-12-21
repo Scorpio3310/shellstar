@@ -46,6 +46,7 @@ struct ChatToolRow: View {
     var start = ChatToolTab.shown
     /// What the open call shows: its output or diff, or its input and output as the harness gave them.
     @State private var tab: ChatToolTab?
+    @Environment(\.chatType) private var type
 
     var body: some View {
         let opens = ChatToolWords.opens(call)
@@ -89,11 +90,11 @@ struct ChatToolRow: View {
     private func line(opens: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: ChatToolWords.symbol(call.kind))
-                .font(.callout).foregroundStyle(ChatInk.secondary).frame(width: 16)
+                .font(type.stepFont).foregroundStyle(ChatInk.secondary).frame(width: 16)
             Text(ChatToolWords.verb(call)).fontWeight(.semibold).fixedSize()
             // Commands and paths in the code font; what a subagent was set to do in words.
             Text(ChatToolWords.title(call, folder: conversation.folder))
-                .font(ChatToolWords.prose(call) ? .callout : .system(.callout, design: .monospaced)).foregroundStyle(ChatInk.secondary)
+                .font(ChatToolWords.prose(call) ? type.stepFont : type.codeFont).foregroundStyle(ChatInk.secondary)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             if children > 0 {
@@ -115,7 +116,7 @@ struct ChatToolRow: View {
                 .rotationEffect(.degrees(open ? 90 : 0))
                 .opacity(opens ? 1 : 0)
         }
-        .font(.callout)
+        .font(type.stepFont)
         .padding(.horizontal, 12).frame(minHeight: 32)
     }
 }
@@ -150,6 +151,7 @@ struct ChatOutputView: View {
     /// The most lines an output shows opened. Copy takes all of it.
     static let most = 2_000
     @State private var all = false
+    @Environment(\.chatType) private var type
     @State private var hovering = false
 
     var body: some View {
@@ -161,7 +163,7 @@ struct ChatOutputView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if tail, left > 0 { more(left) }
                 Text(Self.styled(shown.joined(separator: "\n")))
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(type.outputFont)
                     .lineSpacing(2).fixedSize().textSelection(.enabled)
                 if !tail, left > 0 { more(left) }
             }
@@ -175,7 +177,7 @@ struct ChatOutputView: View {
             HStack(spacing: 4) {
                 if every.count > Self.lines {
                     Button(all ? "Show Less" : "Show All \(every.count) Lines") { withAnimation(ChatMotion.snappy) { all.toggle() } }
-                        .buttonStyle(ChatActionStyle(floating: true)).font(.caption)
+                        .buttonStyle(ChatActionStyle(floating: true)).font(type.metaFont)
                 }
                 ChatCopyButton(text: output, label: "Copy Output", floating: true)
             }
@@ -190,7 +192,7 @@ struct ChatOutputView: View {
     }
 
     private func more(_ count: Int) -> some View {
-        Text(count == 1 ? "1 more line" : "\(count) more lines").font(.caption).foregroundStyle(.tertiary).padding(.vertical, 2)
+        Text(count == 1 ? "1 more line" : "\(count) more lines").font(type.metaFont).foregroundStyle(.tertiary).padding(.vertical, 2)
             .padding(.horizontal, 4)
     }
 
@@ -232,6 +234,7 @@ struct ChatDiffView: View {
     /// Whether more of a line that scrolls sideways is to the right: the box's edge fades over it, so that a line cut
     /// there does not look ended.
     @State private var beyond = true
+    @Environment(\.chatType) private var type
 
     /// How wide the fade at the right edge is. The lines that scroll end this far in, clear of it once scrolled.
     static let fade: CGFloat = 28
@@ -242,15 +245,15 @@ struct ChatDiffView: View {
             if path {
                 HStack(spacing: 8) {
                     ChatPathLink(path: diff.path, shown: ChatToolWords.short(diff.path, folder: folder))
-                        .font(.caption.monospaced()).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
+                        .font(.system(size: type.meta, design: .monospaced)).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
-                    ChatCounts(added: diff.added, removed: diff.removed).font(.caption)
+                    ChatCounts(added: diff.added, removed: diff.removed).font(type.metaFont)
                 }
                 .padding(.horizontal, 10).frame(height: 28)
                 Divider().opacity(0.6)
             }
             if diff.binary {
-                Text("A binary file changed.").font(.callout).foregroundStyle(ChatInk.secondary).padding(8)
+                Text("A binary file changed.").font(type.stepFont).foregroundStyle(ChatInk.secondary).padding(8)
             }
             // Lines that fit stand in the column; longer ones scroll sideways, their grounds as wide as the longest.
             ViewThatFits(in: .horizontal) {
@@ -269,10 +272,10 @@ struct ChatDiffView: View {
             }
             .padding(.vertical, 5)
             if more > 0 {
-                Text(more == 1 ? "1 more line" : "\(more) more lines").font(.caption).foregroundStyle(.tertiary).padding(.horizontal, 8).padding(.bottom, 8)
+                Text(more == 1 ? "1 more line" : "\(more) more lines").font(type.metaFont).foregroundStyle(.tertiary).padding(.horizontal, 8).padding(.bottom, 8)
             }
         }
-        .font(.system(size: 11.5, design: .monospaced))
+        .font(type.outputFont)
         .textSelection(.enabled)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .chatInset()
@@ -338,6 +341,7 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
     @ViewBuilder let content: () -> Content
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
+    @Environment(\.chatType) private var type
 
     /// The card's corners and padding, and those of what is set into it.
     static var radius: CGFloat { ChatRadius.card }
@@ -354,7 +358,7 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
             }
             if let byline {
                 Label(byline, systemImage: "person.2")
-                    .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail)
+                    .font(type.stepFont).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail)
                     .help("A subagent asks: \(byline)")
             }
             content()
@@ -374,6 +378,7 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
             }
             .controlSize(.regular)
         }
+        .font(type.cardFont)
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(asking ? ChatColumn.askingGround : ChatColumn.well.opacity(0.5), in: shape)
@@ -407,6 +412,7 @@ struct ChatApprovalCard: View {
     let conversation: ChatSessionController
     let id: String
     let approval: ChatApproval
+    @Environment(\.chatType) private var type
     @State private var sending = false
     /// The text whose end has been in view, for each part of the card that can scroll. The text itself: another one in
     /// its place has not been.
@@ -442,10 +448,10 @@ struct ChatApprovalCard: View {
             ChatApprovalText(text: asked, limit: 172, pages: pages[.command] ?? 0, seen: { seen[.command] = $0 }) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(asked)
-                        .font(.system(.callout, design: command == nil ? .default : .monospaced)).textSelection(.enabled)
+                        .font(command == nil ? type.stepFont : type.codeFont).textSelection(.enabled)
                     Spacer(minLength: 8)
                     if let purpose {
-                        Text(ChatMarks.shown(purpose)).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                        Text(ChatMarks.shown(purpose)).font(type.metaFont).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
@@ -453,11 +459,11 @@ struct ChatApprovalCard: View {
             .modifier(ChatCardInset())
             if let detail {
                 ChatApprovalText(text: detail, limit: 120, pages: pages[.detail] ?? 0, seen: { seen[.detail] = $0 }) {
-                    Text(detail).font(.callout).foregroundStyle(ChatInk.secondary).textSelection(.enabled)
+                    Text(detail).font(type.stepFont).foregroundStyle(ChatInk.secondary).textSelection(.enabled)
                 }
             }
             ForEach(notes(call, command: command, answers: answers, marks: asked == unmarked(call, command: command) ? nil : ChatMarks.note(asked)), id: \.self) { note in
-                Text(note).font(.caption).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(note).font(type.metaFont).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         } leading: {
             if let deny = answers.deny { denying(deny, answers, keys: keys, note: note) }
@@ -554,7 +560,7 @@ struct ChatApprovalCard: View {
             Image(systemName: allowed ? "checkmark.circle" : "xmark.circle")
                 .foregroundStyle(allowed ? AnyShapeStyle(ChatColumn.added) : AnyShapeStyle(ChatInk.secondary))
         }
-        .font(.callout).foregroundStyle(ChatInk.secondary)
+        .font(type.stepFont).foregroundStyle(ChatInk.secondary)
     }
 
     private func answer(_ answer: ChatApprovalWords.Answer) {
@@ -815,6 +821,7 @@ struct ChatPlanLine: View {
     let words: String
     let accepted: Bool
     let plan: String
+    @Environment(\.chatType) private var type
     @Environment(\.chatFindMark) private var mark
 
     var body: some View {
@@ -832,7 +839,7 @@ struct ChatPlanLine: View {
                     Image(systemName: "chevron.right").imageScale(.small).font(.caption.weight(.semibold))
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
-                .font(.callout).foregroundStyle(ChatInk.secondary)
+                .font(type.stepFont).foregroundStyle(ChatInk.secondary)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -856,6 +863,7 @@ struct ChatPlannedCard: View {
     let conversation: ChatSessionController
     let id: String
     let text: ChatText
+    @Environment(\.chatType) private var type
     @State private var sending = false
 
     /// What Start sends: the words Codex's terminal sends when its plan is accepted.
@@ -869,7 +877,7 @@ struct ChatPlannedCard: View {
             ChatPlanText(plan: text.text, streaming: text.streaming)
         } leading: {
             if !text.streaming, newest {
-                Text("Or say what to change.").font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(1)
+                Text("Or say what to change.").font(type.stepFont).foregroundStyle(ChatInk.secondary).lineLimit(1)
             }
         } trailing: {
             if !text.streaming {
@@ -909,11 +917,12 @@ struct ChatQuestionCard: View {
     let id: String
     let question: ChatQuestion
     @State private var form: ChatAnswers?
+    @Environment(\.chatType) private var type
 
     var body: some View {
         if question.pending { card } else {
             Label(ChatAnswers.resolved(question), systemImage: "questionmark.bubble")
-                .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2)
+                .font(type.stepFont).foregroundStyle(ChatInk.secondary).lineLimit(2)
         }
     }
 
@@ -962,7 +971,7 @@ struct ChatQuestionCard: View {
             mark(part, picked: picked)
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
-                if let detail { Text(detail).font(.caption).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
+                if let detail { Text(detail).font(type.metaFont).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
         }
@@ -997,6 +1006,7 @@ struct ChatChangesCard: View {
     let id: String
     let files: [DiffModel]
     @State private var reviewing = false
+    @Environment(\.chatType) private var type
 
     var body: some View {
         let open = conversation.folds.shows(id, standard: false)
@@ -1026,19 +1036,19 @@ struct ChatChangesCard: View {
                         .help("Read what the chat changed, and take back what you don’t want")
                 }
             }
-            .font(.callout)
+            .font(type.stepFont)
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(files, id: \.path) { file in
                     HStack {
                         ChatPathLink(path: file.path, shown: ChatToolWords.short(file.path, folder: conversation.folder))
-                            .font(.system(.callout, design: .monospaced)).foregroundStyle(ChatInk.secondary)
+                            .font(type.codeFont).foregroundStyle(ChatInk.secondary)
                             .lineLimit(1).truncationMode(.middle)
                         // A write outside the chat's folder is the one to see, and Review does not take it back.
                         if ChatChanges.outside(file.path, folder: conversation.folder) {
                             ChatFileBadge(words: ChatFileBadge.outsideWords)
                         }
                         Spacer(minLength: 8)
-                        ChatCounts(added: file.added, removed: file.removed).font(.callout)
+                        ChatCounts(added: file.added, removed: file.removed).font(type.stepFont)
                     }
                 }
             }

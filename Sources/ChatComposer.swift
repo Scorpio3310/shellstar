@@ -419,7 +419,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
         case least
 
         /// What the buttons take, the gaps with them: Add Files and what stands between; Stop, the longest word and Send.
-        /// The longest, whatever stands there now: a word that comes with the first key moves nothing on the left.
+        /// The longest, whatever stands there now: the mode does not lose its name with the first key that is typed.
         static let adding: CGFloat = 38, ending: CGFloat = 152
         /// The least the model's name is cut to before something else gives way.
         static let name: CGFloat = 150, cut: CGFloat = 110

@@ -273,6 +273,40 @@ extension Tests {
         check(height(group) == height(done) && height(group) > 26, "Its lines are as tall at work as when it is done")
     }
 
+    /// The line of what goes on: what it is, and one time.
+    @MainActor static func chatReadingNow() {
+        func words(_ phase: ChatTurnPhase, _ turn: ChatTurn? = nil, left: TimeInterval? = nil) -> String { ChatPhaseLine.words(phase, turn: turn, left: left, elapsed: 41) }
+        let reading = ChatTurnPhase.reading(EngineTurnActivity.Reading(done: 40, total: 100))
+        check(words(.writing) == "Writing · 0:41" && words(.thinking) == "Thinking · 0:41" && words(reading) == "Reading your message… · 0:41",
+              "What goes on, and how long the turn has taken")
+        check(words(reading, left: 38) == "Reading your message… · about 40 s left" && words(.loading(left: 65)) == "Loading model · about 1:05 left",
+              "While the prompt is read, or the model loaded, the time left alone")
+        check([200.0, 90, 61, 12, 3].map(ChatReadingEnd.words) == ["about 4 min left", "about 2 min left", "about 70 s left", "about 15 s left", "a few seconds left"], "The time left in words")
+        var chat = readingTranscript()
+        chat.apply(.toolStarted(id: "a", name: "Edit", kind: .edit, title: "/p/src/cart.ts"))
+        chat.apply(.toolUpdated(id: "a", ChatToolUpdate(status: .running)))
+        check(words(.other("Working"), chat.openTurn) == "Editing cart.ts · 0:41", "A call that runs is said by what it does")
+        chat.apply(.toolFinished(id: "a", output: "ok", failed: false))
+        check(words(reading, chat.openTurn, left: 12) == "Reading the results… · about 15 s left", "After a call it reads what came of it, not the message")
+
+        // The time left shows once three guesses agree, and does not go up and down with each.
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        var end = ChatReadingEnd()
+        func take(_ second: Double, _ left: Double) { end.take(EngineTurnActivity.Reading(done: 1, total: 9, left: left), at: start + second) }
+        take(0, 300); take(1, 90); take(2, 62)
+        check(end.end == nil, "Not while the engine's guesses are far apart")
+        take(3, 58); take(4, 57)
+        check(end.end == start + 61, "Once three agree: \(String(describing: end.end))")
+        take(5, 60)
+        check(end.end == start + 61, "One that is near changes nothing")
+        take(6, 120)
+        check(end.end == start + 126, "One that is far does")
+        var speed = ChatReadingEnd()
+        for second in 0 ..< 3 { speed.take(EngineTurnActivity.Reading(done: 1_000 * second, total: 10_000, speed: 1_000), at: start + Double(second)) }
+        check(speed.end == start + 10, "An engine that says its speed alone is reckoned by it")
+        check(ChatAskedAgo.words(59) == nil && ChatAskedAgo.words(250) == "asked 4 min ago" && ChatAskedAgo.words(7_300) == "asked 2 h ago", "A card says how long it has waited after a minute")
+    }
+
     /// A change of `lines` lines, a third of them new and one wider than any card.
     static func readingChange(_ lines: Int, path: String = "/someone/cart/src/report.ts") -> DiffModel {
         DiffModel(path: path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (1 ... lines).map { line in

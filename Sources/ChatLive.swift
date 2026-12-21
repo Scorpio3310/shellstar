@@ -1,8 +1,8 @@
 import SwiftUI
 import AppKit
 
-// How a turn shows in time: how long each step takes, and once the turn is over and the person has moved on, its work
-// folded into one line over the answer.
+// How a turn shows in time: how long each step takes, what goes on now, and once the turn is over and the person has moved
+// on, its work folded into one line over the answer.
 
 // MARK: How long a step takes
 
@@ -195,5 +195,84 @@ struct ChatWorkLine: View {
         .help(open ? "Fold the steps away" : "Show every step")
         .accessibilityLabel(([words, work.failed > 0 ? "\(work.failed) failed" : nil] + notes).compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+}
+
+// MARK: What it does now
+
+extension ChatProgress {
+    /// What the tool calls that run now do, said by what they are: "Running a command", "Editing cart.ts", "Waiting for
+    /// 2 subagents". Nil while none runs, and for a tool of no kind the column knows.
+    static func step(_ turn: ChatTurn?) -> String? {
+        let running = (turn?.items.suffix(24) ?? []).compactMap { item -> ChatToolCall? in
+            guard item.parent == nil, case .tool(let call) = item.content, call.status == .running else { return nil }
+            return call
+        }
+        guard let last = running.last else { return nil }
+        let agents = running.count(where: ChatToolWords.prose)
+        if agents > 0 { return agents == 1 ? "Waiting for a subagent" : "Waiting for \(agents) subagents" }
+        switch last.kind {
+        case .execute: return "Running a command"
+        case .read: return "Reading a file"
+        case .search: return "Searching the project"
+        case .fetch: return ChatToolWords.searches.contains(last.name) ? "Searching the web" : "Fetching a page"
+        case .edit:
+            let path = last.diffs.first?.path ?? last.title
+            return path.contains("/") ? "Editing " + ChatMarks.shown((path as NSString).lastPathComponent) : "Editing a file"
+        case .other: return nil
+        }
+    }
+}
+
+extension ChatPhaseLine {
+    /// "Writing · 0:41", "Reading your message… · about 40 s left": what goes on, and one time. While the prompt is read
+    /// that is the time left, once it can be told, and otherwise how long the turn has taken.
+    static func words(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?) -> String {
+        var doing = phase.words, time = elapsed.map(ChatProgress.clock)
+        switch phase {
+        case .loading(let left?) where left >= 1: time = nil
+        case .reading:
+            // After the first tool call it reads what the tools gave back, not the person's message.
+            if turn?.items.contains(where: { if case .tool = $0.content { $0.parent == nil } else { false } }) == true { doing = "Reading the results…" }
+            if let left { time = ChatReadingEnd.words(left) }
+        case .other: doing = ChatProgress.step(turn) ?? doing
+        default: break
+        }
+        return [doing, time].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// What the model thinks or thought, or a summary of it, under its line: quiet, behind a bar that goes down from the
+/// line's mark.
+struct ChatThoughtText: View {
+    let thinking: ChatThinking
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        let summary = thinking.summary.flatMap { $0.isEmpty ? nil : $0 }
+        ChatMarkdownView(text: summary ?? thinking.text, streaming: thinking.streaming, secondary: true, size: type.step)
+            .padding(.leading, ChatStep.indent)
+            .overlay(alignment: .leading) { Capsule().fill(ChatColumn.bar).frame(width: 2).padding(.leading, ChatStep.mark / 2 - 1) }
+            .padding(.top, 2).padding(.bottom, 8)
+    }
+}
+
+/// How long a card has waited for the person, once that is more than a minute: "asked 4 min ago".
+struct ChatAskedAgo: View {
+    let since: Date
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 30)) { context in
+            if let words = Self.words(context.date.timeIntervalSince(since)) {
+                Text(words).font(type.metaFont).foregroundStyle(ChatInk.secondary).monospacedDigit().fixedSize()
+            }
+        }
+    }
+
+    static func words(_ waited: TimeInterval) -> String? {
+        guard waited >= 60 else { return nil }
+        let minutes = Int(waited / 60)
+        return minutes < 60 ? "asked \(minutes) min ago" : "asked \(minutes / 60) h ago"
     }
 }

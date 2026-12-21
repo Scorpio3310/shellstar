@@ -496,6 +496,8 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
     var asking = true
     /// Who asks, when a subagent does.
     var byline: String?
+    /// Since when it asks.
+    var since: Date?
     @ViewBuilder let content: () -> Content
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
@@ -513,6 +515,10 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
                     .foregroundStyle(asking ? AnyShapeStyle(ChatColumn.asking) : AnyShapeStyle(ChatInk.secondary))
                     .accessibilityHidden(true)
                 Text(title).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                if let since {
+                    Spacer(minLength: 8)
+                    ChatAskedAgo(since: since)
+                }
             }
             if let byline {
                 Label(byline, systemImage: "person.2")
@@ -605,7 +611,8 @@ struct ChatApprovalCard: View {
         // is the note that Deny sends.
         let keys = conversation.transcript.pendingApproval?.id == id
         let note = conversation.answering?.id == id ? conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        return ChatAskingCard(symbol: "bell.fill", title: ChatApprovalWords.headline(approval), byline: conversation.asker(of: id)) {
+        return ChatAskingCard(symbol: "bell.fill", title: ChatApprovalWords.headline(approval), byline: conversation.asker(of: id),
+                              since: conversation.meter.clock.asked[id]) {
             if let change {
                 ChatCardChange(diffs: change, text: asked, folder: conversation.folder, pages: pages[.command] ?? 0, seen: { seen[.command] = $0 })
             } else {
@@ -971,7 +978,7 @@ struct ChatPlanCard: View {
         // Only the first card that waits takes the keys, and Esc is find's while its bar is up.
         let keys = conversation.transcript.pendingApproval?.id == id
         let starts = ChatApprovalWords.starts(approval), start = mode ?? ChatApprovalWords.start(approval)
-        return ChatAskingCard(symbol: "list.bullet.clipboard", title: "Start on this plan?") {
+        return ChatAskingCard(symbol: "list.bullet.clipboard", title: "Start on this plan?", since: conversation.meter.clock.asked[id]) {
             ChatPlanText(plan: plan)
         } leading: {
             if approval.options.contains(.deny) {
@@ -1152,7 +1159,8 @@ struct ChatQuestionCard: View {
 
     private var card: some View {
         // The first question is the card's title; one after it heads its own choices.
-        ChatAskingCard(symbol: "bell.fill", title: question.parts.first?.text ?? "\(chat.harness.name) asks", byline: conversation.asker(of: id)) {
+        ChatAskingCard(symbol: "bell.fill", title: question.parts.first?.text ?? "\(chat.harness.name) asks", byline: conversation.asker(of: id),
+                       since: conversation.meter.clock.asked[id]) {
             ForEach(Array(question.parts.enumerated()), id: \.offset) { index, part in
                 VStack(alignment: .leading, spacing: 7) {
                     if index > 0 { Text(part.text).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true).padding(.top, 4) }

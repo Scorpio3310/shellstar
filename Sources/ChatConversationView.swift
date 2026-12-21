@@ -86,9 +86,16 @@ struct ChatConversationView: View {
         let chosen = matches.isEmpty ? nil : matches[min(conversation.find.current, matches.count - 1)]
         let found = chosen.flatMap { match in every.first { $0.id == match.block }?.turn }
         let folds = conversation.folds
-        let placed = column { turn in
+        var placed = column { turn in
             if folds.watched.contains(turn) { return .whole }
             return turn == found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
+        }
+        // Under the column a line says what goes on, but for while a card asks. A thought that comes in is that line's.
+        let lined = conversation.running && conversation.turnBegan != nil && ![.waitingApproval, .waitingQuestion].contains(conversation.status)
+        var thought: (id: String, thinking: ChatThinking)?
+        if lined, case .thinking(let item, let thinking)? = placed.last?.block, thinking.streaming {
+            thought = (item.id, thinking)
+            placed.removeLast()
         }
         let blocks = placed.map(\.block)
         // The newest reply's actions always show; the others' while the pointer is over their turn.
@@ -118,10 +125,9 @@ struct ChatConversationView: View {
                     .padding(.top, entry.above)
                     .id(entry.id)
                 }
-                // Under the words that come: what the turn does, how fast and how long it has taken (see
-                // ChatTurnMeter.swift). A finished turn's figures are in its reply's row.
-                if conversation.running, conversation.turnBegan != nil {
-                    ChatPhaseLine(state: state, chat: chat, conversation: conversation)
+                // Under the words that come: what the turn does and how long it has taken (see ChatTurnMeter.swift). A finished turn's figures are in its reply's row.
+                if lined {
+                    ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: thought)
                         .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
             }
@@ -688,7 +694,6 @@ struct ChatThinkingView: View {
     let conversation: ChatSessionController
     let id: String
     let thinking: ChatThinking
-    @Environment(\.chatType) private var type
 
     var body: some View {
         let summary = thinking.summary.flatMap { $0.isEmpty ? nil : $0 }
@@ -703,13 +708,7 @@ struct ChatThinkingView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(open ? "Hide thinking" : "Show thinking")
-            if open {
-                // Under the words of its line, behind a bar that goes down from the mark.
-                ChatMarkdownView(text: summary ?? thinking.text, streaming: false, secondary: true, size: type.step)
-                    .padding(.leading, ChatStep.indent)
-                    .overlay(alignment: .leading) { Capsule().fill(ChatColumn.bar).frame(width: 2).padding(.leading, ChatStep.mark / 2 - 1) }
-                    .padding(.top, 2).padding(.bottom, 8)
-            }
+            if open { ChatThoughtText(thinking: thinking) }
         }
     }
 }
@@ -891,6 +890,8 @@ struct ChatStepLine<Words: View>: View {
     var open = false
     var opens = true
     var holds = false
+    /// Its mark is that of what goes on now, which breathes.
+    var live = false
     /// A second line under the words, never more than one: what is under it stays where it is as this changes.
     var under: String? = nil
     @ViewBuilder let words: () -> Words
@@ -900,7 +901,11 @@ struct ChatStepLine<Words: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: ChatStep.gap) {
-                Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
+                if live {
+                    Image(systemName: symbol).foregroundStyle(.tint).breathing().frame(width: ChatStep.mark).accessibilityHidden(true)
+                } else {
+                    Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
+                }
                 words()
                 Image(systemName: "chevron.right").font(.system(size: type.step - 3, weight: .semibold))
                     .rotationEffect(.degrees(open ? 90 : 0))

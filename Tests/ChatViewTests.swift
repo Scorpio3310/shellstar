@@ -131,6 +131,7 @@ extension Tests {
         chatReadingAnswers()
         chatReadingWork()
         chatReadingAgents()
+        chatReadingNow()
         try await chatReadingLong()
         try await chatReadingCard(root)
         try await chatSpeed(root)
@@ -1772,7 +1773,7 @@ extension Tests {
         state.show(readingChat)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         check(ChatTurnPhase.of(doing: ChatProgress.doing(reading.transcript.openTurn), engine: reading.meter.engine, waiting: 21).words
-              == "Reading your message… 40%",
+              == "Reading your message…",
               "While a local model reads its prompt, the line under the chat says how far · " + suffix)
         try render(window, "ChatView-LocalReading-" + suffix, Self.chatViewSize)
         terminals.close(readingChat)

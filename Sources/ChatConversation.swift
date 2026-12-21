@@ -126,7 +126,10 @@ enum ChatBlock: Identifiable, Equatable {
         if turn.stop != nil, !files.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
             blocks.append(.changes(turn: turn.id, files))
         }
-        if turn.stop != nil, let words = ChatCopy.reply(turn) { blocks.append(.footer(turn: turn.id, words: words)) }
+        // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).
+        if turn.stop != nil, let words = ChatCopy.reply(turn) ?? (turn.stop == .cancelled ? "" : nil) {
+            blocks.append(.footer(turn: turn.id, words: words))
+        }
         problem(of: turn, after: &blocks)
     }
 }
@@ -298,6 +301,8 @@ enum ChatToolWords {
         case .fetch where searches.contains(call.name): return done ? "Searched" : "Searching"
         case .fetch: return done ? "Fetched" : "Fetching"
         case .other where delegates.contains(call.name): return done ? "Delegated" : "Delegating"
+        // An agent that names a call by its title alone, as OpenCode's "2 todos": the title follows, once.
+        case .other where !call.title.isEmpty && call.name == call.title: return "Tool"
         case .other: return named(call.name)
         }
     }
@@ -841,6 +846,24 @@ extension ChatSessionController {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
+        // While its program starts, the message waits in the queue, where it shows and can be changed or taken out, and
+        // goes once the program is ready: a message that left the composer and showed nowhere looked lost.
+        if runningEngine == nil, editing == nil {
+            let waiting = ChatQueuedMessage(text: text, attachments: files)
+            queued.append(waiting)
+            do { _ = try await ready() } catch {
+                // A program that could not start gives the queue back to the composer; else it is put back here.
+                if queued.contains(where: { $0.id == waiting.id }) {
+                    queued.removeAll { $0.id == waiting.id }
+                    if draft.isEmpty { draft = text }
+                    if attachments.isEmpty { attachments = files }
+                }
+                throw error
+            }
+            // Taken out, changed or sent with Send Now meanwhile.
+            guard let index = queued.firstIndex(where: { $0.id == waiting.id }) else { return }
+            queued.remove(at: index)
+        }
         do {
             if let editing { try await rewind(editing) }
             try await send(text, attachments: files)

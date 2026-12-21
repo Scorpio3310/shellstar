@@ -707,6 +707,19 @@ extension Tests {
         conversation.vision = .sees
         try await conversation.send("Again", attachments: [ChatAttachment(path: small.path, kind: .image)])
         check(await until { users().count == 2 } && users().last?.attachments.map(\.blind) == [false], "To one that sees, as pictures")
+        // Mistral Vibe gives a model pictures only where its settings say it sees: to one nothing says of, it sent
+        // "[Image]" and the picture was lost without a word (QA round 3, L12).
+        let vibe = ChatSessionController(harness: "vibe", folder: root.path, model: "demo-model", permission: .ask) { _ in FakeChatEngine(harness: "vibe") }
+        vibe.vision = .unknown
+        check(vibe.sight == .blind && vibe.blindness == "Mistral Vibe gives pictures only to a model known to see them. They go as their file paths.",
+              "Vibe's pictures go as their paths to a model not known to see, and the composer says why: \(vibe.blindness ?? "nothing")")
+        vibe.vision = .sees
+        check(vibe.sight == .sees && vibe.blindness == nil, "To a model known to see, as pictures")
+        vibe.vision = .blind
+        check(vibe.sight == .blind && vibe.blindness == ChatAttachmentWords.blind("demo-model"), "To one known not to, the model's own note")
+        conversation.vision = .unknown
+        check(conversation.sight == .unknown && conversation.blindness == nil, "Another harness gives them to a model nothing says of")
+        conversation.vision = .sees
 
         // Dropped on a chat in the Chat view, files go with the message; in its terminal they are typed.
         let chat = OpenChat.still(folder: root.path, model: "Qwen3-Coder-30B", tool: "claude", mode: .resume, phase: .running)

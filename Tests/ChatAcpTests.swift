@@ -436,6 +436,14 @@ extension Tests {
         check(Acp.kind(named: "shell") == .execute && Acp.kind(named: "read_image") == .read && Acp.kind(named: "todowrite") == .other
               && Acp.kind(named: "run_shell_command") == .execute && Acp.kind(named: "enter_plan_mode") == .other
               && Acp.kind(named: "write_file") == .edit && Acp.kind(named: "vibe.todo") == .other, "acp: a tool's kind by its name")
+        // Copilot CLI names a call by its title alone, "Viewing /path": its row said the title twice (QA round 3, L1).
+        check(Acp.kind(named: "Viewing /p/copilot-app/edit-me.txt") == .read && Acp.kind(named: "Editing /p/edit-me.txt") == .edit
+              && Acp.kind(named: "Running echo made") == .execute && Acp.kind(named: "Searching for cart") == .search,
+              "acp: a title that leads with what the call does gives its kind")
+        // And says its own stop in the reply's words (QA round 3, L2).
+        check(AcpHarness.stopWords("copilot", "\nInfo: Operation cancelled by user\n") && AcpHarness.stopWords("copilot", "Info: Operation cancelled by user.")
+              && !AcpHarness.stopWords("qwen", "Info: Operation cancelled by user") && !AcpHarness.stopWords("copilot", "Info: Operation cancelled by user, so I stopped"),
+              "acp: Copilot CLI's note that the turn was stopped is no part of the reply")
         let written = AcpHarness.diffs(input: .object(["path": .string("/p/a.txt"), "content": .string("one\n")]), output: nil)
         check(written.count == 1 && written[0].path == "/p/a.txt", "acp: a write's diff from its input")
         let replaced = AcpHarness.diffs(input: .object(["path": .string("/p/a.txt"), "before": .string("a"), "after": .string("b")]), output: nil)

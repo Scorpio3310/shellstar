@@ -652,6 +652,7 @@ actor AcpEngine: ChatEngine {
             emit(.usage(usage))
         }
         guard let text = Acp.text(update["content"]), !text.isEmpty else { return }
+        if !thought, AcpHarness.stopWords(harness, text) { return }
         if turn == nil { open() }
         replayed = nil
         let message = update["messageId"]?.string

@@ -1809,7 +1809,8 @@ final class PickerState {
     /// Chat mode: its program ending is no end of the chat, which goes on with the next message. One the launcher could
     /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`).
     private func keepable() -> [KeptChat] {
-        terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil) }.prefix(Store.mostChats).map {
+        terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil) && !Self.untouched($0) }
+            .prefix(Store.mostChats).map {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
@@ -1817,6 +1818,14 @@ final class PickerState {
                      title: SidebarWords.own($0).map { String($0.prefix(300)) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil)
         }.filter(\.sound)
+    }
+    /// A chat begun in the Chat view in this run that has had no message and holds none: there is no conversation to
+    /// go on with, and it would come back as an empty chat from last time. A chat in its terminal is kept all the same:
+    /// whether its program had a message is not known.
+    static func untouched(_ chat: OpenChat) -> Bool {
+        guard chat.mode == .new, chat.surface == .chat, let conversation = chat.conversation else { return false }
+        return conversation.turns.isEmpty && conversation.queued.isEmpty && conversation.attachments.isEmpty
+            && conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     /// Which conversation each running chat is. A harness can begin another one in the same process,
     /// so this is asked again now and then.

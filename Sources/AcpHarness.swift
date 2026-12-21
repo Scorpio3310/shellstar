@@ -101,6 +101,13 @@ enum AcpHarness {
     }
 
     /// A tool call's title as the card shows it.
+    /// Words an agent says in its reply that only say the turn was stopped, which the column says already: Copilot
+    /// CLI's "Info: Operation cancelled by user", glued to the reply it cut short.
+    static func stopWords(_ harness: String, _ text: String) -> Bool {
+        harness == "copilot" && text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+            .caseInsensitiveCompare("Info: Operation cancelled by user") == .orderedSame
+    }
+
     static func title(_ text: String) -> String? {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? nil : line

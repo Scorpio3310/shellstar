@@ -461,11 +461,16 @@ extension ChatSessionController {
     }
 
     /// Whether the pictures go as pictures: the harness takes them (`ChatCapabilities.images`) and the model sees.
-    var sight: ChatVision { capabilities.images ? vision : .blind }
+    var sight: ChatVision { capabilities.images && !withheld ? vision : .blind }
+    /// Mistral Vibe gives a model pictures only where its settings say the model sees them, which the app says only of a
+    /// model known to (see `EngineRecipes.vibe`): to another it sends "[Image]", and the picture is lost. They go as
+    /// their paths then, and the composer says so.
+    private var withheld: Bool { harness == "vibe" && vision != .sees }
 
     /// What the composer says of pictures that go as their paths, nil while they go as pictures.
     var blindness: String? {
         if !capabilities.images { return ChatAttachmentWords.unpictured(Harness.named(harness).name) }
+        if withheld, vision != .blind { return ChatAttachmentWords.withheld(Harness.named(harness).name) }
         return vision == .blind ? ChatAttachmentWords.blind(model) : nil
     }
 

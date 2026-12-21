@@ -34,6 +34,7 @@ extension Tests {
         try await chatStateRestartWaits(root)
         try await chatStateMoving(root)
         try await chatStateLateStart(root)
+        try await chatStateQueuedWhileStarting()
         try await chatStateReplay(root)
         try await chatStateJoined(root)
         try await chatStateCodexRestored(root)
@@ -429,7 +430,7 @@ extension Tests {
               "Each prompt begins a turn; an interrupted one was stopped, and one Claude Code answered with an error failed")
         let first = turns[0].items
         check(first.map(\.id) == ["u-1", "msg_1#0", "msg_1#1", "toolu_1", "toolu_2", "toolu_3", "msg_4#0", "c-1"],
-              "The person's words, the reply's blocks named as the stream names them, the tool calls, the plan and the compaction")
+              "The person's words, the reply's blocks named as the stream names them, the tool calls, the plan and the compaction; a TodoWrite Claude Code refused is no plan (QA round 3, LM3)")
         check(first[1].content == .thinking(ChatThinking(text: "It says hi.", streaming: false))
               && first[2].content == .assistant(ChatText(text: "I'll read it.", streaming: false))
               && first[5].content == .plan([ChatTodo(text: "Fix the greeting", status: .done)]),
@@ -506,6 +507,10 @@ extension Tests {
             ["type": "assistant", "uuid": "a-5", "message": reply("msg_3", [["type": "tool_use", "id": "toolu_3", "name": "TodoWrite",
                                                                               "input": ["todos": [["content": "Fix the greeting", "status": "completed"]]]]])],
             ["type": "user", "uuid": "r-3", "message": result("toolu_3", "Todos have been modified."), "toolUseResult": ["newTodos": []]],
+            // One Claude Code refused, as 2.1.353 does in -p: no plan.
+            ["type": "assistant", "uuid": "a-5b", "message": reply("msg_3b", [["type": "tool_use", "id": "toolu_3b", "name": "TodoWrite",
+                                                                               "input": ["todos": [["content": "A step never taken", "status": "pending"]]]]])],
+            ["type": "user", "uuid": "r-3b", "message": result("toolu_3b", "<tool_use_error>Error: No such tool available: TodoWrite</tool_use_error>", error: true)],
             ["type": "assistant", "uuid": "a-6", "effort": "xhigh", "message": reply("msg_4", [["type": "text", "text": "It says hello now."]],
                                                                   usage: ["input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 20, "output_tokens": 30])],
             ["type": "assistant", "uuid": "side-1", "isSidechain": true, "effort": "low", "message": reply("msg_side", [["type": "text", "text": "A helper's own words"]])],
@@ -912,6 +917,44 @@ extension Tests {
               "Its program goes on with the conversation in that mode, which the engine sets again: \(starts)")
         second.terminals.endAll()
         _ = await until { !second.terminals.busy }
+
+        // A new chat in the Chat view that never had a message is not kept: it came back as an empty “From last time”
+        // (QA round 3, L13). What its composer holds, a message, or a conversation it went on with keeps it.
+        let fresh = OpenChat.still(folder: project.path, model: "m", tool: "codex", mode: .new, phase: .running)
+        let blank = ChatSessionController(harness: "codex", folder: project.path, model: "m", session: "kept-mode-blank") { _ in FakeChatEngine(harness: "codex") }
+        fresh.enterChat(blank, resting: true)
+        check(PickerState.untouched(fresh), "A new chat with no message is left out of the kept list")
+        blank.draft = "Half a thought"
+        check(!PickerState.untouched(fresh), "Words in its composer keep it")
+        blank.draft = ""
+        try await blank.send("Hello")
+        check(await until { !blank.turns.isEmpty } && !PickerState.untouched(fresh), "A message keeps it")
+        let went = OpenChat.still(folder: project.path, model: "m", tool: "qwen", mode: .resume, phase: .running)
+        went.enterChat(ChatSessionController(harness: "qwen", folder: project.path, model: "m", session: id) { _ in FakeChatEngine(harness: "qwen") }, resting: true)
+        let terminal = OpenChat.still(folder: project.path, model: "m", tool: "vibe", mode: .new, phase: .running)
+        check(!PickerState.untouched(went) && !PickerState.untouched(terminal),
+              "A conversation it went on with keeps it, whose turns its agent has not said yet; and so does a chat in its terminal")
+        await blank.end()
+
+        // OpenCode leads its terminal's title with "OC | ", and calls a conversation "New session - " and its time
+        // until it has a name (QA round 3, L5): the row says the name alone, or the chat's own.
+        let open = OpenChat.still(folder: project.path, model: "m", tool: "opencode", mode: .resume, phase: .running, title: "OC | Canned title")
+        let unnamed = OpenChat.still(folder: project.path, model: "m", tool: "opencode", mode: .new, phase: .running,
+                                     title: "OC | New session - 2026-12-21T07:05:07.562Z")
+        check(SidebarWords.title(open) == "Canned title" && SidebarWords.own(unnamed) == nil && SidebarWords.title(unnamed) == ChatMode.new.label
+              && SidebarWords.title(OpenChat.still(folder: project.path, model: "m", tool: "claude", phase: .running, title: "OC | notes")) == "OC | notes",
+              "OpenCode's row says the conversation's name without its terminal's mark: \(SidebarWords.title(open)), \(SidebarWords.title(unnamed))")
+
+        // Its model's window shows on the composer's badge before its program starts (QA round 3, L15): a chat from
+        // last time has no engine until then, and goes on on the one chosen now.
+        let badged = window(FakeChatEngine())
+        badged.catalog = Catalog(state: .ready, models: [Model(id: "demo-model", alias: "", loaded: true, loading: false, favorite: false,
+                                                               limit: 131_072, reason: "", blocked: false, estimated: false)])
+        let last = OpenChat.kept(KeptChat(folder: project.path, harness: "qwen", model: "demo-model", session: id, surface: .chat),
+                                 font: TerminalFont.font(TerminalFont.standard), theme: .light)
+        check(last.engine == nil && badged.profile(of: last).context == 131_072
+              && badged.profile(of: last).badges.contains { $0.kind == .window && $0.text == "128K" },
+              "A chat from last time has its model's window before it starts: \(badged.profile(of: last).badges.map(\.text))")
     }
 
     // MARK: A program on pipes
@@ -1478,6 +1521,59 @@ extension Tests {
         check(await until { chat.session == id } && chat.running, "What the program says later changes nothing of that")
         chats.close(chat)
         _ = await until { !chats.busy }
+    }
+
+    /// A message sent while the chat's program starts waits in the queue, where it shows, and goes once the program is
+    /// ready. OpenCode takes a while to start: the composer emptied and the message showed nowhere, so it was sent
+    /// again (QA round 3, LM5).
+    static func chatStateQueuedWhileStarting() async throws {
+        actor SlowEngine: ChatEngine {
+            nonisolated let harness = "opencode"
+            nonisolated let events: AsyncStream<ChatEvent>
+            private let continuation: AsyncStream<ChatEvent>.Continuation
+            private(set) var asked: [String] = []
+            private var open = false
+            init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+            func go() { open = true }
+            func start(_ start: ChatStart) async throws {
+                asked.append("start")
+                while !open { try await Task.sleep(for: .milliseconds(10)) }
+                continuation.yield(.session(id: "ses_slow_1", model: start.model, permission: start.permission))
+            }
+            func send(_ message: ChatUserMessage) async throws {
+                asked.append("send " + message.text)
+                continuation.yield(.turnStarted(id: "slow-\(asked.count)"))
+                continuation.yield(.user(id: "slow-user-\(asked.count)", message))
+            }
+            func interrupt() async { continuation.yield(.turnEnded(.cancelled, usage: nil)) }
+            func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+            func answer(_ question: String, with answers: [[String]]) async throws {}
+            func setModel(_ model: String) async throws {}
+            func setPermission(_ permission: ChatPermission) async throws {}
+            func stop() async {
+                continuation.yield(.ended(error: nil))
+                continuation.finish()
+            }
+        }
+        let engine = SlowEngine()
+        let conversation = ChatSessionController(harness: "opencode", folder: "/p", model: "m") { _ in engine }
+        conversation.draft = "Fix the cart"
+        let sending = Task { try await conversation.submit() }
+        check(await until { conversation.queued.map(\.text) == ["Fix the cart"] } && conversation.draft.isEmpty
+              && ChatQueuedRow.header(1, harness: "OpenCode", starting: conversation.runningEngine == nil) == "1 queued · sent when OpenCode has started",
+              "While its program starts, a message sent waits in the queue, where it shows: \(conversation.queued.map(\.text))")
+        conversation.draft = "Never mind"
+        let second = Task { try await conversation.submit() }
+        check(await until { conversation.queued.count == 2 }, "And so does the next one")
+        if let id = conversation.queued.last?.id { conversation.unqueue(id) }
+        await engine.go()
+        try await sending.value
+        try await second.value
+        check(await until { conversation.turns.count == 1 } && conversation.queued.isEmpty,
+              "Once it has started, the message goes")
+        let asked = await engine.asked
+        check(asked == ["start", "send Fix the cart"], "Once, and a message taken out of the queue meanwhile does not go: \(asked)")
+        await conversation.end()
     }
 
     /// Codex says the past turns of a conversation as it goes on with it. What it says just after its start returned is

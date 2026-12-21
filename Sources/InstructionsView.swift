@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// The symbol for what a harness makes of a project's instructions: reads them, is given them by the app, misses them,
 /// cannot have them.
@@ -219,10 +220,9 @@ struct InstructionsSheet: View {
                     InstructionsReadBy(editor: editor, wide: true).padding(.top, 4)
                 } else {
                 HStack(alignment: .top, spacing: 16) {
-                    TextEditor(text: Binding(get: { project ? editor.draft : editor.personalDraft },
-                                             set: { if project { editor.draft = $0 } else { editor.personalDraft = $0 } }))
-                        .font(.callout.monospaced())
-                        .scrollContentBackground(.hidden)
+                    PlainTextEditor(text: Binding(get: { project ? editor.draft : editor.personalDraft },
+                                                  set: { if project { editor.draft = $0 } else { editor.personalDraft = $0 } }),
+                                    label: project ? "AGENTS.md" : "Your own instructions")
                         .padding(6)
                         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.separator))
@@ -321,6 +321,62 @@ struct InstructionsSheet: View {
                 .help("Shows \(file) as it is now, without your changes")
             Button("Replace") { state.saveInstructions(replacing: true) }.controlSize(.small)
                 .help("Writes your text over \(file)")
+        }
+    }
+}
+
+/// A text editor that keeps what is typed as it is typed: no smart dashes or quotes, no replacements and no spelling
+/// corrections, which would turn a command's `--flag` into `—flag` in a file the agents read. Monospaced, as the file is.
+struct PlainTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    var label: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        Self.plain(view)
+        view.drawsBackground = false
+        view.font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        view.textContainerInset = NSSize(width: 0, height: 2)
+        view.string = text
+        view.delegate = context.coordinator
+        view.setAccessibilityLabel(label)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.text = $text
+        guard let view = scroll.documentView as? NSTextView else { return }
+        // Only what changed elsewhere, as a file read again: the selection stays while the person types.
+        if view.string != text, !view.hasMarkedText() { view.string = text }
+        view.setAccessibilityLabel(label)
+    }
+
+    /// Plain text, typed as it is.
+    static func plain(_ view: NSTextView) {
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.isAutomaticDataDetectionEnabled = false
+        view.isAutomaticTextCompletionEnabled = false
+        view.smartInsertDeleteEnabled = false
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            text.wrappedValue = view.string
         }
     }
 }

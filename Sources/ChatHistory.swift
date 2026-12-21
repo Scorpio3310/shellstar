@@ -255,7 +255,8 @@ enum ClaudeHistory {
             calls[call.id] = (call.name, call.input)
             switch call.name {
             case "TodoWrite":
-                events.append(.plan(id: call.id, ClaudeStreamTools.todos(call.input)))
+                // The plan, once Claude Code has taken it (see `finish`).
+                break
             case _ where ClaudeStreamTasks.tools.contains(call.name):
                 break
             case "AskUserQuestion":
@@ -279,6 +280,9 @@ enum ClaudeHistory {
             guard let call = calls[id] else { return }
             switch call.name {
             case "TodoWrite":
+                // A plan Claude Code did not take is none, as in the stream: 2.1.353 has no TodoWrite in -p, and a model
+                // that calls it all the same is told "No such tool available".
+                if !result.isError { events.append(.plan(id: id, ClaudeStreamTools.todos(call.input))) }
                 return
             case _ where ClaudeStreamTasks.tools.contains(call.name):
                 if !result.isError, tasks.take(call.name, input: call.input, result: made, text: result.text) {

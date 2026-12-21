@@ -57,6 +57,10 @@ enum ChatAttachmentWords {
     }
     /// For a harness that takes no pictures with a message.
     static func unpictured(_ harness: String) -> String { harness + " takes no pictures. They go as their file paths." }
+    /// For a harness that gives pictures only to a model known to see them.
+    static func withheld(_ harness: String) -> String {
+        harness + " gives pictures only to a model known to see them. They go as their file paths."
+    }
     /// What a chip says to VoiceOver: what it is, and of a picture the model can't see, that it is not shown.
     static func spoken(_ attachment: ChatAttachment, blind: Bool = false) -> String {
         let said = switch attachment.kind {

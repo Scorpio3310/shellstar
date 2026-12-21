@@ -23,6 +23,7 @@ extension Tests {
         try await localLook()
         try await localStudio(temp)
         try await localKey(temp)
+        try await localSwitch(temp)
     }
 
     /// Settings' look at each server: what it is and which ways it has, from the server's own answers.
@@ -193,6 +194,69 @@ extension Tests {
               "In the window it has no Load, and says that chats go elsewhere")
         window.fallback = "small:8b"
         check(window.modelsQuestion?.models == ["small:8b"], "Compare Models does not suggest it")
+    }
+
+    /// Two engines: one chosen while the other is still being asked, and a chat on the one the window does not show.
+    @MainActor private static func localSwitch(_ temp: URL) async throws {
+        let dir = temp.appendingPathComponent("local-switch"), store = Store(dir)
+        let one = dir.appendingPathComponent("one").path, two = dir.appendingPathComponent("two").path
+        for (index, path) in [two, one].enumerated() {
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+            try store.record(path, time: 1_700_000_000 + index, limit: 15)
+        }
+        try store.assign(two, engine: .ollama)
+        @Sendable func answer(_ limit: Int) -> Catalog {
+            Catalog(state: .ready, models: [Model(id: "qwen3", alias: "", loaded: true, loading: false, favorite: false, limit: limit, reason: "", blocked: false,
+                                                  estimated: false, size: 9_000_000_000)])
+        }
+        // The first engine is slow to list its models at first, and each takes a while to look for the harnesses.
+        let surveyed = Mutex<[String]>([]), slow = Mutex(true)
+        var services = inert
+        services.harnesses = { command, _ in
+            surveyed.withLock { $0.append(command.joined(separator: " ").contains("ollama") ? "ollama" : "omlx") }
+            try? await Task.sleep(for: .milliseconds(600))
+            return Harness.known.map { var harness = $0; harness.installed = $0.id == "claude"; return harness }
+        }
+        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { engine, _ in
+            if engine.kind == .omlx, slow.withLock({ $0 }) { try? await Task.sleep(for: .seconds(3)) }
+            var list = answer(engine.kind == .omlx ? 262144 : 32768)
+            list.engine = engine.name
+            return list
+        }, services: services, engines: { kind, _ in FakeEngine(kind: kind, runner: ["/nowhere/" + kind.rawValue], answer: { _ in answer(1) }) })
+        window.reload()
+        window.select(window.projects.first { $0.path == one }!)
+        window.attended = true
+        window.begin()
+        try await Task.sleep(for: .milliseconds(300))
+        let start = ContinuousClock.now
+        window.select(window.projects.first { $0.path == two }!)
+        let shown = await until(.seconds(2)) { window.engine.kind == .ollama && window.catalog.state == .ready }
+        check(shown && window.catalog.models.first?.limit == 32768, "Another engine is asked at once, not after the one before has answered: \(ContinuousClock.now - start)")
+        check(await until(.seconds(5)) { window.listed?.contains(where: \.installed) == true } && surveyed.withLock { $0 }.contains("ollama"),
+              "And its harnesses are listed, though the first engine's list was on its way: \(surveyed.withLock { $0 })")
+        try await Task.sleep(for: .seconds(3))
+        check(window.catalog.models.first?.limit == 32768 && window.catalog.engine == "Ollama", "The first engine's late answer changes nothing")
+        // Over another project and back, as with the arrow keys.
+        slow.withLock { $0 = false }
+        window.select(window.projects.first { $0.path == one }!)
+        try await Task.sleep(for: .milliseconds(100))
+        window.select(window.projects.first { $0.path == two }!)
+        try await Task.sleep(for: .milliseconds(900))
+        check(await until(.seconds(4)) { window.listed?.contains(where: \.installed) == true }, "Passing over a project on another engine leaves the harnesses listed")
+
+        window.optionsDraft = ""
+        check(window.optionsPreview?.hasPrefix("ollama launch ") == true, "The launch options show the command of the project's engine: \(window.optionsPreview ?? "-")")
+
+        // A chat that began on oMLX, while the window shows the Ollama project, which has a model of the same name.
+        let chat = OpenChat.still(folder: one, model: "qwen3", mode: .new, phase: .running, title: "Fix it", engine: FakeEngine(kind: .omlx, answer: { _ in answer(262144) }))
+        chat.limit = 262144
+        window.terminals.add(chat)
+        window.chatFacts[chat.id] = ChatFacts(model: "qwen3", effort: "", tokens: 40_000)
+        window.recent = ["qwen3": Speed(generation: 77, prompt: nil)]
+        let bar = window.status(of: chat)
+        check(bar.first { $0.kind == .context }?.text == "39K of 256K" && !bar.contains { $0.kind == .speed || $0.kind == .modelMemory },
+              "Its status bar keeps its own engine's window, with no speed or memory of the other's model: \(bar.map(\.text))")
+        window.terminals.close(chat)
     }
 
     /// A new key for the endpoint, on a server that otherwise stays the same.

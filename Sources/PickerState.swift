@@ -423,6 +423,7 @@ final class PickerState {
     /// What the engine lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
     private(set) var listed: [Harness]?
     private var surveying = false
+    private var surveyAgain = false
     /// A harness that was asked for and is not installed. The window says how it is installed.
     private(set) var installRequest: Harness?
     /// The engine's own program is not where it is looked for, so the engine is most likely not installed.
@@ -496,7 +497,10 @@ final class PickerState {
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
     private var pendingPath: String?
-    private var retrieval: Task<Void, Never>?
+    /// The request for the model list that is on its way, and the engine it was sent to.
+    private var retrieval: (engine: String, task: Task<Void, Never>)?
+    /// How many were sent, so that each knows whether another has been since.
+    @ObservationIgnored private var retrievals = 0
     private var staged: [Project] = []
     private var removed: (Project, Int)?
     private(set) var transitions: [String: Transition] = [:]
@@ -589,7 +593,9 @@ final class PickerState {
     var optionsPreview: String? {
         guard let options = try? LaunchOptions.read(LaunchOptions.tidy(optionsDraft), for: tool) else { return nil }
         let model = chosen?.id ?? (modelID.isEmpty ? "<model>" : modelID)
-        return (["omlx", ] + options.command(tool: tool, model: model)).map(LaunchOptions.quoted).joined(separator: " ")
+        // Ollama's own command has oMLX's words. On an endpoint the app sets the harness up and starts it itself.
+        let line = engine.kind == .endpoint ? [tool] + options.harness : [engine.kind.rawValue] + options.command(tool: tool, model: model)
+        return line.map(LaunchOptions.quoted).joined(separator: " ")
     }
     /// What the line in the sheet changes beyond its words. Nil when there is nothing to say.
     var optionsAdvice: String? { (try? LaunchOptions.read(LaunchOptions.tidy(optionsDraft), for: tool))?.advice }
@@ -1113,6 +1119,9 @@ final class PickerState {
         // An update run is no conversation: no model answers in it.
         guard statusBar, !chat.over, chat.mode != .update else { return [] }
         let kinds = statusItems
+        // The model list and the speeds are the selected project's engine's: they say nothing of a chat on another one,
+        // which keeps the window it had.
+        let here = (chat.engine ?? engine).identity == engine.identity
         // In the Chat view the context is the one count and window that the context's popover and the strip over the
         // composer say as well (see `shownContext`). In the terminal the window is the engine's for the model, as ever.
         var window: Int?, usage = chat.usage
@@ -1122,29 +1131,35 @@ final class PickerState {
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
-        }
+        } else if !here { window = chat.limit }
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
-            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds,
-            usage: usage, window: window)
+            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
+            catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
+            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }
     /// One request at a time. A second caller waits for the answer that is already on its way.
     func refresh() async {
-        if let retrieval { return await retrieval.value }
+        // Another engine's answer is not waited for: that one may be slow, or gone.
+        let asked = engine
+        if let retrieval, retrieval.engine == asked.identity { return await retrieval.task.value }
+        retrievals &+= 1
+        let turn = retrievals
         // The task clears its own slot, so that whoever waited for it and asks again gets a new answer.
         let task = Task {
-            let asked = engine, answer = await fetch(asked, tool)
+            let answer = await fetch(asked, tool)
             // An answer from the engine of a project that is no longer selected says nothing of this one's.
-            if asked.identity == engine.identity { apply(answer) }
+            guard turn == retrievals else { return }
             retrieval = nil
+            if asked.identity == engine.identity { apply(answer) }
         }
-        retrieval = task
+        retrieval = (asked.identity, task)
         await task.value
     }
     /// An answer that was asked for after this call. One already on its way may predate the change it should show.
     private func renew() async {
-        await retrieval?.value
+        await retrieval?.task.value
         await refresh()
     }
     func apply(_ result: Catalog) {
@@ -1472,9 +1487,16 @@ final class PickerState {
     /// Asks the engine which harnesses it finds. What is installed depends on the `PATH`, and a chat gets
     /// its `PATH` from the account's shell, so that shell is what asks.
     func survey() async {
-        guard !surveying else { return }
+        // Asked again meanwhile, for another engine or after an install: the one that runs goes round once more.
+        guard !surveying else { surveyAgain = true; return }
         surveying = true
         defer { surveying = false }
+        repeat {
+            surveyAgain = false
+            await surveyOnce()
+        } while surveyAgain
+    }
+    private func surveyOnce() async {
         let asked = engine
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)

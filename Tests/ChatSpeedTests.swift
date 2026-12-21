@@ -27,6 +27,7 @@ extension Tests {
     /// Part of SHELLSTAR_TEST_ONLY=chatmodel.
     @MainActor static func chatSpeed(_ root: URL) async throws {
         try await chatSpeedCode()
+        try await chatSpeedMarks()
     }
 
     /// A view in a window that never shows, and the window, to be closed.
@@ -88,5 +89,28 @@ extension Tests {
         let made = within(whole, ChatCodeTextView.self).first
         check(made?.textStorage?.isEqual(to: view.textStorage!) == true && made?.fitting() == view.fitting(),
               "A block that came word by word looks as one that came whole: \(String(describing: made?.fitting())), \(String(describing: view.fitting()))")
+    }
+
+    // MARK: The marks of something at work
+
+    @MainActor private static func chatSpeedMarks() async throws {
+        let (host, window) = stage(HStack { Image(systemName: "sparkle").breathing(still: false); Text("Writing · 0:12") })
+        defer { close(window) }
+        try await Task.sleep(for: .milliseconds(300))
+        host.layouts = 0
+        try await Task.sleep(for: .milliseconds(1_000))
+        let fade = within(host, BreathingView.self).first?.layer?.animation(forKey: BreathingView.name) as? CABasicAnimation
+        check(host.layouts <= 3, "A mark that breathes draws nothing of the window again, frame by frame: \(host.layouts) layouts in a second")
+        check(fade?.keyPath == "opacity" && fade?.repeatCount == .infinity && fade?.toValue as? Double == 0.3, "It does breathe, for as long as it shows")
+        let chat = OpenChat.still(folder: "/tmp", model: large, tool: "claude", mode: .resume, phase: .running, activity: .working)
+        let (row, side) = stage(SidebarMark(chat: chat))
+        defer { close(side) }
+        try await Task.sleep(for: .milliseconds(300))
+        row.layouts = 0
+        try await Task.sleep(for: .milliseconds(1_000))
+        check(SidebarMood.of(chat) == .working && row.layouts <= 3, "Nor does the sidebar's mark of a chat at work: \(row.layouts) layouts in a second")
+        let (still, last) = stage(Image(systemName: "sparkle").breathing(still: true))
+        defer { close(last) }
+        check(within(still, BreathingView.self).isEmpty, "With Reduce Motion the mark stays still")
     }
 }

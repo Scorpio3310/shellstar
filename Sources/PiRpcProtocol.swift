@@ -133,15 +133,27 @@ enum PiRpc {
         }
     }
 
+    /// The file a call's path names, as Pi takes it: an "@" before it dropped, "~" for the home folder, relative to
+    /// the chat's folder. Nil for a relative path with no folder.
+    static func file(_ path: String, folder: String, home: String = NSHomeDirectory()) -> String? {
+        var given = path
+        if given.hasPrefix("@") { given.removeFirst() }
+        if given == "~" || given.hasPrefix("~/") { given = home + given.dropFirst() }
+        guard !given.isEmpty, given.hasPrefix("/") || folder.hasPrefix("/") else { return nil }
+        return given.hasPrefix("/") ? given : (folder as NSString).appendingPathComponent(given)
+    }
+
     /// What an edit or a write is to change, from its input, before it runs: each of an edit's replacements, or the
     /// file it writes against what the file held. Pi 1.10's edit takes a list of them, earlier ones one pair.
-    static func diffs(_ tool: String, input: PiJSON?, folder: String, previous: String? = nil) -> [DiffModel] {
+    /// `existed`: whether the file a write names was there as the call began, nil when that is not known; a write over
+    /// one whose text is not known (too large, not UTF-8) is no new file.
+    static func diffs(_ tool: String, input: PiJSON?, folder: String, previous: String? = nil, existed: Bool? = nil) -> [DiffModel] {
         guard let path = input?["path"]?.string, !path.isEmpty else { return [] }
         let shown = ClaudeStreamTools.relative(path, within: [folder])
         switch tool {
         case "write":
             guard let content = input?["content"]?.string else { return [] }
-            return [DiffModel.writing(content, path: shown, previous: previous)]
+            return [DiffModel.writing(content, path: shown, previous: previous, existed: existed)]
         case "edit":
             var pairs = (input?["edits"]?.array ?? []).compactMap { edit -> (String, String)? in
                 guard let old = edit["oldText"]?.string, let new = edit["newText"]?.string else { return nil }
@@ -247,7 +259,7 @@ enum PiChat {
     /// The modes the extension knows, in the menu's order, with the app's mode each comes nearest to.
     static let modes: [ChatModeOption] = [
         ChatModeOption(id: ChatPermission.ask.rawValue, name: "Ask First", description: "Asks before each command and each change of a file", nearest: .ask),
-        ChatModeOption(id: ChatPermission.acceptEdits.rawValue, name: "Accept Edits", description: "Changes files without asking, asks before each command", nearest: .acceptEdits),
+        ChatModeOption(id: ChatPermission.acceptEdits.rawValue, name: "Accept Edits", description: "Changes files in the folder without asking, asks before each command", nearest: .acceptEdits),
         ChatModeOption(id: ChatPermission.plan.rawValue, name: "Read Only", description: "Changes no files, asks before each command", nearest: .plan),
         ChatModeOption(id: ChatPermission.bypass.rawValue, name: "Never Ask", description: "Pi's own way: never asks before it acts", nearest: .bypass),
     ]
@@ -258,18 +270,73 @@ enum PiChat {
         return permission == .auto ? ChatPermission.acceptEdits.rawValue : ChatPermission.ask.rawValue
     }
 
-    /// The call an approval of the extension's is about, from its dialog's title. Nil for a dialog of another one.
-    static func approval(_ title: String?) -> (call: String, tool: String)? {
+    /// The call an approval of the extension's is about, from its dialog's title, and the call that made it when another
+    /// tool did (a codemode script's, an extension's subagent). Nil for a dialog of another one.
+    static func approval(_ title: String?) -> (call: String, tool: String, parent: String?)? {
         guard let title, title.hasPrefix(approvalTitle), let value = PiJSON.parse(title.dropFirst(approvalTitle.count)),
               let call = value["id"]?.string, !call.isEmpty else { return nil }
-        return (call, value["tool"]?.string ?? "")
+        return (call, value["tool"]?.string ?? "", value["parent"]?.string.flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    /// Whether Accept Edits lets an edit or write of `input` through without asking, as the extension decides it: the
+    /// file, with links followed, is in the chat's folder and not in a `.git` folder there, where a change of a hook
+    /// would run later. A path as Pi takes it: an "@" before it dropped, "~" for the home folder, relative to the folder.
+    static func editsInside(_ input: PiJSON?, folder: String, home: String = NSHomeDirectory()) -> Bool {
+        guard let given = input?["path"]?.string, folder.hasPrefix("/"), let whole = PiRpc.file(given, folder: folder, home: home) else { return false }
+        let file = real(lexical(whole)), top = real(lexical(folder))
+        guard file.hasPrefix(top + "/") else { return false }
+        return !file.dropFirst(top.count + 1).split(separator: "/").contains { $0.lowercased() == ".git" }
+    }
+    /// A path with its "." and ".." taken away, as Node's `path.resolve` does, without looking at the disk.
+    private static func lexical(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/") where part != "." {
+            if part == ".." { if !parts.isEmpty { parts.removeLast() } } else { parts.append(part) }
+        }
+        return "/" + parts.joined(separator: "/")
+    }
+    /// The path with its links followed: the whole of it where it exists, else its nearest folder that does, a link
+    /// to nowhere by where it points.
+    private static func real(_ path: String, depth: Int = 0) -> String {
+        if let resolved = realpath(path, nil) { defer { free(resolved) }; return String(cString: resolved) }
+        let up = (path as NSString).deletingLastPathComponent
+        guard up != path, depth < 40 else { return path }
+        if let target = try? fm.destinationOfSymbolicLink(atPath: path) {
+            return real(lexical(target.hasPrefix("/") ? target : (up as NSString).appendingPathComponent(target)), depth: depth + 1)
+        }
+        return (real(up, depth: depth + 1) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
     }
 
     static let source = #"""
     // Shellstar's extension for Pi in its Chat view. Before Pi runs a command or changes a file, it asks you in the Chat
-    // view, as the chat's mode says: Ask First asks before both, Accept Edits only before commands, Read Only lets Pi
-    // read and asks before commands but changes no file, and Never Ask is Pi's own way. Only the question goes to
-    // Shellstar, on this Mac, and your answer comes back the same way. Pi's terminal does not load it.
+    // view, as the chat's mode says: Ask First asks before both, Accept Edits only before commands and changes outside
+    // the chat's folder (or in its .git folder), Read Only lets Pi read and asks before commands but changes no file,
+    // and Never Ask is Pi's own way. Calls that another tool makes (a codemode script's, a subagent's) are asked about
+    // the same way. Only the question goes to Shellstar, on this Mac, and your answer comes back the same way. Pi's
+    // terminal does not load it.
+    const fs = require("fs"), os = require("os"), path = require("path")
+    // A path with its links followed: the whole of it where it exists, else its nearest folder that does, a link to
+    // nowhere by where it points.
+    function real(file, depth = 0) {
+      try { return fs.realpathSync.native(file) } catch {}
+      const up = path.dirname(file)
+      if (up === file || depth > 40) return file
+      try {
+        if (fs.lstatSync(file).isSymbolicLink()) return real(path.resolve(up, fs.readlinkSync(file)), depth + 1)
+      } catch {}
+      return path.join(real(up, depth + 1), path.basename(file))
+    }
+    // Whether an edit or write changes a file in the chat's folder, not in a .git folder there: the path as Pi takes
+    // it, with an "@" before it dropped and "~" for the home folder.
+    function inside(input, cwd) {
+      let given = input && typeof input.path === "string" ? input.path : ""
+      if (!given || !cwd) return false
+      if (given.startsWith("@")) given = given.slice(1)
+      if (given === "~" || given.startsWith("~/")) given = os.homedir() + given.slice(1)
+      const rel = path.relative(real(path.resolve(cwd)), real(path.resolve(cwd, given)))
+      if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return false
+      return !rel.split(path.sep).some((part) => part.toLowerCase() === ".git")
+    }
     module.exports = function (pi) {
       const modes = ["ask", "acceptEdits", "plan", "bypass"]
       let mode = "ask"
@@ -285,14 +352,17 @@ enum PiChat {
         },
       })
       pi.on("tool_call", async (event, ctx) => {
-        if (!ctx.hasUI || ctx.mode !== "rpc" || mode === "bypass" || event.parentToolCallId) return
+        if (mode === "bypass") return
         const name = event.toolName
         if (reading.has(name)) return
         if (writing.has(name) && mode === "plan") return { block: true, reason: "The chat is in Read Only: Pi changes no files in it." }
-        if (writing.has(name) && mode === "acceptEdits") return
+        if (writing.has(name) && mode === "acceptEdits" && inside(event.input, ctx.cwd)) return
         if (allowed.has(name)) return
-        const choice = await ctx.ui.select("shellstar-approval " + JSON.stringify({ id: event.toolCallId, tool: name }),
-                                           ["allow_once", "allow_always", "reject_once"])
+        // Nothing can be asked: the call does not run.
+        if (!ctx.hasUI || ctx.mode !== "rpc") return { block: true, reason: "Shellstar could not ask about this." }
+        const asked = { id: event.toolCallId, tool: name }
+        if (event.parentToolCallId) asked.parent = event.parentToolCallId
+        const choice = await ctx.ui.select("shellstar-approval " + JSON.stringify(asked), ["allow_once", "allow_always", "reject_once"])
         if (choice === "allow_always") { allowed.add(name); return }
         if (choice === "allow_once") return
         // No answer: the person stopped the turn while it asked.

@@ -853,6 +853,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// what an action does is guessed.
     nonisolated static func forgiving(_ request: BrowserRequest) -> (BrowserRequest, [String]) {
         var request = request, said: [String] = []
+        // No command waits longer than a minute, so a thousand and more is meant as other tools take it.
+        if let given = request.arguments.timeout, given.isFinite, given >= 1000 {
+            request.arguments.timeout = given / 1000
+            said.append("Read timeout \(number(given)) as milliseconds: timeout is in seconds.")
+        }
         if [.snapshot, .text].contains(request.command), let scope = request.arguments.scope {
             let word = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if word.isEmpty {
@@ -1402,12 +1407,16 @@ struct BrowserDoing: Sendable, Equatable {
     private func readConsole(_ tab: Record, _ say: Speech) -> Outcome {
         let page = tab.page
         absorb(tab)
-        let box = tab.console
+        var box = tab.console
         tab.console = Console()
+        // What an earlier page of the tab said is no clue to this one: it is told apart, its errors alone.
+        let earlier = box.lines.filter { $0.page.map { $0 != page.generation } ?? false }
+        box.lines.removeAll { $0.page.map { $0 != page.generation } ?? false }
+        let before = Self.earlier(earlier, source: Self.display(page.url))
         guard !box.lines.isEmpty else {
             let text = box.dropped > 0 ? "\(box.dropped) console lines came in, too many to keep. Reload to see new ones from the start."
-                                       : "No console messages or page errors since the last time."
-            return Outcome(text + (unread(besides: tab, say).map { "\n" + $0 } ?? ""), step: "Read the console")
+                : earlier.isEmpty ? "No console messages or page errors since the last time." : "No console messages or errors of this page since the last time."
+            return Outcome(text + before + (unread(besides: tab, say).map { "\n" + $0 } ?? ""), step: "Read the console")
         }
         let shown = box.lines.suffix(50)
         let older = box.lines.count - shown.count + box.dropped
@@ -1419,10 +1428,20 @@ struct BrowserDoing: Sendable, Equatable {
         var text = errors == 0 ? "No errors." : errors == 1 ? "1 error." : "\(errors) errors."
         text += "\n" + BrowserPolicy.untrusted(lines.joined(separator: "\n"), source: Self.display(page.url))
         if hidden > 0 { text += "\n\(hidden) older line\(hidden == 1 ? " is" : "s are") not shown." }
+        text += before
         if let elsewhere = unread(besides: tab, say) { text += "\n" + elsewhere }
         return Outcome(text, step: "Read the console")
     }
-    /// The requests since the last call, or every one kept. Those still under way are shown each time, until done.
+    /// What earlier pages of the tab wrote to the console, in a line of its own, with up to five of their errors.
+    nonisolated static func earlier(_ lines: [BrowserConsoleLine], source: String) -> String {
+        guard !lines.isEmpty else { return "" }
+        let faults = lines.filter(\.fault)
+        let text = "\nEarlier pages: \(lines.count) line\(lines.count == 1 ? "" : "s"), "
+            + (faults.isEmpty ? "no errors." : faults.count == 1 ? "1 error:" : "\(faults.count) errors" + (faults.count > 5 ? ", the last 5:" : ":"))
+        guard !faults.isEmpty else { return text }
+        return text + "\n" + BrowserPolicy.untrusted(faults.suffix(5).map { "\($0.level): " + clip(line($0.text), 200) }.joined(separator: "\n"), source: source)
+    }
+    /// The requests of the page since the last call, or every one kept. Those still under way are shown each time, until done.
     private func readNetwork(_ arguments: BrowserArguments, _ tab: Record, _ say: Speech) -> Outcome {
         let page = tab.page
         let step = "Read the requests"
@@ -1440,6 +1459,12 @@ struct BrowserDoing: Sendable, Equatable {
         box.dropped = 0
         tab.network = box
         list.sort { $0.begun < $1.begun }
+        // Requests from before the page that shows are another page's: counted, not listed, unless all are asked for.
+        var past: [BrowserRequestLine] = []
+        if !every, let shown = (box.lines + taken.pending).last(where: { $0.opened }) {
+            past = list.filter { $0.begun < shown.begun }
+            list.removeAll { $0.begun < shown.begun }
+        }
         let part = arguments.url.map { Self.line($0).lowercased() }.flatMap { $0.isEmpty ? nil : $0 }
         if let part { list = list.filter { $0.url.lowercased().contains(part) || $0.moved?.lowercased().contains(part) == true } }
         let onlyFailed = arguments.failed == true
@@ -1447,7 +1472,10 @@ struct BrowserDoing: Sendable, Equatable {
         let since = every ? "kept" : "since the last time"
         let noun = onlyFailed ? "failed request" : "request"
         let whose = part.map { " whose URL contains \"\(Self.clip($0, 60))\"" } ?? ""
-        let lost = dropped > 0 && !every ? "\n\(dropped) more came in, too many to keep." : ""
+        let missed = past.filter(\.failed).count
+        let lost = (past.isEmpty ? "" : "\n\(past.count) request\(past.count == 1 ? "" : "s") of earlier pages \(past.count == 1 ? "is" : "are") not listed"
+                    + (missed > 0 ? " (\(missed) failed)" : "") + ": give all to see \(past.count == 1 ? "it" : "them").")
+            + (dropped > 0 && !every ? "\n\(dropped) more came in, too many to keep." : "")
         guard !list.isEmpty else { return Outcome("No \(noun)s\(whose) \(since).\(lost)", step: step) }
         let now = ContinuousClock.now
         let failed = list.filter(\.failed).count, pending = list.filter { !$0.done }.count

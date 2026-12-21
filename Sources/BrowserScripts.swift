@@ -3,7 +3,7 @@ import WebKit
 
 /// An element of the page as the model sees it.
 struct PageElement: Codable, Sendable, Equatable {
-    /// `e12`: valid until the page navigates, or the element leaves the page.
+    /// `e12`: valid until the page navigates, or the element leaves the page. No later page of the tab gives it again.
     var ref: String
     /// The ARIA role, given or implicit: `button`, `link`, `textbox`, `checkbox`, `combobox`, `heading`…
     var role: String
@@ -153,8 +153,21 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// What the page tells the person without a control, and what says it is still busy: for the replies to actions.
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
 
+    /// Through a tab, whose pages count their refs on from one another: a ref of an earlier page never names an
+    /// element of this one.
     static func evaluator(_ tab: BrowserTab) -> Evaluate {
-        { body, arguments in try await tab.evaluate(body, arguments: arguments, in: world) }
+        { body, arguments in
+            guard arguments["request"] != nil else { return try await tab.evaluate(body, arguments: arguments, in: world) }
+            let result = try await tab.evaluate(body, arguments: arguments.merging(["base": tab.refs]) { $1 }, in: world)
+            if let top = (result as? String).flatMap(top) { tab.refs = max(tab.refs, top) }
+            return result
+        }
+    }
+    /// The highest ref a page has given, which its answer begins with: `{"top":57,…`.
+    static func top(_ answer: String) -> Int? {
+        let head = #"{"top":"#
+        guard answer.hasPrefix(head) else { return nil }
+        return Int(answer.dropFirst(head.count).prefix { $0.isNumber })
     }
 
     /// The element under a point of the viewport (CSS pixels from its top left), as the person points at it in the
@@ -236,7 +249,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     /// Calls the library and asks the frame for it again if it is not there, as in a page that was open before
     /// the library was installed.
-    private static let invoke = "const o = globalThis.__shellstar; return o ? o.call(request) : null;"
+    private static let invoke = "const o = globalThis.__shellstar; return o ? o.call(request, typeof base === 'number' ? base : 0) : null;"
 
     private static func call<Value: Decodable>(_ evaluate: Evaluate, _ method: String, _ arguments: Arguments,
                                                as type: Value.Type) async throws -> Value {

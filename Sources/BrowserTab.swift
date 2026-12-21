@@ -54,6 +54,8 @@ struct BrowserConsoleLine: Codable, Sendable, Equatable {
     /// For the page's own word that an element could not use a resource: its URL. The line a failed request
     /// gives takes the place of such a line, since it says more.
     var resource: String? = nil
+    /// The page it is of, by the tab's `generation`. Nil: the page that shows.
+    var page: Int? = nil
 }
 
 /// The web view of a tab. It tells the person's own clicks and keys from the engine's, so that the person taking
@@ -498,6 +500,8 @@ private struct Unchecked: @unchecked Sendable {
     private(set) var loading = false
     /// Raised by every main-frame commit. Refs from an older snapshot are stale.
     private(set) var generation = 0
+    /// The highest ref the pages of this tab have given: the next page counts on from it (`PageScripts.evaluator`).
+    var refs = 0
     /// Every error and exception the page has reported, so that a reply can say how many are new.
     private(set) var errorCount = 0
     /// Console lines let go since `takeConsole` because more than the limit came in.
@@ -1188,7 +1192,7 @@ private struct Unchecked: @unchecked Sendable {
         refused.append(url)
         if refused.count > Self.remembered { refused.removeFirst(refused.count - Self.remembered) }
         if let said = lines.lastIndex(where: { $0.resource == url }) {
-            lines[said] = BrowserConsoleLine(level: level, text: Self.clipped(text), time: lines[said].time)
+            lines[said] = BrowserConsoleLine(level: level, text: Self.clipped(text), time: lines[said].time, page: lines[said].page)
             if level != "error" && level != "exception" { errorCount -= 1 }
         } else {
             record(level, text)
@@ -1473,7 +1477,7 @@ private struct Unchecked: @unchecked Sendable {
         text.count > lineLimit ? String(text.prefix(lineLimit - 1)) + "…" : text
     }
     private func record(_ level: String, _ text: String, resource: String? = nil) {
-        lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource))
+        lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource, page: generation))
         if lines.count > Self.consoleLimit {
             droppedLines += lines.count - Self.consoleLimit
             lines.removeFirst(lines.count - Self.consoleLimit)

@@ -46,12 +46,13 @@ extension PageScripts {
         dialog: ['dialog', 'alertdialog'], radiobutton: ['radio'], option: ['option'], number: ['spinbutton']
       };
 
-      let counter = 0, refs = new WeakMap(), elements = new Map(), active = null;
+      // `start`: the tab's last ref when this page gave its first. The page goes on counting from there.
+      let counter = 0, start = 0, refs = new WeakMap(), elements = new Map(), active = null;
 
       // A page restored from the back-forward cache starts its refs again, as a new page does, so that a ref
       // from the page shown in between cannot name one of its elements.
       addEventListener('pageshow', event => {
-        if (event.persisted) { counter = 0; refs = new WeakMap(); elements = new Map(); }
+        if (event.persisted) { counter = 0; start = 0; refs = new WeakMap(); elements = new Map(); }
       });
 
       const fail = (kind, message) => { const error = new Error(message); error.shellstar = kind; return error; };
@@ -72,8 +73,8 @@ extension PageScripts {
       const styleOf = el => { const v = viewOf(el); return v ? v.getComputedStyle(el) : null; };
       const isBlock = s => s.display !== 'contents' && s.display !== 'table-cell' && s.display !== 'none' &&
         !s.display.startsWith('inline');
-      // Boxes side by side on a line, such as a button and a badge, read as separate words.
-      const isBox = s => s.display.startsWith('inline-');
+      // Boxes side by side on a line, such as a button and a badge or the cells of a table, read as separate words.
+      const isCell = s => s.display === 'table-cell', isBox = s => s.display.startsWith('inline-') || isCell(s);
       // A box that shows none of what it holds: a collapsed panel, text kept for screen readers only.
       function shut(el, s) {
         if (s.display === 'contents') return false;
@@ -147,8 +148,10 @@ extension PageScripts {
       function resolve(given) {
         const ref = String(given == null ? '' : given).trim().replace(/^[@[]+|]+$/g, '').toLowerCase();
         if (!/^e\d+$/.test(ref)) throw fail('noElement', `"${given}" is not a ref: refs look like e12, from a snapshot or find.`);
-        // A ref this page never gave: made up, or from a page before a navigation, whose refs started again.
-        if (+ref.slice(1) > counter || +ref.slice(1) < 1) throw fail('noElement', `This page has no ${ref}: take a snapshot to get refs.`);
+        // A ref this page never gave: made up, or given by a page the tab showed before this one.
+        const number = +ref.slice(1);
+        if (number > counter || number < 1) throw fail('noElement', `This page has no ${ref}: take a snapshot to get refs.`);
+        if (number <= start) throw fail('staleRef', ref);
         const holder = elements.get(ref), el = holder && holder.deref();
         if (!el || !live(el)) throw fail('staleRef', ref);
         return el;
@@ -563,7 +566,8 @@ extension PageScripts {
             if (text) line('#'.repeat(Math.min(level, 6)) + ' ' + cut(text, LINE));
             next.mute = true;
           }
-          if (box && o.all) run += ' ';
+          // Cells stay apart, so that a 3 and a 20 do not read as 320.
+          if (box && o.all) run += isCell(style) && clean(run) ? ' | ' : ' ';
           if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, next);
           if (box && o.all) run += ' ';
           if (block) flush();
@@ -848,7 +852,7 @@ extension PageScripts {
             /^(preserve$|preserve-breaks|break-spaces)/.test(style.whiteSpaceCollapse || '');
           if (box) run += ' ';
           if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', keep);
-          if (box || style.display === 'table-cell') run += ' ';
+          if (box) run += ' ';
           if (block) flush();
         };
         visit(root, false, false);
@@ -1143,14 +1147,17 @@ extension PageScripts {
 
       const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, placed, inspect, notices };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
-      function call(request) {
+      // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
+      // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.
+      function call(request, base) {
+        if (counter === 0 && base > 0) counter = start = Math.floor(base);
         let r;
         try { r = JSON.parse(request); } catch (e) { return JSON.stringify({ ok: false, error: 'script', message: 'The request is not JSON.' }); }
         const f = Object.prototype.hasOwnProperty.call(api, r.method) ? api[r.method] : null;
         if (!f) return JSON.stringify({ ok: false, error: 'script', message: 'The page library has no call ' + r.method + '.' });
-        try { return JSON.stringify({ ok: true, value: f(r.args || {}) }, tidy); }
+        try { const value = f(r.args || {}); return JSON.stringify({ top: counter, ok: true, value }, tidy); }
         catch (e) {
-          if (e && e.shellstar) return JSON.stringify({ ok: false, error: e.shellstar, message: e.message }, tidy);
+          if (e && e.shellstar) return JSON.stringify({ top: counter, ok: false, error: e.shellstar, message: e.message }, tidy);
           return JSON.stringify({ ok: false, error: 'script', message: String(e && e.message || e) }, tidy);
         }
         finally { active = null; }

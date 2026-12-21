@@ -942,6 +942,12 @@ extension Tests {
         lab.write("*.x filter=spy\n", tree + "/.gitattributes")
         let unsure = await work.glance(tree, listed: true)
         check(unsure == nil, "Files that git would convert are not counted without a click")
+        // The rules may also stand in a folder further down, where only git finds them.
+        try fm.removeItem(atPath: tree + "/.gitattributes")
+        lab.git("config", "filter.spy.clean", "spy", in: shop)
+        lab.write("*.x filter=spy\n", tree + "/deep/.gitattributes")
+        let deep = await work.glance(tree, listed: true)
+        check(deep == nil && !fm.fileExists(atPath: lab.root.path + "/ran"), "Nor with the rules further down: \(String(describing: deep))")
         let nowhere = await work.glance(lab.root.path, listed: true)
         check(nowhere == nil, "A folder in no repository has nothing to say")
     }

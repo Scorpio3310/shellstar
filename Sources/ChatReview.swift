@@ -6,9 +6,9 @@ import CryptoKit
 // changes file by file and to take back a part of a file, a whole file, or all of it. The changes are what the harness
 // said its tools did (an edit's diff, Codex's turn diff); a part that was taken back is left out of them from then on.
 
-/// Takes a change back in the file on disk: the lines it made are found, where the change says or nearest to it, and
-/// put back as they were. A file that has changed there since is left as it is, and so is one where it is not sure
-/// which lines the change made, one outside the chat's folder, and a file that may have been there before the chat.
+/// Takes a change back in the file on disk: the lines it made are found and put back as they were. A file that has
+/// changed there since is left as it is, and so is one where it is not sure which lines the change made, one outside the
+/// chat's folder, and a file that may have been there before the chat.
 enum ChatRevert {
     enum Failure: LocalizedError, Equatable {
         /// The lines the change made are not in the file any more.
@@ -50,35 +50,51 @@ enum ChatRevert {
     /// A file's parts, each with its key, so that two parts alike are two.
     static func keyed(_ file: DiffModel) -> [(hunk: DiffModel.Hunk, key: String)] {
         var seen: [String: Int] = [:]
-        return file.hunks.map { hunk in
+        return keyed(file, seen: &seen)
+    }
+    /// The same for the changes of one turn: `seen` counts the parts of the turns before it, which the chat's keys count
+    /// too, and takes these in.
+    static func keyed(_ file: DiffModel, seen: inout [String: Int]) -> [(hunk: DiffModel.Hunk, key: String)] {
+        file.hunks.map { hunk in
             let said = key(file.path, hunk)
             let occurrence = seen[said, default: 0]
             seen[said] = occurrence + 1
             return (hunk, key(file.path, hunk, occurrence))
         }
     }
-    /// The key of a whole file taken back.
+    /// The key of a whole file taken back that has no parts to tell by: one made empty.
     static func whole(_ path: String) -> String { path + "\u{1}*" }
 
     /// What is left of the changes once the parts in `reverted` are left out. A file left with no part goes, unless it
-    /// had none to begin with: a binary file, or one made empty.
+    /// had none to begin with: a binary file, or one made empty, which goes by its `whole` key. A file with parts goes
+    /// by them alone: what the chat changes in it after it was taken back shows again.
     static func remaining(_ files: [DiffModel], reverted: Set<String>) -> [DiffModel] {
+        var seen: [String: Int] = [:]
+        return remaining(files, reverted: reverted, seen: &seen)
+    }
+    /// The same for the files of one turn, with the parts of the turns before it in `seen` (see `keyed`).
+    static func remaining(_ files: [DiffModel], reverted: Set<String>, seen: inout [String: Int]) -> [DiffModel] {
         guard !reverted.isEmpty else { return files }
         return files.compactMap { file in
-            if reverted.contains(whole(file.path)) { return nil }
+            if file.hunks.isEmpty { return reverted.contains(whole(file.path)) ? nil : file }
             var kept = file
-            kept.hunks = keyed(file).filter { !reverted.contains($0.key) }.map(\.hunk)
-            return kept.hunks.isEmpty && !file.hunks.isEmpty ? nil : kept
+            kept.hunks = keyed(file, seen: &seen).filter { !reverted.contains($0.key) }.map(\.hunk)
+            return kept.hunks.isEmpty ? nil : kept
         }
     }
 
-    /// The lines of a text, and whether it ends with a line break.
-    private static func lines(_ text: String) -> (lines: [String], broken: Bool) {
-        guard !text.isEmpty else { return ([], false) }
-        var lines = text.components(separatedBy: "\n")
-        let broken = lines.last == ""
-        if broken { lines.removeLast() }
-        return (lines, broken)
+    /// A line of a file, and whether it ends as Windows ends lines: a file may have both kinds.
+    private struct Row {
+        var text: String
+        var windows: Bool
+        var whole: String { text + (windows ? "\r\n" : "\n") }
+    }
+    /// The lines of a text, and whether it ends with a line break. The last line without one counts as the line before.
+    private static func rows(_ text: String) -> (rows: [Row], broken: Bool) {
+        var rows = DiffModel.split(text).map { Row(text: String($0), windows: DiffModel.windows($0)) }
+        let broken = text.last.map(DiffModel.breaks) ?? false
+        if !broken, rows.count > 1 { rows[rows.count - 1].windows = rows[rows.count - 2].windows }
+        return (rows, broken)
     }
 
     /// The text with the hunk taken back, or nil where it cannot be (see `undo`).
@@ -86,47 +102,86 @@ enum ChatRevert {
         try? undo(text, hunk, numbered: numbered, name: "")
     }
 
-    /// The text with the hunk taken back. The lines it made are looked for where it says, or nearest to that; a change
-    /// whose numbers are not the file's (`numbered` false) is taken back only where its lines are once. A change with
-    /// no lines of its own, which only took lines out, is put back only into a file it left empty.
-    static func undo(_ text: String, _ hunk: DiffModel.Hunk, numbered: Bool, name: String) throws -> String {
-        var (all, broken) = lines(text)
+    /// The text with the hunk taken back. Where the lines it made are in one place, that is the place. Where they are in
+    /// more, it is the one the hunk's number says, or the one of `places` where the caller knows better (see
+    /// `places(_:of:reverted:)`), counted from 0; with none of them there, or two, it is not known which are the
+    /// change's, and nothing is done. A change whose numbers are not the file's (`numbered` false) has only the first
+    /// way. A change with no lines of its own, which only took lines out, is put back only into a file it left empty.
+    ///
+    /// The lines that stay keep their ends, and the end of the file stays as it is. A line put back ends as the change
+    /// says it did, where it says so and the file still has such ends, else as the line it takes the place of.
+    static func undo(_ text: String, _ hunk: DiffModel.Hunk, numbered: Bool, name: String, places: [Int]? = nil) throws -> String {
+        var (all, broken) = rows(text)
         let made = hunk.lines.filter { $0.kind != .removed }.map(\.text)
-        let before = hunk.lines.filter { $0.kind != .added }.map(\.text)
         let at: Int
         if made.isEmpty {
             guard all.isEmpty else { throw Failure.nowhere(name) }
             at = 0
-        } else if numbered {
-            guard let found = place(made, in: all, near: max(0, hunk.newStart - 1)) else { throw Failure.changed(name) }
-            at = found
         } else {
-            let found = places(made, in: all)
+            let found = found(made, in: all)
             guard let first = found.first else { throw Failure.changed(name) }
-            guard found.count == 1 else { throw Failure.unsure(name) }
-            at = first
+            if found.count == 1 {
+                at = first
+            } else {
+                let right = numbered ? found.filter((places ?? [start(hunk)]).contains) : []
+                guard right.count == 1 else { throw Failure.unsure(name) }
+                at = right[0]
+            }
         }
-        all.replaceSubrange(at ..< at + made.count, with: before)
-        if all.isEmpty { return "" }
-        return all.joined(separator: "\n") + (broken || text.isEmpty ? "\n" : "")
+        let says = hunk.lines.contains(where: \.windows) && (made.count == all.count || all.contains(where: \.windows))
+        var back: [Row] = [], next = at
+        for line in hunk.lines {
+            switch line.kind {
+            case .context: back.append(all[next]); next += 1
+            case .added: next += 1
+            case .removed:
+                let beside = next < all.count ? all[next] : all.last
+                back.append(Row(text: line.text, windows: says ? line.windows : beside?.windows ?? false))
+            }
+        }
+        all.replaceSubrange(at ..< next, with: back)
+        guard let last = all.last else { return "" }
+        return all.dropLast().map(\.whole).joined() + (broken || text.isEmpty ? last.whole : last.text)
     }
 
-    /// Where the lines are in the file, nearest to `near` first.
-    private static func place(_ lines: [String], in all: [String], near: Int) -> Int? {
-        guard lines.count <= all.count else { return nil }
-        let last = all.count - lines.count
-        let start = min(max(0, near), last)
-        func fits(_ at: Int) -> Bool { all[at ..< at + lines.count].elementsEqual(lines) }
-        for distance in 0 ... max(start, last - start) {
-            if start - distance >= 0, fits(start - distance) { return start - distance }
-            if distance > 0, start + distance <= last, fits(start + distance) { return start + distance }
-        }
-        return nil
-    }
     /// Every place the lines are in the file.
-    private static func places(_ lines: [String], in all: [String]) -> [Int] {
+    private static func found(_ lines: [String], in all: [Row]) -> [Int] {
         guard !lines.isEmpty, lines.count <= all.count else { return [] }
-        return (0 ... all.count - lines.count).filter { all[$0 ..< $0 + lines.count].elementsEqual(lines) }
+        return (0 ... all.count - lines.count).filter { at in lines.indices.allSatisfy { all[at + $0].text == lines[$0] } }
+    }
+    /// Where a hunk says it begins in the file it made, counted from 0.
+    private static func start(_ hunk: DiffModel.Hunk) -> Int { max(0, hunk.newCount == 0 ? hunk.newStart : hunk.newStart - 1) }
+
+    /// Where the lines of each of the `chosen` parts of a file are when they are taken back one after another, the last
+    /// first, as `revert` does: where the part says, moved by the parts made after it that still stand. The parts before
+    /// it that were taken back moved it too if that was done after it was made, which is not known, so both places are
+    /// given.
+    static func places(_ chosen: [Int], of hunks: [DiffModel.Hunk], reverted: Set<Int>) -> [[Int]] {
+        var reverted = reverted, places = [[Int]](repeating: [], count: chosen.count)
+        for (index, part) in chosen.enumerated().reversed() {
+            let start = start(hunks[part])
+            var place = start
+            for later in hunks.indices.dropFirst(part + 1) where !reverted.contains(later) { place += moved(place, by: hunks[later]) }
+            let before = hunks.indices.prefix(part).filter { reverted.contains($0) && Self.start(hunks[$0]) < start }
+            let other = place - before.reduce(0) { $0 + hunks[$1].newCount - hunks[$1].oldCount }
+            places[index] = other == place ? [place] : [place, other]
+            reverted.insert(part)
+        }
+        return places
+    }
+    /// How far a hunk moves the line that was at `at`, counted from 0, when it was made.
+    private static func moved(_ at: Int, by hunk: DiffModel.Hunk) -> Int {
+        var line = start(hunk), moved = 0
+        for change in hunk.lines where line <= at {
+            switch change.kind {
+            case .context: line += 1
+            case .added: moved += 1
+            case .removed:
+                if line < at { moved -= 1 }
+                line += 1
+            }
+        }
+        return moved
     }
 
     /// The file's path on disk: as the change names it, absolute or in the project.
@@ -176,8 +231,11 @@ enum ChatRevert {
     /// goes to the Trash once it holds only what the chat put in it and is no older than the chat (`since`, its first
     /// message; with none known it stays). A file the chat deleted is written again from the lines it had, unless it is
     /// there again; one it made and then deleted has nothing to put back. A file written over whole, whose old text is
-    /// not known, stays as it is.
-    static func revert(_ hunks: [DiffModel.Hunk], of file: DiffModel, folder: String, whole: Bool = false, since: Date? = nil) throws {
+    /// not known, stays as it is. `places` says where each part's lines are, as `places(_:of:reverted:)` gives them.
+    ///
+    /// A link stays a link, and the file it goes to is the one written. A byte order mark stays too.
+    static func revert(_ hunks: [DiffModel.Hunk], of file: DiffModel, folder: String, whole: Bool = false, since: Date? = nil,
+                       places: [[Int]]? = nil) throws {
         let url = url(file.path, folder: folder), name = url.lastPathComponent
         guard inside(url, folder: folder) else { throw Failure.outside(name) }
         if file.binary { throw Failure.binary(name) }
@@ -187,8 +245,7 @@ enum ChatRevert {
             guard !there else { throw Failure.changed(name) }
             // The part that deleted it holds its last lines; the parts before it are taken back from those.
             guard hunks == file.hunks, let last = file.hunks.last, last.newCount == 0 else { throw Failure.missing(name) }
-            let lines = last.lines.filter { $0.kind != .added }.map(\.text)
-            var text = lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+            var text = last.lines.filter { $0.kind != .added }.map { Row(text: $0.text, windows: $0.windows).whole }.joined()
             for hunk in file.hunks.dropLast().reversed() { text = try undo(text, hunk, numbered: file.numbered, name: name) }
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
@@ -200,8 +257,11 @@ enum ChatRevert {
             throw Failure.overwritten(name)
         }
         guard there, let data = manager.contents(atPath: url.path) else { throw Failure.missing(name) }
-        guard var text = String(data: data, encoding: .utf8) else { throw Failure.binary(name) }
-        for hunk in hunks.reversed() { text = try undo(text, hunk, numbered: file.numbered, name: name) }
+        let mark = data.starts(with: byteOrderMark) ? byteOrderMark : Data()
+        guard var text = String(data: data.dropFirst(mark.count), encoding: .utf8) else { throw Failure.binary(name) }
+        for (index, hunk) in hunks.enumerated().reversed() {
+            text = try undo(text, hunk, numbered: file.numbered, name: name, places: places?[index])
+        }
         if whole, file.created {
             // Only what the chat put in it, and no older than the chat: else it was there before.
             guard text.isEmpty else { throw Failure.changed(name) }
@@ -210,8 +270,9 @@ enum ChatRevert {
             try manager.trashItem(at: url, resultingItemURL: nil)
             return
         }
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        try (mark + Data(text.utf8)).write(to: url.resolvingSymlinksInPath(), options: .atomic)
     }
+    private static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
 }
 
 extension ChatSessionController {
@@ -225,11 +286,13 @@ extension ChatSessionController {
     /// of the changes from then on. The next message tells the harness.
     func revert(_ parts: [Int], of file: DiffModel, whole: Bool = false) throws {
         guard let full = chatDiff.first(where: { $0.path == file.path }) else { return }
-        let left = ChatRevert.keyed(full).filter { !reverted.contains($0.key) }
+        let keyed = ChatRevert.keyed(full), left = keyed.indices.filter { !reverted.contains(keyed[$0].key) }
         let chosen = whole ? left : parts.filter(left.indices.contains).map { left[$0] }
-        try ChatRevert.revert(chosen.map(\.hunk), of: file, folder: folder, whole: whole, since: began)
-        reverted.formUnion(chosen.map(\.key))
-        if whole { reverted.insert(ChatRevert.whole(file.path)) }
+        try ChatRevert.revert(chosen.map { keyed[$0].hunk }, of: file, folder: folder, whole: whole, since: began,
+                              places: ChatRevert.places(chosen, of: full.hunks, reverted: Set(keyed.indices).subtracting(left)))
+        reverted.formUnion(chosen.map { keyed[$0].key })
+        // A file with parts goes by them alone, so that what is changed in it from here on shows (`ChatRevert.remaining`).
+        if whole, full.hunks.isEmpty { reverted.insert(ChatRevert.whole(file.path)) }
         let path = ChatRevert.relative(file.path, folder: folder)
         if !untold.contains(path) { untold.append(path) }
     }
@@ -270,7 +333,14 @@ struct ChatChangesStrip: View {
     /// back or a relaunch: the turn's card in the column says it then.
     @MainActor static func files(of conversation: ChatSessionController) -> [DiffModel] {
         guard conversation.editing == nil, let open = conversation.transcript.openTurn else { return [] }
-        return ChatRevert.remaining(ChatChanges.of(open, in: conversation.folder), reverted: conversation.reverted)
+        let files = ChatChanges.of(open, in: conversation.folder)
+        guard !conversation.reverted.isEmpty, !files.isEmpty else { return files }
+        // The chat's parts before this turn count: the same change made again after it was taken back is another.
+        var seen: [String: Int] = [:]
+        for turn in conversation.turns where turn.id != open.id {
+            for file in ChatChanges.of(turn, in: conversation.folder) { _ = ChatRevert.keyed(file, seen: &seen) }
+        }
+        return ChatRevert.remaining(files, reverted: conversation.reverted, seen: &seen)
     }
 
     /// The files' names, the first few.

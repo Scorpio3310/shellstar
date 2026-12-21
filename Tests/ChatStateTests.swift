@@ -63,6 +63,7 @@ extension Tests {
         try await chatStateHookTrust()
         try chatStateFolderRecords(root)
         try await chatStateFolderTrust()
+        try await chatStateNeverAsk()
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -344,6 +345,42 @@ extension Tests {
               "Moved back then, its terminal goes on with it")
         chats.close(chat)
         _ = await until { !chats.busy }
+    }
+
+    /// Never Ask chosen in a Claude Code chat that asks: Claude Code takes it only as it starts, so the chat starts it again
+    /// on the same conversation, between turns.
+    static func chatStateNeverAsk() async throws {
+        let made = Mutex<[FakeChatEngine]>([])
+        let conversation = ChatSessionController(harness: "claude", folder: "/someone/repo", model: "m") { _ in
+            let engine = FakeChatEngine(harness: "claude", restartsFor: .bypass)
+            made.withLock { $0.append(engine) }
+            return engine
+        }
+        conversation.begin()
+        _ = await until { conversation.running }
+        try await conversation.send("Hello")
+        _ = await until { conversation.busy }
+        do { try await conversation.setPermission(.bypass); check(false, "Never Ask waits for the turn to end") } catch {
+            check(error as? ChatEngineError == .refused("Never Ask starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
+                  && conversation.permission == .ask && made.withLock { $0.count } == 1,
+                  "Never Ask in the middle of a turn is refused with what to do, and nothing is stopped")
+        }
+        let first = made.withLock { $0[0] }
+        await first.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { !conversation.busy }
+        let session = conversation.session
+        try await conversation.setPermission(.bypass)
+        _ = await until { conversation.running && made.withLock { $0.count } == 2 }
+        let engines = made.withLock { $0 }
+        let starts = await engines.last?.starts ?? []
+        check(engines.count == 2 && starts.count == 1 && starts.first?.permission == .bypass && starts.first?.resume == session && session != nil
+              && conversation.permission == .bypass,
+              "Between turns Claude Code starts again in Never Ask, on the same conversation")
+        check(await !first.asked.contains { $0.hasPrefix("permission") }, "The program that asks is never sent the mode, which it would refuse")
+        try await conversation.setPermission(.ask)
+        check(await engines.last?.asked.contains("permission ask") == true && made.withLock { $0.count } == 2,
+              "Back to asking needs no new start")
+        await conversation.end()
     }
 
     /// Codex's terminal has no Ask First: a chat in it moves to its terminal in Read Only, and comes back in Ask First

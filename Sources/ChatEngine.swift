@@ -67,6 +67,9 @@ protocol ChatEngine: AnyObject, Sendable {
     func answer(_ question: String, with answers: [[String]]) async throws
     func setModel(_ model: String) async throws
     func setPermission(_ permission: ChatPermission) async throws
+    /// Whether the program takes `permission` only as it starts: the chat then starts it again on the same conversation
+    /// in that mode, instead of `setPermission`.
+    func startsAgain(for permission: ChatPermission) async -> Bool
     /// The reasoning efforts the model takes here, in the harness's own words, least first. Empty when it takes none.
     /// It can change when the program has started (`ChatEvent.session`) and when the model changes.
     var efforts: [String] { get }
@@ -127,6 +130,7 @@ extension ChatEngine {
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     func setEffort(_ effort: String) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
+    func startsAgain(for permission: ChatPermission) async -> Bool { false }
     /// An engine that says nothing of its harness's commands offers none: the `/` menu has the app's own then.
     nonisolated var commands: [ChatCommand] { [] }
     /// The harness takes the command as a message that begins with it, as its terminal does.

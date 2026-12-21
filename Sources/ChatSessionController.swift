@@ -679,7 +679,17 @@ final class ChatSessionController {
     }
     /// How far the harness may go without asking, for the program that runs and for the next one.
     func setPermission(_ next: ChatPermission) async throws {
-        if let engine { try await engine.setPermission(next) }
+        if let engine {
+            if await engine.startsAgain(for: next) {
+                guard !busy else {
+                    throw ChatEngineError.refused("\(ChatPermissionMode.named(next, harness: harness).title) starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
+                }
+                permission = next
+                await restart()
+                return
+            }
+            try await engine.setPermission(next)
+        }
         permission = next
     }
     /// One of the modes the harness offers in its own words (`modes`), by its id: the chat's permission from then on.

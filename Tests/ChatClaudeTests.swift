@@ -253,8 +253,10 @@ extension Tests {
         }
         check(ClaudeStreamInput.control(requestID: "req_1_ab", .initialize).line
                 == #"{"request":{"hooks":null,"subtype":"initialize"},"request_id":"req_1_ab","type":"control_request"}"#.line
-              && ClaudeStreamInput.control(requestID: "req_2_ab", .interrupt).line
+              && ClaudeStreamInput.control(requestID: "req_2_ab", .interrupt(cancelQueued: false)).line
                 == #"{"request":{"subtype":"interrupt"},"request_id":"req_2_ab","type":"control_request"}"#.line
+              && ClaudeStreamInput.control(requestID: "req_2_cd", .interrupt(cancelQueued: true)).line
+                == #"{"request":{"cancel_queued":true,"subtype":"interrupt"},"request_id":"req_2_cd","type":"control_request"}"#.line
               && ClaudeStreamInput.control(requestID: "req_3_ab", .setModel("qwen3-q8:0.6b")).line
                 == #"{"request":{"model":"qwen3-q8:0.6b","subtype":"set_model"},"request_id":"req_3_ab","type":"control_request"}"#.line
               && ClaudeStreamInput.control(requestID: "req_4_ab", .setModel(nil)).line

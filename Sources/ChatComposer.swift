@@ -9,9 +9,22 @@ struct ChatComposer: View {
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
     @FocusState private var focused: Bool
+    /// The `/` menu's row that the arrows move, by its place among the rows.
+    @State private var chosen = 0
+    /// The draft the menu was closed at with Escape: it stays closed until the draft changes.
+    @State private var closedAt: String?
+    /// The panel a command opened over the composer.
+    @State private var panel: ChatPanel?
+
+    /// The `/` menu, while a command's name is being typed and it has not been closed.
+    private var menu: ChatSlashMenu? {
+        guard closedAt != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
+        return ChatSlashMenu(commands: conversation.commands, query: query)
+    }
 
     var body: some View {
         let action = ChatComposerAction.of(conversation.status, draft: conversation.draft, attachments: conversation.attachments.count)
+        let menu = menu
         VStack(alignment: .leading, spacing: 10) {
             // What waits for the turn to end, oldest first, each to be taken back.
             if !conversation.queued.isEmpty {
@@ -57,14 +70,45 @@ struct ChatComposer: View {
                 // that an input method takes to finish what it composes are its own.
                 .onKeyPress(.return, phases: .down) { press in
                     switch ChatComposerKeys.enter(press.modifiers, composing: ChatComposerKeys.composing()) {
-                    case .send: enter()
+                    case .send:
+                        // In the `/` menu Return runs the chosen command; one that needs words is put in the field for them.
+                        if let row = menu.flatMap({ row(chosen, of: $0) }) {
+                            if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
+                        } else {
+                            enter()
+                        }
                     case .newline: ChatComposerKeys.newline(in: $conversation.draft)
                     case .pass: return .ignored
                     }
                     return .handled
                 }
-                // Escape stops the turn that runs, as in the harness's own terminal and as ⌘. does here.
+                // The arrows choose in the `/` menu. Up in an empty field brings back the last message, to change it.
+                .onKeyPress(.upArrow, phases: [.down, .repeat]) { _ in
+                    if let menu {
+                        chosen = ChatComposerKeys.moved(chosen, by: -1, count: menu.rows.count)
+                        return .handled
+                    }
+                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing(),
+                          let last = conversation.lastMessage else { return .ignored }
+                    conversation.draft = last
+                    return .handled
+                }
+                .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in
+                    guard let menu else { return .ignored }
+                    chosen = ChatComposerKeys.moved(chosen, by: 1, count: menu.rows.count)
+                    return .handled
+                }
+                // Tab puts the chosen command's name in the field, for the words that follow it.
+                .onKeyPress(.tab, phases: .down) { _ in
+                    guard let row = menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
+                    insert(row.command)
+                    return .handled
+                }
+                // Escape closes a panel or the menu; else it stops the turn that runs, as in the harness's own terminal
+                // and as ⌘. does here.
                 .onKeyPress(.escape, phases: .down) { _ in
+                    if panel != nil { panel = nil; return .handled }
+                    if menu != nil { closedAt = conversation.draft; return .handled }
                     guard ChatComposerAction.of(conversation.status, draft: "") == .stop, !ChatComposerKeys.composing() else { return .ignored }
                     chat.interrupt()
                     return .handled
@@ -110,12 +154,102 @@ struct ChatComposer: View {
         .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(focused ? 0.2 : 0.12)))
         .shadow(color: .black.opacity(0.07), radius: 10, y: 3)
+        // The `/` menu and the panels hang over the composer, left-aligned with it.
+        .overlay(alignment: .topLeading) {
+            Group {
+                if let panel {
+                    ChatPanelView(panel: panel, state: state, chat: chat, conversation: conversation,
+                                  insert: { conversation.draft = $0; focused = true }, close: { self.panel = nil; focused = true })
+                } else if let menu {
+                    ChatSlashMenuView(menu: menu, selected: chosen, hover: { chosen = $0 }, choose: { index in
+                        guard let row = row(index, of: menu) else { return }
+                        if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
+                    })
+                }
+            }
+            .alignmentGuide(.top) { $0[.bottom] + 8 }
+        }
         .defaultFocus($focused, true)
         .onAppear { focused = true }
+        .onChange(of: menu?.query) { before, now in
+            chosen = 0
+            if before == nil, now != nil { conversation.refreshCommands() }
+        }
+        .onChange(of: conversation.draft) { _, now in
+            if closedAt != nil, closedAt != now { closedAt = nil }
+            if panel != nil, !now.isEmpty { panel = nil }
+        }
     }
 
-    /// Sends the message, or queues it while a turn runs.
+    private func row(_ index: Int, of menu: ChatSlashMenu) -> ChatSlashMenu.Row? {
+        let rows = menu.rows
+        return rows.indices.contains(index) ? rows[index] : nil
+    }
+
+    /// The command's name in the field, for the words that follow it.
+    private func insert(_ command: ChatCommand) {
+        conversation.draft = "/" + command.name + " "
+        focused = true
+    }
+
+    /// Does what a command is for: the app's panel, the move to the terminal, or the harness's own (`ChatEngine.run`).
+    private func perform(_ command: ChatCommand, arguments: String) {
+        let words = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        conversation.draft = ""
+        closedAt = nil
+        switch command.kind {
+        case .app(let opened):
+            switch opened {
+            case .model where !words.isEmpty:
+                act(command, words) { try await conversation.setModel(words) }
+            case .rename where !words.isEmpty:
+                act(command, words) { try await conversation.rename(words) }
+            case .review where !words.isEmpty:
+                act(command, words) { try await conversation.review(ChatReviewPanel.target(.custom, words)) }
+            default:
+                panel = opened
+            }
+        case .terminal:
+            Task { await Self.typeInTerminal(command.line(words), state: state, chat: chat) }
+        case .engine, .prompt, .skill:
+            act(command, words) { try await conversation.run(command, arguments: words) }
+        }
+    }
+
+    /// Runs what a command does. What fails goes back into the field, and the notice line says why.
+    private func act(_ command: ChatCommand, _ words: String, _ work: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await work() } catch {
+                if conversation.draft.isEmpty { conversation.draft = command.line(words) }
+                state.notice = chatWords(error)
+            }
+        }
+    }
+
+    /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.
+    /// The terminal's program takes a moment to start, and the line waits for it.
+    static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
+        await state.move(chat, to: .terminal)
+        let clock = ContinuousClock(), end = clock.now + .seconds(20)
+        while clock.now < end {
+            guard let shown = state.terminals.shown, shown.folder == chat.folder else { return }
+            if shown.surface == .terminal, shown.running {
+                try? await Task.sleep(for: .seconds(1.5))
+                if shown.insert(line) { state.terminals.focus() }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    /// Sends the message, or queues it while a turn runs. A message that is a command of the menu's does what the
+    /// command does, with the words after it: `/rename Cart fix`.
     private func enter() {
+        if conversation.attachments.isEmpty, let typed = ChatSlashMenu.split(conversation.draft),
+           let command = conversation.commands.first(where: { $0.named(typed.name) }) {
+            perform(command, arguments: typed.arguments)
+            return
+        }
         Task {
             do { try await conversation.enter() } catch {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -147,6 +281,12 @@ enum ChatComposerKeys {
         if composing || modifiers.contains(.control) { return .pass }
         if modifiers.contains(.shift) || modifiers.contains(.option) { return .newline }
         return .send
+    }
+
+    /// The row the arrows move to in a list of `count`, round from the last to the first and back.
+    static func moved(_ row: Int, by step: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return ((row + step) % count + count) % count
     }
 
     /// Whether an input method composes in the field that has the keyboard.

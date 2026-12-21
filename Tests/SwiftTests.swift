@@ -654,6 +654,10 @@ struct Tests {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "slash" {
+                try renderSlash(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)

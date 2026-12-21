@@ -1168,7 +1168,7 @@ final class PickerState {
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
             recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window,
-            uncounted: uncounted)
+            newest: chat.conversation?.meter.newest, uncounted: uncounted)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }

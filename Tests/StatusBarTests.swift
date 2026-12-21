@@ -110,8 +110,10 @@ extension Tests {
         await engine.say(.usage(ChatUsage(context: 52 * 1024, window: 256 * 1024)))
         check(await until { context(chat)?.said == "Context 52K of 256K" } && context(chat)?.fraction == 52.0 / 256, "Counted, it says how much: \(reads(chat))")
 
+        talk.meter.heard(EngineTurnActivity(writing: .init(tokens: 64, speed: 47)))
         await engine.say(.turnEnded(.endTurn, usage: nil))
         check(await until { talk.status == .idle }, "The turn is over")
+        check(speeds() == ["Writes 47 tok/s", "Reads 1180 tok/s"], "The speed is the newest reply's: \(speeds())")
         await engine.say(.ended(error: nil))
         check(await until { chat.over } && state.statusBar(under: chat) && context(chat)?.said == "Context 52K of 256K",
               "The program stopped: the bar stays, with the last known count: \(reads(chat))")
@@ -245,6 +247,15 @@ extension Tests {
             }
             check(weak.isEmpty, "The grey, the warning colour and the red read on every ground in \(name == .aqua ? "light" : "dark")"
                   + (weak.isEmpty ? "" : ": \(weak)"))
+            func ratio(_ ink: NSColor) -> CGFloat {
+                let page = drawn(.textBackgroundColor, name)
+                return contrast(drawn(ink, name, over: page), page)
+            }
+            let plain = inks.map { ratio($0.1) }
+            ChatColumn.strong = true
+            let strong = inks.map { ratio($0.1) }
+            ChatColumn.strong = false
+            check(zip(plain, strong).allSatisfy { $1 > $0 + 1 && $1 >= 7 }, "Increase Contrast makes each of them stronger: \(plain) \(strong)")
         }
     }
 }

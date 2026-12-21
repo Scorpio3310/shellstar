@@ -347,7 +347,8 @@ struct Tests {
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
         /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, and
-        /// =welcome only those of a first start and of a project with no model.
+        /// =welcome only those of a first start and of a project with no model. =loosechats draws only those of the chats
+        /// without a project: the small window, its shortcut in Settings and the sheet Go On in a Project.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -770,6 +771,10 @@ struct Tests {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "loosechats" {
+                try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)
@@ -868,6 +873,7 @@ struct Tests {
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
 
             try firstStart()
         }
@@ -951,6 +957,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
@@ -1794,6 +1802,7 @@ struct Tests {
         try await instructions(temp)
         try await security(temp)
         try harnessTables(temp)
+        try await looseChats(temp)
     }
 
     // MARK: Which version a harness is, and its update

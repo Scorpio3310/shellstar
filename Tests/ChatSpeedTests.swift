@@ -23,6 +23,19 @@ private final class CountingHost: NSHostingView<AnyView> {
     override func layout() { layouts += 1; super.layout() }
 }
 
+/// Counts how often the column has something new to show.
+@MainActor private final class ShownCount {
+    var shown = 0
+    func watch(_ conversation: ChatSessionController) {
+        withObservationTracking { _ = conversation.transcript.turns } onChange: {
+            Task { @MainActor in
+                self.shown += 1
+                self.watch(conversation)
+            }
+        }
+    }
+}
+
 extension Tests {
     /// Part of SHELLSTAR_TEST_ONLY=chatmodel.
     @MainActor static func chatSpeed(_ root: URL) async throws {
@@ -30,6 +43,8 @@ extension Tests {
         try await chatSpeedMarks()
         chatSpeedBlocks()
         try await chatSpeedCards(root)
+        try await chatSpeedProse()
+        try await chatSpeedPieces()
     }
 
     /// A view in a window that never shows, and the window, to be closed.
@@ -174,6 +189,50 @@ extension Tests {
         let came = await waits { if case .assistant(let text)? = conversation.transcript.item("reply")?.content { text.text.hasSuffix("word19") } else { false } }
         host.layoutSubtreeIfNeeded()
         check(came && host.layouts <= 2, "The cards of what is over are not gone through again as words come: \(host.layouts) layouts for 20 words")
+        await conversation.end()
+    }
+
+    // MARK: Words that stream in
+
+    @MainActor private static func chatSpeedProse() async throws {
+        let story = (0 ..< 40).map { "word\($0)" }.joined(separator: " ")
+        var words = "## A plan\n\n" + (0 ..< 40).map { _ in "- " + story + "\n" }.joined() + "\n> A quote\n\n" + String(repeating: story + "\n\n", count: 20)
+        let (host, window) = stage(ChatMarkdownView(text: words, streaming: true).frame(width: 640))
+        defer { close(window) }
+        guard let view = within(host, ChatProseTextView.self).first else { return check(false, "Running text is drawn by a text view") }
+        let count = LineCount()
+        view.layoutManager?.delegate = count
+        for word in 0 ..< 60 {
+            words += word % 20 == 19 ? "end\(word).\n\n" : "more\(word) "
+            host.rootView = AnyView(ChatMarkdownView(text: words, streaming: true).frame(width: 640))
+            host.layoutSubtreeIfNeeded()
+        }
+        check(count.lines > 0 && count.lines <= 60 * 12, "A word that comes after 60 paragraphs lays out the last ones, not all: \(count.lines) lines for 60 words")
+        let (whole, other) = stage(ChatMarkdownView(text: words, streaming: true).frame(width: 640))
+        defer { close(other) }
+        let made = within(whole, ChatProseTextView.self).first
+        check(made?.string == view.string && made?.frame.size == view.frame.size,
+              "Text that came word by word is as high as text that came whole: \(String(describing: made?.frame.size)), \(view.frame.size)")
+    }
+
+    @MainActor private static func chatSpeedPieces() async throws {
+        let fake = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: "/tmp/coffee-store", model: large, session: nil) { _ in fake }
+        try await conversation.send("Go on")
+        _ = await waits { conversation.running }
+        let count = ShownCount()
+        await fake.say(.textDelta(id: "reply", "0"))
+        _ = await waits { conversation.transcript.item("reply") != nil }
+        count.watch(conversation)
+        let clock = ContinuousClock(), start = clock.now
+        for word in 1 ... 200 { await fake.say(.textDelta(id: "reply", " \(word)")) }
+        await fake.say(.toolStarted(id: "bash", name: "Bash", kind: .execute, title: "npm test"))
+        let came = await waits { conversation.transcript.item("bash") != nil }
+        let spent = clock.now - start, most = Int(spent / ChatSessionController.pace) + 4
+        var text = ""
+        if case .assistant(let said)? = conversation.transcript.item("reply")?.content { text = said.text }
+        check(came && text == (0 ... 200).map(String.init).joined(separator: " "), "Pieces that come fast are all shown, in their order, before what comes after them")
+        check(count.shown <= most && count.shown < 200, "They are shown together, 25 times a second at most: \(count.shown) times for 200 pieces in \(spent)")
         await conversation.end()
     }
 

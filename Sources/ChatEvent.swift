@@ -436,4 +436,14 @@ enum ChatEvent: Equatable, Sendable {
     /// The harness began a new conversation in the same program, as Claude Code does for /clear and Codex for a new
     /// thread: what came before is no longer the conversation. Its id, when the harness says it here.
     case cleared(session: String?)
+
+    /// A piece of something that streams, of which many come one after another: words, thinking, a call's input or its
+    /// output.
+    var piece: Bool {
+        switch self {
+        case .textDelta, .thinkingDelta, .thinkingSummaryDelta, .toolInputDelta, .toolOutputDelta: true
+        case .child(_, let inner): inner.piece
+        default: false
+        }
+    }
 }

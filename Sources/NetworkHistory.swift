@@ -34,16 +34,20 @@ final class NetworkHistory: @unchecked Sendable {
     /// Every use of `database` is on this queue.
     private let queue = DispatchQueue(label: "Shellstar.network.history", qos: .utility)
     private var database: OpaquePointer?
-    /// Connections waiting to be written, by chat and id.
+    /// Connections waiting to be written, by the chat's run and id.
     private var pending: [FlowKey: NetFlow] = [:]
     private var scheduled = false
-    /// Each chat's connections on disk, and those past the cap that wait to end before they are counted.
+    /// Each run's connections on disk, and those past the cap that wait to end before they are counted.
     private var counts: [UUID: Int] = [:]
     private var overflow: [UUID: [Int64: NetFlow]] = [:]
-    private struct FlowKey: Hashable { var chat: UUID; var id: Int64 }
+    private struct FlowKey: Hashable { var run: UUID; var id: Int64 }
+    /// The run a connection belongs to.
+    private static func key(_ flow: NetFlow) -> UUID { flow.run ?? flow.chat }
 
-    /// The record of one chat.
+    /// The record of one run of a chat. A chat may start again in its row, with another model or with Block Internet:
+    /// each run is kept and added up on its own.
     struct Chat: Sendable, Equatable, Identifiable {
+        /// The chat, the same for each of its runs.
         var id: UUID
         /// The project folder.
         var project: String
@@ -55,6 +59,10 @@ final class NetworkHistory: @unchecked Sendable {
         /// Nil while it runs.
         var ended: Date?
         var blocked: Bool
+        /// The run. Nil: the chat's only one, as in the histories of versions before 1.0.
+        var run: UUID? = nil
+        /// What its connections are kept under.
+        var key: UUID { run ?? id }
     }
     /// Connections to one host for one cause, added up.
     struct Total: Sendable, Equatable, Hashable {
@@ -96,6 +104,9 @@ final class NetworkHistory: @unchecked Sendable {
                     PRIMARY KEY(day, harness, project, cause, host));
                 CREATE INDEX IF NOT EXISTS chats_started ON chats(started);
                 """)
+            // `id` is the run, as `flows.chat` and `more.chat` name it, and `chat` the chat. A history from before has no
+            // such column yet, and its chats had one run each. Where it is there already, this fails and changes nothing.
+            _ = run("ALTER TABLE chats ADD COLUMN chat TEXT")
             return made
         }
         guard opened else { queue.sync { sqlite3_close(database); database = nil }; return nil }
@@ -104,37 +115,38 @@ final class NetworkHistory: @unchecked Sendable {
 
     // MARK: Writing
 
-    /// A chat has started.
+    /// A run of a chat has started, or goes on being kept.
     func began(_ chat: Chat) {
         queue.async { [self] in
-            _ = execute("INSERT OR REPLACE INTO chats(id, project, harness, model, engine, started, ended, blocked, rolled) "
-                        + "VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, 0)",
-                        [.text(chat.id.uuidString), .text(chat.project), .text(chat.harness), .text(chat.model), .text(chat.engine),
-                         .real(chat.started.timeIntervalSince1970), .integer(chat.blocked ? 1 : 0)])
-            counts[chat.id] = 0
+            _ = execute("INSERT INTO chats(id, project, harness, model, engine, started, ended, blocked, rolled, chat) "
+                        + "VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, 0, ?8) ON CONFLICT(id) DO UPDATE SET ended = NULL, blocked = ?7",
+                        [.text(chat.key.uuidString), .text(chat.project), .text(chat.harness), .text(chat.model), .text(chat.engine),
+                         .real(chat.started.timeIntervalSince1970), .integer(chat.blocked ? 1 : 0), .text(chat.id.uuidString)])
+            counts[chat.key] = nil
         }
     }
     /// A connection, new or with news: written within a few seconds, with the others that came meanwhile.
     func keep(_ flow: NetFlow) {
         queue.async { [self] in
-            pending[FlowKey(chat: flow.chat, id: flow.id)] = flow
+            pending[FlowKey(run: Self.key(flow), id: flow.id)] = flow
             guard !scheduled else { return }
             scheduled = true
             queue.asyncAfter(deadline: .now() + 2) { [self] in write() }
         }
     }
-    /// A chat has ended: what waits is written, and its day totals are added up.
-    func ended(_ chat: UUID, at time: Date = Date()) {
+    /// A run has ended, by its `Chat.key`: what waits is written, and its day totals are added up. The chat may be running
+    /// again by then, as another run.
+    func ended(_ run: UUID, at time: Date = Date()) {
         queue.async { [self] in
             write()
-            for (_, flow) in overflow[chat] ?? [:] { count(flow) }
-            overflow[chat] = nil
-            counts[chat] = nil
-            _ = execute("UPDATE chats SET ended = ?2 WHERE id = ?1 AND ended IS NULL", [.text(chat.uuidString), .real(time.timeIntervalSince1970)])
+            for (_, flow) in overflow[run] ?? [:] { count(flow) }
+            overflow[run] = nil
+            counts[run] = nil
+            _ = execute("UPDATE chats SET ended = ?2 WHERE id = ?1 AND ended IS NULL", [.text(run.uuidString), .real(time.timeIntervalSince1970)])
             // What was still open when the chat ended is closed with it.
             _ = execute("UPDATE flows SET ended = ?2, outcome = 'closed' WHERE chat = ?1 AND ended IS NULL",
-                        [.text(chat.uuidString), .real(time.timeIntervalSince1970)])
-            roll(chat)
+                        [.text(run.uuidString), .real(time.timeIntervalSince1970)])
+            roll(run)
         }
     }
     /// Waits until everything asked for so far is on disk.
@@ -150,12 +162,13 @@ final class NetworkHistory: @unchecked Sendable {
         _ = run("COMMIT")
     }
     private func store(_ flow: NetFlow) {
-        if overflow[flow.chat]?[flow.id] != nil {
-            if flow.ended != nil { overflow[flow.chat]?[flow.id] = nil; count(flow) } else { overflow[flow.chat]?[flow.id] = flow }
+        let run = Self.key(flow)
+        if overflow[run]?[flow.id] != nil {
+            if flow.ended != nil { overflow[run]?[flow.id] = nil; count(flow) } else { overflow[run]?[flow.id] = flow }
             return
         }
-        let known = counts[flow.chat] ?? storedCount(flow.chat)
-        let values: [Value] = [.text(flow.chat.uuidString), .integer(flow.id), .real(flow.started.timeIntervalSince1970),
+        let known = counts[run] ?? storedCount(run)
+        let values: [Value] = [.text(run.uuidString), .integer(flow.id), .real(flow.started.timeIntervalSince1970),
                                flow.ended.map { .real($0.timeIntervalSince1970) } ?? .null, flow.host.map { .text($0) } ?? .null,
                                .text(flow.address), .integer(Int64(flow.port)), .text(flow.seenBy.rawValue),
                                .text(flow.chain.joined(separator: " ")), .text(Self.code(flow.cause)), .integer(flow.sent),
@@ -165,30 +178,30 @@ final class NetworkHistory: @unchecked Sendable {
         guard updated == 0 else { return }
         guard known < perChat else {
             // Past the cap: counted per host once it ends.
-            if flow.ended != nil { count(flow) } else { overflow[flow.chat, default: [:]][flow.id] = flow }
+            if flow.ended != nil { count(flow) } else { overflow[run, default: [:]][flow.id] = flow }
             return
         }
         if execute("INSERT OR IGNORE INTO flows(chat, id, started, ended, host, address, port, seen, chain, cause, sent, received, outcome) "
                    + "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)", values) > 0 {
-            counts[flow.chat] = known + 1
+            counts[run] = known + 1
         }
     }
-    private func storedCount(_ chat: UUID) -> Int {
-        let found = rows("SELECT COUNT(*) FROM flows WHERE chat = ?1", [.text(chat.uuidString)]) { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
-        counts[chat] = found
+    private func storedCount(_ run: UUID) -> Int {
+        let found = rows("SELECT COUNT(*) FROM flows WHERE chat = ?1", [.text(run.uuidString)]) { Int(sqlite3_column_int64($0, 0)) }.first ?? 0
+        counts[run] = found
         return found
     }
     /// A connection past the cap: only its host, cause and bytes are added to the chat's "and N more".
     private func count(_ flow: NetFlow) {
         _ = execute("INSERT INTO more(chat, day, cause, host, flows, sent, received) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6) "
                     + "ON CONFLICT(chat, day, cause, host) DO UPDATE SET flows = flows + 1, sent = sent + ?5, received = received + ?6",
-                    [.text(flow.chat.uuidString), .text(Self.day(flow.started)), .text(Self.code(flow.cause)), .text(flow.name),
+                    [.text(Self.key(flow).uuidString), .text(Self.day(flow.started)), .text(Self.code(flow.cause)), .text(flow.name),
                      .integer(flow.sent), .integer(flow.received)])
     }
 
-    /// Adds up an ended chat's connections into the day totals, once.
-    private func roll(_ chat: UUID) {
-        let id = chat.uuidString
+    /// Adds up an ended run's connections into the day totals, once.
+    private func roll(_ run: UUID) {
+        let id = run.uuidString
         guard let (harness, project) = rows("SELECT harness, project FROM chats WHERE id = ?1 AND rolled = 0", [.text(id)], {
             (Histories.text($0, 0) ?? "", Histories.text($0, 1) ?? "")
         }).first else { return }
@@ -211,7 +224,7 @@ final class NetworkHistory: @unchecked Sendable {
             let old = totals[key] ?? (0, 0, 0)
             totals[key] = (old.0 + flows, old.1 + sent, old.2 + received)
         }
-        _ = run("BEGIN")
+        _ = self.run("BEGIN")
         for (key, value) in totals {
             _ = execute("INSERT INTO daily(day, harness, project, cause, host, flows, sent, received) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
                         + "ON CONFLICT(day, harness, project, cause, host) DO UPDATE SET flows = flows + ?6, sent = sent + ?7, received = received + ?8",
@@ -219,11 +232,11 @@ final class NetworkHistory: @unchecked Sendable {
                          .integer(value.2)])
         }
         _ = execute("UPDATE chats SET rolled = 1 WHERE id = ?1", [.text(id)])
-        _ = run("COMMIT")
+        _ = self.run("COMMIT")
     }
 
     /// Once a day, and as the app starts: chats a crash left open are ended at their last connection and added up,
-    /// and what is past its time, or past the size, goes. `running` are the chats that still run.
+    /// and what is past its time, or past the size, goes. `running` are the runs that go on, by their `Chat.key`.
     func tidy(running: Set<UUID> = [], now: Date = Date()) {
         queue.async { [self] in
             write()
@@ -290,11 +303,11 @@ final class NetworkHistory: @unchecked Sendable {
 
     // MARK: Reading
 
-    /// The chats that started between `from` and `to`, of one harness or one project when given, the newest first.
+    /// The chats' runs that started between `from` and `to`, of one harness or one project when given, the newest first.
     func chats(from: Date, to: Date, harness: String? = nil, project: String? = nil) -> [Chat] {
         queue.sync {
             write()
-            return rows("SELECT id, project, harness, model, engine, started, ended, blocked FROM chats WHERE started >= ?1 AND started < ?2 "
+            return rows("SELECT COALESCE(chat, id), project, harness, model, engine, started, ended, blocked, id FROM chats WHERE started >= ?1 AND started < ?2 "
                         + "AND (?3 IS NULL OR harness = ?3) AND (?4 IS NULL OR project = ?4) ORDER BY started DESC",
                         [.real(from.timeIntervalSince1970), .real(to.timeIntervalSince1970), harness.map { .text($0) } ?? .null,
                          project.map { .text($0) } ?? .null]) { statement in
@@ -303,16 +316,18 @@ final class NetworkHistory: @unchecked Sendable {
                             model: Histories.text(statement, 3) ?? "", engine: Histories.text(statement, 4) ?? "",
                             started: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
                             ended: sqlite3_column_type(statement, 6) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(statement, 6)),
-                            blocked: sqlite3_column_int64(statement, 7) != 0)
+                            blocked: sqlite3_column_int64(statement, 7) != 0, run: Histories.text(statement, 8).flatMap(UUID.init(uuidString:)))
             }
         }
     }
+    /// The runs of the chat `?1`.
+    private static let runs = "(SELECT id FROM chats WHERE COALESCE(chat, id) = ?1)"
     /// One chat's connections as kept, the newest first, and what was counted past the cap.
     func flows(chat: UUID) -> (flows: [NetFlow], more: [Total]) {
         queue.sync {
             write()
             let flows = rows("SELECT id, started, ended, host, address, port, seen, chain, cause, sent, received, outcome FROM flows "
-                             + "WHERE chat = ?1 ORDER BY started DESC, id DESC", [.text(chat.uuidString)]) { statement -> NetFlow? in
+                             + "WHERE chat IN " + Self.runs + " ORDER BY started DESC, id DESC", [.text(chat.uuidString)]) { statement -> NetFlow? in
                 NetFlow(id: sqlite3_column_int64(statement, 0), chat: chat, started: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
                         ended: sqlite3_column_type(statement, 2) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
                         host: Histories.text(statement, 3), address: Histories.text(statement, 4) ?? "", port: Int(sqlite3_column_int64(statement, 5)),
@@ -321,7 +336,7 @@ final class NetworkHistory: @unchecked Sendable {
                         cause: Self.cause(Histories.text(statement, 8) ?? ""), sent: sqlite3_column_int64(statement, 9),
                         received: sqlite3_column_int64(statement, 10), outcome: Self.outcome(Histories.text(statement, 11) ?? ""))
             }
-            let more = rows("SELECT cause, host, SUM(flows), SUM(sent), SUM(received) FROM more WHERE chat = ?1 GROUP BY cause, host",
+            let more = rows("SELECT cause, host, SUM(flows), SUM(sent), SUM(received) FROM more WHERE chat IN " + Self.runs + " GROUP BY cause, host",
                             [.text(chat.uuidString)], Self.total)
             return (flows, more)
         }
@@ -330,9 +345,9 @@ final class NetworkHistory: @unchecked Sendable {
     func totals(chat: UUID) -> [Total] {
         queue.sync {
             write()
-            let raw = rows("SELECT cause, COALESCE(host, address), COUNT(*), SUM(sent), SUM(received) FROM flows WHERE chat = ?1 "
+            let raw = rows("SELECT cause, COALESCE(host, address), COUNT(*), SUM(sent), SUM(received) FROM flows WHERE chat IN " + Self.runs + " "
                            + "GROUP BY cause, COALESCE(host, address)", [.text(chat.uuidString)], Self.total)
-            let more = rows("SELECT cause, host, SUM(flows), SUM(sent), SUM(received) FROM more WHERE chat = ?1 GROUP BY cause, host",
+            let more = rows("SELECT cause, host, SUM(flows), SUM(sent), SUM(received) FROM more WHERE chat IN " + Self.runs + " GROUP BY cause, host",
                             [.text(chat.uuidString)], Self.total)
             return Self.merged(raw + more)
         }
@@ -517,12 +532,12 @@ extension NetworkHistory: NetworkHistoryReading {
                                            cause: Self.cause(Histories.text(statement, 4) ?? ""), flows: Int(sqlite3_column_int64(statement, 6)),
                                            sent: sqlite3_column_int64(statement, 7), received: sqlite3_column_int64(statement, 8))
             }
-            let match = "(?2 IS NULL OR c.harness = ?2) AND (?3 IS NULL OR c.project = ?3) AND (?4 IS NULL OR c.id = ?4)"
-            for line in rows("SELECT date(f.started, 'unixepoch', 'localtime'), f.chat, c.harness, c.project, f.cause, COALESCE(f.host, f.address), "
+            let match = "(?2 IS NULL OR c.harness = ?2) AND (?3 IS NULL OR c.project = ?3) AND (?4 IS NULL OR COALESCE(c.chat, c.id) = ?4)"
+            for line in rows("SELECT date(f.started, 'unixepoch', 'localtime'), COALESCE(c.chat, c.id), c.harness, c.project, f.cause, COALESCE(f.host, f.address), "
                              + "COUNT(*), SUM(f.sent), SUM(f.received) FROM flows f JOIN chats c ON c.id = f.chat WHERE f.started >= ?1 AND " + match
                              + " GROUP BY 1, f.chat, f.cause, COALESCE(f.host, f.address)",
                              [.real(from.timeIntervalSince1970)] + filter, { read($0, 1) }) { add(line) }
-            for line in rows("SELECT m.day, m.chat, c.harness, c.project, m.cause, m.host, SUM(m.flows), SUM(m.sent), SUM(m.received) "
+            for line in rows("SELECT m.day, COALESCE(c.chat, c.id), c.harness, c.project, m.cause, m.host, SUM(m.flows), SUM(m.sent), SUM(m.received) "
                              + "FROM more m JOIN chats c ON c.id = m.chat WHERE m.day >= ?1 AND " + match + " GROUP BY m.day, m.chat, m.cause, m.host",
                              [.text(Self.day(from))] + filter, { read($0, 1) }) { add(line) }
             if query.chat == nil, query.since < kept {

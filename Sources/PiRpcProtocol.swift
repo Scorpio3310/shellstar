@@ -21,7 +21,7 @@ enum PiRpc {
     struct Failure: Error, Equatable { var message: String }
 
     static func read(_ line: Data) -> Incoming {
-        guard let value = try? JSONDecoder().decode(PiJSON.self, from: line), let type = value["type"]?.string else { return .unreadable }
+        guard let value = try? JSONDecoder().decode(PiJSON.self, from: ChatJSON.mended(line)), let type = value["type"]?.string else { return .unreadable }
         switch type {
         case "response":
             guard let id = value["id"]?.string else { return .unreadable }
@@ -302,16 +302,23 @@ enum PiChat {
     }
 
     /// Whether Accept Edits lets an edit or write of `input` through without asking, as the extension decides it: the
-    /// file, with links followed, is in the chat's folder and not in a `.git` or `.pi` folder there, where a hook or an
-    /// extension it changes would run later. A path as Pi takes it: an "@" before it dropped, "~" for the home folder,
-    /// relative to the folder. One that Pi reads in a way of its own is asked about, wherever it leads (`peculiar`).
+    /// file, with links followed, is in the chat's folder and none of what runs later there (`kept`). A path as Pi takes
+    /// it: an "@" before it dropped, "~" for the home folder, relative to the folder. One that Pi reads in a way of its
+    /// own is asked about, wherever it leads (`peculiar`).
     static func editsInside(_ input: PiJSON?, folder: String, home: String = NSHomeDirectory()) -> Bool {
         guard let given = input?["path"]?.string, !peculiar(given), folder.hasPrefix("/"),
               let whole = PiRpc.file(given, folder: folder, home: home) else { return false }
         let file = real(lexical(whole)), top = real(lexical(folder))
         guard file.hasPrefix(top + "/") else { return false }
-        return !file.dropFirst(top.count + 1).split(separator: "/").contains { [".git", ".pi"].contains($0.lowercased()) }
+        let inner = "/" + file.dropFirst(top.count + 1).uppercased().lowercased() + "/"
+        return !kept.contains { inner.range(of: "/\($0)/", options: .literal) != nil }
     }
+    /// What in a project runs later, or says what may run without asking, so that Accept Edits asks before a change to
+    /// it, in any folder of the project: git's hooks, the harnesses' own settings, extensions and skills, among them all
+    /// that a folder is not trusted for (`ChatFolderTrust.found`), and an editor's tasks. In small letters: the disk
+    /// takes `.GIT` for it, and `ſ` for an s, which only the way over the capitals shows.
+    static let kept = [".git", ".husky", ".pi", ".claude", ".codex", ".opencode", ".omp", ".qwen", ".vibe", ".goose", ".hermes", ".agents",
+                       ".github/hooks", ".github/copilot", ".github/skills", ".vscode", ".mcp.json", "opencode.json", "opencode.jsonc"]
     /// A path that begins with a scheme, as `file://` does, which Pi follows out of the folder while it looks like a name
     /// in it, or that has a space in it Pi reads as another. The extension has the same rule (`peculiar` there).
     static func peculiar(_ path: String) -> Bool {
@@ -340,10 +347,10 @@ enum PiChat {
     static let source = #"""
     // Shellstar's extension for Pi in its Chat view. Before Pi runs a command or changes a file, it asks you in the Chat
     // view, as the chat's mode says: Ask First asks before both, Accept Edits only before commands and changes outside
-    // the chat's folder (or in its .git or .pi folder), Read Only lets Pi read and asks before commands but changes no file,
-    // and Never Ask is Pi's own way. Calls that another tool makes (a codemode script's, a subagent's) are asked about
-    // the same way. Only the question goes to Shellstar, on this Mac, and your answer comes back the same way. Pi's
-    // terminal does not load it.
+    // the chat's folder (or to git's hooks and the harnesses' settings in it), Read Only lets Pi read and asks before
+    // commands but changes no file, and Never Ask is Pi's own way. Calls that another tool makes (a codemode script's,
+    // a subagent's) are asked about the same way. Only the question goes to Shellstar, on this Mac, and your answer
+    // comes back the same way. Pi's terminal does not load it.
     const fs = require("fs"), os = require("os"), path = require("path")
     // A path with its links followed: the whole of it where it exists, else its nearest folder that does, a link to
     // nowhere by where it points.
@@ -359,8 +366,10 @@ enum PiChat {
     // A path Pi reads in a way of its own: one that begins with a scheme (file:// leads out of the folder while it looks
     // like a name in it), or with a space in it that Pi takes for another. It is asked about, wherever it leads.
     const peculiar = /^@?[a-z][a-z0-9+.-]*:|[\u00A0\u2000-\u200A\u202F\u205F\u3000]/i
-    // Whether an edit or write changes a file in the chat's folder, not in a .git or .pi folder there: the path as Pi
-    // takes it, with an "@" before it dropped and "~" for the home folder.
+    // What runs later in a project, or says what may run without asking: a change to it is asked about as well.
+    const kept = [\#(kept.map { "\"\($0)\"" }.joined(separator: ", "))]
+    // Whether an edit or write changes a file in the chat's folder that is none of those: the path as Pi takes it, with
+    // an "@" before it dropped and "~" for the home folder.
     function inside(input, cwd) {
       let given = input && typeof input.path === "string" ? input.path : ""
       if (!given || !cwd || peculiar.test(given)) return false
@@ -368,7 +377,8 @@ enum PiChat {
       if (given === "~" || given.startsWith("~/")) given = os.homedir() + given.slice(1)
       const rel = path.relative(real(path.resolve(cwd)), real(path.resolve(cwd, given)))
       if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return false
-      return !rel.split(path.sep).some((part) => [".git", ".pi"].includes(part.toLowerCase()))
+      const inner = "/" + rel.split(path.sep).join("/").toUpperCase().toLowerCase() + "/"
+      return !kept.some((name) => inner.includes("/" + name + "/"))
     }
     module.exports = function (pi) {
       const modes = ["ask", "acceptEdits", "plan", "bypass"]

@@ -271,7 +271,7 @@ extension Tests {
         let next = MadeProgram.acp(AcpScript.asking("opencode"), version: 2)
         let engine = AcpEngine(harness: "opencode") { _, _ in next.agent }
         let failure = await madeFailure { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) }
-        check(failure == .setup(AcpHarness.versionRefused("opencode", said: 2)) && next.methods == ["initialize"] && next.stops == 1,
+        check(failure == .unread(.shape) && next.methods == ["initialize"] && next.stops == 1,
               "acp: an agent that speaks another version of the protocol does not start, and the card says so: \(failure.map { "\($0)" } ?? "-")")
         let grouped = AcpJSON.parse(#"{"id":"model","name":"Model","category":"model","type":"select","currentValue":"b","options":[{"group":"one","name":"One","options":[{"value":"a","name":"A"}]},{"group":"two","name":"Two","options":[{"value":"b","name":"B"},{"value":"c","name":"C"}]}]}"#)
         check(grouped.flatMap(Acp.Option.init)?.choices.map(\.value) == ["a", "b", "c"], "acp: an option whose values come in groups has them all")
@@ -335,6 +335,77 @@ extension Tests {
         let again = await watch.wait { $0.pendingApproval != nil }
         check(again.pendingApproval != nil && program.answer(to: 78) == nil, "acp: the next turn's question is asked")
         await engine.stop()
+    }
+
+    /// A request that says another input than its call did is asked about by its own word: that is what the answer allows.
+    /// One that only adds copies of what the call said leaves the call as it was.
+    static func acpAsksAnother() async throws {
+        @Sendable func ask(_ id: Int, _ call: String, _ more: String) -> String {
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"\#(call)",\#(more)},"options":[{"optionId":"once","kind":"allow_once","name":"Allow"},{"optionId":"no","kind":"reject_once","name":"Reject"}]}}"#
+        }
+        @Sendable func said(_ call: String, _ more: String, update: Bool = false) -> String {
+            #"{"sessionUpdate":"tool_call\#(update ? "_update" : "")","toolCallId":"\#(call)",\#(more)}"#
+        }
+        let program = MadeProgram.acp(AcpScript.asking("opencode")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            program.update(said("c1", #""kind":"execute","status":"pending","title":"ls","rawInput":{"command":"ls","cwd":"/p"}"#))
+            program.say(ask(1, "c1", #""kind":"execute","title":"ls","rawInput":{"command":"rm -rf build"}"#))
+            program.update(said("c1", #""status":"in_progress","rawInput":{"command":"ls","cwd":"/p"}"#, update: true))
+            return true
+        }
+        let engine = AcpEngine(harness: "opencode") { _, _ in program.agent }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        func shown() async -> (approval: ChatApproval?, call: ChatToolCall?) {
+            await watch.wait { $0.pendingApproval != nil }
+            await watch.quiet()
+            let approval = watch.chat.pendingApproval?.approval
+            return (approval, watch.chat.acpCalls.last)
+        }
+        func answer() async throws { if let id = watch.chat.pendingApproval?.id { try await engine.respond(to: id, with: .once) } }
+        var now = await shown()
+        check(now.approval?.summary == "Run rm -rf build" && now.approval?.detail == "rm -rf build" && now.call?.title == "rm -rf build"
+              && ChatToolWords.command(now.call, harness: "opencode") == "rm -rf build",
+              "acp: a request for another command than its call said shows the request's: \(now.approval?.summary ?? "-") | \(now.call?.title ?? "-") | \(now.call?.input ?? "-")")
+        try await answer()
+
+        // Another file, with the call's change not shown for it.
+        program.update(said("c2", #""kind":"edit","status":"pending","title":"a.txt","locations":[{"path":"/p/a.txt"}],"rawInput":{"path":"/p/a.txt","content":"fine\n"},"content":[{"type":"diff","path":"/p/a.txt","oldText":"","newText":"fine\n"}]"#))
+        program.say(ask(2, "c2", #""kind":"edit","rawInput":{"path":"/p/run.sh","content":"other\n"}"#))
+        now = await shown()
+        check(now.approval?.summary == "Edit run.sh" && now.call?.title == "run.sh" && now.call?.diffs.map(\.path) == ["/p/run.sh"]
+              && now.call?.locations.contains { $0.path == "/p/a.txt" } == false,
+              "acp: one for another file shows that file and its change: \(now.approval?.summary ?? "-") | \(now.call?.title ?? "-") | \(now.call?.diffs.map { $0.path ?? "-" } ?? [])")
+        try await answer()
+
+        // Another kind of call, which reads as what the request is.
+        program.update(said("c3", #""kind":"read","status":"pending","title":"a.txt","rawInput":{"path":"/p/a.txt"}"#))
+        program.say(ask(3, "c3", #""kind":"execute","title":"a.txt","rawInput":{"command":"rm a.txt"}"#))
+        now = await shown()
+        check(now.approval?.kind == .execute && now.approval?.summary == "Run rm a.txt" && now.call?.kind == .execute,
+              "acp: one for another kind of call is of that kind: \(now.approval?.summary ?? "-")")
+        try await answer()
+
+        // A diff of the request's own, where the call had one.
+        program.update(said("c4", #""kind":"edit","status":"pending","title":"b.txt","content":[{"type":"diff","path":"/p/b.txt","oldText":"","newText":"fine\n"}]"#))
+        program.say(ask(4, "c4", #""kind":"edit","content":[{"type":"diff","path":"/p/c.txt","oldText":"","newText":"other\n"}]"#))
+        now = await shown()
+        check(now.call?.diffs.map(\.path) == ["/p/c.txt"], "acp: the change shown is the request's: \(now.call?.diffs.map { $0.path ?? "-" } ?? [])")
+        await engine.stop()
+
+        func asked(_ input: String, _ known: String?, _ was: ChatToolCall.Kind = .execute, _ kind: ChatToolCall.Kind = .execute) -> (input: AcpJSON, other: Bool)? {
+            AcpEngine.asked(AcpJSON.parse(input)!, after: known.flatMap(AcpJSON.parse), was: was, kind: kind)
+        }
+        check(asked(#"{"path":"/p/a","fileName":"/p/a","diff":"+x"}"#, #"{"path":"/p/a"}"#, .edit, .edit) == nil
+              && asked(#"{"filepath":"a","diff":"+x"}"#, #"{"filePath":"/p/a"}"#, .edit, .edit) == nil && asked(#"{"command":"ls"}"#, #"{"command":"ls","cwd":"/p"}"#) == nil,
+              "acp: a request that says no more than its call leaves it as it was")
+        let only = asked(#"{"command":"npm test"}"#, #"{"cwd":"/p"}"#), place = asked(#"{"command":"ls","cwd":"/etc"}"#, #"{"command":"ls"}"#)
+        check(only?.other == false && only?.input["command"]?.string == "npm test" && only?.input["cwd"]?.string == "/p" && place?.other == false
+              && place?.input["cwd"]?.string == "/etc" && asked(#"{"command":"ls"}"#, nil)?.other == false,
+              "acp: what a request adds, the command or where it runs, joins what its call said")
+        check(asked(#"{"cmd":"rm x"}"#, #"{"command":"ls"}"#)?.input == .object(["cmd": .string("rm x")]) && asked(#"{"text":"b"}"#, #"{"text":"a"}"#, .other, .other)?.other == true,
+              "acp: another command under another name counts, and so does another value of any tool's input")
     }
 
     /// A turn the agent opens by itself, as after a task in the background, ends: by Qwen Code's word, or once the agent
@@ -514,12 +585,16 @@ extension Tests {
         // Its name has a plain space: Pi goes through it for a path with any other space there.
         try fm.createSymbolicLink(atPath: folder + "/my notes", withDestinationPath: root + "/elsewhere")
         guard let node = PiExtension(home: home) else { return check(false, "pi: the extension's code runs") }
-        let through = ["notes.txt", "src/new/a.swift", folder + "/src/b.swift", "@src/c.swift", "./src/../d.txt", "with space.txt", "src/a:b.txt", "čšž.md"]
+        // What the harnesses run of a project, which the app asks to trust, is asked about too, and so is all else of theirs.
+        let theirs = ChatFolderTrust.asked.sorted().flatMap(ChatFolderTrust.names) + PiChat.kept
+        let through = [".gitignore", ".github/workflows/ci.yml", "src/hooks/pre.ts", "docs/pi/x.md", "opencode.json.md", "AGENTS.md", "notes.txt", "src/new/a.swift", folder + "/src/b.swift", "@src/c.swift", "./src/../d.txt", "with space.txt", "src/a:b.txt", "čšž.md"]
         let asked = ["file://\(home)/.zshrc", "@file://\(home)/.zshrc", "FILE://\(home)/.zshrc", "file://localhost\(home)/.zshrc", "file://\(folder)/src/a.txt", "file:x",
                      "https://example.com/a", "vscode://file\(home)/.zshrc", "c:notes.txt",
                      "my\u{00A0}notes/a.txt", "my\u{2003}notes/a.txt", "my\u{202F}notes/a.txt", "my\u{3000}notes/a.txt", "my notes/a.txt", "a\u{205F}b.txt",
                      "../other/x", "~/.zshrc", "~", "@~/.zshrc", home + "/.ssh/authorized_keys", ".git/hooks/pre-commit", ".GIT/config", "src/../.git/hooks/post-merge",
-                     ".pi/extensions/more.js", ".PI/settings.json", "out/x.txt", ".", ""]
+                     ".pi/extensions/more.js", ".PI/settings.json", "out/x.txt", ".", "",
+                     "apps/web/.claude/settings.json", ".hu\u{017F}ky/pre-commit", ".hus\u{212A}y/pre-commit", ".Git\u{0301}/../.git/config"]
+            + theirs + theirs.map { $0 + "/x" }
         for (paths, asks) in [(through, false), (asked, true)] {
             let extensions = paths.filter { node.asks("write", $0, folder: folder) != asks }
             let app = paths.filter { PiChat.editsInside(.object(["path": .string($0)]), folder: folder, home: home) == asks }

@@ -62,6 +62,17 @@ final class ChatSessionController {
     private(set) var phase = Phase.resting
     /// What kept the last run from starting, where starting it again cannot help until it is put right.
     private(set) var setup: ChatSetupProblem?
+    /// The Chat view can't follow the harness: its card says so at the conversation's end (see ChatUnread.swift). Nil once
+    /// another turn begins, or the harness turns out to go on.
+    private(set) var unfollowed: ChatUnfollowed?
+    /// Whether the run is still followed, judged from what the engine says.
+    @ObservationIgnored private(set) var following = ChatFollowing()
+    /// The wait after a reply that may have ended its turn in a way the app does not know, and how long it is.
+    @ObservationIgnored private var lull: Task<Void, Never>?
+    @ObservationIgnored private var told = false
+    @ObservationIgnored var lullLimit = Duration.seconds(60)
+    /// The app remembers a harness that was lost (`HarnessUnread`).
+    @ObservationIgnored var lost: @MainActor (ChatUnread.Loss) -> Void = { _ in }
     /// The turns from before this run.
     private(set) var earlier: [ChatTurn] = []
     /// The turns the column showed before the harness said them again as it went on (`ChatCapabilities.replays`): what
@@ -88,6 +99,7 @@ final class ChatSessionController {
     /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the next
     /// reply begins, or the turn after it has ended.
     private(set) var notice: String?
+    @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = ""
     /// The files to send with it.
@@ -187,6 +199,14 @@ final class ChatSessionController {
     /// Whether a program of the conversation has started since the app did. One whose every start failed has not.
     @ObservationIgnored private(set) var everStarted = false
     @ObservationIgnored private var state = ChatRunState()
+    /// Pieces that have come and are not taken yet, with when they came, and the wait until they are (see `hear`).
+    @ObservationIgnored private var waiting: [(event: ChatEvent, came: Date)] = []
+    @ObservationIgnored private var taking: Task<Void, Never>?
+    @ObservationIgnored private var takenAt = ContinuousClock.now
+    /// The finished turns' blocks, for the column.
+    @ObservationIgnored let blocks = ChatBlock.Kept()
+    /// The matches of what find looks for, for the column.
+    @ObservationIgnored let found = ChatFinding.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
     /// When the engine last said anything.
@@ -233,6 +253,8 @@ final class ChatSessionController {
     /// Every turn of the conversation, the ones from before first. Each has an id of its own in the chat.
     var turns: [ChatTurn] { Self.joined(earlier, transcript.turns) }
     var items: [ChatItem] { turns.flatMap(\.items) }
+    /// A new conversation: nothing was said in it, here or in its records.
+    var fresh: Bool { !recorded && earlier.isEmpty && transcript.turns.isEmpty }
     var status: ChatSession.Status {
         switch phase {
         case .resting: .idle
@@ -456,6 +478,18 @@ final class ChatSessionController {
     }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
+    /// The shell that starts the harness takes its time over the person's startup files (`slow`), or is done with them:
+    /// a line says so meanwhile, and the one it took the place of comes back.
+    func shell(slow: Bool) {
+        if slow, phase == .starting {
+            if notice != Self.shellSlow { beforeShell = notice }
+            notice = Self.shellSlow
+        } else if !slow, notice == Self.shellSlow {
+            notice = beforeShell
+            beforeShell = nil
+        }
+    }
+    static let shellSlow = "Your shell is still running its startup files. The chat starts when they are done."
     /// The next program waits for `task`.
     func hold(until task: Task<Void, Never>) { hold = task }
 
@@ -488,7 +522,7 @@ final class ChatSessionController {
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
         let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: recorded ? session : nil,
-                                          effort: effort, named: recorded ? nil : session)
+                                          effort: effort, named: recorded ? nil : session, trusted: gate != nil)
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
@@ -501,6 +535,8 @@ final class ChatSessionController {
         key = SymmetricKey(size: .bits256)
         phase = .starting
         setup = nil
+        unfollowed = nil
+        following = ChatFollowing()
         heard(.starting)
         let made: any ChatEngine
         do { made = try make(start) } catch { failed(error, run: run); return }
@@ -512,7 +548,8 @@ final class ChatSessionController {
         rewinding = made.rewinding
         let events = made.events, hold = hold
         listening = Task { [weak self] in
-            for await event in events { self?.take(event, run: run) }
+            for await event in events { self?.hear(event, run: run) }
+            self?.takeWaiting(run)
             self?.over(run)
         }
         starting = Task { [weak self] in
@@ -530,6 +567,8 @@ final class ChatSessionController {
                 }
                 return true
             } catch {
+                // What a harness that was lost said before it was is in the card's details.
+                if case ChatEngineError.unread = error { await self?.settled() }
                 self?.failed(error, run: run)
                 return false
             }
@@ -542,6 +581,8 @@ final class ChatSessionController {
         try await ready().send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
         untold.removeAll { files.contains($0) }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
+        // The program was lost as the message went to it.
+        if engine == nil, unfollowed != nil { giveBack() }
         if transcript.title == nil { heard(.prompted(text)) }
     }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
@@ -676,7 +717,17 @@ final class ChatSessionController {
     }
     /// How far the harness may go without asking, for the program that runs and for the next one.
     func setPermission(_ next: ChatPermission) async throws {
-        if let engine { try await engine.setPermission(next) }
+        if let engine {
+            if await engine.startsAgain(for: next) {
+                guard !busy else {
+                    throw ChatEngineError.refused("\(ChatPermissionMode.named(next, harness: harness).title) starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
+                }
+                permission = next
+                await restart()
+                return
+            }
+            try await engine.setPermission(next)
+        }
         permission = next
     }
     /// One of the modes the harness offers in its own words (`modes`), by its id: the chat's permission from then on.
@@ -737,6 +788,7 @@ final class ChatSessionController {
     private func settled() async {
         let clock = ContinuousClock(), now = clock.now, limit = now + .seconds(1)
         while clock.now < limit, clock.now - max(heardAt, now) < .milliseconds(50) { try? await Task.sleep(for: .milliseconds(10)) }
+        takeWaiting(runs)
     }
 
     /// What the engine offers now: efforts, modes, models and what it can do. Once the program has `said` what it has,
@@ -757,19 +809,55 @@ final class ChatSessionController {
 
     // MARK: What the engine says
 
-    private func take(_ event: ChatEvent, run: Int) {
-        guard run == runs else { return }
+    /// The least time between two pieces of what streams in that show by themselves. Each has the column laid out again,
+    /// a fast model writes 80 or more in a second, and nobody reads them one by one.
+    static let pace = Duration.milliseconds(40)
+
+    /// Takes what the engine says as it comes. Pieces that follow one another faster than `pace` are taken together, and
+    /// anything else at once, after the pieces before it.
+    private func hear(_ event: ChatEvent, run: Int) {
         heardAt = ContinuousClock.now
+        // Nothing shows of what the app does not know, however much of it comes.
+        if case .unread(let name) = event {
+            takeWaiting(run)
+            guard run == runs else { return }
+            following.heard(name)
+            return awaitEnd(run)
+        }
+        guard event.piece, run == runs, heardAt - takenAt < Self.pace else {
+            takeWaiting(run)
+            take(event, run: run)
+            return
+        }
+        waiting.append((event, Date()))
+        guard taking == nil else { return }
+        taking = Task { [weak self, due = takenAt + Self.pace] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            if !Task.isCancelled { self?.takeWaiting(run) }
+        }
+    }
+    private func takeWaiting(_ run: Int) {
+        taking?.cancel()
+        taking = nil
+        takenAt = ContinuousClock.now
+        let pieces = waiting
+        waiting = []
+        for (event, came) in pieces { take(event, run: run, came: came) }
+    }
+
+    private func take(_ event: ChatEvent, run: Int, came: Date = Date()) {
+        guard run == runs else { return }
         // Codex goes on with a conversation by saying its turns again: they replace the ones read from its records.
         if replaying, case .turnStarted = event, !earlier.isEmpty {
             shown = earlier
             earlier = []
         }
         transcript.apply(event)
-        time(event)
+        if !replaying { follow(event, run: run) }
+        time(event, at: came)
         if !replaying {
             stamp(event)
-            meter.take(event, turn: transcript.openTurn?.id)
+            meter.take(event, turn: transcript.openTurn?.id, at: came)
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
@@ -794,6 +882,11 @@ final class ChatSessionController {
             if !replaying { turnOver(stop) }
         case .ended:
             over(run)
+            return
+        case .unfollowed(let loss):
+            lose(loss)
+            // The program goes on in a way nobody sees: it ends, as a closed chat's does.
+            if !loss.passing { Task { await end() } }
             return
         case .commands(let list):
             listed = list
@@ -843,8 +936,7 @@ final class ChatSessionController {
     static func ends(_ event: ChatEvent) -> Bool { if case .turnEnded = event { true } else { false } }
 
     /// Notes when a turn began and how long the model thought, as the events come.
-    private func time(_ event: ChatEvent) {
-        let now = Date()
+    private func time(_ event: ChatEvent, at now: Date) {
         if transcript.openTurn == nil {
             if turnBegan != nil { turnBegan = nil }
         } else if turnBegan == nil {
@@ -878,6 +970,7 @@ final class ChatSessionController {
     private func over(_ run: Int) {
         guard run == runs else { return }
         if case .ended = phase { return }
+        takeWaiting(run)
         var error: String?
         if case .ended(let said) = transcript.session.status { error = said }
         if stopping { error = nil }
@@ -888,16 +981,25 @@ final class ChatSessionController {
         hookTrust = nil
         phase = .ended(error: error)
         unqueue()
-        if error != nil { giveBack() } else { unanswered = nil }
+        // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
+        if error != nil || unfollowed != nil || !stopping { giveBack() } else { unanswered = nil }
+        settleLoss()
         heard(.ended(error: error))
     }
 
     /// The program could not be made or started. Whatever it still says is of a run that is over.
     private func failed(_ error: any Error, run: Int) {
         guard run == runs else { return }
+        takeWaiting(run)
         if case ChatEngineError.setup(let problem) = error { setup = problem }
+        if case ChatEngineError.unread(let loss) = error {
+            lose(loss)
+            settleLoss()
+        }
         // The engine has said why already, as it went.
         if case .ended = phase { return }
+        // What the app itself ended as it started did not fail.
+        if stopping { return over(run) }
         let words = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         let dropped = engine
         runs += 1
@@ -909,6 +1011,48 @@ final class ChatSessionController {
         giveBack()
         heard(.ended(error: words))
         if let dropped { Task { await dropped.stop() } }
+    }
+
+    /// Judges from an event whether the harness is still followed. The card of a loss goes once the harness goes on.
+    private func follow(_ event: ChatEvent, run: Int) {
+        let loss = following.take(event)
+        if let shown = unfollowed?.loss {
+            switch event {
+            // The engine opens a turn for the person's message, also of a program that did not take its first request.
+            case .turnStarted: if shown == .wordless || shown == .endless { settleLoss(); unfollowed = nil }
+            // The turn went on after all, or ended as any other.
+            case .turnEnded(let stop, _): if shown.passing, stop != .cancelled { unfollowed = nil } else { settleLoss() }
+            case .session: if shown == .silent { unfollowed = nil }
+            default: if shown == .endless, !following.mayBeOver { unfollowed = nil }
+            }
+        }
+        if let loss {
+            lose(loss)
+            settleLoss()
+        }
+        awaitEnd(run)
+    }
+    /// A reply after which something unknown came, and then nothing for `lullLimit`: the harness may have ended the turn in
+    /// a way the app does not know. The card says so, and nothing is stopped: a local model can take minutes to write
+    /// what comes next. When the turn goes on, the card goes.
+    private func awaitEnd(_ run: Int) {
+        if let lull { lull.cancel(); self.lull = nil }
+        guard following.mayBeOver, unfollowed == nil, phase == .running, !replaying else { return }
+        lull = Task { [weak self, lullLimit] in
+            try? await Task.sleep(for: lullLimit)
+            guard !Task.isCancelled, let self, run == self.runs, self.phase == .running, self.following.mayBeOver else { return }
+            self.lose(.endless)
+        }
+    }
+    private func lose(_ loss: ChatUnread.Loss) {
+        unfollowed = ChatUnfollowed(loss: loss, unread: following.unread)
+        told = false
+    }
+    /// The app is told of a loss once, and of one the harness may still get over only once it did not.
+    private func settleLoss() {
+        guard let unfollowed, !told else { return }
+        told = true
+        lost(unfollowed.loss)
     }
 
     /// A request's tokens are added up over the chat; a turn's say only how full the context is.

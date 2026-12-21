@@ -525,7 +525,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// `ChatPipeRun`). The run before is over by then: its program has gone.
     func pipeRun() -> ChatPipeRun {
         endPipeRun()
-        let run = ChatPipeRun(chat: id)
+        let run = ChatPipeRun(chat: id) { [weak self] waits in
+            Task { @MainActor in self?.conversation?.shell(slow: waits) }
+        }
         piped = run
         return run
     }
@@ -584,9 +586,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard running else { return }
             turnReason = reason
             move(to: next)
+            announceServers()
         case .report(let report, let window):
             if let window { limit = window }
             hookReported(report)
+            if report.step != nil { announceServers() }
         case .compacted:
             // The count from before the compaction goes, with the row's warning, until the harness counts again.
             if usage?.context ?? 0 > 0 { usage?.context = 0 }
@@ -674,6 +678,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// reported something since, or the run is over.
     func conclude(_ call: ChatCall, after count: Int) {
         guard running, count == reports else { return }
+        let call = call.on(engine?.name)
         trouble = call.stopped ? call.said(of: harness.name) : nil
         signal(call)
     }

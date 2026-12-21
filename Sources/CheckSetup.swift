@@ -18,6 +18,8 @@ enum CheckAction: Hashable, Sendable {
     case test
     /// A harness's own update, by its id, as Update… in a project runs it.
     case update(String)
+    /// Lets a harness's new chats begin in the Chat view again, after it could not be followed there.
+    case tryChat(String)
     /// Starts the project's Codex chats with this context window, in its launch options.
     case window(Int)
     case launchOptions
@@ -30,6 +32,7 @@ enum CheckAction: Hashable, Sendable {
         case .loadAndTest: "Load and Test"
         case .test: "Test"
         case .update: "Update…"
+        case .tryChat: HarnessUnread.tryAgain
         case .window(let size): "Use \(Catalog.size(size))"
         case .launchOptions: "Open Launch Options"
         case .reveal: "Show in Finder"
@@ -166,6 +169,10 @@ enum Checks {
         if model.blocked {
             return CheckRow(id: row.id, verdict: .attention, title: "\(model.id) can't be used with \(harness)", detail: model.reason + ".", value: memory)
         }
+        if let remote = model.remote {
+            return CheckRow(id: row.id, verdict: .passed, title: "\(model.id) runs at \(remote)",
+                            detail: "\(engine) sends every prompt of a chat there. Nothing of it runs on this Mac.")
+        }
         if model.loading {
             return CheckRow(id: row.id, verdict: .unchecked, title: "\(model.id) is loading", detail: "This project's model for \(harness).", value: memory)
         }
@@ -197,8 +204,9 @@ enum Checks {
         guard let result else {
             guard let model else { row.detail = "There is no model to test."; return row }
             if model.loading { row.detail = "The model is still loading. Check again once it is in memory." }
-            else if model.served || !loads {
-                row.detail = "\(engine) may load the model for the test, so it runs only when you ask."
+            else if model.served || model.cloud || !loads {
+                row.detail = model.remote.map { "The test's one request would go to \($0), so it runs only when you ask." }
+                    ?? "\(engine) may load the model for the test, so it runs only when you ask."
                 row.actions = [.test]
             } else {
                 row.detail = "The test needs the model in memory, and Check Setup loads none unasked."
@@ -449,7 +457,9 @@ enum Checks {
 
     // MARK: Harnesses
 
-    static func harness(_ harness: Harness, installed: String?, newest: String?, engine: any Engine, settings: String, project: Bool) -> CheckRow {
+    /// `held`: the Chat view could not follow the installed version (`HarnessUnread`).
+    static func harness(_ harness: Harness, installed: String?, newest: String?, engine: any Engine, settings: String, project: Bool,
+                        held: Bool = false) -> CheckRow {
         let id = "harness-" + harness.id
         guard harness.installed else {
             return CheckRow(id: id, verdict: .attention, title: "\(harness.name) is not installed", detail: "Install it, then check again.",
@@ -461,11 +471,15 @@ enum Checks {
         if !(engine.kind == .omlx && harness.integrated), let why = EngineRun.refusal(harness.id, on: engine) {
             return CheckRow(id: id, verdict: .attention, title: "\(harness.name) can't run on \(engine.name)", detail: why)
         }
+        if held {
+            return CheckRow(id: id, verdict: .attention, title: "The Chat view can't follow \(harness.name)" + (installed.map { " " + $0 } ?? ""),
+                            detail: "New chats open in the terminal.", actions: [.tryChat(harness.id)])
+        }
         if let installed, let newest, HarnessVersion.newer(newest, than: installed) {
             return CheckRow(id: id, verdict: .update, title: "\(harness.name) \(newest) is out", detail: "You have \(installed).",
                             actions: project && !harness.update.isEmpty ? [.update(harness.id)] : [])
         }
-        let state = installed == nil ? "Its version could not be read." : newest == installed ? "The newest version." : ""
+        let state = HarnessChecked.standing(harness.id, installed: installed, newest: newest)
         return CheckRow(id: id, verdict: .passed, title: harness.name + (installed.map { " " + $0 } ?? " is installed"),
                         detail: [state, settings].filter { !$0.isEmpty }.joined(separator: " "), value: "Installed")
     }
@@ -713,7 +727,7 @@ struct CheckProbes: Sendable {
         // The test is sent only for a model that is in memory already, or when the person asked for it.
         let test: Bool
         if let model, ready, !model.blocked, startable {
-            test = model.loaded || testing && (model.served || !loads)
+            test = model.loaded || testing && (model.served || model.cloud || !loads)
             modelRows.append(Checks.toolCalls(nil, model: model, engine: engine.name, harness: harness.name, route: route, loads: loads, busy: test))
             if let window = Checks.window(tool: tool, engine: engine, catalog: catalog, model: model.id, options: subject.options,
                                           claude: tool == "claude" ? overrides : [], files: files) {
@@ -761,7 +775,8 @@ struct CheckProbes: Sendable {
             let note = !["claude", "codex", "opencode"].contains(item.id) || !settings.isEmpty ? ""
                 : item.id == "claude" ? "No settings file sends its chats elsewhere." : "No settings file of its own changes where its chats go."
             let row = Checks.harness(item, installed: state.installedVersions[item.id], newest: state.newestVersions[item.id], engine: engine,
-                                     settings: note, project: subject.project || state.selected != nil)
+                                     settings: note, project: subject.project || state.selected != nil,
+                                     held: state.unreadHarnesses.holds(item.id, installed: state.installedVersions[item.id]))
             guard item.id == tool || row.verdict != .passed || !settings.isEmpty else { continue }
             harnessRows.append(row)
             harnessRows += settings
@@ -808,6 +823,9 @@ struct CheckProbes: Sendable {
             front()
             state.select(project)
             state.requestUpdate(state.harness(id))
+        case .tryChat(let id):
+            state.unreadHarnesses.tryAgain(id)
+            start()
         case .window(let size):
             guard subject.project else { return }
             let text = Checks.codexOptions(subject.options, window: size)

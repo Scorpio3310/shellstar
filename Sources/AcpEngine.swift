@@ -25,9 +25,11 @@ actor AcpEngine: ChatEngine {
         var send: @Sendable (Data) -> Bool
         /// Ends the program and what it started.
         var stop: @Sendable () async -> Void
+        /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+        var ready: @Sendable () async throws -> Void = {}
 
         static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() })
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
         }
     }
 
@@ -154,6 +156,8 @@ actor AcpEngine: ChatEngine {
     private var reason: String?
     /// Why the helper did not start the agent, when it said so.
     private var refused: ChatSetupProblem?
+    /// The agent has answered `initialize`. One that has not taken it can't be followed (`ChatEngineError.unread`).
+    private var greeted = false
 
     /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
@@ -201,13 +205,15 @@ actor AcpEngine: ChatEngine {
     private func open(_ start: ChatStart) async throws {
         let connection = try connect(start, AcpHarness.words(harness))
         self.connection = connection
+        try await connection.ready()
         generation += 1
         let output = connection.output, generation = generation
         reader = Task { for await piece in output { take(piece, of: generation) } }
         let hello = try await request("initialize", Acp.initialize(name: Self.client, title: appName, version: version))
-        if let said = hello["protocolVersion"]?.int, said != Acp.protocolVersion {
-            throw ChatEngineError.setup(AcpHarness.versionRefused(harness, said: said))
-        }
+        let spoken = hello["protocolVersion"]?.int
+        if let spoken, spoken != Acp.protocolVersion { emit(.unread(.init(version: spoken))) }
+        guard spoken == Acp.protocolVersion || spoken == nil && hello["agentCapabilities"] != nil else { throw ChatEngineError.unread(.shape) }
+        greeted = true
         agent = Acp.Agent(hello)
         aliases = await names()
         let cwd = AcpJSON.string(start.folder), servers = AcpJSON.array([])
@@ -231,7 +237,7 @@ actor AcpEngine: ChatEngine {
         } else {
             result = try await request("session/new", .object(["cwd": cwd, "mcpServers": servers]))
             guard let id = result["sessionId"]?.string, KeptChat.named(id) else {
-                throw ChatEngineError.refused("\(Harness.named(harness).name) did not say which conversation it opened.")
+                throw ChatEngineError.unread(.shape)
             }
             session = id
         }
@@ -361,7 +367,8 @@ actor AcpEngine: ChatEngine {
     func respond(to approval: String, choosing choice: String) async throws {
         guard let asked = approvals[approval], var offered = asked.approval else { throw ChatEngineError.unknown(approval) }
         guard let chosen = offered.choices.first(where: { $0.id == choice }) else { throw ChatEngineError.unknown(choice) }
-        let outcome = AcpJSON.object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(chosen.id)])])
+        let outcome = chosen == Self.denial ? AcpJSON.object(["outcome": .object(["outcome": .string("cancelled")])])
+            : .object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(chosen.id)])])
         guard write(Acp.result(asked.request, outcome)) else { throw ChatEngineError.notRunning }
         approvals[approval] = nil
         heardAt = .now
@@ -624,7 +631,7 @@ actor AcpEngine: ChatEngine {
 
     private func expire(_ id: Int, name: String) {
         guard let waiter = waiters.removeValue(forKey: id) else { return }
-        waiter.resume(throwing: ChatEngineError.refused("\(name) did not answer in time."))
+        waiter.resume(throwing: greeted ? ChatEngineError.refused("\(name) did not answer in time.") : .unread(.silent))
     }
 
     /// Writes a line that waits for nothing: a notification, an answer.
@@ -738,7 +745,8 @@ actor AcpEngine: ChatEngine {
             guard let waiter = waiters.removeValue(forKey: id) else { return }
             switch result {
             case .success(let value): waiter.resume(returning: value)
-            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.said))
+            case .failure(let failure):
+                waiter.resume(throwing: greeted || !ChatUnread.refused(failure.code) ? ChatEngineError.refused(failure.said) : .unread(.refused))
             }
         case .notification(let method, let params):
             guard params["sessionId"]?.string.map({ session == nil || $0 == session }) ?? true else { return }
@@ -753,12 +761,15 @@ actor AcpEngine: ChatEngine {
                 // Qwen Code's word that a turn it began by itself is over, as after a task in the background: no prompt's
                 // answer ends it. A turn a prompt is in ends with that prompt's answer.
                 if let turn, !prompts.values.contains(turn) { close(turn == stopped ? .cancelled : Acp.stop(params["reason"]?.string)) }
-            default: break
+            case "qwen/notify/session/recency": break
+            default: emit(.unread(.init(.message, method)))
             }
         case .request(let id, let method, let params):
             switch method {
             case "session/request_permission": permission(id, params)
-            default: write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
+            default:
+                write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
+                emit(.unread(.init(.request, method)))
             }
         }
     }
@@ -820,7 +831,7 @@ actor AcpEngine: ChatEngine {
             if let title = update["title"]?.string, !title.isEmpty { emit(.title(title)) }
         default:
             // The agents' own: nothing the transcript shows.
-            break
+            emit(.unread(.init(.message, update["sessionUpdate"]?.string ?? "")))
         }
     }
 
@@ -934,7 +945,10 @@ actor AcpEngine: ChatEngine {
             emit(.toolStarted(id: id, name: name ?? given, kind: kind ?? .other, title: shown))
         }
         tools[id]?.turn = turn
-        if let input = update["rawInput"], input != .null, input != .object([:]), tools[id]?.input != input {
+        // While the person is asked, what the call is to do stays what the request said: the answer is about that.
+        let asked = approvals.contains { $0.value.tool == id }
+        if let input = update["rawInput"], input != .null, input != .object([:]), let known = tools[id], known.input != input,
+           !asked || Self.asked(input, after: known.input, was: known.kind, kind: known.kind)?.other != true {
             tools[id]?.input = input
             emit(.toolInput(id: id, Acp.plain(input)))
             if let todos = AcpHarness.todos(tool: tools[id]?.name ?? "", input: input) {
@@ -1037,21 +1051,8 @@ actor AcpEngine: ChatEngine {
             }
             tool(said)
             tools[toolID]?.asked = true
-        } else if let input = call["rawInput"], input != .null, input != .object([:]), let known = tools[toolID] {
-            // What the call is to do, which some agents say first here (Qwen Code), and OpenCode for a call that it asks
-            // about before it says the call runs: its call said only where, and the request says the command.
-            if known.input == nil {
-                tools[toolID]?.input = input
-                emit(.toolInput(id: toolID, Acp.plain(input)))
-            } else if Self.said(known.kind, input: known.input, locations: nil, folder: begun?.folder) == nil,
-                      case .object(var members)? = known.input, case .object(let more) = input {
-                for (key, value) in more where members[key] == nil { members[key] = value }
-                let merged = AcpJSON.object(members)
-                if Self.said(known.kind, input: merged, locations: nil, folder: begun?.folder) != nil {
-                    tools[toolID]?.input = merged
-                    emit(.toolInput(id: toolID, Acp.plain(merged)))
-                }
-            }
+        } else {
+            renew(toolID, call)
         }
         // A call whose title was only its tool's name ("bash") has the request's, which says what it does.
         if let known = tools[toolID], !known.title.isEmpty, known.title.lowercased() == known.name.lowercased(),
@@ -1080,8 +1081,10 @@ actor AcpEngine: ChatEngine {
             emit(.question(id: id, ChatQuestion(parts: parts)))
             return
         }
-        let options = params["options"]?.array ?? []
-        let kinds = options.map { ChatApprovalChoice.Kind(rawValue: $0["kind"]?.string ?? "") ?? .rejectOnce }
+        // A choice of a kind the app does not know may allow anything: it is not offered.
+        let all = params["options"]?.array ?? [], options = all.filter { Self.kind($0) != nil }
+        for option in all where Self.kind(option) == nil { emit(.unread(.init(.choice, option["kind"]?.string ?? ""))) }
+        let kinds = options.compactMap(Self.kind)
         let mapped = ChatApprovalChoice.options(for: kinds)
         var choices: [ChatApprovalChoice] = []
         for (index, option) in options.enumerated() {
@@ -1089,6 +1092,7 @@ actor AcpEngine: ChatEngine {
             choices.append(ChatApprovalChoice(id: id, label: AcpHarness.label(option["name"]?.string, id: id, kind: kinds[index]),
                                               kind: kinds[index], option: mapped[index]))
         }
+        if !choices.contains(where: { $0.option == .deny }), options.count < all.count || all.isEmpty { choices.append(Self.denial) }
         let known = tools[toolID]
         let reason = Acp.text(call["content"])
         let approval = ChatApproval(tool: toolID, kind: known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
@@ -1100,16 +1104,63 @@ actor AcpEngine: ChatEngine {
         emit(.approval(id: id, approval))
     }
 
+    private static func kind(_ option: AcpJSON) -> ChatApprovalChoice.Kind? { option["kind"]?.string.flatMap(ChatApprovalChoice.Kind.init(rawValue:)) }
+    /// The app's own Deny, where the agent offers no refusal that the app knows: its request is answered as cancelled.
+    private static let denial = ChatApprovalChoice(id: "shellstar-deny", label: nil, kind: .rejectOnce, option: .deny)
+
+    /// What a call is to do as the request to allow it says, which is what the answer allows. Some agents say it first
+    /// here (Qwen Code), OpenCode the command of a call that had said only where. One that says another input than its
+    /// call did has the request's shown, and nothing that was made from the earlier one.
+    private func renew(_ id: String, _ call: AcpJSON) {
+        guard let input = call["rawInput"], input != .null, input != .object([:]), var known = tools[id] else { return }
+        let kind = Acp.kind(call["kind"]?.string).flatMap { $0 == .other ? nil : $0 } ?? known.kind
+        guard let asked = Self.asked(input, after: known.input, was: known.kind, kind: kind) else { return }
+        known.input = asked.input
+        if asked.other {
+            known.kind = kind
+            known.diffed = false
+            // The row names what is asked about: the command, the file or the page.
+            let said = Self.said(kind, input: asked.input, locations: call["locations"], folder: begun?.folder)?.split(separator: " ", maxSplits: 1).last
+            known.title = said.map(String.init) ?? call["title"]?.string.flatMap {
+                AcpHarness.title($0, harness: harness, tool: known.name, input: asked.input)
+            } ?? known.title
+            emit(.toolUpdated(id: id, ChatToolUpdate(title: known.title, kind: kind, diffs: [], locations: Acp.locations(call["locations"]) ?? [])))
+        }
+        tools[id] = known
+        emit(.toolInput(id: id, Acp.plain(asked.input)))
+    }
+    /// A call's input once a request says `input` of it, and whether that is another than `known`, which the call said
+    /// before of a call of the kind `was`: another kind, command, file or page, or another value of anything in it. Nil
+    /// when the request says nothing new that the card shows, as with the copies of an edit's file and diff that OpenCode
+    /// and Copilot CLI add.
+    static func asked(_ input: AcpJSON, after known: AcpJSON?, was: ChatToolCall.Kind,
+                      kind: ChatToolCall.Kind) -> (input: AcpJSON, other: Bool)? {
+        guard case .object(let before)? = known, case .object(let more) = input else {
+            return known == input ? nil : (input, known != nil)
+        }
+        func says(_ input: AcpJSON?) -> String? { said(kind, input: input, locations: nil, folder: nil) }
+        // Said under another name, the request's word is the one that counts.
+        var now = AcpJSON.object(before.merging(more) { _, new in new })
+        if let own = says(input), own != says(now) { now = input }
+        let had = says(known)
+        let other = was != kind && was != .other || had != nil && had != says(now)
+            || more.contains { key, value in before[key].map { $0 != value } ?? false }
+        return other || had != says(now) || more.keys.contains { before[$0] == nil && circumstances.contains($0) } ? (now, other) : nil
+    }
+    /// How a call would run, which its card says as well (`ChatToolWords.circumstances`).
+    private static let circumstances: Set<String> = ["cwd", "dangerouslyDisableSandbox", "run_in_background"]
+
     /// The change an edit asks to make, shown before it is allowed. Qwen Code says it as a diff in the request alone,
     /// its call having said only "Edit" with no input; an agent that sends no diff has one from its input, which the
     /// call's end makes again from what it wrote (see `tool`).
     private func proposed(_ id: String, _ call: AcpJSON) {
-        guard let known = tools[id], !known.done, !known.diffed else { return }
+        guard let known = tools[id], !known.done else { return }
         let existed = known.existed
+        // The request's own diff is what is asked about, also after one that the call said.
         var diffs = Acp.diffs(call["content"]) { existed[$0] }
         if !diffs.isEmpty {
             tools[id]?.diffed = true
-        } else if known.kind == .edit {
+        } else if known.kind == .edit, !known.diffed {
             diffs = AcpHarness.diffs(input: known.input, output: nil) { existed[$0] }
         }
         guard !diffs.isEmpty else { return }

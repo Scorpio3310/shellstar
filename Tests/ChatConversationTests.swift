@@ -9,6 +9,7 @@ extension Tests {
     static func chatConversation() async throws {
         chatConversationForget()
         chatConversationBlocks()
+        chatConversationMCP()
         chatConversationCopy()
         chatConversationFind()
         chatConversationProse()
@@ -26,6 +27,10 @@ extension Tests {
         try await chatConversationRefusals()
         chatConversationFiles()
         chatConversationRevert()
+        chatConversationRevertPlaces()
+        chatConversationRevertEnds()
+        chatConversationRevertLinks()
+        try await chatConversationRevertAgain()
         chatConversationToolTabs()
         try await chatConversationRevertNote()
         chatConversationRewindAgrees()
@@ -128,6 +133,38 @@ extension Tests {
         check(within.turns.last?.items.map(\.id) == ["u4", "a4"], "A message inside a turn keeps what came before it in the turn")
         within.forget(from: nil)
         check(within.turns.isEmpty, "Forgetting from nothing forgets all")
+    }
+
+    /// An MCP server's tool in a row: the app's own browser as the browser pane's steps say it, any other by its name once, its
+    /// server and what it is about (`ChatMCPTool`).
+    static func chatConversationMCP() {
+        func row(_ name: String, _ input: String = "{}", _ output: String = "", _ status: ChatToolCall.Status = .done) -> String {
+            var call = ChatToolCall(name: name, kind: .other, title: "x (y)", input: input, inputState: .whole, status: status)
+            call.output = output
+            return ChatToolWords.verb(call) + " | " + ChatToolWords.title(call, folder: "/p")
+        }
+        let clicked = "Clicked: button \"Add Mug to Cart\" [e12]\nThe page: Products"
+        for name in ["mcp__shellstar-browser__browser_click", "mcp__shellstar_browser__browser_click", "shellstar-browser_browser_click"] {
+            check(row(name, #"{"ref":"@e12"}"#, clicked) == "Clicked | Add Mug to Cart", "\(name) reads as the browser's step: \(row(name, #"{"ref":"@e12"}"#, clicked))")
+        }
+        let browser = "mcp__shellstar-browser__browser_"
+        check(row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#) == "Opened | 127.0.0.1:5173/products"
+              && row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#, "", .running) == "Opening | 127.0.0.1:5173/products"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "", .running) == "Clicking | e12"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "", .pending) == "Click | e12"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "No such element", .failed) == "Click | e12",
+              "A step that runs, waits or failed is not said as done")
+        let typed = row(browser + "type", #"{"ref":"e3","text":"hunter2"}"#), filled = row(browser + "fill", #"{"ref":"e3","text":"hunter2"}"#)
+        check(typed == "Typed | 7 characters into e3" && filled == "Filled | e3", "What is typed is not in the row: it may be a password: \(typed), \(filled)")
+
+        check(row("mcp__github__create_issue", #"{"title":"Broken cart","body":"…"}"#) == "create_issue | github · Broken cart"
+              && row("mcp__github__list") == "list | github" && row("mcp__a__b__c") == "b__c | a",
+              "Another server's tool says its name once, its server and its most telling argument")
+        let secret = row("mcp__vault__open", #"{"api_key":"sk-1"}"#)
+        check(secret == "open | vault" && row("mcp__x__y", #"{"one":"1","two":"2"}"#) == "y | x", "A value that may be a secret is never it, nor one of several unknown ones: \(secret)")
+        check(row("mcp__x__y", #"{"title":"a\nb\u001b[31mc"}"#).unicodeScalars.allSatisfy { $0.value >= 0x20 }, "An argument stays on its line, without control characters")
+        check(ChatMCPTool.words("Bash", input: nil) == nil && ChatMCPTool.browser("mcp__other__browser_click") == nil && ChatMCPTool.browser("browser_click") == nil,
+              "Only a server's tool is one, and only the app's own server is the browser")
     }
 
     static func chatConversationBlocks() {
@@ -311,8 +348,12 @@ extension Tests {
         conversation.cancelEdit()
         check(conversation.editing == nil && conversation.draft == "kept words" && conversation.turns.count == 2,
               "Cancel gives the composer back what it held, and the conversation stays")
+        // A draft with a file, held while an earlier message is written again.
+        let note = ChatAttachment(path: "/Users/person/project/note.txt", kind: .file)
+        conversation.attachments = [note]
         conversation.edit("user-2")
         _ = await waitFor { conversation.editing?.preview != nil }
+        check(conversation.attachments.isEmpty, "The composer holds only the message that is written again")
         conversation.editing?.files = true
         conversation.draft = "Second, better"
         try await conversation.submit()
@@ -321,8 +362,10 @@ extension Tests {
         check(resent && rewound,
               "Sending goes back to before the message, with the files as chosen, and sends the new words")
         check(await waitFor { conversation.turns.count == 2 && conversation.messages.map(\.item.id) == ["user-1", "user-3"] }
-              && conversation.editing == nil && conversation.draft.isEmpty,
+              && conversation.editing == nil,
               "The message and what came after it are gone, and the new one takes their place")
+        check(conversation.draft == "kept words" && conversation.attachments == [note] && conversation.messages.last?.item.id == "user-3",
+              "Once it is sent, the composer has again what it held before, its file too: \(conversation.draft)")
         check(!conversation.editable("user-3"), "A message cannot be written again while its turn runs")
         await engine.say(.turnEnded(.endTurn, usage: nil))
         check(await waitFor { conversation.editable("user-3") }, "Once the turn is over it can")
@@ -525,6 +568,15 @@ extension Tests {
               && stopped?.headline == "Copilot CLI needs you to sign in" && stopped?.text == "Authentication required" && stopped?.stopped == true
               && ChatStop.call(code: nil, failure: "Codex could not be started", harness: "Codex")?.headline == "Codex could not be started",
               "The row and the notification say that the harness needs a sign-in, with its words")
+
+        // The step that comes next is the button that stands out: the terminal, and once the chat was there, Try Again.
+        let left = ChatLeft(session: "s", permission: .ask, turns: [ChatTurn(id: "t1")])
+        check(!ChatProblem.visited(nil, session: "s", turns: 1) && !ChatProblem.visited(nil, session: nil, turns: 0),
+              "Before the terminal was opened, Open in Terminal stands out")
+        check(ChatProblem.visited(left, session: "s", turns: 1), "and once the chat was there, Try Again")
+        check(!ChatProblem.visited(left, session: "s", turns: 2) && !ChatProblem.visited(left, session: "other", turns: 1)
+              && !ChatProblem.visited(ChatLeft(session: "s", permission: .ask), session: "s", turns: 1),
+              "A turn that failed since then has Open in Terminal again; so has what another conversation, or the app's last run, left")
 
         let first = FakeChatEngine(), second = FakeChatEngine()
         var engines = [first, second]
@@ -776,12 +828,151 @@ extension Tests {
               && failure { try ChatRevert.revert(merged[0].hunks, of: merged[0], folder: folder) } == .overwritten("README.md")
               && (try? String(contentsOfFile: folder + "/README.md", encoding: .utf8)) == "new readme\n",
               "A file the harness says it wrote over stays, also after an edit on top")
+        // A file the chat moved goes back to where it was, with its lines, and only where nothing is there since
+        // (review of 21 December: Low 1).
+        FileManager.default.createFile(atPath: folder + "/new.ts", contents: Data("a\nB\n".utf8))
+        var moved = DiffModel.replacing("a\nb\n", with: "a\nB\n", path: "new.ts", line: 1)
+        moved.oldPath = "lib/old.ts"
+        check(failure { try ChatRevert.revert(moved.hunks, of: moved, folder: folder, whole: true) } == nil
+              && (try? String(contentsOfFile: folder + "/lib/old.ts", encoding: .utf8)) == "a\nb\n"
+              && !FileManager.default.fileExists(atPath: folder + "/new.ts"), "A file the chat moved goes back to where it was, as it was")
+        FileManager.default.createFile(atPath: folder + "/new.ts", contents: Data("a\n".utf8))
+        let renamed = DiffModel(path: "new.ts", oldPath: "lib/old.ts")
+        check(failure { try ChatRevert.revert([], of: renamed, folder: folder, whole: true) } == .taken("old.ts")
+              && FileManager.default.fileExists(atPath: folder + "/new.ts"), "It stays where another file is there")
+        try? FileManager.default.removeItem(atPath: folder + "/lib/old.ts")
+        check(failure { try ChatRevert.revert([], of: renamed, folder: folder, whole: true) } == nil
+              && FileManager.default.fileExists(atPath: folder + "/lib/old.ts"), "One that was only moved goes back too")
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("chat-outside-\(UUID().uuidString).txt").path
         FileManager.default.createFile(atPath: outside, contents: Data("x\n".utf8))
         defer { try? FileManager.default.removeItem(atPath: outside) }
         let foreign = DiffModel.writing("x\n", path: outside)
         check(failure { try ChatRevert.revert(foreign.hunks, of: foreign, folder: folder, whole: true, since: .distantPast) } == .outside((outside as NSString).lastPathComponent)
               && FileManager.default.fileExists(atPath: outside), "A file outside the chat's folder is never put back or trashed")
+    }
+
+    /// A part whose lines are in more than one place goes back only where it is known to be the change's: another place
+    /// of the same lines is never changed instead (review of 21 December: Medium 7).
+    static func chatConversationRevertPlaces() {
+        let body = (1 ... 40).flatMap { ["func step\($0)() {", "    retry()", "}", ""] }
+        func text(_ lines: [String]) -> String { lines.joined(separator: "\n") + "\n" }
+        // The change: line 82, in step21, was "    run()". Its own lines are in 40 places.
+        let change = DiffModel.Hunk(oldStart: 82, newStart: 82, lines: [.init(kind: .removed, text: "    run()"), .init(kind: .added, text: "    retry()")])
+        var was = body
+        was[81] = "    run()"
+        check(ChatRevert.reverted(text(body), change) == text(was), "Of many places alike, the one the change says is put back")
+        func failure(_ text: String, places: [Int]? = nil) -> ChatRevert.Failure? {
+            do { _ = try ChatRevert.undo(text, change, numbered: true, name: "a.swift", places: places); return nil } catch { return error as? ChatRevert.Failure }
+        }
+        let moved = ["// one", "// two"] + body
+        check(failure(text(moved)) == .unsure("a.swift"), "Once lines came before it, which of them is the change's is not known, and none is changed")
+        check(failure(text(body), places: [81, 85]) == .unsure("a.swift"), "Nor with two places it may be")
+
+        // What the chat itself did to the file since is known, and where the part is with it.
+        let above = DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [.init(kind: .added, text: "// one"), .init(kind: .added, text: "// two"),
+                                                                     .init(kind: .context, text: body[0])])
+        check(ChatRevert.places([0], of: [change, above], reverted: []) == [[83]], "A part made later above it moved it down")
+        check(ChatRevert.places([0], of: [change, above], reverted: [1]) == [[81]], "not once that part was taken back")
+        check(ChatRevert.places([0, 1], of: [change, above], reverted: []) == [[81], [0]], "nor when it is taken back first")
+        check(ChatRevert.places([1], of: [above, change], reverted: [0]) == [[81, 79]],
+              "One made before it and taken back moved it up, or was gone when it was made")
+        let below = DiffModel.Hunk(oldStart: 120, newStart: 120, lines: [.init(kind: .added, text: "// end")])
+        check(ChatRevert.places([0], of: [change, below], reverted: []) == [[81]], "A part below it moves nothing")
+        let cut = DiffModel.Hunk(oldStart: 1, newStart: 0, lines: body[0 ..< 4].map { .init(kind: .removed, text: $0) })
+        check(ChatRevert.places([0], of: [change, cut], reverted: []) == [[77]], "Lines taken out above it moved it up")
+        let known = ChatRevert.places([0], of: [change, above], reverted: [])[0]
+        check((try? ChatRevert.undo(text(moved), change, numbered: true, name: "a.swift", places: known)) == text(["// one", "// two"] + was),
+              "and so the right one of the lines alike is put back")
+    }
+
+    /// A file with Windows line ends, all or some, has its lines, shows what changed in it, and keeps its ends when a
+    /// change is taken back (review of 21 December: Medium 8).
+    static func chatConversationRevertEnds() {
+        check(DiffModel.split("a\r\nb\nc") == ["a", "b", "c"] && DiffModel.split("a\r\n") == ["a"] && DiffModel.split("\r\n\n") == ["", ""],
+              "Both kinds of line ends end a line")
+        let edit = DiffModel.replacing("a\r\nb\r\nc\r\n", with: "a\r\nB\r\nc\r\n", path: "w.txt", line: 1)
+        check(edit.added == 1 && edit.removed == 1 && edit.hunks.first?.lines.map(\.text) == ["a", "b", "B", "c"],
+              "A change in a file with Windows line ends shows its own lines")
+        let git = DiffModel.parse("--- a/w.txt\n+++ b/w.txt\n@@ -1,3 +1,3 @@\n a\r\n-b\r\n+B\r\n c\r\n")
+        check(git.count == 1 && git[0].hunks == edit.hunks, "as it does from a diff")
+
+        // As Claude Code gives a change, whose lines do not say how they end.
+        let hunk = DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [.init(kind: .context, text: "a"), .init(kind: .removed, text: "b"),
+                                                                    .init(kind: .removed, text: "b2"), .init(kind: .added, text: "B"), .init(kind: .context, text: "c")])
+        check(ChatRevert.reverted("a\r\nB\r\nc\r\n", hunk) == "a\r\nb\r\nb2\r\nc\r\n", "It goes back into a file with Windows line ends, with those")
+        check(ChatRevert.reverted("a\nB\r\nc\nd\r\n", hunk) == "a\nb\r\nb2\r\nc\nd\r\n", "and into one with some, whose other lines keep theirs")
+        check(ChatRevert.reverted("a\r\nB\r\nc", hunk) == "a\r\nb\r\nb2\r\nc", "and the last line stays without an end")
+        // As Codex writes a change into such a file: the new line with a plain end, the old one known to have had the other.
+        let codex = DiffModel.parse("@@ -1,3 +1,3 @@\n a\r\n-b\r\n+B\n c\r\n", path: "w.txt")
+        check(codex.first.flatMap { ChatRevert.reverted("a\r\nB\nc\r\n", $0.hunks[0]) } == "a\r\nb\r\nc\r\n",
+              "A line that lost its Windows end has it again")
+        // The whole file made plain since: no line comes back with an end the file no longer has.
+        check(ChatRevert.reverted("a\nB\nc\nd\n", edit.hunks[0]) == "a\nb\nc\nd\n", "A file whose ends were all made plain stays so")
+        let gone = DiffModel.replacing("a\r\nb\r\n", with: "", path: "w.txt", line: 1)
+        check(gone.hunks.first.flatMap { ChatRevert.reverted("", $0) } == "a\r\nb\r\n", "A file the change emptied has its lines again with their ends")
+    }
+
+    /// A change taken back through a link stays behind the link, and the file keeps its mode and its byte order mark
+    /// (review of 21 December: Medium 6, Low 2).
+    static func chatConversationRevertLinks() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-revert-links-\(UUID().uuidString)").path
+        try? FileManager.default.createDirectory(atPath: folder + "/real", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let bom = Data([0xEF, 0xBB, 0xBF])
+        FileManager.default.createFile(atPath: folder + "/real/run.sh", contents: bom + Data("a\nB\n".utf8), attributes: [.posixPermissions: 0o755])
+        try? FileManager.default.createSymbolicLink(atPath: folder + "/run.sh", withDestinationPath: "real/run.sh")
+        let edit = DiffModel.replacing("a\nb\n", with: "a\nB\n", path: "run.sh", line: 1)
+        try? ChatRevert.revert(edit.hunks, of: edit, folder: folder)
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: folder + "/run.sh")) == "real/run.sh", "A link stays a link")
+        check(FileManager.default.contents(atPath: folder + "/real/run.sh") == bom + Data("a\nb\n".utf8),
+              "and the file it goes to is the one put back, with its byte order mark")
+        check((try? FileManager.default.attributesOfItem(atPath: folder + "/real/run.sh"))?[.posixPermissions] as? Int == 0o755, "which can still be run")
+    }
+
+    /// A file taken back whole and then changed again shows its new changes, in Review and over the composer, and they
+    /// can be taken back too, also when they are the same as before (review of 21 December: High 1).
+    static func chatConversationRevertAgain() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-revert-again-\(UUID().uuidString)").path
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let path = folder + "/cart.ts"
+        func disk(_ text: String) { FileManager.default.createFile(atPath: path, contents: Data(text.utf8)) }
+        func held() -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+        let engine = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: nil) { _ in engine }
+        func turn(_ number: Int, _ edits: [DiffModel], ends: Bool = true) async throws {
+            try await conversation.send("Change \(number)")
+            for (index, edit) in edits.enumerated() {
+                let id = "edit-\(number)-\(index)"
+                await engine.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: "cart.ts"))
+                await engine.say(.toolUpdated(id: id, ChatToolUpdate(diffs: [edit])))
+                await engine.say(.toolFinished(id: id, output: "", failed: false))
+            }
+            if ends { await engine.say(.turnEnded(.endTurn, usage: nil)) }
+            _ = await waitFor { conversation.chatDiff.first?.hunks.count ?? 0 >= number && (conversation.status == .idle) == ends }
+        }
+        disk("a\nB\nc\n")
+        let edit = DiffModel.replacing("a\nb\nc\n", with: "a\nB\nc\n", path: path, line: 1)
+        try await turn(1, [edit])
+        guard let file = conversation.standing.first else { return check(false, "Review shows the file the chat changed") }
+        try conversation.revert([], of: file, whole: true)
+        check(held() == "a\nb\nc\n" && conversation.standing.isEmpty, "Revert File takes the file back, and Review no longer shows it")
+
+        // The same change again, asked for again.
+        disk("a\nB\nc\n")
+        try await turn(2, [edit], ends: false)
+        check(conversation.standing.map(\.path) == [path] && conversation.standing.first?.hunks == edit.hunks,
+              "A file changed again after it was taken back shows in Review")
+        check(ChatChangesStrip.files(of: conversation).first?.hunks == edit.hunks, "and in the strip over the composer")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await waitFor { conversation.status == .idle }
+        if let again = conversation.standing.first { try conversation.revert([], of: again, whole: true) }
+        check(held() == "a\nb\nc\n" && conversation.standing.isEmpty, "and is taken back again")
+
+        // One made empty has no parts to go by, and still leaves.
+        let empty = DiffModel(path: folder + "/empty.ts", created: true)
+        check(ChatRevert.remaining([empty], reverted: [ChatRevert.whole(empty.path)]).isEmpty, "A file made empty goes by its name")
+        await conversation.end()
     }
 
     /// The approval card's keys: ⌘↩ allows once, never for good; Esc denies once, never for good; and once a note is

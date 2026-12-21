@@ -206,6 +206,9 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// Where each engine's models run, by the engine's identity and the model's name, as its latest list said. Empty: on
+    /// the engine itself. See `modelHost`.
+    @ObservationIgnored var modelHosts: [String: [String: String]] = [:]
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
@@ -232,6 +235,7 @@ final class PickerState {
         watch.engines = { [weak self] in self?.watchedEngines ?? [] }
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
+        terminals.unanswered = { [weak self] in self?.unanswered($0) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         // Writing to the agent in the chat gives it back the browser it waits for.
@@ -255,6 +259,9 @@ final class PickerState {
         }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
+        // The browser beside a chat with Block Internet opens only this Mac, too.
+        network.blocks = { [browsers] in browsers.offline = $0 }
+        network.modelPlace = { [weak self] in self?.modelPlace($0) }
         terminals.chatMode = countingContext(chatModeHost())
     }
     var projects: [Project] = [] {
@@ -423,6 +430,7 @@ final class PickerState {
     /// What the engine lists, and whether it finds each. Nil until it has been asked, and when it cannot say.
     private(set) var listed: [Harness]?
     private var surveying = false
+    private var surveyAgain = false
     /// A harness that was asked for and is not installed. The window says how it is installed.
     private(set) var installRequest: Harness?
     /// The engine's own program is not where it is looked for, so the engine is most likely not installed.
@@ -437,6 +445,8 @@ final class PickerState {
     private(set) var installedVersions: [String: String] = [:]
     /// The newest version of each, as the registry last said.
     private(set) var newestVersions: [String: String] = [:]
+    /// The harnesses that the Chat view could not follow: their new chats begin in the terminal.
+    @ObservationIgnored private(set) lazy var unreadHarnesses = HarnessUnread(store: store)
     /// When each was last read and asked, so that neither happens more often than it is worth.
     @ObservationIgnored private var versionRead: [String: Date] = [:]
     @ObservationIgnored private var newestAsked: [String: Int] = [:]
@@ -496,7 +506,10 @@ final class PickerState {
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
     private var pendingPath: String?
-    private var retrieval: Task<Void, Never>?
+    /// The request for the model list that is on its way, and the engine it was sent to.
+    private var retrieval: (engine: String, task: Task<Void, Never>)?
+    /// How many were sent, so that each knows whether another has been since.
+    @ObservationIgnored private var retrievals = 0
     private var staged: [Project] = []
     private var removed: (Project, Int)?
     private static let removedNotice = "Removed from history. Press U to undo."
@@ -592,7 +605,9 @@ final class PickerState {
     var optionsPreview: String? {
         guard let options = try? LaunchOptions.read(LaunchOptions.tidy(optionsDraft), for: tool) else { return nil }
         let model = chosen?.id ?? (modelID.isEmpty ? "<model>" : modelID)
-        return (["omlx", ] + options.command(tool: tool, model: model)).map(LaunchOptions.quoted).joined(separator: " ")
+        // Ollama's own command has oMLX's words. On an endpoint the app sets the harness up and starts it itself.
+        let line = engine.kind == .endpoint ? [tool] + options.harness : [engine.kind.rawValue] + options.command(tool: tool, model: model)
+        return line.map(LaunchOptions.quoted).joined(separator: " ")
     }
     /// What the line in the sheet changes beyond its words. Nil when there is nothing to say.
     var optionsAdvice: String? { (try? LaunchOptions.read(LaunchOptions.tidy(optionsDraft), for: tool))?.advice }
@@ -647,9 +662,28 @@ final class PickerState {
     }
     func available(_ path: String) -> Bool { !missing.contains(path) }
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
-    var unresponsive: Bool { misses >= 3 }
+    var unresponsive: Bool { misses >= 3 || doubted && misses > 0 }
     var status: String {
-        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running" : catalog.message
+        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running"
+            : doubted && catalog.state == .ready ? "Asking \(engine.name) again…" : catalog.message
+    }
+    /// The engine did not answer a chat, and has not answered the window since. What the window last heard, that it runs,
+    /// is from before that.
+    var doubted: Bool { doubt?.engine == engine.identity }
+    private var doubt: (engine: String, asked: Int)?
+    /// A chat's turn stopped because its engine did not answer: the engine is asked at once, and not only with the next
+    /// round. One that has stopped is offered for starting in the chat's own notification, which has said it already.
+    private func unanswered(_ chat: OpenChat) {
+        guard let engine = chat.engine else { return }
+        let shown = engine.identity == self.engine.identity
+        if shown { doubt = (engine.identity, retrievals) }
+        Task {
+            let found: Catalog.State
+            if shown { await renew(); found = catalog.state } else { found = await services.health(engine) }
+            guard found == .offline, startable(engine), let start = NoticeAction.start(engine.kind), terminals.notifies,
+                  chat.attention, let call = chat.call, call.unanswered else { return }
+            terminals.effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: false, action: start))
+        }
     }
 
     func begin() {
@@ -728,7 +762,7 @@ final class PickerState {
     /// has some of it. One reading serves every chat, and nothing else asks for it.
     var loadWanted: Bool {
         guard statusBar, attended, onScreen, statusItems.contains(where: \.load), let chat = terminals.shown else { return false }
-        return !chat.over && chat.mode != .update
+        return statusBar(under: chat)
     }
     /// Starts and stops the watch over running chats as `watchWanted` changes, and tells it which engines they are on.
     func watchChats() {
@@ -753,6 +787,8 @@ final class PickerState {
         switch trouble {
         case .server(let id):
             guard let asked = watchedEngines.first(where: { $0.identity == id }) else { return false }
+            // Every chat on it has said that it did not answer. Nothing is said twice.
+            if watched.filter({ $0.engine?.identity == id }).allSatisfy({ $0.trouble?.unanswered == true }) { return false }
             // Starting it is offered as the window offers it: when nothing answers, for an engine the app can start whose
             // own program is there.
             let start = startable(asked) && watch.found[id] == .offline ? NoticeAction.start(asked.kind) : nil
@@ -1110,44 +1146,63 @@ final class PickerState {
         if silent >= 5 { return .seconds(10) }
         return terminals.shown?.activity == .working ? .seconds(1) : .seconds(2)
     }
-    /// The facts under a chat's terminal, as many and in the order chosen. Empty when the line is
-    /// turned off or the chat has ended.
+    /// Whether the chat has the bar under it. In the Chat view it stays once the program stopped: the next message starts
+    /// it again, and the composer would otherwise move down, and up again with that message. An update run is no
+    /// conversation, and no model answers in it.
+    func statusBar(under chat: OpenChat) -> Bool {
+        statusBar && chat.mode != .update && (!chat.over || chat.conversation != nil)
+    }
+    /// Whether the bar under the chat says this. What it says, the composer and the live line leave out.
+    func statusBar(under chat: OpenChat, says kind: StatusItem.Kind) -> Bool { statusBar(under: chat) && statusItems.contains(kind) }
+    /// The facts under a chat, as many and in the order chosen. Empty when the bar is turned off or not under the chat.
     func status(of chat: OpenChat) -> [StatusItem] {
-        // An update run is no conversation: no model answers in it.
-        guard statusBar, !chat.over, chat.mode != .update else { return [] }
+        guard statusBar(under: chat) else { return [] }
         let kinds = statusItems
+        // The model list and the speeds are the selected project's engine's: they say nothing of a chat on another one,
+        // which keeps the window it had.
+        let here = (chat.engine ?? engine).identity == engine.identity
         // In the Chat view the context is the one count and window that the context's popover and the strip over the
         // composer say as well (see `shownContext`). In the terminal the window is the engine's for the model, as ever.
-        var window: Int?, usage = chat.usage
-        if chat.conversation != nil {
+        var window: Int?, usage = chat.usage, uncounted: StatusItem.Uncounted?
+        if let conversation = chat.conversation {
             let shown = shownContext(chat)
             window = shown?.window
+            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.fresh) } }
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
-        }
+        } else if !here { window = chat.limit }
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
-            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace, recent: recent, typical: speeds,
-            usage: usage, window: window)
+            launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
+            catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
+            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window,
+            newest: chat.conversation?.meter.newest, uncounted: uncounted)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }
     /// One request at a time. A second caller waits for the answer that is already on its way.
     func refresh() async {
-        if let retrieval { return await retrieval.value }
+        // Another engine's answer is not waited for: that one may be slow, or gone.
+        let asked = engine
+        if let retrieval, retrieval.engine == asked.identity { return await retrieval.task.value }
+        retrievals &+= 1
+        let turn = retrievals
         // The task clears its own slot, so that whoever waited for it and asks again gets a new answer.
         let task = Task {
-            let asked = engine, answer = await fetch(asked, tool)
+            let answer = await fetch(asked, tool)
             // An answer from the engine of a project that is no longer selected says nothing of this one's.
-            if asked.identity == engine.identity { apply(answer) }
+            guard turn == retrievals else { return }
             retrieval = nil
+            if asked.identity == engine.identity { apply(answer) }
+            // Asked after the chat's request went unanswered, it says how the engine is now.
+            if let doubt, doubt.engine == asked.identity, turn > doubt.asked, answer.state != .timeout { self.doubt = nil }
         }
-        retrieval = task
+        retrieval = (asked.identity, task)
         await task.value
     }
     /// An answer that was asked for after this call. One already on its way may predate the change it should show.
     private func renew() async {
-        await retrieval?.value
+        await retrieval?.task.value
         await refresh()
     }
     func apply(_ result: Catalog) {
@@ -1166,6 +1221,7 @@ final class PickerState {
         }
         // The answer may be for the harness of a project that was selected when it was asked for.
         catalog = result.adapted(to: tool)
+        if result.state == .ready { modelHosts[engine.identity] = Dictionary(result.models.map { ($0.id, $0.remote ?? "") }) { first, _ in first } }
         for model in result.models where model.loading {
             loadStarts[model.id] = model.since ?? loadStarts[model.id] ?? Date()
         }
@@ -1481,13 +1537,22 @@ final class PickerState {
     /// Asks the engine which harnesses it finds. What is installed depends on the `PATH`, and a chat gets
     /// its `PATH` from the account's shell, so that shell is what asks.
     func survey() async {
-        guard !surveying else { return }
+        // Asked again meanwhile, for another engine or after an install: the one that runs goes round once more.
+        guard !surveying else { surveyAgain = true; return }
         surveying = true
         defer { surveying = false }
+        repeat {
+            surveyAgain = false
+            await surveyOnce()
+        } while surveyAgain
+    }
+    private func surveyOnce() async {
         let asked = engine
         let command = [setup.shell.path] + setup.shell.arguments(asked.runner + ["launch", "list"])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
         values["SHELLSTAR_EMBEDDED"] = nil
+        // omlx-cli ends in python -m, which would take modules from the folder it is asked in: the home folder here.
+        if asked.kind == .omlx { values["PYTHONSAFEPATH"] = "1" }
         var found = await services.harnesses(command, values)
         // On oMLX the app's helper lists the harnesses that oMLX has no integration for, which it starts itself. Only
         // once oMLX has answered: a list says that oMLX is there.
@@ -1517,7 +1582,7 @@ final class PickerState {
         let minimum = harness.minimum ?? 0
         let size = chosen?.size ?? 0
         let others = catalog.models
-            .filter { $0.id != modelID && !$0.blocked && ($0.limit ?? Int.max) >= minimum }
+            .filter { $0.id != modelID && !$0.blocked && !$0.cloud && ($0.limit ?? Int.max) >= minimum }
             .sorted { a, b in
                 if a.favorite != b.favorite { return a.favorite }
                 return abs((a.size ?? 0) - size) < abs((b.size ?? 0) - size)
@@ -2476,7 +2541,9 @@ final class PickerState {
         }
         // A new chat of a harness with a Chat view begins where Settings says, or with ⌥ in the other place. One that
         // takes another's place, or goes back to the terminal from the Chat view, begins in its terminal.
-        let surface = kind == .new && replacing == nil && words.isEmpty && ChatSurface.begins(harness.id)
+        // So does one of a harness whose version the Chat view could not follow; ⌥ goes by the person.
+        let held = !optionHeld() && unreadHarnesses.holds(harness.id, installed: installedVersions[harness.id])
+        let surface = kind == .new && replacing == nil && words.isEmpty && !held && ChatSurface.begins(harness.id)
             ? (optionHeld() ? newChats.other : newChats) : ChatSurface.terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
@@ -2499,7 +2566,9 @@ final class PickerState {
                     let switched = replacing.flatMap { networkRestarts.removeValue(forKey: $0.id) }
                     let switches = switched?.switches ?? self.switches(replacing: replacing)
                     // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
-                    if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
+                    // Nor does one start whose model it could then not reach.
+                    if switches.blocked, let problem = model.offlineRefusal { notice = problem; return }
+                    if switches.blocked, let problem = await blockProblem(runs) { notice = problem; return }
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
@@ -2510,6 +2579,9 @@ final class PickerState {
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
                 } else {
+                    // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
+                    // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
+                    guard !self.switches(replacing: replacing).blocked else { notice = Self.unblocked; return }
                     try await handoff(args)
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
@@ -2518,6 +2590,9 @@ final class PickerState {
             } catch { notice = error.localizedDescription }
         }
     }
+    /// Why a chat that is to start with Block Internet is not handed to Terminal.
+    static let unblocked = "Block Internet in New Chats is on, and it can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats, or turn it off in Settings › Chats."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
     private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {
@@ -2589,6 +2664,9 @@ final class PickerState {
             : [setup.shell.path] + setup.shell.arguments(target.runner + ["start"])
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
+        // Not in the folder the app was started from, which can be a project: omlx-cli ends in python -m, which takes
+        // modules from there.
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
         if target.kind != .omlx {
             var values = ChatEnvironment.make(setup.environment, version: setup.release)
             values["SHELLSTAR_EMBEDDED"] = nil
@@ -2671,7 +2749,7 @@ final class PickerState {
     /// no Load or Unload buttons at all: the model it serves is the one it has loaded.
     var loadable: Bool { engine.capabilities.contains(.loadUnload) }
     func canChange(_ model: Model) -> Bool {
-        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked)
+        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked && !model.cloud)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
     func hint(_ model: Model, load: String = "Load the model now (L)") -> String {
@@ -2688,10 +2766,11 @@ final class PickerState {
     /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
     func facts(_ model: Model) -> [String] {
         let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
-        return [state, catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
+        return [state, model.cloud && !model.blocked ? model.reason : catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
     }
     func explanation(_ model: Model) -> String {
         if model.blocked { return model.reason }
+        if let remote = model.remote { return "Runs at \(remote), not on this Mac: every prompt, file and reply of a chat goes there" }
         var parts: [String] = []
         if let bytes = model.memory {
             parts.append(model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
@@ -3083,6 +3162,7 @@ final class PickerState {
     /// the commands that start a chat or open the folder mean that chat's project, and the ones
     /// that change a project's model or its place in the list wait until the project is shown.
     func can(_ command: Command) -> Bool {
+        if let answer = browserCan(command) { return answer }
         let chat = terminals.shown
         let target = chat?.folder ?? path, present = chat != nil || selected != nil
         let usable = present && available(target) && catalog.state == .ready && !launching
@@ -3124,7 +3204,8 @@ final class PickerState {
         closeRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
-        switch command {
+        if let title = browserTitle(command) { return title }
+        return switch command {
         case .pin where selected?.pinned == true: "Unpin"
         case .load where chosen?.loaded == true: "Unload Model"
         case .editor: editor.map { "Open in " + Editor.name($0) } ?? command.title
@@ -3138,7 +3219,7 @@ final class PickerState {
         }
     }
     func perform(_ command: Command) {
-        guard enabled(command) else { return }
+        guard enabled(command), !browserPerforms(command) else { return }
         let chat = terminals.shown
         // A chat's project may be another one than the list has selected, or may have left the list.
         if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor, .worktreeChat].contains(command), !adopt(chat) { return }
@@ -3289,6 +3370,12 @@ final class PickerState {
         if focus == .window, screen == .projects, let chat = terminals.shown, browsers.paused.contains(chat.id), browsers.shown.contains(chat.id),
            event.keyCode == BrowserPress.continueKey || BrowserPress.takeOverKeys.contains(event.keyCode) {
             if !held { browsers.answer(chat.id, takingOver: event.keyCode != BrowserPress.continueKey) }
+            return true
+        }
+        // A page's own dialog, over the front tab, shows when neither question does.
+        if focus == .window, screen == .projects, let chat = terminals.shown, browsers.shown.contains(chat.id),
+           let dialog = BrowserDialogOverlay.shown(browsers, chat.id), BrowserPress.allows(event.keyCode) != nil {
+            if !held { browsers.pressDialog(chat.id, dialog, event.keyCode) }
             return true
         }
         if event.keyCode == 53 {

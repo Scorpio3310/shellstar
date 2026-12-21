@@ -90,9 +90,9 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Every harness gets the same words: the task's, a line that says nobody will answer, and a word of its
-    /// own for the run, so that no repeat finds the task's text in oMLX's cache while the harness's own prefix
-    /// still is there.
+    /// Every harness gets the same words: the task's, a line that says nobody will answer, and a word of its own for the
+    /// run, so that no two runs make the same request. The engine's cache may still have the harness's own prompt and the
+    /// task's text before that word: a few hundred tokens that the first run of a task reads and a repeat does not.
     static let suffix = "Work on your own until the task is done; there is no one to answer questions. When you are done, stop."
     static func prompt(_ instruction: String, nonce: String) -> String {
         instruction + "\n\n" + suffix + "\n\nRun " + nonce + "."

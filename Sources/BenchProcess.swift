@@ -2,6 +2,16 @@ import Foundation
 import Darwin
 import Synchronization
 
+/// The time a run is measured by: the Mac's time awake. A Mac sleeps when its lid is closed, and nothing works on then,
+/// neither the harness nor the engine: that time is no run's. Checks give a clock of their own.
+struct BenchClock: Sendable {
+    /// A moment, as the time since some fixed one.
+    var now: @Sendable () -> Duration
+    /// Seconds since a moment.
+    func seconds(since began: Duration) -> Double { BenchRunner.seconds(now() - began) }
+    static let awake = BenchClock { .nanoseconds(Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))) }
+}
+
 /// Starting and ending the benchmark's programs: a harness, a verifier, git, the sandbox's self-test. Each runs in
 /// a session of its own, so that it has no terminal to ask anything on and everything it starts can be found and
 /// ended with it. Only the descriptors named here are passed on: nothing the app has open reaches a harness.
@@ -158,10 +168,13 @@ enum BenchProcess {
     /// `stop` says so, or when `spent` does: the run has made its limit of requests to the model and the program went
     /// on. Whatever it left behind is ended too: a dev server an agent started must not outlive its run, nor one that
     /// went off on its own, which carries the program's mark.
-    @concurrent static func wait(_ started: Started, limit: Duration, stop: @escaping @Sendable () -> Bool = { false },
+    ///
+    /// The limit is of time awake, by `clock`: a Mac that slept with its lid closed goes on where it was.
+    @concurrent static func wait(_ started: Started, limit: Duration, clock: BenchClock = .awake,
+                                 stop: @escaping @Sendable () -> Bool = { false },
                                  tick: @escaping @Sendable () async -> Void = {},
                                  spent: @escaping @Sendable () -> Bool = { false }) async -> Ending {
-        let clock = ContinuousClock(), began = clock.now
+        let began = clock.now()
         var status: Int32 = 0, ending: Ending?
         var lastTick = began
         while ending == nil {
@@ -174,7 +187,7 @@ enum BenchProcess {
                 ending = Ending(status: -1)
                 break
             }
-            let over = clock.now - began >= limit, stopped = stop(), used = !over && !stopped && spent()
+            let over = clock.now() - began >= limit, stopped = stop(), used = !over && !stopped && spent()
             if over || stopped || used {
                 if let entry = started.entry { await ProcessTree.end(.init(leaders: [entry])) } else { kill(started.pid, SIGKILL) }
                 // The leader has gone by now. It is collected here, so that its number is free again.
@@ -182,8 +195,8 @@ enum BenchProcess {
                 ending = Ending(status: decode(status), timedOut: over && !stopped, stopped: stopped, spent: used)
                 break
             }
-            if clock.now - lastTick >= .milliseconds(450) {
-                lastTick = clock.now
+            if clock.now() - lastTick >= .milliseconds(450) {
+                lastTick = clock.now()
                 await tick()
             }
             try? await Task.sleep(for: .milliseconds(50))

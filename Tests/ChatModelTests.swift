@@ -21,9 +21,11 @@ actor FakeChatEngine: ChatEngine {
     nonisolated let modes: [ChatModeOption]
 
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
+    /// `restartsFor`: a mode it takes only as it starts, as Claude Code does the one that never asks.
     init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
-         steers: Bool = false) {
+         steers: Bool = false, restartsFor: ChatPermission? = nil) {
         self.harness = harness
+        restarting = restartsFor
         self.modes = modes
         self.steers = steers
         levels = efforts
@@ -79,6 +81,8 @@ actor FakeChatEngine: ChatEngine {
         guard levels.contains(effort) else { throw ChatEngineError.unsupported("change the reasoning effort") }
         asked.append("effort \(effort)")
     }
+    private let restarting: ChatPermission?
+    func startsAgain(for permission: ChatPermission) async -> Bool { permission == restarting && starts.last?.permission != permission }
     func setPermission(_ permission: ChatPermission) async throws {
         asked.append("permission \(permission.rawValue)")
         continuation.yield(.session(id: nil, model: nil, permission: permission))
@@ -160,6 +164,7 @@ extension Tests {
         try await chatEngine()
         try await chatPipes(root)
         try await chatLaunch(root)
+        try await chatGate(root)
         try await chatState(root)
         try await chatView(root)
     }
@@ -626,6 +631,7 @@ extension Tests {
         let script = folder.appendingPathComponent("Shellstar.command")
         try """
             #!/bin/sh
+            printf '\\nshellstar-ready %s\\n' "$SHELLSTAR_PIPE_READY"
             printf '{"embedded":"%s","words":"%s","args":"%s"}\\n' "$SHELLSTAR_EMBEDDED" "$(printf '%s' "$SHELLSTAR_PIPE_WORDS" | tr '\\n' ',')" "$*"
             exec /bin/cat
             """.write(to: script, atomically: true, encoding: .utf8)
@@ -645,7 +651,7 @@ extension Tests {
         check(piped.executable == window.executable && piped.arguments == window.arguments && piped.start == window.start
               && piped.directory == window.directory && piped.environment.contains("SHELLSTAR_EMBEDDED=pipes")
               && piped.environment.contains("SHELLSTAR_PIPE_WORDS=" + words.joined(separator: "\n"))
-              && Set(piped.environment.filter { !$0.hasPrefix("SHELLSTAR_EMBEDDED=") && !$0.hasPrefix("SHELLSTAR_PIPE_WORDS=") })
+              && Set(piped.environment.filter { !$0.hasPrefix("SHELLSTAR_EMBEDDED=") && !$0.hasPrefix("SHELLSTAR_PIPE_") })
                 == Set(window.environment.filter { !$0.hasPrefix("SHELLSTAR_EMBEDDED=") }),
               "A chat on pipes starts as one in the window, and tells the script so with the harness's words")
         let refusals: [() throws -> ChatLaunch] = [
@@ -672,7 +678,7 @@ extension Tests {
         // The launcher script's own part: on pipes the harness gets them, and the script writes beside them, not on them.
         let driver = """
             eval "$(sed -n '/^pipe_words() {/,/^}/p; /^ask_yn() {/,/^}/p; /^embedded_chat() {/,/^}/p; /^embedded_tool() {/,/^}/p' Shellstar.command)"
-            network_proxy() { :; }; record_run() { :; }; acp_stand_in() { :; }
+            network_proxy() { :; }; record_run() { :; }; stand_in() { :; }; clear_of_project() { :; }; engine_only() { :; }
             PIPED=1; NET_UNFENCED=0; NET_FENCE=(); RUN_OUT=""
             SHELLSTAR_PIPE_WORDS=$'--input-format\\nstream-json'
             pipe_words

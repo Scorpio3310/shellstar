@@ -61,8 +61,8 @@ enum HarnessVersion {
 }
 
 /// Where the newest version of a harness is looked up: the npm registry, which most of them are
-/// published to. This is the only request the app makes to anything but oMLX on this Mac. It names
-/// a package and nothing else: no key, no cookie, nothing about the person or their projects.
+/// published to. It names a package and nothing else: no key, no cookie, nothing about the person or
+/// their projects.
 enum HarnessRegistry {
     static let standard = "https://registry.npmjs.org"
     /// The most that is read of an answer. A package's tags are a few hundred bytes, a few thousand at most.

@@ -128,8 +128,8 @@ struct StatusItem: Identifiable, Equatable {
             case .model: "Model"
             case .effort: "Effort"
             case .context: "Context"
-            case .speed: "Speed"
-            case .prefill: "Prefill"
+            case .speed: "Writing Speed"
+            case .prefill: "Reading Speed"
             case .modelMemory: "Model Memory"
             case .cpu: "CPU"
             case .gpu: "GPU"
@@ -143,7 +143,7 @@ struct StatusItem: Identifiable, Equatable {
             case .effort: "The reasoning effort of the newest reply"
             case .context: "How much of the context window the conversation takes"
             case .speed: "Tokens the engine generates a second: live while the model writes, else as it usually is"
-            case .prefill: "Prompt tokens the engine reads a second: live while it reads, else as it usually is"
+            case .prefill: "Prompt tokens the engine reads a second (prefill): live while it reads, else as it usually is"
             case .modelMemory: "The memory the model takes, of what the engine allows its models"
             case .cpu: "How busy the Mac's processors are, all of them together"
             case .gpu: "How busy the Mac's graphics processor is, which runs the models"
@@ -200,9 +200,29 @@ struct StatusItem: Identifiable, Equatable {
     /// It gives the item a colour and a mark.
     var pressure = MemoryPressure.normal
     /// For the context: how much of the window it takes, from 0 to 1 and over, for the small bar after its text. Nil
-    /// while the window is not known.
+    /// while the window or the count is not known.
     var fraction: Double? = nil
     var id: Kind { kind }
+    /// A context that something has counted: what fills it can be shown.
+    var counted: Bool { kind == .context && short != nil }
+    /// The word before the figure in the bar, which says what is counted. Nil where the text says it: a name, "CPU 9%".
+    var word: String? {
+        switch kind {
+        case .context: "Context"
+        case .speed: "Writes"
+        case .prefill: "Reads"
+        case .modelMemory: "Model"
+        case .memory: "Memory"
+        case .model, .effort, .cpu, .gpu: nil
+        }
+    }
+    /// What the bar says: "Context 52K of 256K", "Writes 58 tok/s", "Memory 38 of 64 GB".
+    var said: String { [word, text].compactMap { $0 }.joined(separator: " ") }
+    /// The same in a bar with less and less room: without its word, then in its short form.
+    func said(tight: Bool, short: Bool) -> String { short ? self.short ?? text : tight ? text : said }
+    /// Whether the bar draws the symbol. A fact whose words say what it is has none, so that the bar is a line of words
+    /// and figures; a warning always has its mark, and the effort's one word, "high", says nothing by itself.
+    var marked: Bool { pressure != .normal || [.model, .effort].contains(kind) }
     var symbol: String {
         switch kind {
         case .model: "cube"
@@ -224,7 +244,8 @@ struct StatusItem: Identifiable, Equatable {
     }
 
     /// The Mac's load, the same for every chat. A figure that macOS does not give is left out, such as
-    /// a graphics processor that does not report how busy it is. The words are those of oMLX's menu bar.
+    /// a graphics processor that does not report how busy it is. The memory is said by its whole name: the model's
+    /// own is on the bar too.
     /// None of these counts as live: they always are of this moment, and standing out would say nothing.
     static func load(_ load: SystemLoad) -> [StatusItem] {
         var items: [StatusItem] = []
@@ -240,7 +261,7 @@ struct StatusItem: Identifiable, Equatable {
             case .warning: ". Memory pressure is high: macOS compresses and swaps memory to make room"
             case .critical: ". Memory pressure is critical: macOS is out of room and may stop apps"
             }
-            items.append(StatusItem(kind: .memory, text: "MEM \(used) of \(total) GB",
+            items.append(StatusItem(kind: .memory, text: "\(used) of \(total) GB",
                                     help: "The Mac's memory in use, of all it has: wired, active and compressed" + pressure,
                                     pressure: load.pressure))
         }
@@ -297,14 +318,24 @@ struct StatusItem: Identifiable, Equatable {
         return ". The chat has read \(Chat.size(usage.input)) tokens and written \(Chat.size(usage.output)) so far"
     }
 
+    /// A context whose window is known and whose count is not. Only a new chat's is empty for certain, and has an empty
+    /// meter; any other has the window alone until it is counted.
+    struct Uncounted: Equatable {
+        var window: Int
+        var new: Bool
+    }
+
     /// The facts about a chat, in the bar's own order.
     /// `launched` is the model the chat was started with. A reply names the model that answered,
     /// which is another one after `/model`. `live` holds what oMLX does at this moment, `recent` the
     /// speeds of the last hours, `typical` those of a week. `window` is the context window the harness counts against,
     /// where it says one, which stands over the one the engine lists for the model.
+    /// `newest` is the speed of the chat's newest reply, where the app timed it itself, as in the Chat view: it stands over
+    /// the usual ones, so that the bar and the line under that reply say one speed. `uncounted` is the window of a chat
+    /// whose context nothing has counted yet, or since it was compacted.
     static func line(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace] = [:],
                      recent: [String: Speed] = [:], typical: [String: Speed] = [:], usage: HookUsage? = nil,
-                     window: Int? = nil) -> [StatusItem] {
+                     window: Int? = nil, newest: Speed? = nil, uncounted: Uncounted? = nil) -> [StatusItem] {
         let said = facts?.model ?? ""
         let known = model(launched: launched, facts: facts, catalog: catalog)
         let name = known?.id ?? (said.isEmpty ? launched : said)
@@ -328,6 +359,11 @@ struct StatusItem: Identifiable, Equatable {
                 + (full ? ", which is almost full" : "") + totals(usage),
                 pressure: full ? .warning : .normal,
                 fraction: window.flatMap { $0 > 0 ? Double(tokens) / Double($0) : nil }))
+        } else if let uncounted {
+            items.append(StatusItem(kind: .context, text: Self.window(uncounted.window),
+                                    help: "Tokens the model's context window holds. What the conversation takes of it is said "
+                                        + (uncounted.new ? "with the first reply" : "with the next reply"),
+                                    fraction: uncounted.new ? 0 : nil))
         }
         // oMLX files its numbers under the name it was asked by.
         func speed(_ speeds: [String: Speed]) -> Speed? {
@@ -337,8 +373,9 @@ struct StatusItem: Identifiable, Equatable {
         // While the model works, each number is what oMLX measures right now. One that is not being
         // measured keeps what it usually is, so the line holds its shape between a prompt and its reply.
         let now = known.flatMap { live[$0.id] ?? ($0.alias.isEmpty ? nil : live[$0.alias]) } ?? live[name]
-        let fresh = speed(recent), measured = fresh ?? speed(typical)
-        let span = fresh != nil ? "in the last hours" : "over the last 7 days"
+        let fresh = speed(recent), usual = fresh ?? speed(typical)
+        let measured = newest.map { Speed(generation: $0.generation, prompt: $0.prompt ?? usual?.prompt) } ?? usual
+        let span = newest != nil ? "with the newest reply" : fresh != nil ? "in the last hours" : "over the last 7 days"
         if let now, now.generation > 0 {
             items.append(StatusItem(kind: .speed, text: Speed.rounded(now.generation) + " tok/s",
                                     help: "Tokens generated a second right now, over every reply the model is writing", live: true))
@@ -346,13 +383,16 @@ struct StatusItem: Identifiable, Equatable {
             items.append(StatusItem(kind: .speed, text: measured.text, help: "Tokens generated a second, as \(catalog.engine) measured \(span)"))
         }
         if let now, now.prompt > 0 {
-            items.append(StatusItem(kind: .prefill, text: "prefill " + Speed.rounded(now.prompt) + " tok/s",
-                                    help: "Prompt tokens read a second right now", live: true))
+            items.append(StatusItem(kind: .prefill, text: Speed.rounded(now.prompt) + " tok/s",
+                                    help: "Prompt tokens read a second right now (prefill)", live: true))
         } else if let prompt = measured?.prompt {
-            items.append(StatusItem(kind: .prefill, text: "prefill " + Speed.rounded(prompt) + " tok/s",
-                                    help: "Prompt tokens read a second, not counting what the cache held"))
+            items.append(StatusItem(kind: .prefill, text: Speed.rounded(prompt) + " tok/s",
+                                    help: "Prompt tokens read a second (prefill), not counting what the cache held"))
         }
-        if let known, known.loaded {
+        if let known, let host = known.remote {
+            items.append(StatusItem(kind: .modelMemory, text: "in the cloud",
+                                    help: "\(catalog.engine) sends what this model is asked to \(host). It takes no memory of this Mac"))
+        } else if let known, known.loaded {
             let memory = catalog.memory(known)
             if !memory.isEmpty {
                 items.append(StatusItem(kind: .modelMemory, text: memory, help: "Memory the model takes"

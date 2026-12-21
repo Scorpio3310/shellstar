@@ -52,7 +52,7 @@ struct LaunchOptionsSheet: View {
                 if let fault = state.optionsFault {
                     Label(Self.whole(fault), systemImage: "exclamationmark.triangle")
                         .accessibilityLabel(fault)
-                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout).foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
                 } else if let preview = state.optionsPreview {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("A new chat starts as").font(.callout).foregroundStyle(.secondary)

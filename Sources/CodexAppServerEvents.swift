@@ -91,6 +91,9 @@ extension CodexAppServer {
         case fileChangeApproval(FileChangeApproval)
         /// `item/tool/requestUserInput`, the model's request_user_input, answered with `answer(_:userInput:)`.
         case userInput(UserInputRequest)
+        /// `mcpServer/elicitation/request`, answered with `answer(_:elicitation:remember:)`: Codex asks whether an MCP
+        /// tool may run, or an MCP server asks the person something of its own.
+        case elicitation(Elicitation)
         case unknown(method: String, params: JSON)
 
         init(method: String, params: JSON) {
@@ -101,6 +104,7 @@ extension CodexAppServer {
             case "item/commandExecution/requestApproval": self = read(ServerRequest.commandApproval)
             case "item/fileChange/requestApproval": self = read(ServerRequest.fileChangeApproval)
             case "item/tool/requestUserInput": self = read(ServerRequest.userInput)
+            case "mcpServer/elicitation/request": self = read(ServerRequest.elicitation)
             default: self = .unknown(method: method, params: params)
             }
         }
@@ -527,5 +531,64 @@ extension CodexAppServer {
         var itemId: String
         var questions: [Question]
         var isBlocking: Bool?
+    }
+
+    /// Codex 0.179.0 asks whether an MCP tool may run as an elicitation of the tool's server: a form without fields,
+    /// with what it is about in `_meta` (`codex_approval_kind` is `mcp_tool_call`). It does not name the call's item,
+    /// which has started by then. An MCP server's own elicitations, forms with fields and pages to open, have no such
+    /// `_meta`.
+    struct Elicitation: Decodable, Equatable, Sendable {
+        var threadId: String
+        var turnId: String?
+        var serverName: String
+        /// `form`, `openai/form` or `url`.
+        var mode: String?
+        var message: String?
+        var meta: JSON?
+
+        enum CodingKeys: String, CodingKey { case threadId, turnId, serverName, mode, message, meta = "_meta" }
+
+        /// It asks whether a tool may run.
+        var approvesTool: Bool { meta?["codex_approval_kind"]?.string == "mcp_tool_call" }
+        var tool: String? { meta?["tool_name"]?.string }
+        var arguments: JSON? { meta?["tool_params"] }
+        /// How the answer may be remembered: `session`, `always`, both or neither.
+        var persist: [String] { meta?["persist"]?.string.map { [$0] } ?? (meta?["persist"]?.array ?? []).compactMap(\.string) }
+    }
+}
+
+// MARK: What the app does not know
+
+extension CodexAppServer.ServerNotification {
+    /// The protocol's other notifications at `CodexAppServer.protocolTag`: the app knows of them and shows nothing of them.
+    static let passed: Set<String> = [
+        "account/gatewayOAuth/changed", "account/login/completed", "account/rateLimits/updated", "account/updated", "app/list/updated",
+        "autoApprovalReview/strictReviewRequired", "command/exec/outputDelta", "configWarning", "deprecationNotice",
+        "externalAgentConfig/import/completed", "externalAgentConfig/import/progress", "fs/changed", "fuzzyFileSearch/sessionCompleted",
+        "fuzzyFileSearch/sessionUpdated", "guardianWarning", "hook/completed", "hook/started", "item/autoApprovalReview/completed",
+        "item/autoApprovalReview/started", "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta",
+        "mcpServer/event/stream/notification", "mcpServer/oauthLogin/completed", "mcpServer/startupStatus/updated", "model/rerouted",
+        "model/safetyBuffering/updated", "model/verification", "modelProvider/authRecoveryCompleted", "modelProvider/authRecoveryStarted",
+        "process/exited", "process/outputDelta", "project/changed", "rawResponse/completed", "rawResponseItem/completed",
+        "remoteControl/status/changed", "skills/changed", "thread/archived", "thread/attachment/updated", "thread/closed", "thread/compacted",
+        "thread/deleted", "thread/environment/connected", "thread/environment/disconnected", "thread/goal/cleared", "thread/goal/updated",
+        "thread/name/updated", "thread/prediction/updated", "thread/project/updated", "thread/queue/changed", "thread/readState/changed",
+        "thread/reverted", "thread/sample/textDelta", "thread/search/partial", "thread/section/changed", "thread/settings/updated",
+        "thread/unarchived", "turn/moderationMetadata", "windows/worldWritableWarning", "windowsSandbox/setupCompleted",
+    ]
+    /// The items it has that the Chat view shows in its own way, or not at all.
+    static let passedItems: Set<String> = [
+        "collabAgentToolCall", "dynamicToolCall", "enteredReviewMode", "exitedReviewMode", "functionCallOutput", "hookPrompt", "imageGeneration",
+        "imageView", "sleep", "subAgentActivity",
+    ]
+
+    /// The name of what the app does not know of it: its method, or the kind of its item.
+    var unread: ChatUnread.Name? {
+        switch self {
+        case .unknown(let method, _): Self.passed.contains(method) ? nil : .init(.message, method)
+        case .itemCompleted(let event):
+            if case .unknown(let type, _) = event.item, !Self.passedItems.contains(type) { .init(.content, type) } else { nil }
+        default: nil
+        }
     }
 }

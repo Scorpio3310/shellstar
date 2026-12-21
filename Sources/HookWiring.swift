@@ -142,7 +142,8 @@ enum HookWiring {
     static func opencode(plugin file: String, existing: String?) -> String? {
         var config: [OrderedJSON.Member] = []
         if let existing, !existing.allSatisfy(\.isWhitespace) {
-            guard case .object(let members)? = OrderedJSON.parse(existing) else { return nil }
+            // With comments and trailing commas too, as OpenCode reads it.
+            guard case .object(let members)? = OpenCodeRules.parse(existing) else { return nil }
             config = members
         }
         var plugins: [OrderedJSON] = []
@@ -185,6 +186,11 @@ enum HookWiring {
         }))
       }
       const said = (error) => (error && ((error.data && error.data.message) || error.message || error.name)) || "error"
+      // A reply the person stopped ends in an error too, of a name of its own. Nothing went wrong then, or any more.
+      const wrong = (session, error) => {
+        if (error && error.name === "MessageAbortedError") errors.delete(session)
+        else errors.set(session, said(error))
+      }
       return {
         event: async ({ event }) => {
           const p = event.properties || {}
@@ -203,13 +209,13 @@ enum HookWiring {
               break
             }
             case "session.error":
-              errors.set(session, said(p.error))
+              wrong(session, p.error)
               break
             case "message.updated": {
               const info = p.info || {}
               if (info.role !== "assistant" || !info.time || !info.time.completed) break
               // OpenCode tries to make room after an error, and a reply that comes through clears it.
-              if (info.error) errors.set(session, said(info.error))
+              if (info.error) wrong(session, info.error)
               else if (info.finish && info.finish !== "error") errors.delete(session)
               const tokens = info.tokens || {}
               // A reply is counted once, when it says what it took. OpenCode may say it again, or say nothing first.

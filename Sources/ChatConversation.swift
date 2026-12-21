@@ -54,14 +54,42 @@ enum ChatBlock: Identifiable, Equatable {
 
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = []) -> [Placed] {
+    /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
+    /// is not as it was is gone through again.
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil) -> [Placed] {
+        kept?.match(folder, reverted, turns)
         var placed: [Placed] = []
         for turn in turns {
+            // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
+            if let known = kept?.turns[turn.id], known.turn == turn { placed += known.placed; continue }
             var blocks: [ChatBlock] = []
             of(turn, folder: folder, reverted: reverted, into: &blocks)
-            placed += blocks.map { Placed(block: $0, turn: turn.id) }
+            let own = blocks.map { Placed(block: $0, turn: turn.id) }
+            kept?.made += 1
+            // The turn that runs is another one at every word.
+            if !turn.open || turn.id != turns.last?.id { kept?.turns[turn.id] = (turn, own) }
+            placed += own
         }
         return placed
+    }
+    /// The blocks of a conversation's finished turns, as `placed` last made them.
+    final class Kept {
+        fileprivate var turns: [String: (turn: ChatTurn, placed: [Placed])] = [:]
+        private var folder: String?, reverted: Set<String> = []
+        /// How many times a turn was gone through, for the checks.
+        fileprivate(set) var made = 0
+
+        /// Drops what was made for another folder, with other parts taken back, or of turns that are gone.
+        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ now: [ChatTurn]) {
+            if folder != self.folder || reverted != self.reverted {
+                turns = [:]
+                self.folder = folder
+                self.reverted = reverted
+            } else if turns.count > now.count {
+                let ids = Set(now.map(\.id))
+                turns = turns.filter { ids.contains($0.key) }
+            }
+        }
     }
 
     /// Claude Code's call that puts a plan to the person, whose input holds the plan.
@@ -286,6 +314,8 @@ struct ChatToolSummary: Equatable, Sendable {
 enum ChatToolWords {
     /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.
     static func verb(_ call: ChatToolCall) -> String {
+        // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
+        if let words = ChatMCPTool.words(call) { return words.verb }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         // Nor did one the person denied: it says what it would have done, as a card asks it.
@@ -335,7 +365,7 @@ enum ChatToolWords {
     }
 
     /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
+    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name) != nil }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -346,7 +376,8 @@ enum ChatToolWords {
 
     /// What it was about, with the project's folder left off a path in it, and characters that do not show marked.
     static func title(_ call: ChatToolCall, folder: String) -> String {
-        ChatMarks.shown(short(call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title, folder: folder))
+        let title = ChatMCPTool.words(call)?.title ?? (call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title)
+        return ChatMarks.shown(short(title, folder: folder))
     }
 
     /// The text with the project's folder left off the paths in it. Only where a path begins: in `/backup/Users/me/app/x`
@@ -463,6 +494,7 @@ enum ChatApprovalWords {
         case (.once, _), (.deny, _): nil
         case _ where !own(harness): "\(name(harness)) remembers this answer from now on."
         case (.session, _): "Until this chat ends."
+        case (.always, "codex") where kind == .other: "Saves the tool in ~/.codex/config.toml, which every project follows."
         case (.always, "codex"): "Saves a rule in ~/.codex/rules/default.rules, which every project follows."
         case (.always, "claude"): "Saves a rule in .claude/settings.local.json."
         default: "\(name(harness)) remembers this answer from now on."
@@ -798,6 +830,43 @@ enum ChatComposerAction: Equatable, Sendable {
     }
 }
 
+/// What Return does with the words in the composer, and the button beside them: while a turn runs they wait for its
+/// end, and while a card waits that can be refused they answer it.
+enum ChatComposerSend: Equatable, Sendable {
+    case send, queue
+    /// Refuses the card, with the words as what to do instead.
+    case deny
+    /// Plans on, with the words as what to change.
+    case revise
+
+    /// Nil with nothing to send. `card`: the approval that what is written answers (`ChatSessionController.answering`).
+    /// Files don't answer a card: with some, the message waits in the queue.
+    static func of(_ status: ChatSession.Status, draft: String, attachments: Int = 0, card: ChatApproval? = nil) -> ChatComposerSend? {
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments == 0 { return nil }
+        if let card, attachments == 0 { return card.plan != nil ? .revise : .deny }
+        return ChatComposerAction.of(status, draft: draft, attachments: attachments) == .stop ? .queue : .send
+    }
+
+    /// What the button says beside its arrow, where it does something else than send. Nil for Send.
+    var word: String? {
+        switch self {
+        case .send: nil
+        case .queue: "Queue"
+        case .deny: "Deny with This"
+        case .revise: "Keep Planning"
+        }
+    }
+
+    func help(_ name: String) -> String {
+        switch self {
+        case .send: "Send (Return)"
+        case .queue: "Queue (Return): it is sent when \(name) finishes"
+        case .deny: "Deny, and tell \(name) this instead (Return)"
+        case .revise: "Keep planning, with this changed (Return)"
+        }
+    }
+}
+
 /// The modes the composer's menu offers. A mode that means the same in every harness has the same name in each, and
 /// the harness's own name under it; a mode of one harness's own keeps its name.
 struct ChatPermissionMode: Equatable, Sendable, Identifiable {
@@ -805,6 +874,8 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     var title: String
     var note: String?
     var symbol: String
+    /// A symbol after its name that stays where only the mode's own has room, as the lock of one that keeps to a folder.
+    var mark: String?
     var id: String { permission.rawValue }
 
     /// The names that every harness's modes share.
@@ -998,10 +1069,23 @@ extension ChatSessionController {
         return ChatApprovalWords.answers(waiting.approval, harness: harness).deny == nil ? nil : waiting
     }
 
-    /// What the composer's field says while it is empty: while a card waits, that what is written there answers it.
-    func hint(_ name: String) -> String {
-        guard let waiting = answering else { return "Reply to \(name)…" }
-        return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
+    /// What Return does with what the composer holds now. Nothing while the folder waits for the person's trust: nothing
+    /// goes before the answer.
+    var sending: ChatComposerSend? {
+        folderTrust != nil ? nil : ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval)
+    }
+
+    /// What the composer's field says while it is empty: what is written there answers a card that waits, or waits
+    /// itself for the turn's end. A new chat's says what a message can hold, where that has room on one line: the field
+    /// would lose the second with the first key.
+    func hint(_ name: String, fits: (String) -> Bool = { _ in true }) -> String {
+        if let waiting = answering {
+            return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
+        }
+        if ChatComposerAction.of(status, draft: "") == .stop { return "Queue a message for \(name)…" }
+        guard loaded, turns.isEmpty else { return "Reply to \(name)…" }
+        let whole = "Ask \(name), / for commands, @ for files"
+        return fits(whole) ? whole : "Ask \(name)…"
     }
 
     /// Refuses the card `id` with what the composer holds, as what to do instead, and empties the composer; a plan is
@@ -1116,13 +1200,15 @@ extension ChatSessionController {
         return kind.map { "\($0) agent: \(title)" } ?? "Agent: \(title)"
     }
 
-    /// The newest plan of steps while it matters: the turn that works on it runs, or steps are left. It shows over the
-    /// composer then, in place of its card in the column.
+    /// The newest plan of steps while it matters: the turn that works on it runs, steps are left, or the person has it
+    /// open. It shows over the composer then, in place of its card in the column.
     var pinnedPlan: (id: String, todos: [ChatTodo])? {
+        let turns = turns, open = transcript.openTurn == nil ? nil : turns.last?.id
         for turn in turns.reversed() {
             for item in turn.items.reversed() where item.parent == nil {
                 guard case .plan(let todos) = item.content else { continue }
-                guard !todos.isEmpty, transcript.openTurn != nil || todos.contains(where: { $0.status != .done }) else { return nil }
+                guard !todos.isEmpty, turn.id == open || todos.contains(where: { $0.status != .done })
+                        || ChatPlanStrip.open(self) else { return nil }
                 return (item.id, todos)
             }
         }

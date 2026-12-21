@@ -34,11 +34,11 @@ struct WorktreeSheet: View {
                     }
                 } else if !state.worktreeProblem.isEmpty {
                     Label(state.worktreeProblem, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout).foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
                 }
                 if !state.worktreeFault.isEmpty {
                     Label(state.worktreeFault, systemImage: "xmark.octagon")
-                        .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                        .font(.callout).foregroundStyle(ChatInk.warning).textSelection(.enabled)
                         .lineLimit(4).fixedSize(horizontal: false, vertical: true)
                 }
             }

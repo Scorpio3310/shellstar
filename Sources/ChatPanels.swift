@@ -21,8 +21,8 @@ struct ChatRules: Equatable, Sendable {
         var tint: Color {
             switch self {
             case .allow: .green
-            case .ask: .orange
-            case .deny: .red
+            case .ask: ChatInk.warning
+            case .deny: ChatInk.critical
             }
         }
     }
@@ -130,9 +130,9 @@ struct ChatServer: Identifiable, Equatable, Sendable {
     var tint: Color {
         switch status {
         case "connected": .green
-        case "failed": .red
-        case "needs-auth": .orange
-        default: .secondary
+        case "failed": ChatInk.critical
+        case "needs-auth": ChatInk.warning
+        default: ChatInk.secondary
         }
     }
     var state: String {
@@ -201,6 +201,12 @@ extension ChatSessionController {
 
     /// A review by Codex's own reviewer of the changes `target` names (see `CodexAppServerEngine.review`).
     func review(_ target: CodexAppServer.JSON) async throws {
+        // A mode chosen since the last turn: Codex takes it with a message or as it starts, never with a review.
+        if let codex = try await ready() as? CodexAppServerEngine, await codex.waitsForTurn, !busy {
+            let chosen = await codex.chosenModel
+            await restart()
+            if let chosen { try await ready().setModel(chosen) }
+        }
         guard let codex = try await ready() as? CodexAppServerEngine else { throw ChatEngineError.unsupported("review changes") }
         try await codex.review(target)
     }
@@ -255,6 +261,7 @@ struct ChatPanelView: View {
     let insert: (String) -> Void
     let close: () -> Void
 
+    /// At most: beside the browser, as wide as the composer it hangs over.
     static let width: CGFloat = 440
 
     var body: some View {
@@ -269,7 +276,7 @@ struct ChatPanelView: View {
                                actions: ContextActions(compact: { close(); state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
                                                        memory: { state.openMemoryFile(chat) }), close: close)
                     .chatPopoverCard()
-            case .model: ChatModelPanel(state: state, conversation: conversation, close: close)
+            case .model: ChatModelPanel(state: state, chat: chat, conversation: conversation, close: close)
             case .resume: ChatResumePanel(state: state, chat: chat, conversation: conversation, close: close)
             case .rename: ChatRenamePanel(state: state, chat: chat, conversation: conversation, close: close)
             case .review: ChatReviewPanel(state: state, conversation: conversation, close: close)
@@ -312,7 +319,7 @@ struct ChatPanelCard<Accessory: View, Content: View, Foot: View>: View {
                 .font(.callout)
                 .padding(.horizontal, 14).frame(height: 42)
         }
-        .frame(width: ChatPanelView.width)
+        .frame(maxWidth: ChatPanelView.width)
         .chatPopoverCard()
     }
 }
@@ -347,7 +354,7 @@ struct ChatPermissionsPanel: View {
     var body: some View {
         ChatPanelCard(symbol: "hand.raised", title: "Permissions") {
             if conversation.capabilities.modes {
-                ChatModeMenu(state: state, conversation: conversation)
+                ChatModeMenu(state: state, conversation: conversation, current: conversation.permissionMode)
                     .padding(.horizontal, 4)
                     .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
             }
@@ -579,11 +586,12 @@ struct ChatStatusPanel: View {
 /// /model: the composer's model menu, as a list.
 struct ChatModelPanel: View {
     let state: PickerState
+    let chat: OpenChat
     let conversation: ChatSessionController
     let close: () -> Void
 
     var body: some View {
-        let models = ChatModelMenu.models(state, conversation)
+        let models = ChatModelMenu.models(state, chat, conversation)
         ChatPanelCard(symbol: "cube", title: "Model") {
             Text(state.engine.name)
         } content: {

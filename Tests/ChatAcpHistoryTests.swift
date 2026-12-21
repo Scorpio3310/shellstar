@@ -79,6 +79,52 @@ extension Tests {
               "acp history: a call's title")
     }
 
+    /// The lists the sidebar reads have the Chat view's own conversations too: Hermes Agent's gateway keeps them as
+    /// "local" with "acp" as the surface that began them, Goose as sessions of type "acp".
+    static func acpListed() throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-listed-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        scratch.append(temp)
+        let folder = "/Users/someone/proj", other = "/Users/someone/notes"
+        func hermes(_ name: String, created: Bool) -> URL {
+            let url = temp.appendingPathComponent(name)
+            let surface = created ? ", created_source TEXT" : ""
+            func row(_ id: String, _ source: String, _ made: String, _ at: Int, in cwd: String) -> String {
+                "('\(id)', '\(source)'\(created ? ", '\(made)'" : ""), '\(cwd)', \(at), 2, 'Chat \(id.suffix(4))', \(at))"
+            }
+            let hex = { (n: Int) in "local-" + String(repeating: String(n), count: 16) }
+            sqlite3_close(database(url, [
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL\(surface), cwd TEXT, started_at REAL NOT NULL, message_count INTEGER, title TEXT, last_activity_at REAL)",
+                "INSERT INTO sessions (id, source\(created ? ", created_source" : ""), cwd, started_at, message_count, title, last_activity_at) VALUES "
+                    + [row(hex(1), "cli", "cli", 1_797_400_001, in: folder), row(hex(2), "local", "acp", 1_797_400_002, in: folder), row(hex(3), "local", "cli", 1_797_400_003, in: folder),
+                       row(hex(4), "acp", "acp", 1_797_400_004, in: folder), row(hex(5), "local", "telegram", 1_797_400_005, in: folder), row(hex(6), "telegram", "telegram", 1_797_400_006, in: folder),
+                       row(hex(7), "oneshot", "oneshot", 1_797_400_007, in: folder), row(hex(8), "local", "acp", 1_797_400_008, in: other)].joined(separator: ", "),
+            ]))
+            return url
+        }
+        let listed = HermesStore.list(for: folder, at: hermes("state.db", created: true)).map { String($0.id.prefix(7)) }
+        check(listed == ["local-4", "local-3", "local-2", "local-1"],
+              "Hermes Agent's list has the Chat view's conversations, kept as local by its gateway, and its terminal's: \(listed)")
+        let older = HermesStore.list(for: folder, at: hermes("old.db", created: false)).map { String($0.id.prefix(7)) }
+        check(older == ["local-4", "local-1"], "Without the surface that began them, a local one is not taken for a terminal's: \(older)")
+
+        let goose = temp.appendingPathComponent("sessions.db")
+        sqlite3_close(database(goose, [
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', session_type TEXT NOT NULL DEFAULT 'user', working_dir TEXT NOT NULL, updated_at TIMESTAMP)",
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content_json TEXT NOT NULL, created_timestamp INTEGER NOT NULL)",
+            """
+            INSERT INTO sessions (id, name, session_type, working_dir, updated_at) VALUES ('20261221_1', 'In the terminal', 'user', '\(folder)', '2026-12-21 10:00:00'),
+              ('20261221_2', 'In the Chat view', 'acp', '\(folder)', '2026-12-21 11:00:00'), ('20261221_3', 'A helper', 'sub_agent', '\(folder)', '2026-12-21 12:00:00'),
+              ('20261221_4', 'Scheduled', 'scheduled', '\(folder)', '2026-12-21 13:00:00')
+            """,
+            "INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES " + (1 ... 4).map {
+                "('20261221_\($0)', 'user', '[{\"type\":\"text\",\"text\":\"Hi\"}]', \(1_797_400_000 + $0))"
+            }.joined(separator: ", "),
+        ]))
+        let geese = GooseStore.list(for: folder, at: goose).map(\.title)
+        check(geese == ["In the Chat view", "In the terminal"], "Goose's list has the Chat view's conversations, not a helper's or a job's: \(geese)")
+    }
+
     /// The folder's instructions reach Goose's agent on pipes through its Top Of Mind extension, after the person's own.
     static func acpGooseInstructions() throws {
         let script = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)

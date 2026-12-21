@@ -420,7 +420,9 @@ enum VibeStore {
 /// moves, or the one of the profile that `active_profile` names. The home is found as the browser's skill finds it
 /// (`HermesBrowser.home`), so the list and the skill never read two different ones.
 /// The same database holds what its messaging gateway and its scheduled jobs say, so only the sessions begun in a
-/// terminal count (persistence/sqlite/_schema_ddl.py, schema 35). When a conversation grows too long Hermes goes on
+/// terminal or over ACP, as the Chat view begins them, count (persistence/sqlite/_schema_ddl.py, schema 35). Where its
+/// gateway keeps a session, its source is "local" and the surface that began it is its `created_source`, as Hermes's
+/// own lists read them (hermes_cli/gateway_session_store.py, `SurfaceLabelReader`). When a conversation grows too long Hermes goes on
 /// with it in a session of its own, one that names the first as its parent, and goes back to the newest of them when
 /// the first is resumed. The list shows the first, with the time of the newest.
 enum HermesStore {
@@ -448,7 +450,11 @@ enum HermesStore {
             func column(_ name: String) -> String { has.contains(name) ? "part." + name : "NULL" }
             func own(_ name: String) -> String { has.contains(name) ? "root." + name : "NULL" }
             var wanted = ["cwd IN (\(Histories.marks(folders.count)))"]
-            if has.contains("source") { wanted.append("source IN ('cli', 'tui')") }
+            if has.contains("source") {
+                let surfaces = "'cli', 'tui', 'acp'"
+                wanted.append(has.contains("created_source")
+                    ? "(source IN (\(surfaces)) OR (source = 'local' AND created_source IN (\(surfaces))))" : "source IN (\(surfaces))")
+            }
             if has.contains("parent_session_id") { wanted.append("parent_session_id IS NULL") }
             for flag in ["archived", "hidden"] where has.contains(flag) { wanted.append("\(flag) = 0") }
             // A conversation's continuations after it was compacted. Without the columns that tell them, the first alone.
@@ -491,7 +497,8 @@ enum HermesStore {
 
 /// Goose's conversations, which it keeps in one database: `~/.local/share/goose/sessions/sessions.db`, which
 /// `XDG_DATA_HOME` moves, and `GOOSE_PATH_ROOT` with it (crates/goose/src/config/paths.rs, Goose 1.64). Only the sessions
-/// someone began count: not a helper's, a scheduled job's or one the desktop app or another program began.
+/// someone began count, in its terminal or over ACP as the Chat view begins them (`session_type` "acp"): not a
+/// helper's, a scheduled job's or one the desktop app or another program began.
 enum GooseStore {
     static var database: URL {
         if let root = env["GOOSE_PATH_ROOT"], root.hasPrefix("/") {
@@ -515,7 +522,7 @@ enum GooseStore {
             guard has.isSuperset(of: ["id", "working_dir", "updated_at"]), said.isSuperset(of: ["session_id", "role"]) else { return nil }
             func column(_ name: String) -> String { has.contains(name) ? "s." + name : "NULL" }
             var wanted = ["s.working_dir IN (\(Histories.marks(folders.count)))", "EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id)"]
-            if has.contains("session_type") { wanted.append("s.session_type = 'user'") }
+            if has.contains("session_type") { wanted.append("s.session_type IN ('user', 'acp')") }
             if has.contains("archived_at") { wanted.append("s.archived_at IS NULL") }
             let latest = said.contains("created_timestamp") ? "(SELECT MAX(m.created_timestamp) FROM messages m WHERE m.session_id = s.id)" : "NULL"
             let first = said.contains("content_json")

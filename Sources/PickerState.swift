@@ -1806,14 +1806,15 @@ final class PickerState {
     }
     /// The chats the next start would offer: the ones that run, and the ones from last time that
     /// nobody has continued or closed yet. An update run is no conversation, and an ended chat was left, but for one in
-    /// Chat mode: its program ending is no end of the chat, which goes on with the next message.
+    /// Chat mode: its program ending is no end of the chat, which goes on with the next message. One the launcher could
+    /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`).
     private func keepable() -> [KeptChat] {
         terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil) }.prefix(Store.mostChats).map {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
                      composer: $0.surface == .chat && $0.session != nil ? KeptComposer($0.conversation) : nil)
-        }
+        }.filter(\.sound)
     }
     /// Which conversation each running chat is. A harness can begin another one in the same process,
     /// so this is asked again now and then.

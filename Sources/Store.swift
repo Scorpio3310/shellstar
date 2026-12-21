@@ -86,6 +86,13 @@ struct KeptChat: Codable, Equatable, Sendable {
     }
 }
 
+/// One entry of the kept list as it is read: nil when it is not a chat the launcher could have written, so that the
+/// others are read all the same.
+private struct KeptChatEntry: Decodable {
+    var chat: KeptChat?
+    init(from decoder: any Decoder) throws { chat = try? KeptChat(from: decoder) }
+}
+
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
 struct Store {
     /// oMLX's models per folder. The file keeps the name and the form it had before there were other engines,
@@ -109,8 +116,14 @@ struct Store {
     static let options = "project-options.json"
     /// The chats that were open in the window when it was last looked at. See `KeptChat`.
     static let chats = "open-chats.json"
+    /// A list of them that could not be read, put aside rather than written over: the newest such list.
+    static let chatsUnread = "open-chats-unread.json"
     /// No more of them than this are kept or offered again.
     static let mostChats = 24
+    /// The most bytes the list is written in. What the composers held goes first, the largest first, to stay within it.
+    static let chatsWritten = 4 << 20
+    /// The most bytes of a list that are read, well above what is written: a list written is always read back.
+    static let chatsRead = 32 << 20
     /// Which facts the status bar shows, and in what order. See `statusItems`.
     static let statusItems = "status-bar-items"
     /// Whether GitHub is asked once a day for a newer Shellstar: `on` or `off`, as the other switches are.
@@ -284,13 +297,31 @@ struct Store {
             if !on { try? fm.removeItem(at: file(Store.chats)) }
         }
     }
-    /// The chats that were open, in the order of their rows. A file that cannot be read counts as
-    /// none, and so does each entry that the launcher could not have written.
+    /// The chats that were open, in the order of their rows. Each entry that the launcher could not have written is
+    /// passed over, and what a composer held that it could not have written is left out of its chat. A file that cannot
+    /// be read at all counts as no chats, and is put aside (`chatsUnread`), so that the next list does not take its place.
     func openChats() -> [KeptChat] {
-        guard let data = try? Data(contentsOf: file(Store.chats)), data.count <= 1 << 20,
-              let list = try? JSONDecoder().decode([KeptChat].self, from: data) else { return [] }
-        return Array(list.filter(\.sound).prefix(Store.mostChats))
+        let url = file(Store.chats)
+        guard fm.fileExists(atPath: url.path) else { return [] }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
+        guard size <= Store.chatsRead, let data = try? Data(contentsOf: url),
+              let list = try? JSONDecoder().decode([KeptChatEntry].self, from: data) else {
+            try? locked {
+                guard fm.fileExists(atPath: url.path) else { return }
+                try? fm.removeItem(at: file(Store.chatsUnread))
+                try fm.moveItem(at: url, to: file(Store.chatsUnread))
+            }
+            return []
+        }
+        let chats = list.compactMap { entry -> KeptChat? in
+            guard var chat = entry.chat else { return nil }
+            if chat.composer?.sound == false { chat.composer = nil }
+            return chat.sound ? chat : nil
+        }
+        return Array(chats.prefix(Store.mostChats))
     }
+    /// Writes the list, within `chatsWritten` bytes: what the composers held is left out, the largest first, until
+    /// it fits.
     func keep(chats: [KeptChat]) throws {
         guard chats.allSatisfy(\.sound) else { throw LauncherError.invalid }
         try locked {
@@ -300,7 +331,16 @@ struct Store {
             }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try encoder.encode(Array(chats.prefix(Store.mostChats))).write(to: file(Store.chats), options: .atomic)
+            var list = Array(chats.prefix(Store.mostChats))
+            var data = try encoder.encode(list)
+            if data.count > Store.chatsWritten {
+                let sizes = list.map { chat in chat.composer.flatMap { try? encoder.encode($0).count } ?? 0 }
+                for index in list.indices.sorted(by: { sizes[$0] > sizes[$1] }) where data.count > Store.chatsWritten && sizes[index] > 0 {
+                    list[index].composer = nil
+                    data = try encoder.encode(list)
+                }
+            }
+            try data.write(to: file(Store.chats), options: .atomic)
         }
     }
     /// Whether the registry is asked now and then which version of a harness is the newest. It is,

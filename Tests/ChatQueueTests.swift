@@ -67,6 +67,69 @@ extension Tests {
         var huge = kept
         huge.draft.text = String(repeating: "x", count: KeptComposer.longest + 1)
         check(!KeptChat(folder: "/a", harness: "claude", model: "m", composer: huge).sound, "A kept composer the app could not have written is refused")
+        try chatQueueKeptSize(root, chat: chat)
         await conversation.end()
+    }
+}
+
+extension Tests {
+    /// Long pastes left in composers keep the list of chats small enough to be read back, and a list that cannot be
+    /// read is put aside rather than written over.
+    @MainActor static func chatQueueKeptSize(_ root: URL, chat: KeptChat) throws {
+        // A composer keeps no more than its budget of words: the draft's, cut where the budget ends, then each queued
+        // message that fits whole.
+        let pasted = ChatSessionController(harness: "claude", folder: "/Users/person/queue-project", model: "m") { _ in FakeChatEngine() }
+        pasted.draft = String(repeating: "€", count: 100_000)
+        pasted.queued = [ChatQueuedMessage(text: "Then the tests")]
+        let cut = KeptComposer(pasted)
+        check(cut.map { pasted.draft.hasPrefix($0.draft.text) && $0.draft.text.utf8.count > KeptComposer.budget - 3
+                        && $0.draft.text.utf8.count <= KeptComposer.budget && $0.queued.isEmpty && $0.sound } == true,
+              "A long paste in the draft is kept up to the composer's budget: \(cut?.draft.text.utf8.count ?? -1) bytes")
+        pasted.draft = String(repeating: "€", count: 80_000)
+        pasted.queued = [ChatQueuedMessage(text: String(repeating: "log line\n", count: 5_000)), ChatQueuedMessage(text: "Then the tests")]
+        let fitted = KeptComposer(pasted)
+        check(fitted?.draft.text == pasted.draft && fitted?.queued.map(\.text) == ["Then the tests"],
+              "A queued message is kept whole or not at all, and the ones after it that fit are kept: \(fitted?.queued.count ?? -1) queued")
+
+        // A full list of chats, each with a composer at its most, written in a way that is long in JSON: the list
+        // stays within its size, every chat comes back, and the composers that fit with them.
+        let store = Store(root.appendingPathComponent("queue-store-size"))
+        var long = chat.composer!
+        long.draft.text = String(repeating: "\u{1}", count: KeptComposer.longest)
+        let many = (0 ..< Store.mostChats).map { _ in KeptChat(folder: chat.folder, harness: "claude", model: "m", session: chat.session, surface: .chat, composer: long) }
+        try store.keep(chats: many)
+        let written = (try? Data(contentsOf: store.file(Store.chats)).count) ?? 0
+        let back = store.openChats()
+        check(written <= Store.chatsWritten && back.count == Store.mostChats && back.contains { $0.composer == long }
+              && back.contains { $0.composer == nil } && back.allSatisfy { $0.session == chat.session },
+              "A list too long for its size leaves out the largest composers, and keeps every chat: \(written) bytes, \(back.count) chats")
+
+        // A list from before there was a size, longer than the old 1 MiB, is read back whole.
+        var older = long
+        older.queued = Array(repeating: KeptComposer.Message(text: long.draft.text), count: 3)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let old = try encoder.encode([KeptChat(folder: chat.folder, harness: "claude", model: "m", session: chat.session, surface: .chat, composer: older)])
+        try old.write(to: store.file(Store.chats))
+        check(old.count > 1 << 20 && store.openChats().first?.composer == older, "A list longer than 1 MiB is read back: \(old.count) bytes")
+
+        // Entries that are not sound are passed over one by one; a composer that is not sound is left out of its chat.
+        var crowded = chat.composer!
+        crowded.queued = Array(repeating: KeptComposer.Message(text: "again"), count: KeptComposer.most + 1)
+        let bare = KeptChat(folder: chat.folder, harness: "claude", model: "m", session: chat.session, surface: .chat)
+        var mixed = try JSONSerialization.jsonObject(with: encoder.encode([crowded].map {
+            KeptChat(folder: chat.folder, harness: "claude", model: "m", session: chat.session, surface: .chat, composer: $0)
+        })) as! [Any]
+        mixed.insert(["folder": 5, "harness": "claude"] as [String: Any], at: 0)
+        try JSONSerialization.data(withJSONObject: mixed).write(to: store.file(Store.chats))
+        check(store.openChats() == [bare], "An entry that cannot be read is passed over, and a composer that is not sound is left out: \(store.openChats())")
+
+        // A list that cannot be read is not written over by the next one: it is put aside.
+        try "not json".write(to: store.file(Store.chats), atomically: true, encoding: .utf8)
+        let none = store.openChats()
+        try store.keep(chats: [bare])
+        let aside = try? String(contentsOf: store.file(Store.chatsUnread), encoding: .utf8)
+        check(none.isEmpty && aside == "not json" && store.openChats() == [bare],
+              "A list that cannot be read counts as none and is put aside, and the next list is written beside it")
     }
 }

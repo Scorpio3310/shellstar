@@ -87,15 +87,39 @@ struct KeptComposer: Codable, Equatable, Sendable {
     var queued: [Message] = []
 
     static let longest = 100_000, most = 20
+    /// The most bytes of words a composer keeps in all, so that the kept list stays small (`Store.chatsWritten`): the
+    /// draft's first, cut where the budget ends, then each queued message that fits whole, in their order. A queued
+    /// message is sent as it was written or not kept at all.
+    static let budget = 256 << 10
 
     /// What the conversation's composer holds, or nil when it holds nothing.
     @MainActor init?(_ conversation: ChatSessionController?) {
         guard let conversation else { return nil }
-        let draft = Message(conversation.draft, conversation.attachments)
-        let queued = conversation.queued.prefix(Self.most).map { Message($0.text, $0.attachments) }
+        let draft = Message(Self.prefix(conversation.draft, bytes: Self.budget), conversation.attachments)
+        var room = Self.budget - draft.text.utf8.count, queued: [Message] = []
+        for message in conversation.queued.prefix(Self.most) {
+            let kept = Message(message.text, message.attachments)
+            guard kept.text.utf8.count <= room else { continue }
+            room -= kept.text.utf8.count
+            queued.append(kept)
+        }
         guard !draft.empty || !queued.isEmpty else { return nil }
         self.draft = draft
-        self.queued = Array(queued)
+        self.queued = queued
+    }
+
+    /// The text's first characters, in no more than `bytes` bytes of UTF-8.
+    static func prefix(_ text: String, bytes: Int) -> String {
+        let text = String(text.prefix(longest))
+        guard text.utf8.count > bytes else { return text }
+        var end = text.startIndex, used = 0
+        for index in text.indices {
+            let next = text.index(after: index)
+            used += text.utf8.distance(from: index, to: next)
+            if used > bytes { break }
+            end = next
+        }
+        return String(text[..<end])
     }
 
     /// Whether everything in it is something the app could have written.
@@ -110,6 +134,14 @@ struct KeptComposer: Codable, Equatable, Sendable {
     }
 }
 
+extension KeptComposer.File {
+    /// Whether it is a file or element the app could have written.
+    var sound: Bool {
+        (path.hasPrefix("/") || path.isEmpty && element != nil) && path.count < 4096
+            && (name?.count ?? 0) < 1024 && (element.map { $0.line.count < 4096 } ?? true)
+    }
+}
+
 extension KeptComposer.Message {
     init(_ text: String, _ attachments: [ChatAttachment]) {
         self.text = String(text.prefix(KeptComposer.longest))
@@ -117,14 +149,11 @@ extension KeptComposer.Message {
             KeptComposer.File(path: file.path, image: file.kind == .image, name: file.name, element: file.element.map {
                 KeptComposer.Element(line: $0.line, label: $0.label, host: $0.host, ref: $0.ref, selector: $0.selector, page: $0.page)
             })
-        }
+        }.filter(\.sound)
     }
     var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
     var sound: Bool {
-        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy { file in
-            (file.path.hasPrefix("/") || file.path.isEmpty && file.element != nil) && file.path.count < 4096
-                && (file.name?.count ?? 0) < 1024 && (file.element.map { $0.line.count < 4096 } ?? true)
-        }
+        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound)
     }
     /// The files that are still there, and the elements pointed at (without their pictures when those are gone).
     var attachments: [ChatAttachment] {

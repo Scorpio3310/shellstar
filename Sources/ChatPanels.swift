@@ -693,7 +693,7 @@ struct ChatRenamePanel: View {
                 .onSubmit(save)
                 .padding(.vertical, 6)
         } foot: {
-            Text("\(chat.harness.name) keeps the name").font(.caption).foregroundStyle(ChatInk.secondary)
+            Text(["claude", "codex", "pi"].contains(chat.tool) ? "\(chat.harness.name) keeps the name" : "The name shows in \(appName) only").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Cancel", action: close)
             Button("Rename", action: save).keyboardShortcut(.defaultAction)

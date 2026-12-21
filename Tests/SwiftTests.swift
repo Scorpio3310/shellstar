@@ -328,6 +328,9 @@ struct Tests {
             return WorktreePlan(source: path, folder: folder, project: folder, branch: name)
         }
         services.harnesses = { _, _ in found.withLock { $0 } }
+        // Whether the engine is on the Mac, for the pictures of a first start without one.
+        let engineThere = Shared(true)
+        services.present = { _ in engineThere.get() }
         // The harness says its version only for the picture of a project that could be updated.
         let installed = Shared<String?>(nil)
         services.version = { _, _ in installed.get() }
@@ -343,7 +346,8 @@ struct Tests {
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, and =instructions
-        /// those of a project's instructions on its page and in their sheet.
+        /// those of a project's instructions on its page and in their sheet, and =welcome only those of a first start and of
+        /// a project with no model.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -651,6 +655,72 @@ struct Tests {
             let appearance = NSAppearance(named: scheme == .light ? .aqua : .darkAqua)
             NSApp.appearance = appearance
             state.show(.projects)
+            /// A first start: no project yet. Once with all a chat needs, and then with one thing after another missing.
+            func firstStart() throws {
+                let kept = (state.projects, state.path, state.catalog)
+                /// What oMLX lists is the window's to ask for, so the pictures ask through the stand-in.
+                func list(_ harnesses: [Harness]?) {
+                    found.withLock { $0 = harnesses }
+                    Task { await state.survey() }
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                    // The survey is a task of its own, which the windows drawn before it can hold up a moment longer: its
+                    // answer is waited for.
+                    let deadline = Date(timeIntervalSinceNow: 2)
+                    while state.listed != harnesses && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+                }
+                let keptLeave = state.notificationLeave
+                state.projects = []
+                state.path = ""
+                state.notificationLeave = .notAsked
+                list(Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"))
+                check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 2 more"
+                      && state.updates.held,
+                      "A first start with all a chat needs, which asks GitHub nothing before the first project · " + suffix)
+                try render(PickerView(state: state), "Welcome-" + suffix, LauncherLayout.standard, appearance)
+                // The person's own settings send every Claude Code chat elsewhere: Get Started says so among its checks.
+                let ownSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)
+                overrides.set([ownSettings])
+                state.readClaudeSettings()
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                state.notificationLeave = .allowed
+                check(state.requirements.map(\.kind) == [.server, .harness, .models, .settings] && !state.requirements[3].met,
+                      "A first start whose Claude Code settings send chats elsewhere · " + suffix)
+                try render(PickerView(state: state), "Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
+                overrides.set([])
+                state.readClaudeSettings()
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                state.catalog = Catalog(state: .offline)
+                state.notificationLeave = .denied
+                list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
+                check(state.requirements.map(\.remedy) == [.start, .install, .none] && !state.requirements.contains(where: \.met),
+                      "A first start with oMLX stopped and no harness · " + suffix)
+                try render(PickerView(state: state), "Welcome-" + suffix + "-Missing", LauncherLayout.minimum, appearance)
+                // No engine at all, and Ollama alone while oMLX is the one chosen: where to get one, and the one that is there.
+                engineThere.set(false)
+                list(nil)
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                check(state.absent && state.requirements[0].remedy == .download && !state.lacksOnlyOMLX, "A first start with no engine · " + suffix)
+                try render(PickerView(state: state), "Welcome-" + suffix + "-NoEngine", LauncherLayout.standard, appearance)
+                engineThere.set(true)
+                // The engine and a harness are there, and no model yet; then only models that are too small.
+                state.catalog = Catalog(state: .empty)
+                list(Harness.parse("  claude  Claude Code (installed)"))
+                check(state.requirements.last == Requirement(kind: .models, text: "None yet", met: false, remedy: .model), "A first start with no model · " + suffix)
+                try render(PickerView(state: state), "Welcome-" + suffix + "-NoModel", LauncherLayout.standard, appearance)
+                state.catalog = Catalog(state: .ready, models: [Model(id: "Qwen4-4B-oQ4", alias: "", loaded: false, loading: false, favorite: false, limit: 32768,
+                                                                      reason: "Requires 48K", blocked: true, estimated: false)])
+                try render(PickerView(state: state), "Welcome-" + suffix + "-SmallModels", LauncherLayout.standard, appearance)
+                list(nil)
+                // A project with no model to choose, and a wide window too short for its page, whose buttons are at its foot.
+                (state.projects, state.path) = (kept.0, kept.1)
+                state.catalog = Catalog(state: .empty)
+                try render(PickerView(state: state), "Projects-" + suffix + "-NoModel", LauncherLayout.standard, appearance)
+                state.catalog = kept.2
+                try render(PickerView(state: state), "Projects-" + suffix + "-Wide", CGSize(width: 1300, height: 600), appearance)
+                state.notificationLeave = keptLeave
+                check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
+            }
+            if only == "welcome" { try firstStart(); continue }
             if only == "chats" {
                 try renderHarnesses(state, histories, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -685,6 +755,10 @@ struct Tests {
             }
             if only == "slash" {
                 try renderSlash(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "approval" {
+                try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "instructions" {
@@ -790,50 +864,7 @@ struct Tests {
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
 
-            // A first start: no project yet. Once with all a chat needs, and once with none of it.
-            let kept = (state.projects, state.path, state.catalog)
-            /// What oMLX lists is the window's to ask for, so the pictures ask through the stand-in.
-            func list(_ harnesses: [Harness]?) {
-                found.withLock { $0 = harnesses }
-                Task { await state.survey() }
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
-                // The survey is a task of its own, which the windows drawn before it can hold up a moment longer: its
-                // answer is waited for.
-                let deadline = Date(timeIntervalSinceNow: 2)
-                while state.listed != harnesses && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
-            }
-            let keptLeave = state.notificationLeave
-            state.projects = []
-            state.path = ""
-            state.notificationLeave = .notAsked
-            list(Harness.parse("  claude  Claude Code (installed)\n  codex  Codex (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)"))
-            check(state.selected == nil && state.requirements.allSatisfy(\.met) && state.requirements[1].text == "Claude Code and 2 more"
-                  && state.updates.held,
-                  "A first start with all a chat needs, which asks GitHub nothing before the first project · " + suffix)
-            try render(PickerView(state: state), "Welcome-" + suffix, LauncherLayout.standard, appearance)
-            // The person's own settings send every Claude Code chat elsewhere: Get Started says so among its checks.
-            let ownSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)
-            overrides.set([ownSettings])
-            state.readClaudeSettings()
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
-            state.notificationLeave = .allowed
-            check(state.requirements.map(\.kind) == [.server, .harness, .models, .settings] && !state.requirements[3].met,
-                  "A first start whose Claude Code settings send chats elsewhere · " + suffix)
-            try render(PickerView(state: state), "Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
-            overrides.set([])
-            state.readClaudeSettings()
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
-            state.catalog = Catalog(state: .offline)
-            state.notificationLeave = .denied
-            list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
-            check(state.requirements.map(\.remedy) == [.start, .install, .none] && !state.requirements.contains(where: \.met),
-                  "A first start with oMLX stopped and no harness · " + suffix)
-            try render(PickerView(state: state), "Welcome-" + suffix + "-Missing", LauncherLayout.minimum, appearance)
-            list(nil)
-            (state.projects, state.catalog) = (kept.0, kept.2)
-            state.path = kept.1
-            state.notificationLeave = keptLeave
-            check(state.updates.held == state.projects.isEmpty, "With a project again, the daily look is no longer held · " + suffix)
+            try firstStart()
         }
         if only != nil { return }
         try renderMenuBar()
@@ -889,6 +920,7 @@ struct Tests {
 
     static func run(_ temp: URL) async throws {
         // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "security" { try await security(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
@@ -1022,7 +1054,7 @@ struct Tests {
               "Repeated misses are shown without dropping the models")
         replies.withLock { $0 = [Catalog(state: .offline)] }
         await quiet.refresh()
-        check(quiet.catalog.state == .offline && !quiet.unresponsive && quiet.status == "Offline", "A refused connection replaces the last known state")
+        check(quiet.catalog.state == .offline && !quiet.unresponsive && quiet.status == "Not running", "A refused connection replaces the last known state")
         quiet.starting = true
         quiet.apply(result)
         check(!quiet.starting && quiet.status == "Online", "A healthy answer ends Starting")
@@ -1744,6 +1776,7 @@ struct Tests {
         try await chatAttachments(temp)
         chatSyntax()
         try await instructions(temp)
+        try await security(temp)
     }
 
     // MARK: Which version a harness is, and its update
@@ -3593,10 +3626,31 @@ struct Tests {
               "Without a harness the window says so and offers how to install one, and oMLX that does not run can be started")
         check(needs(Catalog(state: .offline), absent: true, nil) == ["Not installed|false|download", "Needs oMLX|false|none", "Waiting for oMLX|false|none"],
               "Without oMLX itself the window says where to get it, and claims no harness")
+        check(needs(Catalog(state: .invalid), absent: true, nil)[0] == "Not installed|false|download"
+              && needs(Catalog(state: .invalid), nil)[0] == "Check oMLX settings and server response|false|none",
+              "Another program that answers at oMLX's port is not taken for an oMLX that needs its settings looked at")
+        // Whatever keeps every model from being chosen is said with what to do about it, on each engine.
+        func model(_ limit: Int, blocked: Bool = true) -> Model {
+            Model(id: "small", alias: "", loaded: false, loading: false, favorite: false, limit: limit, reason: "Requires 48K", blocked: blocked, estimated: false)
+        }
+        func lacking(_ kind: EngineKind, _ state: Catalog.State, _ models: [Model] = [], tool: String = "claude") -> Catalog {
+            Catalog(state: state, models: models, tool: tool, engine: kind.name)
+        }
+        check(lacking(.omlx, .empty).need == "oMLX lists no chat model. Download one in oMLX. Claude Code needs one with a context window of 48K or more."
+              && lacking(.omlx, .empty, tool: "codex").need == "oMLX lists no chat model. Download one in oMLX."
+              && lacking(.ollama, .empty).need.contains("ollama pull") && lacking(.endpoint, .empty).need.contains("server")
+              && EngineKind.allCases.allSatisfy { lacking($0, .empty).lacksModel && lacking($0, .empty).message == $0.name + " lists no chat model" },
+              "An engine without a model says where one comes from, and what the harness asks of it")
+        check(lacking(.omlx, .ready, [model(32768), model(16384)]).need == "Claude Code needs a context window of 48K, and the longest here is 32K. "
+                + "Download a model with more, raise the window in oMLX's settings, or choose another harness."
+              && needs(lacking(.omlx, .ready, [model(32768)]), nil)[2] == "None that fit|false|model"
+              && lacking(.omlx, .ready, [model(32768), model(65536, blocked: false)]).need.isEmpty && result.need.isEmpty
+              && !lacking(.omlx, .offline).lacksModel && lacking(.omlx, .offline).need.isEmpty,
+              "Models that are all too small for the harness say by how much, and the ways out; nothing is said while one can be used")
         check(needs(Catalog(state: .offline), starting: true, missing)[0] == "Starting…|false|none"
               && needs(Catalog(state: .checking), nil)[0] == "Checking…|false|none"
               && needs(Catalog(state: .auth), nil)[0] == "Check the oMLX API key|false|none"
-              && needs(Catalog(state: .empty), nil) == ["Running|true|none", "Claude Code|true|none", "None yet|false|none"],
+              && needs(Catalog(state: .empty), nil) == ["Running|true|none", "Claude Code|true|none", "None yet|false|model"],
               "What oMLX is doing is said in the window's own words, and a server without models needs one")
         check(NotificationStatus.of(.unknown, appOn: true) == nil
               && NotificationStatus.of(.notAsked, appOn: true) == NotificationStatus(text: "", on: false, remedy: .allow)
@@ -4034,7 +4088,7 @@ struct Tests {
         gone.port = 1
         answers = [await Catalog.change(.load, "idle", settings: gone), await Catalog.change(.load, "idle", settings: nil)]
         active = await Catalog.activity(settings: gone)
-        check(answers == [.failed("oMLX offline"), .failed("Check oMLX settings and server response")] && active == nil,
+        check(answers == [.failed("oMLX is not running"), .failed("Check oMLX settings and server response")] && active == nil,
               "A server that is not there, or settings that cannot be read, are said in the window's own words")
         stub.stop()
 
@@ -7162,7 +7216,7 @@ extension Tests {
         check(kept.outcome == "Open when Shellstar last quit" && state.resumes(kept), "What the bar under a chat from the last run says · " + suffix)
         try render(window, "OpenChat-Kept-" + suffix)
         state.show(done)
-        state.notice = "oMLX is offline. Start it, then try again."
+        state.notice = "oMLX is not running. Start it, then try again."
         try render(window, "OpenChat-Notice-" + suffix)
         state.notice = ""
         for chat in terminals.chats { terminals.close(chat) }

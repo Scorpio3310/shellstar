@@ -191,6 +191,8 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
 /// Results live in Shellstar's settings folder, one small private file each. Their logs and copies stay in Caches.
 struct BenchArchive: Sendable {
     let folder: URL
+    /// Moves a file to the Trash. The checks hand in their own, so that none of their files lands in the person's.
+    var recycle: @Sendable (URL) throws -> Void = { try fm.trashItem(at: $0, resultingItemURL: nil) }
     init(_ store: Store = Store()) { folder = store.dir.appendingPathComponent("benchmark/results") }
     init(folder: URL) { self.folder = folder }
 
@@ -237,9 +239,17 @@ struct BenchArchive: Sendable {
         let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
         return names.filter { $0.hasSuffix(".json") }.compactMap { load(String($0.dropLast(5))) }.sorted { $0.started > $1.started }
     }
-    func delete(_ id: String) {
-        guard Self.valid(id) else { return }
-        try? fm.removeItem(at: file(id))
+    /// Moves a result to the Trash, from where the Finder puts it back. False where there is no Trash, and the result
+    /// stays: a benchmark can be hours of work, so removing it for good is asked about first.
+    func trash(_ id: String) -> Bool {
+        guard Self.valid(id) else { return false }
+        guard fm.fileExists(atPath: file(id).path) else { return true }
+        return (try? recycle(file(id))) != nil
+    }
+    /// Removes a result for good.
+    func delete(_ id: String) throws {
+        guard Self.valid(id), fm.fileExists(atPath: file(id).path) else { return }
+        try fm.removeItem(at: file(id))
     }
 }
 

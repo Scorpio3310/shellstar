@@ -227,12 +227,12 @@ struct Catalog {
         switch state {
         case .ready: return "Online"
         case .loading: return "Loading models"
-        case .offline: return "\(engine) offline"
+        case .offline: return "\(engine) is not running"
         case .timeout: return "\(engine) is not responding"
         case .auth: return "Check the \(engine) API key"
         case .invalid:
             return engine == EngineKind.endpoint.name ? "Check the endpoint's address in Settings" : "Check \(engine) settings and server response"
-        case .empty: return "No visible chat models"
+        case .empty: return "\(engine) lists no chat model"
         case .localOnly:
             // Only the custom endpoint may be elsewhere, once the person has said that chats may go there.
             return engine == EngineKind.endpoint.name ? "Confirm the endpoint's address in Settings" : "Use a local \(engine) server"

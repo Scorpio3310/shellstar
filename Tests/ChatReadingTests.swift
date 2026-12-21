@@ -245,6 +245,34 @@ extension Tests {
               "It opens once it has run a while, stays as tall when it ends, and is a line again later: \(line), \(running), \(done), \(failed), \(later)")
     }
 
+    /// A subagent's line has a second one: its newest step, then what it came back with. One line in both.
+    @MainActor static func chatReadingAgents() {
+        var chat = readingTranscript()
+        chat.apply(.toolStarted(id: "agent", name: "Task", kind: .other, title: "Find the total"))
+        chat.apply(.toolUpdated(id: "agent", ChatToolUpdate(status: .running)))
+        func step() -> ChatSteps.Step? {
+            ChatBlock.of(chat.turns).lazy.compactMap { if case .tools(let items) = $0 { ChatSteps.of(items).last } else { nil } }.first
+        }
+        func under() -> String? { step().flatMap { ChatToolWords.under($0, folder: "/p") } }
+        check(under() == "Starting", "An agent that has done nothing yet starts")
+        chat.apply(.child(of: "agent", .toolStarted(id: "in-1", name: "Grep", kind: .search, title: "total")))
+        chat.apply(.child(of: "agent", .toolFinished(id: "in-1", output: "a", failed: true)))
+        chat.apply(.child(of: "agent", .toolStarted(id: "in-2", name: "Read", kind: .read, title: "/p/src/cart.ts")))
+        check(under() == "Read src/cart.ts" && step()?.inner.count == 2, "Its newest step is under its line: \(under() ?? "-")")
+        let group = ChatBlock.of(chat.turns).lazy.compactMap { if case .tools(let items) = $0 { items } else { nil } }.first ?? []
+        check(ChatFolds.standard(group, live: true).isEmpty && ChatFolds.standard(group).isEmpty, "What failed inside an agent opens nothing")
+        chat.apply(.toolFinished(id: "agent", output: "\n## **The total** is made in `cart.ts`\nand more", failed: false))
+        check(under() == "The total is made in `cart.ts`", "Done, what it found, by its first words: \(under() ?? "-")")
+        chat.call("b", .execute, "npm test")
+        check(under() == nil, "No other call has a second line")
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
+        func height(_ items: [ChatItem]) -> CGFloat {
+            NSHostingController(rootView: ChatToolGroup(conversation: conversation, items: items)).sizeThatFits(in: CGSize(width: 420, height: 9_000)).height
+        }
+        let done = ChatBlock.of(chat.turns).lazy.compactMap { if case .tools(let items) = $0 { items.filter { $0.id != "b" } } else { nil } }.first ?? []
+        check(height(group) == height(done) && height(group) > 26, "Its lines are as tall at work as when it is done")
+    }
+
     /// A change of `lines` lines, a third of them new and one wider than any card.
     static func readingChange(_ lines: Int, path: String = "/someone/cart/src/report.ts") -> DiffModel {
         DiffModel(path: path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (1 ... lines).map { line in

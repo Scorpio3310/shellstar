@@ -17,7 +17,7 @@ struct ChatToolGroup: View {
             ForEach(ChatSteps.of(items)) { step in
                 ChatToolRow(conversation: conversation, id: step.id, call: step.call,
                             open: conversation.folds.opens(step.id, in: items, live: live, long: long),
-                            children: steps(under: step.id, step.call), answers: step.answers,
+                            children: step.inner.count, under: ChatToolWords.under(step, folder: conversation.folder), answers: step.answers,
                             brief: step.call.kind == .execute && (step.call.status == .running || long.contains(step.id))) {
                     withAnimation(ChatMotion.snappy) { conversation.folds.toggle(step.id, in: items, live: live, long: long) }
                 }
@@ -25,12 +25,6 @@ struct ChatToolGroup: View {
         }
         // A command that runs long opens by itself as one does by hand.
         .animation(ChatMotion.snappy, value: long)
-    }
-
-    /// The steps of the agent that a call started. A command, a file or a search starts none, and does not ask: whoever
-    /// asks for the conversation's items is drawn again at every word that comes.
-    private func steps(under id: String, _ call: ChatToolCall) -> Int {
-        call.kind == .other ? conversation.items.count { $0.parent == id } : 0
     }
 }
 
@@ -40,8 +34,9 @@ struct ChatToolRow: View {
     let id: String
     let call: ChatToolCall
     let open: Bool
-    /// Steps of an agent the call started.
+    /// Steps of an agent the call started, and what it does now or came back with.
     var children = 0
+    var under: String? = nil
     /// How the person answered, where it or its agent asked.
     var answers: [ChatSteps.Answer] = []
     /// A command that runs, or ran long before the person's eyes: it shows the newest lines it printed.
@@ -57,14 +52,14 @@ struct ChatToolRow: View {
         let opens = ChatToolWords.opens(call)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens) { line }
+                ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens, under: open ? nil : under) { line }
             }
             .buttonStyle(.plain)
             .allowsHitTesting(opens)
             .contextMenu { ChatToolMenu(call: call, harness: conversation.harness, folder: conversation.folder) }
             .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
             .help(answers.map { ChatApprovalWords.answered($0.approval, harness: conversation.harness) }.filter { $0 != "Allowed once" }.joined(separator: "\n"))
-            .accessibilityValue(([ChatToolSummary.of(call)?.text] + marks).compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue(([ChatToolSummary.of(call)?.text, children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks).compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
             // Under the words of its line, clear of the marks' column.
             if open { opened.padding(.leading, ChatStep.indent).padding(.top, 2).padding(.bottom, 8) }

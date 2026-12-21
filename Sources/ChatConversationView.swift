@@ -891,21 +891,31 @@ struct ChatStepLine<Words: View>: View {
     var open = false
     var opens = true
     var holds = false
+    /// A second line under the words, never more than one: what is under it stays where it is as this changes.
+    var under: String? = nil
     @ViewBuilder let words: () -> Words
     @State private var over = false
     @Environment(\.chatType) private var type
 
     var body: some View {
-        HStack(spacing: ChatStep.gap) {
-            Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
-            words()
-            Image(systemName: "chevron.right").font(.system(size: type.step - 3, weight: .semibold))
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .opacity(opens && (open || over || holds) ? 1 : 0)
-                .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: ChatStep.gap) {
+                Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
+                words()
+                Image(systemName: "chevron.right").font(.system(size: type.step - 3, weight: .semibold))
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .opacity(opens && (open || over || holds) ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: ChatStep.height(type))
+            if let under {
+                Text(under).font(type.metaFont).lineLimit(1).truncationMode(.tail)
+                    .contentTransition(.opacity).animation(ChatMotion.snappy, value: under)
+                    .padding(.leading, ChatStep.indent).padding(.top, -4).padding(.bottom, 6)
+            }
         }
         .font(type.stepFont).foregroundStyle(ChatInk.secondary)
-        .frame(maxWidth: .infinity, minHeight: ChatStep.height(type), alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if opens, over {
                 RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).fill(ChatColumn.well).padding(.horizontal, -ChatStep.reach)

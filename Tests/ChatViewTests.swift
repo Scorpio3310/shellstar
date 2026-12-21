@@ -130,6 +130,7 @@ extension Tests {
         chatReadingSteps()
         chatReadingAnswers()
         chatReadingWork()
+        chatReadingAgents()
         try await chatReadingLong()
         try await chatReadingCard(root)
         try await chatSpeed(root)
@@ -222,7 +223,7 @@ extension Tests {
         agent.apply(.plan(id: "todo", [ChatTodo(text: "Read", status: .done), ChatTodo(text: "Fix", status: .active)]))
         let inside = ChatBlock.of(agent.turns)
         check(inside.count == 2 && inside.last == .plan(agent.item("todo")!, [ChatTodo(text: "Read", status: .done), ChatTodo(text: "Fix", status: .active)])
-              && { if case .tools(let items) = inside[0] { items.map(\.id) == ["task"] } else { false } }(),
+              && { if case .tools(let items) = inside[0] { ChatSteps.of(items).map(\.id) == ["task"] && ChatSteps.of(items)[0].inner.map(\.title) == ["WELCOME20"] } else { false } }(),
               "A subagent's calls stay inside its own, empty words are left out, and the plan shows once")
     }
 

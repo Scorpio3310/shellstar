@@ -143,7 +143,9 @@ enum ChatBlock: Identifiable, Equatable {
         })
         // An answered approval is a word on its call's line, and goes with it. A subagent's goes with the agent.
         let calls = Set(turn.items.lazy.filter { $0.parent == nil && $0.isTool }.map(\.id))
-        var answers: [String: [ChatItem]] = [:], told: Set<String> = []
+        var answers: [String: [ChatItem]] = [:], told: Set<String> = [], inner: [String: [ChatItem]] = [:]
+        // What an agent did goes with its call, whose line says its newest step and how many there were.
+        for item in turn.items where item.isTool { if let agent = item.parent, calls.contains(agent) { inner[agent, default: []].append(item) } }
         for item in turn.items {
             guard case .approval(let approval) = item.content, !approval.pending, approval.plan == nil,
                   let call = item.parent ?? approval.tool, calls.contains(call), !carded.contains(call) else { continue }
@@ -172,6 +174,7 @@ enum ChatBlock: Identifiable, Equatable {
                     flush(); blocks.append(.proposal(item, plan: plan, call)); continue
                 }
                 group.append(item)
+                group += inner[item.id] ?? []
                 group += answers[item.id] ?? []
                 continue
             }
@@ -222,6 +225,8 @@ enum ChatSteps {
     struct Step: Identifiable, Equatable {
         var item: ChatItem
         var call: ChatToolCall
+        /// The calls of the subagent it started.
+        var inner: [ChatToolCall] = []
         /// How the person answered it when it asked, and what a subagent it started asked.
         var answers: [Answer] = []
         var id: String { item.id }
@@ -237,7 +242,8 @@ enum ChatSteps {
         var steps: [Step] = []
         for item in group {
             switch item.content {
-            case .tool(let call): steps.append(Step(item: item, call: call))
+            case .tool(let call) where item.parent == nil || steps.isEmpty: steps.append(Step(item: item, call: call))
+            case .tool(let call): steps[steps.count - 1].inner.append(call)
             case .approval(let approval) where !steps.isEmpty:
                 steps[steps.count - 1].answers.append(Answer(id: item.id, approval: approval, inner: item.parent != nil))
             default: break
@@ -360,7 +366,7 @@ struct ChatFolds: Equatable, Sendable {
     static func standard(_ group: [ChatItem], live: Bool = false, long: Set<String> = []) -> Set<String> {
         guard live else { return failure(group).map { [$0] } ?? [] }
         return Set(group.compactMap { item in
-            guard case .tool(let call) = item.content, broke(call) || long.contains(item.id) && !call.denied, !call.output.isEmpty else { return nil }
+            guard item.parent == nil, case .tool(let call) = item.content, broke(call) || long.contains(item.id) && !call.denied, !call.output.isEmpty else { return nil }
             return item.id
         })
     }
@@ -454,6 +460,19 @@ struct ChatToolSummary: Equatable, Sendable {
 
 /// The words of a tool call's line.
 enum ChatToolWords {
+    /// The second line of a call that started a subagent: its newest step while it works, and what it came back with, by
+    /// its first words, once it is done. Nil for any other call.
+    static func under(_ step: ChatSteps.Step, folder: String) -> String? {
+        guard prose(step.call) || !step.inner.isEmpty else { return nil }
+        switch step.call.status {
+        case .pending, .running:
+            return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
+        case .done, .failed, .cancelled:
+            let first = step.call.output.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
+            return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->`")).replacingOccurrences(of: "**", with: "")) }
+        }
+    }
+
     /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.
     static func verb(_ call: ChatToolCall) -> String {
         // One that waits to be allowed has not started.

@@ -148,15 +148,18 @@ enum AcpHarness {
     }
 
     /// The changes an edit made, for an agent that sends no diff with it: from the diff in its raw output (Oh My
-    /// Pi's), else from what its input says to write or to replace (Goose's, Oh My Pi's write).
-    static func diffs(input: AcpJSON?, output: AcpJSON?) -> [DiffModel] {
+    /// Pi's), else from what its input says to write or to replace (Goose's, Oh My Pi's write). A file written whole
+    /// is new only where `existed` says it was not there as the call began; else it was written over.
+    static func diffs(input: AcpJSON?, output: AcpJSON?, existed: (String) -> Bool? = { _ in nil }) -> [DiffModel] {
         let path = input.flatMap(path) ?? output?["details"]?["resolvedPath"]?.string
         if let text = output?["details"]?["diff"]?.string, !text.isEmpty {
             let parsed = DiffModel.parse(text, path: path)
             if !parsed.isEmpty { return parsed }
         }
         guard let input, let path else { return [] }
-        if let content = (input["content"] ?? input["file_text"])?.string { return [DiffModel.writing(content, path: path)] }
+        if let content = (input["content"] ?? input["file_text"])?.string {
+            return [DiffModel.writing(content, path: path, existed: existed(path))]
+        }
         for (old, new) in [("before", "after"), ("old_string", "new_string"), ("oldString", "newString"), ("old_str", "new_str")] {
             if let before = input[old]?.string, let after = input[new]?.string, before != after {
                 return [DiffModel.replacing(before, with: after, path: path)]

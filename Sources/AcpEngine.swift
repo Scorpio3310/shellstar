@@ -116,6 +116,9 @@ actor AcpEngine: ChatEngine {
         var done = false
         /// The agent sent a diff of what it changed.
         var diffed = false
+        /// Whether each file the call is about was there when the call was first heard of: what tells a file it
+        /// writes whole from one it makes. Not known of a call replayed as a session loads.
+        var existed: [String: Bool] = [:]
         /// The card stands for a permission request alone, for an agent that asks about no call it said (Hermes
         /// Agent's "Approve edit"): it ends as the request is answered.
         var asked = false
@@ -728,12 +731,14 @@ actor AcpEngine: ChatEngine {
                 emit(.plan(id: "plan:" + (turn ?? id), todos))
             }
         }
-        var diffs = Acp.diffs(update["content"])
+        look(id, update)
+        let existed = tools[id]?.existed ?? [:]
+        var diffs = Acp.diffs(update["content"]) { existed[$0] }
         if !diffs.isEmpty { tools[id]?.diffed = true }
         let status = Acp.status(update["status"]?.string)
         // An edit that ends without a diff of its own has one from what it wrote, where that says it.
         if status == .done, tools[id]?.diffed == false, tools[id]?.kind == .edit {
-            diffs = AcpHarness.diffs(input: tools[id]?.input, output: update["rawOutput"])
+            diffs = AcpHarness.diffs(input: tools[id]?.input, output: update["rawOutput"]) { existed[$0] }
         }
         let locations = Acp.locations(update["locations"]).flatMap { $0.isEmpty ? nil : $0 }
         let going = status == .pending || status == .running
@@ -748,6 +753,22 @@ actor AcpEngine: ChatEngine {
         if status == .done || status == .failed {
             tools[id]?.done = true
             emit(.toolFinished(id: id, output: text ?? Acp.output(update["rawOutput"]), failed: status == .failed))
+        }
+    }
+
+    /// Notes whether the files a call names are there, the first time it names each: in its input, its diffs and its
+    /// locations. A file looked at once the call has written it reads as there, which is the safe side: it is not taken
+    /// for one the call made. Nothing is looked at as a session loads, when what is there now says nothing of before.
+    private func look(_ id: String, _ update: AcpJSON) {
+        guard !loading, tools[id] != nil else { return }
+        var paths: [String] = []
+        if let input = update["rawInput"] ?? tools[id]?.input, let path = AcpHarness.path(input) { paths.append(path) }
+        for block in update["content"]?.array ?? [] where block["type"]?.string == "diff" {
+            if let path = block["path"]?.string { paths.append(path) }
+        }
+        for place in update["locations"]?.array ?? [] { if let path = place["path"]?.string { paths.append(path) } }
+        for path in paths where path.hasPrefix("/") && tools[id]?.existed[path] == nil {
+            tools[id]?.existed[path] = fm.fileExists(atPath: path)
         }
     }
 
@@ -771,6 +792,7 @@ actor AcpEngine: ChatEngine {
             tools[toolID]?.input = input
             emit(.toolInput(id: toolID, Acp.plain(input)))
         }
+        look(toolID, call)
         asking += 1
         if let parts = AcpHarness.question(call), !parts.isEmpty {
             let id = unique("question:" + toolID)

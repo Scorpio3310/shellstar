@@ -14,11 +14,11 @@ This is the short version. [Every change, in full](https://github.com/Scorpio331
 
 **The Chat view**
 
-- **A conversation instead of a terminal.** Your messages are bubbles, the model's words are formatted text, and tool calls fold into short lines with what each came to: "84 lines", "1 failed".
+- **A conversation instead of a terminal.** Your messages are bubbles, the model's words are formatted text, and each tool call is a quiet line with what it came to: "84 lines", "1 failed". Once you go on, a turn's work is one line over its answer: "Worked for 12 min 4 s · 18 steps". ⌘+ and ⌘− change the text of both views.
 - **You decide on a card.** Approvals show the command, or the edit's diff, with Deny, Allow Once and the answer the harness can remember. Questions show their choices. ⌘↩ allows once, Esc denies.
 - **A composer with everything at hand.** The model, the mode and the effort, `/` for commands, `@` for files, and pictures by paste or drop. What you send while a turn runs waits in a queue you can edit.
 - **Changes you can review.** A strip counts the changed files and lines. **Review** shows the diffs and takes back a part, a file or everything.
-- **Made for local models.** While a slow model loads or reads the prompt, the chat says which, and how far it is. A finished turn has its speed and tokens under it, and a note says when a model writes a tool call as text or goes round in circles.
+- **Made for local models.** While a slow model loads or reads the prompt, the chat says which, and how long it will take. A finished turn has its speed and tokens under it, and a note says when a model writes a tool call as text or goes round in circles.
 - **Room in the context.** From 85%, a strip offers **Compact Now** and **New Chat from Summary**, which takes your messages, the plan and the changed files to a fresh chat.
 - **It asks before it trusts a folder.** Before a harness first starts in a folder that can run code of its own (hooks, MCP servers, plugins), a card says what is there and waits for your yes.
 - **One conversation, one program.** A conversation that another chat or a terminal has open is not opened a second time, so neither loses messages.

@@ -74,30 +74,8 @@ struct ChatConversationView: View {
 
     var body: some View {
         let pinnedPlan = conversation.pinnedPlan
-        // The plan of steps that shows over the composer is not shown in the column too.
-        func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
-            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
-            return ChatBlock.ending(made.filter { $0.id != pinnedPlan?.id }, phase: conversation.phase, setup: conversation.setup)
-        }
-        // Find looks through all that was said, folded or not, and the work with the chosen match in it opens.
-        let looking = conversation.find.looking
-        let every = looking == nil ? [] : column { _ in .whole }
-        let matches = looking.map { ChatFinding.matches(every.map(\.block), $0, kept: conversation.found) } ?? []
-        let chosen = matches.isEmpty ? nil : matches[min(conversation.find.current, matches.count - 1)]
-        let found = chosen.flatMap { match in every.first { $0.id == match.block }?.turn }
-        let folds = conversation.folds
-        var placed = column { turn in
-            if folds.watched.contains(turn) { return .whole }
-            return turn == found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
-        }
-        // Under the column a line says what goes on, but for while a card asks. A thought that comes in is that line's.
-        let lined = conversation.running && conversation.turnBegan != nil && ![.waitingApproval, .waitingQuestion].contains(conversation.status)
-        var thought: (id: String, thinking: ChatThinking)?
-        if lined, case .thinking(let item, let thinking)? = placed.last?.block, thinking.streaming {
-            thought = (item.id, thinking)
-            placed.removeLast()
-        }
-        let blocks = placed.map(\.block)
+        let shown = shown(without: pinnedPlan?.id), placed = shown.placed, blocks = placed.map(\.block)
+        let (looking, matches, chosen, found) = (conversation.find.looking, shown.matches, shown.chosen, shown.found), folds = conversation.folds
         // The newest reply's actions always show; the others' while the pointer is over their turn.
         let newest = placed.last { if case .footer = $0.block { true } else { false } }?.turn
         // While an earlier message is written again, it is marked, and what sending it takes back is dimmed.
@@ -126,8 +104,8 @@ struct ChatConversationView: View {
                     .id(entry.id)
                 }
                 // Under the words that come: what the turn does and how long it has taken (see ChatTurnMeter.swift). A finished turn's figures are in its reply's row.
-                if lined {
-                    ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: thought)
+                if shown.lined {
+                    ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
                         .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
             }
@@ -241,6 +219,44 @@ struct ChatConversationView: View {
         .environment(\.chatLinks, links)
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
+    }
+
+    /// What the column shows now.
+    private struct Shown {
+        var placed: [ChatBlock.Placed]
+        /// Under the column a line says what goes on, but for while a card asks. A thought that comes in is that line's.
+        var lined: Bool
+        var thought: (id: String, thinking: ChatThinking)?
+        /// What find found, the chosen one, and the turn it is in, whose work is open for it.
+        var matches: [ChatFindMatch] = []
+        var chosen: ChatFindMatch?
+        var found: String?
+    }
+    /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
+    private func shown(without plan: String?) -> Shown {
+        func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
+            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
+            return ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup)
+        }
+        var shown = Shown(placed: [], lined: conversation.running && conversation.turnBegan != nil
+                          && ![.waitingApproval, .waitingQuestion].contains(conversation.status))
+        // Find looks through all that was said, folded or not.
+        if let looking = conversation.find.looking {
+            let every = column { _ in .whole }
+            shown.matches = ChatFinding.matches(every.map(\.block), looking, kept: conversation.found)
+            shown.chosen = shown.matches.isEmpty ? nil : shown.matches[min(conversation.find.current, shown.matches.count - 1)]
+            shown.found = shown.chosen.flatMap { match in every.first { $0.id == match.block }?.turn }
+        }
+        let folds = conversation.folds
+        shown.placed = column { turn in
+            if folds.watched.contains(turn) { return .whole }
+            return turn == shown.found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
+        }
+        if shown.lined, case .thinking(let item, let thinking)? = shown.placed.last?.block, thinking.streaming {
+            shown.thought = (item.id, thinking)
+            shown.placed.removeLast()
+        }
+        return shown
     }
 
     /// Files open in the person's editor; a page of a server on this Mac in the browser beside the chat, where the

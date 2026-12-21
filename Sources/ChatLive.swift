@@ -15,10 +15,10 @@ final class ChatStepClock {
     /// The commands that ran that long. What they print stays open under them after they are over, for as long as the
     /// person may be looking (`ChatFolds.watched`).
     var long: Set<String> = []
-    @ObservationIgnored private(set) var began: [String: Date] = [:]
-    @ObservationIgnored private(set) var took: [String: TimeInterval] = [:]
-    @ObservationIgnored private(set) var printed: [String: Date] = [:]
-    @ObservationIgnored private(set) var asked: [String: Date] = [:]
+    @ObservationIgnored var began: [String: Date] = [:]
+    @ObservationIgnored var took: [String: TimeInterval] = [:]
+    @ObservationIgnored var printed: [String: Date] = [:]
+    @ObservationIgnored var asked: [String: Date] = [:]
     @ObservationIgnored private var commands: Set<String> = []
 
     func take(_ event: ChatEvent, at now: Date = Date()) {

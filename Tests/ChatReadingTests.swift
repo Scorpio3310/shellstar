@@ -259,7 +259,11 @@ extension Tests {
         chat.apply(.child(of: "agent", .toolFinished(id: "in-1", output: "a", failed: true)))
         chat.apply(.child(of: "agent", .toolStarted(id: "in-2", name: "Read", kind: .read, title: "/p/src/cart.ts")))
         check(under() == "Read src/cart.ts" && step()?.inner.count == 2, "Its newest step is under its line: \(under() ?? "-")")
-        let group = ChatBlock.of(chat.turns).lazy.compactMap { if case .tools(let items) = $0 { items } else { nil } }.first ?? []
+        func items() -> [ChatItem] {
+            for case .tools(let items) in ChatBlock.of(chat.turns) { return items }
+            return []
+        }
+        let group = items()
         check(ChatFolds.standard(group, live: true).isEmpty && ChatFolds.standard(group).isEmpty, "What failed inside an agent opens nothing")
         chat.apply(.toolFinished(id: "agent", output: "\n## **The total** is made in `cart.ts`\nand more", failed: false))
         check(under() == "The total is made in `cart.ts`", "Done, what it found, by its first words: \(under() ?? "-")")
@@ -269,7 +273,7 @@ extension Tests {
         func height(_ items: [ChatItem]) -> CGFloat {
             NSHostingController(rootView: ChatToolGroup(conversation: conversation, items: items)).sizeThatFits(in: CGSize(width: 420, height: 9_000)).height
         }
-        let done = ChatBlock.of(chat.turns).lazy.compactMap { if case .tools(let items) = $0 { items.filter { $0.id != "b" } } else { nil } }.first ?? []
+        let done = items().filter { $0.id != "b" }
         check(height(group) == height(done) && height(group) > 26, "Its lines are as tall at work as when it is done")
     }
 
@@ -514,15 +518,91 @@ extension Tests {
         working.turnBegan = Date().addingTimeInterval(-14)
         state.show(work)
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        try render(window, "ChatView-ReadWork-" + suffix, CGSize(width: 1040, height: 1960))
-        try render(window, "ChatView-ReadWorkWindow-" + suffix, CGSize(width: 1040, height: 800))
-        try render(window, "ChatView-ReadWorkNarrow-" + suffix, CGSize(width: 740, height: 1700))
+        working.took[working.turns[0].id] = 724
+        working.meter.clock.asked["ask-edit-9"] = Date().addingTimeInterval(-250)
+        /// The chat alone, with a column of 420 points.
+        func narrow(_ chat: OpenChat, _ conversation: ChatSessionController, _ name: String, _ height: CGFloat) throws {
+            let view = ChatConversationView(state: state, chat: chat, conversation: conversation).environment(\.appearsActive, true)
+            try render(AnyView(view), "ChatView-\(name)Narrow-" + suffix, CGSize(width: 468, height: height))
+        }
+        let turn = working.turns[0].id
+        try render(window, "ChatView-ReadWork-" + suffix, CGSize(width: 1040, height: 900))
+        try narrow(work, working, "ReadWork", 980)
+        // Its work open, with a step of it.
+        working.folds.unfold(turn)
+        working.folds.toggle("edit-1", in: working.items)
+        try render(window, "ChatView-ReadWorkOpen-" + suffix, CGSize(width: 1040, height: 1560))
+        try narrow(work, working, "ReadWorkOpen", 1560)
         // The text two sizes larger, as View > Bigger makes it.
         terminals.setFontSize(TerminalFont.standard + 2)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        try render(window, "ChatView-ReadWorkBig-" + suffix, CGSize(width: 1040, height: 1960))
+        try render(window, "ChatView-ReadWorkBig-" + suffix, CGSize(width: 1040, height: 1660))
         terminals.setFontSize(TerminalFont.standard)
         terminals.close(work)
+
+        // The same turn before the person's eyes in three harnesses: quiet steps, a failure, an agent, and a command that runs long.
+        let build = (1 ... 172).map { "  dist/assets/chunk-\($0).js  \($0 % 9 + 1).\($0 % 10) kB" }.joined(separator: "\n") + "\n"
+        for harness in ["claude", "codex", "opencode"] {
+            var events = first.filter { event in
+                switch event {
+                case .turnEnded: false
+                case .text(let id, _): id != "say-2"
+                default: true
+                }
+            }
+            if harness == "claude" {
+                events += [.toolStarted(id: "agent", name: "Task", kind: .other, title: "Look for other totals"), .toolUpdated(id: "agent", ChatToolUpdate(status: .running)),
+                           .child(of: "agent", .toolStarted(id: "in-1", name: "Grep", kind: .search, title: "toFixed(2)")),
+                           .child(of: "agent", .toolFinished(id: "in-1", output: "a\nb", failed: false)),
+                           .child(of: "agent", .toolStarted(id: "in-2", name: "Read", kind: .read, title: folder + "/src/pages/receipt.tsx"))]
+            }
+            events += [.toolStarted(id: "long", name: "Bash", kind: .execute, title: "npm run build"), .toolInput(id: "long", #"{"command":"npm run build"}"#),
+                       .toolUpdated(id: "long", ChatToolUpdate(status: .running)), .toolOutputDelta(id: "long", build)]
+            let (live, going) = chat(harness, permission: .ask, turns: [("Find out why the discount is missing from the total and fix it.", events)])
+            spin { going.meter.clock.printed["long"] != nil }
+            going.thought["think-1"] = 9
+            going.turnBegan = Date().addingTimeInterval(-221)
+            going.meter.clock.began["long"] = Date().addingTimeInterval(-134)
+            going.meter.clock.printed["long"] = Date().addingTimeInterval(-74)
+            going.meter.clock.long = ["long"]
+            state.show(live)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            try render(window, "ChatView-ReadLive-\(harness)-" + suffix, CGSize(width: 1040, height: 1120))
+            try narrow(live, going, "ReadLive-" + harness, 1160)
+            terminals.close(live)
+        }
+
+        // A card that asks for a change of 600 lines, in a window of the usual height.
+        let report = DiffModel(path: folder + "/src/report.ts", hunks: readingChange(600).hunks)
+        let (asks, asking) = chat("claude", permission: .ask, turns: [("Write the report's rows out.", [.text(id: "say", "I'll write each row out, so that every total has its own name.")]
+            + edit("edit-long", report, answer: nil, finished: false))])
+        spin { asking.pendingApproval != nil }
+        state.show(asks)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "ChatView-ReadCard-" + suffix, CGSize(width: 1040, height: 760))
+        try narrow(asks, asking, "ReadCard", 760)
+        terminals.close(asks)
+
+        // What goes on: the prompt being read, with the time left, and a thought, closed and open.
+        let (now, thinks) = chat("claude", permission: .ask, turns: [("Why does the cart drop the discount?", [])])
+        thinks.turnBegan = Date().addingTimeInterval(-48)
+        for second in 0 ..< 4 {
+            thinks.meter.heard(EngineTurnActivity(reading: EngineTurnActivity.Reading(done: 12_400 + second, total: 31_000, left: Double(140 - second))), at: Date().addingTimeInterval(Double(second - 4)))
+        }
+        state.show(now)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "ChatView-ReadPrompt-" + suffix, CGSize(width: 1040, height: 420))
+        terminals.close(now)
+        let (mind, thinking) = chat("claude", permission: .ask, turns: [("Why does the cart drop the discount?",
+            read("read-1", "src/lib/cart.ts", 84) + [.thinkingDelta(id: "think", "The total is worked out in `cartTotal()`. It takes the subtotal and adds the shipping, and the discount is worked out before that but never used.\n\nSo the fix is one line. The rounding"  )])])
+        spin { thinking.transcript.item("think") != nil }
+        thinking.turnBegan = Date().addingTimeInterval(-74)
+        state.show(mind)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "ChatView-ReadThinking-" + suffix, CGSize(width: 1040, height: 420))
+        thinking.folds.flip("think")
+        try render(window, "ChatView-ReadThinkingOpen-" + suffix, CGSize(width: 1040, height: 420))
+        terminals.close(mind)
 
         // A model that thinks between its steps, with long paths and a refusal, in a narrow column: while it runs.
         let deep = "packages/storefront/src/components/checkout/summary/order-summary-discount-line-item.test.tsx"

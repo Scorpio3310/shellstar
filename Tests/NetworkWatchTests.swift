@@ -257,11 +257,11 @@ extension Tests {
               && launcher.contains("\n  network_proxy\n  engine_only\n  clear_of_project \"$1\"\n  exec \"${NET_FENCE[@]}\" /bin/zsh -fc 'trap - INT QUIT; cd \"$1\"")
               && launcher.contains("embedded_tool \"$@\" <&3 >&4 3<&- 4>&- &") && launcher.contains("embedded_tool \"$@\" <&0 &"),
               "In Terminal and in the window alike, the proxy variables are set in the subshell that becomes the harness, just before it does")
-        func ran(_ given: String) throws -> [String: String] {
+        func ran(_ given: String, _ theirs: [String: String] = ["HTTPS_PROXY": "http://corporate:3128", "NO_PROXY": "intranet"]) throws -> [String: String] {
             let process = Process(), output = Pipe()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
             process.arguments = ["-c", functions + "\n" + given + "\nnetwork_words; ( network_proxy; /usr/bin/env )"]
-            process.environment = ["PATH": "/usr/bin:/bin", "HTTPS_PROXY": "http://corporate:3128", "NO_PROXY": "intranet"]
+            process.environment = ["PATH": "/usr/bin:/bin"].merging(theirs) { $1 }
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
             try process.run()
@@ -285,6 +285,27 @@ extension Tests {
         }
         let none = try ran("")
         check(none["HTTPS_PROXY"] == "http://corporate:3128" && none["NODE_USE_ENV_PROXY"] == nil, "Without the app's words nothing changes")
+
+        // A proxy of the person's own: the chat's is asked about it, and hears of no name and password.
+        let asked = try StubServer()
+        defer { asked.stop() }
+        let own = "http://127.0.0.1:\(asked.port)", words = "export SHELLSTAR_NET_PROXY=\(own) SHELLSTAR_NET_NO_PROXY=localhost"
+        func heard() -> [String] { asked.bodies.withLock { let all = $0; $0 = []; return all } }
+        for (theirs, told) in [(["HTTPS_PROXY": "http://corporate:3128", "NO_PROXY": "intranet"], "http://corporate:3128\nintranet\n"),
+                               (["http_proxy": "http://me:s3cret@x@corporate:3128", "no_proxy": "a,b"], "http://@corporate:3128\na,b\n"),
+                               (["ALL_PROXY": "me:s3cret@corporate:3128"], "@corporate:3128\n\n")] {
+            asked.answers.withLock { $0 = ["POST /upstream": (200, "chain")] }
+            let chained = try ran(words, theirs), first = heard()
+            check(first == [told] && chained["HTTPS_PROXY"] == own && chained["all_proxy"] == own && chained["NO_PROXY"] == "localhost",
+                  "The chat's proxy is told of the person's, without a password, and goes on through it: \(first)")
+            asked.answers.withLock { $0 = ["POST /upstream": (200, "leave")] }
+            let kept = try ran(words, theirs), second = heard()
+            check(second == [told] && theirs.allSatisfy { kept[$0.key] == $0.value } && !kept.values.contains(own) && kept["NODE_USE_ENV_PROXY"] == nil,
+                  "One it can't go on through stays the chat's, as the person set it")
+            check(try ran(words + "; NET_BLOCKED=1", theirs)["HTTPS_PROXY"] == own, "With Block Internet the chat never keeps the person's")
+            _ = heard()
+        }
+        check(try ran(words, [:])["HTTPS_PROXY"] == own && heard().isEmpty, "Without a proxy of the person's nothing is asked")
     }
 
     // MARK: The proxy

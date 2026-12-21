@@ -812,8 +812,21 @@ network_words() {  # → NET_PROXY NET_NO_PROXY
 }
 
 # Puts the chat's proxy into the environment the harness starts with. Run in the subshell that becomes the harness.
+#
+# A proxy the person's shell files set is not lost: the app says whether the chat's proxy goes on through it, and the
+# chat's is used as ever, or, for one it cannot use, such as a SOCKS proxy, that the chat keeps the person's. It is told
+# the address without a name and a password, which stay here. A chat with Block Internet always gets its own proxy, as the
+# person's, when it runs on this Mac, would take the chat to the internet.
 network_proxy() {
+  local theirs
   [ -n "$NET_PROXY" ] || return 0
+  theirs=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}
+  if [ -n "$theirs" ]; then
+    theirs=$(printf '%s' "$theirs" | /usr/bin/sed -E 's#^([A-Za-z0-9+.-]+://)?[^/]*@#\1@#')
+    theirs=$(printf '%s\n%s\n' "$theirs" "${NO_PROXY:-${no_proxy:-}}" |
+      /usr/bin/curl -q -s --noproxy '*' --max-time 3 --data-binary @- "$NET_PROXY/upstream" 2>/dev/null)
+    [ "$theirs" != leave ] || ((NET_BLOCKED)) || return 0
+  fi
   export HTTPS_PROXY="$NET_PROXY" HTTP_PROXY="$NET_PROXY" ALL_PROXY="$NET_PROXY"
   export https_proxy="$NET_PROXY" http_proxy="$NET_PROXY" all_proxy="$NET_PROXY"
   export NO_PROXY="$NET_NO_PROXY" no_proxy="$NET_NO_PROXY" NODE_USE_ENV_PROXY=1

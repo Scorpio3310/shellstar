@@ -1,0 +1,849 @@
+import Foundation
+import Synchronization
+
+// The ACP engine on sessions recorded from the real harnesses in the VM, against a canned chat completions server:
+// Tests/Fixtures/acp. Each recording is two programs, "= <status>" between them: a new session, then the same one
+// loaded by its id in a program of its own. "> " lines are what the app wrote (a driver of the research's), "< " lines
+// the agent's, "! " lines its standard error, "# " notes. The engine is driven the way the Chat view drives it, and has
+// to write what the recording's app wrote, request for request.
+
+/// An ACP agent's side of one program of a recording, played to the engine.
+final class AcpScript: Sendable {
+    enum Step: Sendable, Equatable {
+        /// What the engine is to write next.
+        case app(String)
+        /// A line of the agent's standard output.
+        case agent(String)
+        /// A line of its standard error.
+        case error(String)
+    }
+    private struct State {
+        var steps: [Step]
+        var next = 0
+        /// The recording's ids of the app's requests, for the engine's.
+        var ids: [String: AcpJSON] = [:]
+        var log: [String] = []
+        var mismatches: [String] = []
+        var ended = false
+        var stops = 0
+    }
+    private let state: Mutex<State>
+    private let end: Int32?
+    let output: AsyncStream<ChatPipe.Output>
+    private let continuation: AsyncStream<ChatPipe.Output>.Continuation
+
+    init(_ steps: [Step], end: Int32? = nil) {
+        state = Mutex(State(steps: steps))
+        self.end = end
+        (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self)
+        state.withLock { play(&$0) }
+    }
+
+    /// The programs of a recording, each as its steps.
+    static func programs(_ name: String) throws -> [[Step]] {
+        let text = try String(contentsOfFile: "Tests/Fixtures/acp/" + name + ".jsonl", encoding: .utf8)
+        var programs: [[Step]] = [[]]
+        for line in text.split(separator: "\n") {
+            if line.hasPrefix("= ") { programs.append([]); continue }
+            if line.hasPrefix("> ") { programs[programs.count - 1].append(.app(String(line.dropFirst(2)))) }
+            if line.hasPrefix("< ") { programs[programs.count - 1].append(.agent(String(line.dropFirst(2)))) }
+            if line.hasPrefix("! ") { programs[programs.count - 1].append(.error(String(line.dropFirst(2)))) }
+        }
+        return programs.filter { !$0.isEmpty }
+    }
+
+    var connection: AcpEngine.Connection {
+        AcpEngine.Connection(output: output, send: { self.take($0) }, stop: { self.stop() })
+    }
+    var log: [String] { state.withLock { $0.log } }
+    var mismatches: [String] { state.withLock { $0.mismatches } }
+    var done: Bool { state.withLock { $0.next == $0.steps.count } }
+    var stops: Int { state.withLock { $0.stops } }
+    var position: Int { state.withLock { $0.next } }
+    /// The line of the app's the session waits at, nil once it waits for none.
+    var waiting: String? {
+        state.withLock { state in
+            guard !state.ended, state.next < state.steps.count, case .app(let line) = state.steps[state.next] else { return nil }
+            return line
+        }
+    }
+
+    private func take(_ data: Data) -> Bool {
+        state.withLock { state in
+            guard !state.ended else { return false }
+            let line = String(decoding: data, as: UTF8.self)
+            state.log.append(line)
+            guard state.next < state.steps.count, case .app(let expected) = state.steps[state.next] else {
+                state.mismatches.append("not in the session: " + line)
+                return true
+            }
+            if let problem = Self.differs(line, from: expected) { state.mismatches.append(problem) }
+            if let wanted = AcpJSON.parse(expected), wanted["method"] != nil, let id = wanted["id"],
+               let given = AcpJSON.parse(line)?["id"] {
+                state.ids[id.text] = given
+            }
+            state.next += 1
+            play(&state)
+            return true
+        }
+    }
+
+    /// What is wrong with a line the engine wrote, for the one the app wrote: a request of another method, or with
+    /// other words where they count; an answer to another request, or another answer.
+    static func differs(_ line: String, from expected: String) -> String? {
+        guard let wrote = AcpJSON.parse(line), let wanted = AcpJSON.parse(expected) else { return "unreadable: \(line)" }
+        let problem = "wanted \(expected), got \(line)"
+        if let method = wanted["method"] {
+            guard wrote["method"] == method, (wrote["id"] == nil) == (wanted["id"] == nil) else { return problem }
+            let have = wrote["params"], want = wanted["params"]
+            switch method.string {
+            case "session/prompt":
+                return Acp.text(have?["prompt"]) == Acp.text(want?["prompt"]) ? nil : problem
+            case "session/set_mode":
+                return have?["modeId"] == want?["modeId"] ? nil : problem
+            case "session/set_config_option":
+                return have?["configId"] == want?["configId"] && have?["value"] == want?["value"] ? nil : problem
+            case "session/load", "session/cancel":
+                return have?["sessionId"] == want?["sessionId"] ? nil : problem
+            default:
+                return nil
+            }
+        }
+        guard wrote["method"] == nil, wrote["id"] == wanted["id"] else { return problem }
+        if let outcome = wanted["result"]?["outcome"] {
+            return wrote["result"]?["outcome"] == outcome ? nil : problem
+        }
+        return wrote["error"]?["code"] == wanted["error"]?["code"] ? nil : problem
+    }
+
+    private func play(_ state: inout State) {
+        while state.next < state.steps.count {
+            switch state.steps[state.next] {
+            case .app: return
+            case .agent(let line): continuation.yield(.line(Self.renumber(line, state.ids)))
+            case .error(let line): continuation.yield(.errorLine(line))
+            }
+            state.next += 1
+        }
+        if let end, !state.ended {
+            state.ended = true
+            continuation.yield(.ended(end))
+            continuation.finish()
+        }
+    }
+
+    private func stop() {
+        state.withLock { state in
+            state.log.append("<stop>")
+            state.stops += 1
+            guard !state.ended else { return }
+            state.ended = true
+            continuation.yield(.ended(128 + SIGHUP))
+            continuation.finish()
+        }
+    }
+
+    /// An answer under the engine's id for the request the recording numbered otherwise.
+    private static func renumber(_ line: String, _ ids: [String: AcpJSON]) -> Data {
+        guard case .object(var members)? = AcpJSON.parse(line), members["method"] == nil, let id = members["id"],
+              let given = ids[id.text] else { return Data(line.utf8) }
+        members["id"] = given
+        return Data(AcpJSON.object(members).text.utf8)
+    }
+}
+
+/// What an engine says, added up as the Chat view adds it up.
+final class AcpWatch: Sendable {
+    private struct State {
+        var chat: ChatTranscript
+        var events: [ChatEvent] = []
+        var done = false
+    }
+    private let state: Mutex<State>
+
+    init(_ engine: AcpEngine, folder: String = acpProject, permission: ChatPermission = .ask) {
+        state = Mutex(State(chat: ChatTranscript(session: ChatSession(harness: engine.harness, folder: folder, model: "demo-model",
+                                                                      permission: permission))))
+        let events = engine.events
+        Task.detached { [self] in
+            for await event in events { state.withLock { $0.events.append(event); $0.chat.apply(event) } }
+            state.withLock { $0.done = true }
+        }
+    }
+    var chat: ChatTranscript { state.withLock { $0.chat } }
+    var events: [ChatEvent] { state.withLock { $0.events } }
+    var done: Bool { state.withLock { $0.done } }
+
+    /// Waits until no event has come for a moment.
+    func quiet(_ still: Duration = .milliseconds(40), limit: Duration = .seconds(3)) async {
+        let clock = ContinuousClock(), end = clock.now + limit
+        var count = events.count, since = clock.now
+        while clock.now < end, !done {
+            try? await Task.sleep(for: .milliseconds(5))
+            let now = events.count
+            if now != count { count = now; since = clock.now } else if clock.now - since >= still { return }
+        }
+    }
+    @discardableResult
+    func wait(_ limit: Duration = .seconds(5), until enough: @Sendable (ChatTranscript) -> Bool = { _ in false }) async -> ChatTranscript {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while clock.now < end {
+            let (chat, done) = state.withLock { ($0.chat, $0.done) }
+            if enough(chat) || done { return chat }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return chat
+    }
+}
+
+let acpProject = "/Users/someone/shellstar-check/chat-spike/harnesses/proj"
+
+/// A program of a recording played to an engine, and what came of it.
+private struct AcpReplay {
+    var script: AcpScript
+    var watch: AcpWatch
+    var engine: AcpEngine
+    var chat: ChatTranscript { watch.chat }
+    var faithful: Bool { script.mismatches.isEmpty && script.done }
+    var problems: String { "\(script.mismatches.prefix(3)); done \(script.done) at \(script.position)" }
+}
+
+/// The session's answer in a program: to session/new or session/load.
+private func acpOpened(_ steps: [AcpScript.Step]) -> AcpJSON? {
+    var asked: AcpJSON?
+    for step in steps {
+        switch step {
+        case .app(let line):
+            if let value = AcpJSON.parse(line), ["session/new", "session/load"].contains(value["method"]?.string ?? "") { asked = value["id"] }
+        case .agent(let line):
+            if let asked, let value = AcpJSON.parse(line), value["method"] == nil, value["id"] == asked { return value["result"] }
+        case .error: break
+        }
+    }
+    return nil
+}
+
+/// Plays a program of a recording to an engine, doing at each line of the app's what the person did then. What the
+/// research's driver asked that the Chat view has no call for is left out with its answer: the list of sessions, a
+/// model that is the one the session runs, options the composer does not show, a mode by its option where the
+/// session has modes of its own. `resume` loads the session the recording loads.
+private func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [[String]] = [["Violet"]]) async throws -> AcpReplay {
+    var steps = try AcpScript.programs(name)[program]
+    let opened = acpOpened(steps)
+    let offer = opened.map(Acp.Offer.init) ?? Acp.Offer()
+    let skipped = steps.compactMap { step -> AcpJSON? in
+        guard case .app(let line) = step, let value = AcpJSON.parse(line), let method = value["method"]?.string else { return nil }
+        switch method {
+        case "session/list", "session/set_model": return value["id"]
+        case "session/set_config_option":
+            let option = offer.options.first { $0.id == value["params"]?["configId"]?.string }
+            switch option?.category {
+            case "mode" where offer.modes.isEmpty: return nil
+            case "thought_level" where (option?.choices.count ?? 0) > 1: return nil
+            default: return value["id"]
+            }
+        default: return nil
+        }
+    }
+    steps = steps.filter { step in
+        switch step {
+        case .app(let line):
+            guard let value = AcpJSON.parse(line), value["method"] != nil, let id = value["id"] else { return true }
+            return !skipped.contains(id)
+        case .agent(let line):
+            guard let value = AcpJSON.parse(line), value["method"] == nil, let id = value["id"] else { return true }
+            return !skipped.contains(id)
+        case .error: return true
+        }
+    }
+    let loaded: String? = steps.lazy.compactMap { step -> String? in
+        guard case .app(let line) = step, let value = AcpJSON.parse(line), value["method"]?.string == "session/load" else { return nil }
+        return value["params"]?["sessionId"]?.string
+    }.first
+    let mode = offer.mode ?? offer.option("mode")?.current ?? "ask"
+    let script = AcpScript(steps)
+    let engine = AcpEngine(harness: harness, messages: "message", grace: .seconds(30)) { _, _ in script.connection }
+    let watch = AcpWatch(engine, permission: ChatPermission(rawValue: mode))
+    try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: ChatPermission(rawValue: mode), resume: loaded))
+    var rounds = 0
+    while let line = script.waiting, rounds < 300 {
+        rounds += 1
+        let at = script.position
+        await watch.quiet()
+        // The engine wrote it by itself meanwhile, as its refusals.
+        if script.position != at { continue }
+        let before = script.position
+        let value = AcpJSON.parse(line)
+        switch value?["method"]?.string {
+        case "session/prompt"?:
+            try await engine.send(ChatUserMessage(text: Acp.text(value?["params"]?["prompt"]) ?? ""))
+        case "session/cancel"?:
+            await engine.interrupt()
+        case "session/set_mode"?:
+            try await engine.setMode(value?["params"]?["modeId"]?.string ?? "")
+        case "session/set_config_option"?:
+            let id = value?["params"]?["configId"]?.string, said = value?["params"]?["value"]?.string ?? ""
+            if offer.options.first(where: { $0.id == id })?.category == "mode" { try await engine.setMode(said) }
+            else { try await engine.setEffort(said) }
+        case nil where value?["error"] != nil:
+            break  // the engine refuses what it has no answer to by itself
+        case nil:
+            let outcome = value?["result"]?["outcome"]
+            if let question = watch.chat.pendingQuestion?.id {
+                try await engine.answer(question, with: outcome?["optionId"]?.string == "cancel" ? [] : answers)
+            } else if let asked = watch.chat.pendingApproval?.id, let choice = outcome?["optionId"]?.string {
+                try await engine.respond(to: asked, choosing: choice)
+            } else {
+                throw ChatEngineError.refused("nothing waits for \(line)")
+            }
+        default:
+            throw ChatEngineError.unsupported("replay \(line)")
+        }
+        let clock = ContinuousClock(), end = clock.now + .seconds(5)
+        while script.position == before, script.waiting != nil {
+            guard clock.now < end else {
+                throw ChatEngineError.refused("the engine did not write \(line); it wrote \(script.log.suffix(2)); \(script.mismatches.prefix(2)); events \(watch.events.suffix(3))")
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+    await watch.quiet()
+    return AcpReplay(script: script, watch: watch, engine: engine)
+}
+
+private extension ChatTranscript {
+    var acpItems: [ChatItem] { turns.flatMap(\.items) }
+    var acpUsers: [String] { acpItems.compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
+    var acpTexts: [String] { acpItems.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } } }
+    var acpThinking: [String] { acpItems.compactMap { if case .thinking(let thought) = $0.content { thought.text } else { nil } } }
+    var acpCalls: [ChatToolCall] { acpItems.compactMap { if case .tool(let call) = $0.content { call } else { nil } } }
+    var acpApprovals: [ChatApproval] { acpItems.compactMap { if case .approval(let approval) = $0.content { approval } else { nil } } }
+    var acpQuestions: [ChatQuestion] { acpItems.compactMap { if case .question(let question) = $0.content { question } else { nil } } }
+    var acpPlans: [[ChatTodo]] { acpItems.compactMap { if case .plan(let todos) = $0.content { todos } else { nil } } }
+    var acpNotices: [ChatNote] { acpItems.compactMap { if case .notice(let note) = $0.content { note } else { nil } } }
+}
+
+/// The person's messages of the recordings' first program, in order.
+private let acpAsked = ["Say hello", "[think] Think about it first", "[cmd echo made-by-the-harness > made.txt && echo made] Run it",
+                        "[write written.txt] Write the file", "[edit edit-me.txt] Edit the file",
+                        "[cmd echo refused > refused.txt] Run this one too", "[todo] Plan the work", "[ask] Ask me which colour",
+                        "[slow] Write a long answer", "Say hello after the stop"]
+
+extension Tests {
+    static func acp() async throws {
+        acpWords()
+        acpOptions()
+        acpTools()
+        try acpPrompts()
+        try await acpCopilot()
+        try await acpQwen()
+        try await acpVibe()
+        try await acpOmp()
+        try await acpGoose()
+        try await acpOpenCode()
+        try await acpHermes()
+        try await acpCrossLoads()
+        try await acpStopFallback()
+        try await acpEnds()
+        try await acpModelRelaunch()
+        try await acpModeKept()
+    }
+
+    /// Reading and writing the protocol's lines.
+    static func acpWords() {
+        check(Acp.read(Data(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#.utf8))
+              == .response(id: 3, .success(.object(["stopReason": .string("end_turn")]))), "acp: a response")
+        check(Acp.read(Data(#"{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"bad"}}"#.utf8))
+              == .response(id: 4, .failure(Acp.Failure(code: -32602, message: "bad"))), "acp: an error response")
+        check(Acp.read(Data(#"{"jsonrpc":"2.0","id":"a-b","method":"session/request_permission","params":{}}"#.utf8))
+              == .request(id: .string("a-b"), method: "session/request_permission", params: .object([:])), "acp: a request with a string id")
+        check(Acp.read(Data(#"{"jsonrpc":"2.0","method":"session/update","params":{"x":1}}"#.utf8))
+              == .notification(method: "session/update", params: .object(["x": .number(1)])), "acp: a notification")
+        check(Acp.read(Data("INFO  2026-12-21 service=bus".utf8)) == .unreadable, "acp: a log line is no message")
+        check(Acp.read(Data(#"[1,2]"#.utf8)) == .unreadable, "acp: an array is no message")
+        let request = AcpJSON.parse(String(decoding: Acp.request(7, "session/new", .object(["cwd": .string("/p")])), as: UTF8.self))
+        check(request?["id"]?.int == 7 && request?["method"]?.string == "session/new" && request?["jsonrpc"]?.string == "2.0",
+              "acp: a request line")
+        let refused = AcpJSON.parse(String(decoding: Acp.error(.string("x"), code: Acp.notFound, "Method not found: fs/read"), as: UTF8.self))
+        check(refused?["id"]?.string == "x" && refused?["error"]?["code"]?.int == -32601, "acp: a refusal keeps the agent's id")
+        check(AcpHarness.words("copilot") == ["--acp", "--stdio"] && AcpHarness.words("qwen") == ["--acp"]
+              && AcpHarness.words("goose") == ["acp"] && AcpHarness.words("omp").prefix(2) == ["--mode", "acp"]
+              && AcpHarness.words("claude").isEmpty, "acp: the words that start each agent")
+        let hello = Acp.initialize(name: "shellstar", title: "Shellstar", version: "1")
+        check(hello["clientCapabilities"]?["terminal"]?.bool == false && hello["clientCapabilities"]?["fs"]?["writeTextFile"]?.bool == false
+              && hello["protocolVersion"]?.int == 1, "acp: the app offers no files and no terminals")
+    }
+
+    /// Modes, models and approval choices in the app's words.
+    static func acpOptions() {
+        check(AcpHarness.engineModel("shellstar/demo-model", name: "x", harness: "copilot") == "demo-model"
+              && AcpHarness.engineModel("auto", name: "Auto", harness: "copilot") == nil
+              && AcpHarness.engineModel("omlx/qwen", name: "", harness: "opencode") == "qwen"
+              && AcpHarness.engineModel("opencode/big-pickle", name: "", harness: "opencode") == nil
+              && AcpHarness.engineModel("custom:omlx:demo-model", name: "", harness: "hermes") == "demo-model"
+              && AcpHarness.engineModel("openrouter:demo-model", name: "", harness: "hermes") == nil, "acp: provider models")
+        check(AcpHarness.engineModel("$runtime|openai|demo-model(openai)", name: "demo-model", harness: "qwen") == "demo-model"
+              && AcpHarness.engineModel("custom:demo-model", name: "", harness: "hermes") == "demo-model"
+              && AcpHarness.engineModel("shellstar-0123", name: "demo-model", harness: "vibe") == "demo-model"
+              && AcpHarness.engineModel("mistral-large-4-0", name: "Mistral Large", harness: "vibe") == nil, "acp: each harness's names")
+        check(AcpHarness.engineModel("demo-model", name: "", harness: "goose", current: "demo-model") == "demo-model"
+              && AcpHarness.engineModel("gpt-6.2-sol", name: "", harness: "goose", current: "demo-model") == nil,
+              "acp: Goose's own list of its provider's models is no engine's")
+        check(AcpHarness.nearest("yolo") == .bypass && AcpHarness.nearest("auto-edit") == .acceptEdits && AcpHarness.nearest("plan") == .plan
+              && AcpHarness.nearest("smart_approve") == .auto && AcpHarness.nearest("build") == .ask && AcpHarness.nearest("x") == nil,
+              "acp: the app's mode nearest to an agent's")
+        let mode = AcpHarness.mode("dont_ask", name: "Don't Ask", description: nil, harness: "hermes")
+        check(mode.description?.contains("Runs commands without asking") == true, "acp: Hermes's modes say that it runs commands")
+        check(AcpHarness.mode("turbo", name: "turbo", description: "", harness: "copilot").description == nil, "acp: an unknown mode")
+        check(ChatApprovalChoice.options(for: [.allowOnce, .allowAlways, .allowAlways, .rejectOnce]) == [.once, .session, .always, .deny],
+              "acp: two kinds of always are the session and from now on")
+        check(AcpHarness.label("allow_once", id: "allow_once") == nil && AcpHarness.label(" Deny ", id: "reject_once") == "Deny",
+              "acp: an option named by its id gets the app's words")
+        check(AcpHarness.terminalWords("qwen", permission: ChatPermission(rawValue: "auto-edit")) == ["--approval-mode", "auto-edit"]
+              && AcpHarness.terminalWords("copilot", permission: .plan) == ["--mode", "plan"]
+              && AcpHarness.terminalWords("copilot", permission: ChatPermission(rawValue: "https://agentclientprotocol.com/protocol/session-modes#agent")).isEmpty
+              && AcpHarness.terminalWords("vibe", permission: .bypass) == ["--approval-policy", "auto-approve"]
+              && AcpHarness.terminalWords("opencode", permission: .plan) == ["--agent", "plan"]
+              && AcpHarness.terminalWords("goose", permission: .ask).isEmpty, "acp: the terminal's words for the chat's mode")
+        let local = "local-9621635fd7a3f19d2ef2519336fa4e5770baa8f5e1db2b08e4dbf2f69d53d8d5"
+        check(HermesStore.names(local) && Harness.named("hermes").arguments(.resume, session: local) == ["--resume", local]
+              && !HermesStore.names("local-9621635FD7A3F19D") && !HermesStore.names("local-0123") && !HermesStore.names(local + "0")
+              && !HermesStore.names("local-0123456789abcdef;id") && KeptChat.named(local),
+              "acp: Hermes Agent 1.0's ids, its terminal's and its ACP agent's, go on in the other")
+        check(ChatSurface.offered("copilot") && ChatSurface.offered("hermes") && !ChatSurface.offered("openclaw") && !ChatSurface.offered("pi"),
+              "acp: the harnesses in the Chat view")
+        let commands = Acp.commands(.array([.object(["name": .string("model"), "description": .string("Pick")]),
+                                            .object(["name": .string("/review"), "input": .object(["hint": .string("[pr]")])]),
+                                            .object(["name": .string("model")]), .object(["name": .string("two words")])]))
+        check(commands.map(\.name) == ["model", "review"] && commands[0].kind == .app(.model) && commands[1].argumentHint == "[pr]"
+              && commands[1].kind == .engine, "acp: the agent's commands")
+    }
+
+    /// What tool calls say beyond their content.
+    static func acpTools() {
+        check(Acp.kind(named: "shell") == .execute && Acp.kind(named: "read_image") == .read && Acp.kind(named: "todowrite") == .other
+              && Acp.kind(named: "run_shell_command") == .execute && Acp.kind(named: "enter_plan_mode") == .other
+              && Acp.kind(named: "write_file") == .edit && Acp.kind(named: "vibe.todo") == .other, "acp: a tool's kind by its name")
+        let written = AcpHarness.diffs(input: .object(["path": .string("/p/a.txt"), "content": .string("one\n")]), output: nil)
+        check(written.count == 1 && written[0].path == "/p/a.txt", "acp: a write's diff from its input")
+        let replaced = AcpHarness.diffs(input: .object(["path": .string("/p/a.txt"), "before": .string("a"), "after": .string("b")]), output: nil)
+        check(replaced.count == 1, "acp: Goose's edit's diff from its input")
+        check(AcpHarness.diffs(input: .object(["input": .string("x")]), output: nil).isEmpty, "acp: no diff without a file")
+        let unified = "--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-one\n+two\n"
+        check(!AcpHarness.diffs(input: .object(["input": .string("x")]),
+                                output: .object(["details": .object(["diff": .string(unified), "resolvedPath": .string("/p/x.txt")])])).isEmpty,
+              "acp: Oh My Pi's diff in its raw output")
+        check(AcpHarness.todos(tool: "todowrite", input: .object(["todos": .array([.object(["content": .string("A"), "status": .string("completed")])])]))
+              == [ChatTodo(text: "A", status: .done)], "acp: OpenCode's to-do list")
+        check(AcpHarness.todos(tool: "todo", input: .object(["op": .string("init")])) == nil, "acp: a to-do tool without a list")
+        let asked = AcpHarness.question(.object(["_meta": .object(["qwenInteractionKind": .string("user_question")]),
+                                                 "rawInput": .object(["questions": .array([.object([
+                                                     "question": .string("Which?"), "header": .string("Colour"),
+                                                     "options": .array([.object(["label": .string("Violet"), "description": .string("")])])])])])]))
+        check(asked == [ChatQuestion.Part(header: "Colour", text: "Which?", choices: [ChatQuestion.Choice(label: "Violet", detail: nil)])],
+              "acp: Qwen Code's question")
+        check(AcpHarness.question(.object(["kind": .string("execute")])) == nil, "acp: an approval is no question")
+    }
+
+    /// The person's message as content blocks: pictures where the agent takes them, links otherwise.
+    static func acpPrompts() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("acp-prompt-\(getpid())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let picture = folder.appendingPathComponent("shot.png")
+        try Data([0x89, 0x50, 0x4e, 0x47]).write(to: picture)
+        var agent = Acp.Agent()
+        agent.images = true
+        let message = ChatUserMessage(text: "Look", attachments: [ChatAttachment(path: picture.path, kind: .image),
+                                                                    ChatAttachment(path: "/p/notes.md", kind: .file)])
+        let blocks = try AcpEngine.prompt(message, agent: agent)
+        check(blocks.count == 3 && blocks[0]["text"]?.string == "Look" && blocks[1]["type"]?.string == "image"
+              && blocks[1]["mimeType"]?.string == "image/png" && blocks[1]["data"]?.string == "iVBORw=="
+              && blocks[2]["type"]?.string == "resource_link" && blocks[2]["uri"]?.string == "file:///p/notes.md",
+              "acp: a picture and a file")
+        agent.images = false
+        check(try AcpEngine.prompt(message, agent: agent)[1]["type"]?.string == "resource_link", "acp: a picture as a link to an agent without pictures")
+        check((try? AcpEngine.prompt(ChatUserMessage(text: ""), agent: agent)) == nil, "acp: an empty message is refused")
+    }
+
+    static func acpCopilot() async throws {
+        let run = try await acpReplayed("copilot", "copilot")
+        check(run.faithful, "copilot: the engine writes what the app wrote: \(run.problems)")
+        let chat = run.chat
+        check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "copilot: the person's messages: \(chat.acpUsers)")
+        check(!chat.acpThinking.isEmpty, "copilot: thinking")
+        let command = chat.acpCalls.first { $0.kind == .execute }
+        check(command?.status == .done && command?.output.contains("made") == true, "copilot: the command ran: \(String(describing: command))")
+        let edit = chat.acpCalls.first { $0.kind == .edit && !$0.diffs.isEmpty }
+        check(edit != nil, "copilot: an edit with its diff")
+        let approvals = chat.acpApprovals
+        check(approvals.count == 3 && approvals[0].offered.map(\.label) == ["Allow once", "Deny"]
+              && approvals[0].taken?.id == "allow_once" && approvals[0].resolution == .chosen(.once), "copilot: the first approval")
+        check(approvals[1].offered.map(\.id) == ["allow_once", "allow_always", "reject_once"] && approvals[1].options == [.once, .session, .deny],
+              "copilot: Always allow is for the session")
+        check(approvals[2].taken?.id == "reject_once" && approvals[2].resolution == .chosen(.deny), "copilot: the refused one")
+        check(chat.turns.contains { $0.stop == .cancelled }, "copilot: the stopped turn")
+        check(run.engine.modes.count == 3 && run.engine.models.map(\.engineModel) == ["demo-model"] && run.engine.efforts.isEmpty,
+              "copilot: its modes, and its model on the engine alone")
+        check(chat.commands.contains { $0.name == "skills" } && chat.commands.contains { $0.name == "model" && $0.kind == .app(.model) },
+              "copilot: its commands")
+        check(chat.title == "Say hello", "copilot: the conversation's name")
+        check(run.watch.events.contains(.session(id: nil, model: nil, permission: ChatPermission(rawValue: "https://agentclientprotocol.com/protocol/session-modes#plan"))),
+              "copilot: the plan mode was set")
+        check(chat.usage?.context != nil && chat.usage?.window != nil, "copilot: the context it takes")
+        await run.engine.stop()
+
+        let loaded = try await acpReplayed("copilot", "copilot", program: 1)
+        check(loaded.faithful, "copilot: loading writes what the app wrote: \(loaded.problems)")
+        let users = loaded.chat.acpUsers
+        check(Array(users.prefix(acpAsked.count)) == acpAsked && users.last == "After resuming, say hello",
+              "copilot: the loaded conversation, message for message: \(users)")
+        check(loaded.chat.acpCalls.allSatisfy { $0.status != .pending && $0.status != .running }, "copilot: the loaded calls are over")
+        check(loaded.chat.turns.dropLast().allSatisfy { !$0.open }, "copilot: the loaded turns are over")
+        await loaded.engine.stop()
+
+        let edit2 = try await acpReplayed("copilot", "copilot-edit")
+        check(edit2.faithful, "copilot: the edit: \(edit2.problems)")
+        check(edit2.chat.acpCalls.contains { $0.kind == .edit && $0.status == .done && !$0.diffs.isEmpty }, "copilot: the edit's diff")
+        await edit2.engine.stop()
+    }
+
+    static func acpQwen() async throws {
+        let run = try await acpReplayed("qwen", "qwen")
+        check(run.faithful, "qwen: the engine writes what the app wrote: \(run.problems)")
+        let chat = run.chat
+        check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "qwen: the person's messages: \(chat.acpUsers)")
+        check(chat.acpQuestions.count == 1 && chat.acpQuestions[0].parts.first?.choices.map(\.label) == ["Violet", "Coral"]
+              && chat.acpQuestions[0].resolution == .answered([["Violet"]]), "qwen: its question, answered")
+        let answer = run.script.log.compactMap(AcpJSON.parse).first { $0["result"]?["answers"] != nil }
+        check(answer?["result"]?["answers"]?["0"]?.string == "Violet" && answer?["result"]?["outcome"]?["optionId"]?.string == "proceed_once",
+              "qwen: the answer in Qwen Code's field")
+        let approvals = chat.acpApprovals
+        check(approvals.count == 2 && approvals[0].offered.count == 3 && approvals[0].options == [.once, .deny]
+              && approvals[0].detail?.contains("echo made-by-the-harness") == true, "qwen: its approval, with the command")
+        check(approvals[1].taken?.id == "cancel", "qwen: Reject")
+        check(chat.acpCalls.contains { $0.kind == .execute && $0.status == .done }, "qwen: the command")
+        check(chat.usage?.input != nil, "qwen: the tokens of each request")
+        check(run.engine.modes.map(\.id) == ["plan", "default", "auto-edit", "auto", "yolo"], "qwen: its modes")
+        await run.engine.stop()
+
+        let loaded = try await acpReplayed("qwen", "qwen", program: 1)
+        check(loaded.faithful, "qwen: loading: \(loaded.problems)")
+        check(Array(loaded.chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "qwen: the loaded conversation: \(loaded.chat.acpUsers)")
+        await loaded.engine.stop()
+    }
+
+    static func acpVibe() async throws {
+        let run = try await acpReplayed("vibe", "vibe")
+        check(run.faithful, "vibe: the engine writes what the app wrote: \(run.problems)")
+        let chat = run.chat
+        check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "vibe: the person's messages: \(chat.acpUsers)")
+        let approvals = chat.acpApprovals
+        check(approvals.count == 2 && approvals[0].options == [.once, .session, .always, .deny]
+              && approvals[0].summary.contains("echo made-by-the-harness"), "vibe: its approval, about its command: \(approvals.first.map(\.summary) ?? "")")
+        check(chat.acpCalls.contains { $0.kind == .edit && !$0.diffs.isEmpty }, "vibe: an edit's diff")
+        check(chat.acpCalls.contains { $0.kind == .execute && $0.status == .failed }, "vibe: the refused command failed")
+        check(run.engine.efforts == ["off", "low", "medium", "high", "max"] && run.engine.models.map(\.engineModel) == ["demo-model"],
+              "vibe: its efforts, and its model on the engine alone: \(run.engine.models)")
+        await run.engine.stop()
+        let loaded = try await acpReplayed("vibe", "vibe", program: 1)
+        check(loaded.faithful, "vibe: loading: \(loaded.problems)")
+        check(Array(loaded.chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "vibe: the loaded conversation: \(loaded.chat.acpUsers)")
+        await loaded.engine.stop()
+    }
+
+    static func acpOmp() async throws {
+        let run = try await acpReplayed("omp", "omp")
+        check(run.faithful, "omp: the engine writes what the app wrote: \(run.problems)")
+        let chat = run.chat
+        check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "omp: the person's messages: \(chat.acpUsers)")
+        check(chat.acpApprovals.count == 4 && chat.acpApprovals.allSatisfy { !$0.summary.isEmpty }, "omp: its approvals, each said")
+        check(chat.acpCalls.contains { $0.kind == .edit && $0.status == .done && !$0.diffs.isEmpty }, "omp: the write's diff from its input")
+        check(chat.acpCalls.contains { $0.kind == .edit && $0.status == .failed }, "omp: the edit it could not make")
+        await run.engine.stop()
+        let loaded = try await acpReplayed("omp", "omp", program: 1)
+        check(loaded.faithful, "omp: loading: \(loaded.problems)")
+        check(Array(loaded.chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "omp: the loaded conversation: \(loaded.chat.acpUsers)")
+        await loaded.engine.stop()
+    }
+
+    static func acpGoose() async throws {
+        let run = try await acpReplayed("goose", "goose")
+        check(run.faithful, "goose: the engine writes what the app wrote: \(run.problems)")
+        let chat = run.chat
+        check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "goose: the person's messages: \(chat.acpUsers)")
+        let approvals = chat.acpApprovals
+        check(approvals.count == 5 && approvals[0].offered.allSatisfy { $0.label == nil } && approvals[0].kind == .execute
+              && approvals[0].summary == "Run echo made-by-the-harness > made.txt && echo made",
+              "goose: its approvals in the app's words: \(approvals.first.map(\.summary) ?? "")")
+        check(chat.acpCalls.contains { $0.kind == .execute } && chat.acpCalls.contains { $0.kind == .edit && !$0.diffs.isEmpty },
+              "goose: kinds by the tools' names, and an edit's diff")
+        check(run.engine.models.map(\.id) == ["demo-model"] && run.engine.efforts.isEmpty, "goose: only the model it runs, and no efforts")
+        await run.engine.stop()
+        let loaded = try await acpReplayed("goose", "goose", program: 1)
+        check(loaded.faithful, "goose: loading: \(loaded.problems)")
+        check(Array(loaded.chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "goose: the loaded conversation: \(loaded.chat.acpUsers)")
+        await loaded.engine.stop()
+    }
+
+    static func acpOpenCode() async throws {
+        let run = try await acpReplayed("opencode", "opencode")
+        check(run.faithful, "opencode: the engine writes what the app wrote: \(run.problems)")
+        let chat = run.chat
+        check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "opencode: the person's messages: \(chat.acpUsers)")
+        check(chat.acpApprovals.count == 4 && chat.acpApprovals[0].offered.map(\.id) == ["once", "always", "reject"]
+              && chat.acpApprovals[3].taken?.id == "reject", "opencode: its approvals")
+        check(chat.acpPlans.contains { $0.map(\.text) == ["Write the tests", "Make them pass"] }, "opencode: its to-do list")
+        check(run.engine.models.map(\.engineModel) == ["demo-model"], "opencode: its free models are left out: \(run.engine.models)")
+        check(run.engine.efforts == ["low", "medium", "high", "default"] && run.engine.modes.map(\.id) == ["build", "plan"],
+              "opencode: efforts and modes from its options")
+        await run.engine.stop()
+        let loaded = try await acpReplayed("opencode", "opencode", program: 1)
+        check(loaded.faithful, "opencode: loading: \(loaded.problems)")
+        check(Array(loaded.chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "opencode: the loaded conversation: \(loaded.chat.acpUsers)")
+        await loaded.engine.stop()
+    }
+
+    static func acpHermes() async throws {
+        let run = try await acpReplayed("hermes", "hermes")
+        check(run.faithful, "hermes: the engine writes what the app wrote: \(run.problems)")
+        let chat = run.chat
+        check(Array(chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "hermes: the person's messages: \(chat.acpUsers)")
+        let approval = chat.acpApprovals.first
+        check(chat.acpApprovals.count == 1 && approval?.kind == .edit && approval?.offered.map(\.label) == ["Allow once", "Deny"],
+              "hermes: its edit approval")
+        let asked = chat.acpCalls.first { $0.title.hasPrefix("Approve edit") }
+        check(asked?.status == .done && asked?.diffs.isEmpty == false, "hermes: the approval's card shows the diff, and ends")
+        check(run.engine.efforts.contains("max") && run.engine.modes.map(\.id) == ["default", "accept_edits", "dont_ask"],
+              "hermes: its efforts and modes")
+        await run.engine.stop()
+        let loaded = try await acpReplayed("hermes", "hermes", program: 1)
+        check(loaded.faithful, "hermes: loading: \(loaded.problems)")
+        check(Array(loaded.chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "hermes: the loaded conversation: \(loaded.chat.acpUsers)")
+        await loaded.engine.stop()
+        let edit = try await acpReplayed("hermes", "hermes-edit")
+        check(edit.faithful, "hermes: the edit: \(edit.problems)")
+        await edit.engine.stop()
+    }
+
+    /// A session the harness's terminal began, loaded in the Chat view by its id.
+    static func acpCrossLoads() async throws {
+        for (harness, name) in [("copilot", "copilot-cross"), ("qwen", "qwen-cross"), ("vibe", "vibe-cross"), ("omp", "omp-cross"),
+                                ("goose", "goose-cross"), ("opencode", "opencode-cross"), ("hermes", "hermes-termload")] {
+            let programs = try AcpScript.programs(name)
+            guard let index = programs.firstIndex(where: { steps in
+                steps.contains { if case .app(let line) = $0 { line.contains(#""session/load""#) } else { false } }
+            }) else { check(false, "\(name): a load"); return }
+            let run = try await acpReplayed(harness, name, program: index)
+            check(run.faithful, "\(name): loading the terminal's session: \(run.problems)")
+            check(run.chat.acpUsers.count >= 2 && run.chat.acpUsers.last == "After resuming, say hello"
+                  && run.chat.acpTexts.count >= 2, "\(name): its turns and the new one: \(run.chat.acpUsers)")
+            await run.engine.stop()
+        }
+    }
+
+    /// An agent that goes on after the turn was stopped has its program ended, with a notice.
+    static func acpStopFallback() async throws {
+        let session = #"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+            .agent(session),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Go"}]}}"#),
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}}}"#),
+            .app(#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#),
+        ])
+        let engine = AcpEngine(harness: "opencode", grace: .milliseconds(100)) { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.quiet()
+        await engine.interrupt()
+        let chat = await watch.wait(.seconds(3))
+        check(script.stops == 1 && watch.done, "acp: the program that went on was ended")
+        check(chat.acpNotices.contains { $0.level == .warning && $0.text.contains("did not stop") }, "acp: with a notice")
+        check(chat.turns.last?.stop == .cancelled, "acp: the turn was stopped")
+    }
+
+    /// A program that ends in an error says why; requests the app has no answer to are refused at once.
+    static func acpEnds() async throws {
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+            .agent("not json, a log line"),
+            .agent(#"{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{"path":"/etc/hosts"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"x"}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+            .error("Error: no provider configured"),
+        ], end: 1)
+        let engine = AcpEngine(harness: "qwen") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        let started: Bool
+        do { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)); started = true } catch { started = false }
+        let chat = await watch.wait(.seconds(3))
+        check(!started && watch.done && script.mismatches.isEmpty, "acp: a program that ends as it starts: \(script.mismatches)")
+        check(chat.acpNotices.contains { $0.text.contains("no provider configured") }, "acp: says what it wrote last: \(watch.events)")
+        check(watch.events.contains(.ended(error: "Qwen Code ended with exit status 1.")), "acp: and how it ended: \(watch.events.last.map { "\($0)" } ?? "")")
+    }
+
+    /// A model the agent does not offer starts the program again on it, on the same session, quietly.
+    static func acpModelRelaunch() async throws {
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        let first = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/demo-model","options":[{"value":"shellstar/demo-model","name":"demo-model"}]}]}}"#),
+        ])
+        let second = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"initialize"}"#), .agent(#"{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":4,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Earlier"}}}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"shellstar/big","options":[{"value":"shellstar/big","name":"big"}]}]}}"#),
+        ])
+        let starts = Mutex<[ChatStart]>([])
+        let engine = AcpEngine(harness: "opencode") { start, _ in
+            let index = starts.withLock { $0.append(start); return $0.count }
+            return index == 1 ? first.connection : second.connection
+        }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        check(engine.models.map(\.engineModel) == ["demo-model"], "acp: the one model the recipe registered")
+        try await engine.setModel("big")
+        await watch.quiet()
+        let made = starts.withLock { $0 }
+        check(made.count == 2 && made[1].model == "big" && made[1].resume == "ses_1" && first.stops == 1 && second.mismatches.isEmpty,
+              "acp: the program started again on the model, with the session: \(second.mismatches)")
+        check(!watch.chat.acpUsers.contains("Earlier"), "acp: what it says again of the session is not said twice")
+        check(watch.events.last == .session(id: nil, model: "big", permission: nil) && engine.models.map(\.engineModel) == ["big"],
+              "acp: the chat runs on the model")
+        await engine.stop()
+    }
+}
+
+extension Tests {
+    /// Hermes Agent says its options after every change, its edit policy among them in words of its own, and says
+    /// nothing of its modes then: the mode the chat asked for stays.
+    static func acpModeKept() async throws {
+        let options = #"[{"id":"edit_approval_policy","name":"Edits","category":"mode","type":"select","currentValue":"ask","options":[{"value":"ask","name":"Default"},{"value":"session","name":"Don't Ask"}]}]"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"local-0123456789abcdef","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"dont_ask","name":"Don't Ask"}]},"configOptions":"# + options + "}}"),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/set_mode","params":{"sessionId":"local-0123456789abcdef","modeId":"dont_ask"}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":3,"result":{}}"#),
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"local-0123456789abcdef","update":{"sessionUpdate":"config_option_update","configOptions":"# + options + "}}}"),
+        ])
+        let engine = AcpEngine(harness: "hermes") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.setMode("dont_ask")
+        await watch.quiet()
+        check(script.mismatches.isEmpty && watch.chat.session.permission.rawValue == "dont_ask",
+              "acp: the mode the chat asked for stays when the agent says its options again: \(script.mismatches) \(watch.chat.session.permission)")
+        await engine.stop()
+    }
+}
+
+// MARK: A real agent (in the VM only)
+
+/// How many of the chat's turns have ended.
+private func acpEnded(_ chat: ChatTranscript) -> Int { chat.turns.filter { $0.stop != nil }.count }
+
+private extension ChatTurn {
+    var acpText: String { items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined() }
+}
+
+extension Tests {
+    /// One harness's real agent, run with the canned model server: SHELLSTAR_ACP_HARNESS names it, SHELLSTAR_ACP_COMMAND
+    /// is its command as a JSON array, where "{words}" stands for the engine's words, and SHELLSTAR_ACP_PROJECT the folder.
+    /// Only in the VM, with a throwaway home and the canned model server (see the research's `acp-live` folder).
+    /// Says what each step did, one line each ("LIVE <harness> <step> ok|FAIL …"), and goes on after a failed one.
+    static func acpLive() async throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let harness = given["SHELLSTAR_ACP_HARNESS"], let project = given["SHELLSTAR_ACP_PROJECT"],
+              let words = given["SHELLSTAR_ACP_COMMAND"].flatMap({ try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }),
+              !words.isEmpty else { print("LIVE: SHELLSTAR_ACP_HARNESS, SHELLSTAR_ACP_COMMAND and SHELLSTAR_ACP_PROJECT are needed"); exit(2) }
+        // The checks set some variables of their own as they start, HERMES_HOME among them: SHELLSTAR_ACP_SET_<NAME> sets
+        // NAME for the agent again.
+        var values = given.filter { !$0.key.hasPrefix("SHELLSTAR_ACP_") && $0.key != "SHELLSTAR_TEST_ONLY" }
+        for (key, value) in given where key.hasPrefix("SHELLSTAR_ACP_SET_") { values[String(key.dropFirst("SHELLSTAR_ACP_SET_".count))] = value }
+        let environment = values.map { "\($0.key)=\($0.value)" }
+        var failed = 0
+        func say(_ step: String, _ fine: Bool, _ detail: String = "") {
+            if !fine { failed += 1 }
+            print("LIVE \(harness) \(step) \(fine ? "ok" : "FAIL")\(detail.isEmpty ? "" : " " + detail)")
+        }
+        func engine() -> AcpEngine {
+            AcpEngine(harness: harness, patience: .seconds(90)) { start, engineWords in
+                let command = words.flatMap { $0 == "{words}" ? engineWords : [$0] }
+                return .pipe(try ChatPipe.start(command, environment: environment, directory: start.folder))
+            }
+        }
+        let made = URL(fileURLWithPath: project).appendingPathComponent("made.txt")
+        try? FileManager.default.removeItem(at: made)
+
+        let first = engine()
+        let watch = AcpWatch(first, folder: project)
+        do { try await first.start(ChatStart(folder: project, model: "demo-model", permission: .ask)) } catch {
+            say("start", false, "\(error)"); exit(1)
+        }
+        await watch.quiet(.milliseconds(300))
+        let session = watch.chat.session.id
+        say("start", session != nil, "session \(session ?? "-")")
+        say("offers", true, "modes \(first.modes.map(\.id)) models \(first.models.map { "\($0.id)=\($0.engineModel ?? "-")" }) "
+            + "efforts \(first.efforts) commands \(first.commands.prefix(12).map(\.name)) capabilities \(first.capabilities)")
+
+        try await first.send(ChatUserMessage(text: "Say hello"))
+        var chat = await watch.wait(.seconds(60)) { acpEnded($0) >= 1 }
+        say("hello", acpEnded(chat) >= 1 && chat.turns.last?.stop == .endTurn && !(chat.turns.last?.acpText.isEmpty ?? true),
+            "said \(chat.turns.last?.acpText.prefix(60) ?? "-")")
+
+        // A command, allowed once where the agent asks.
+        try await first.send(ChatUserMessage(text: "[cmd echo made-by-the-harness > made.txt && echo made] Run it"))
+        chat = await watch.wait(.seconds(60)) { $0.pendingApproval != nil || acpEnded($0) >= 2 }
+        if let asked = chat.pendingApproval {
+            let approval = asked.approval
+            let once = approval.choices.first { $0.option == .once } ?? approval.choices.first
+            say("asks", once != nil, "\(approval.kind) \"\(approval.summary)\" offers \(approval.choices.map { "\($0.option)=\($0.label ?? "-")" })")
+            if let once { try await first.respond(to: asked.id, choosing: once.id) }
+        } else {
+            say("asks", true, "no approval: it ran without asking")
+        }
+        chat = await watch.wait(.seconds(60)) { acpEnded($0) >= 2 }
+        let tool = chat.turns.last?.items.compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { call } else { nil } }.first
+        say("command", acpEnded(chat) >= 2 && FileManager.default.fileExists(atPath: made.path),
+            "tool \(tool?.name ?? "-") \(tool.map { "\($0.kind)" } ?? "-") \(tool.map { "\($0.status)" } ?? "-")")
+
+        // An interrupt during a slow answer.
+        try await first.send(ChatUserMessage(text: "[slow] Write a long story"))
+        _ = await watch.wait(.seconds(30)) { ($0.turns.last?.acpText.count ?? 0) > 20 && acpEnded($0) == 2 }
+        try await first.interrupt()
+        chat = await watch.wait(.seconds(20)) { acpEnded($0) >= 3 || watch.done }
+        say("interrupt", acpEnded(chat) >= 3, "stop \(chat.turns.last?.stop.map { "\($0)" } ?? "-") notices \(chat.acpNotices.map(\.text))")
+
+        if let mode = first.modes.first(where: { $0.nearest == .plan }) ?? first.modes.last, !watch.done {
+            try? await first.setMode(mode.id)
+            await watch.quiet(.milliseconds(500))
+            say("mode", watch.chat.session.permission.rawValue == mode.id, "asked \(mode.id), now \(watch.chat.session.permission.rawValue)")
+        }
+        await first.stop()
+
+        // The next program goes on with the conversation and says its turns again.
+        guard let session else { exit(failed == 0 ? 0 : 1) }
+        let second = engine()
+        let again = AcpWatch(second, folder: project)
+        do { try await second.start(ChatStart(folder: project, model: "demo-model", permission: .ask, resume: session)) } catch {
+            say("resume", false, "\(error)"); exit(1)
+        }
+        await again.quiet(.milliseconds(500))
+        say("history", again.chat.acpUsers.contains("Say hello"), "users \(again.chat.acpUsers.map { String($0.prefix(30)) })")
+        try await second.send(ChatUserMessage(text: "After resuming, say hello"))
+        chat = await again.wait(.seconds(60)) { $0.turns.last?.stop != nil && $0.acpUsers.last == "After resuming, say hello" }
+        say("resume", chat.turns.last?.stop == .endTurn && again.chat.session.id == session, "session \(again.chat.session.id ?? "-")")
+        await second.stop()
+        print("LIVE \(harness) done, \(failed) failed")
+        exit(failed == 0 ? 0 : 1)
+    }
+}

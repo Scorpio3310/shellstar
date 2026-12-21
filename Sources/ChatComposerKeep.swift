@@ -53,9 +53,20 @@ extension ChatSessionController {
 /// What a chat's composer held when the app quit: the words not sent yet, the files with them, and the messages that
 /// waited for a turn's end. Kept with the chat (`KeptChat.composer`) and put back when it opens again.
 struct KeptComposer: Codable, Equatable, Sendable {
+    /// A file, a picture, or an element of the browser's page the person pointed at (its picture's path, or none).
     struct File: Codable, Equatable, Sendable {
         var path: String
         var image = false
+        var name: String? = nil
+        var element: Element? = nil
+    }
+    struct Element: Codable, Equatable, Sendable {
+        var line: String
+        var label: String
+        var host: String
+        var ref: String? = nil
+        var selector: String? = nil
+        var page = ""
     }
     struct Message: Codable, Equatable, Sendable {
         var text: String
@@ -91,12 +102,29 @@ struct KeptComposer: Codable, Equatable, Sendable {
 extension KeptComposer.Message {
     init(_ text: String, _ attachments: [ChatAttachment]) {
         self.text = String(text.prefix(KeptComposer.longest))
-        files = attachments.prefix(50).map { KeptComposer.File(path: $0.path, image: $0.kind == .image) }
+        files = attachments.prefix(50).map { file in
+            KeptComposer.File(path: file.path, image: file.kind == .image, name: file.name, element: file.element.map {
+                KeptComposer.Element(line: $0.line, label: $0.label, host: $0.host, ref: $0.ref, selector: $0.selector, page: $0.page)
+            })
+        }
     }
     var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
-    var sound: Bool { text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy { $0.path.hasPrefix("/") && $0.path.count < 4096 } }
-    /// The files that are still there.
+    var sound: Bool {
+        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy { file in
+            (file.path.hasPrefix("/") || file.path.isEmpty && file.element != nil) && file.path.count < 4096
+                && (file.name?.count ?? 0) < 1024 && (file.element.map { $0.line.count < 4096 } ?? true)
+        }
+    }
+    /// The files that are still there, and the elements pointed at (without their pictures when those are gone).
     var attachments: [ChatAttachment] {
-        files.filter { FileManager.default.fileExists(atPath: $0.path) }.map { ChatAttachment(path: $0.path, kind: $0.image ? .image : .file) }
+        files.compactMap { file in
+            let there = !file.path.isEmpty && FileManager.default.fileExists(atPath: file.path)
+            if let element = file.element {
+                return ChatAttachment(path: there ? file.path : "", kind: .element, name: file.name, element: ChatElement(
+                    line: element.line, label: element.label, host: element.host, ref: element.ref, selector: element.selector,
+                    page: element.page))
+            }
+            return there ? ChatAttachment(path: file.path, kind: file.image ? .image : .file, name: file.name) : nil
+        }
     }
 }

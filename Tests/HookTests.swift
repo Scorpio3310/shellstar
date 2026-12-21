@@ -242,8 +242,9 @@ extension Tests {
         check(carries(claude) && words(claude) == ["--settings=" + claudeFile] && claude.count == 3,
               "Claude Code is given a settings file of the app's as one word, which a --settings of the folder's own, later, replaces")
         check(line?["type"] as? String == "command" && line?["command"] as? String == #""$SHELLSTAR_HOOK_HELPER" statusline"#
-              && settings?["useAutoModeDuringPlan"] as? Bool == false && settings?["hooks"] != nil && settings?.count == 3,
-              "The settings hold the app's status line, which names the helper through the variable, the hooks around the tools that may reach the network, and oMLX's own setting, nothing else")
+              && settings?["useAutoModeDuringPlan"] as? Bool == false && settings?["hooks"] != nil && settings?.count == 4
+              && (settings?["pluginConfigs"] as? NSDictionary)?.isEqual(to: ProjectInstructions.claudeBridge) == true,
+              "The settings hold the app's status line, which names the helper through the variable, the hooks around the tools that may reach the network, oMLX's own setting and the one that has Claude Code read AGENTS.md beside CLAUDE.md, nothing else")
         check(mode(files.path) == 0o700 && mode(claudeFile) == 0o600, "The folder is this account's alone, and so is the file")
 
         // Codex

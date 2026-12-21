@@ -426,9 +426,14 @@ enum VibeStore {
 enum HermesStore {
     static var database: URL { database(home: HermesBrowser.current) }
     static func database(home: String) -> URL { URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("state.db") }
-    /// Whether this could be Hermes's name for a conversation begun in a terminal: the date and time, then a few
-    /// letters and digits, as in `20261216_101500_a1b2c3`.
+    /// Whether this could be Hermes's name for a conversation: the date and time, then a few letters and digits, as in
+    /// `20261216_101500_a1b2c3`, or since Hermes Agent 1.0, in its terminal and over ACP alike, `local-` and 16 to 64
+    /// hexadecimal digits.
     static func names(_ id: String) -> Bool {
+        if id.hasPrefix("local-") {
+            let digits = id.dropFirst("local-".count)
+            return (16 ... 64).contains(digits.count) && digits.unicodeScalars.allSatisfy { ("a" ... "f").contains($0) || ("0" ... "9").contains($0) }
+        }
         let parts = id.split(separator: "_", omittingEmptySubsequences: false)
         return parts.count == 3 && parts[0].count == 8 && parts[1].count == 6 && (4 ... 32).contains(parts[2].count)
             && parts[0].allSatisfy(\.isASCII) && parts[0].allSatisfy(\.isNumber) && parts[1].allSatisfy(\.isASCII) && parts[1].allSatisfy(\.isNumber)

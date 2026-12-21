@@ -95,6 +95,12 @@ final class OpenChats {
     @ObservationIgnored var settling = Duration.milliseconds(300)
     /// The app is on its way out: the chats that end now were ended by it, and nobody is told.
     @ObservationIgnored var leaving = false
+    /// A program outside the app's chats that has a harness's conversation open, by its process id, given the app's own
+    /// processes (see `ChatWriters.outside`). It is asked as a chat opens a conversation. The checks look at no process
+    /// of the Mac's (SHELLSTAR_OTHER_WRITERS=none), and hand in their own.
+    @ObservationIgnored var outside: (_ harness: String, _ session: String, _ own: Set<pid_t>) -> pid_t? = {
+        env["SHELLSTAR_OTHER_WRITERS"] == "none" ? nil : ChatWriters.outside($0, session: $1, own: $2)
+    }
 
     var shown: OpenChat? { chats.first { $0.id == shownID } }
     /// Chats with a process, or about to have one.
@@ -126,6 +132,9 @@ final class OpenChats {
     func add(_ chat: OpenChat) {
         var host = chatMode
         if host.retire == nil { host.retire = { [weak self] in await self?.end($0)?.value } }
+        if host.writing == nil {
+            host.writing = { [weak self] chat, id in self?.writing(id, tool: chat.tool, harness: chat.harness.name, for: chat) }
+        }
         chat.chatMode = host
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }

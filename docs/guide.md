@@ -81,7 +81,7 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 - The list covers chats started from a terminal in the selected folder. **Claude Code Picker**, and the picker of the other harnesses that have one, opens the harness's own list, which can also reach other folders.
 - A chat keeps its history when you resume it with a different model.
 - Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
-- Do not resume the same chat in two windows at once. Both would write to one transcript.
+- One conversation is open in one program at a time: two would each write their own turns into it and lose the other's. A chat that another chat here runs, or that Claude Code or Codex has open outside the app, in Terminal.app say, does not open a second time, in its terminal or the Chat view: the app says where it runs, and it goes on once that one has closed.
 
 ### Waiting chats and notifications
 
@@ -135,7 +135,7 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 - **Keep Mac Awake** keeps the Mac from going to sleep for as long as a chat runs, so that a long task is not cut off when you walk away. Turn it on for the chat that is shown with the cup in the toolbar or **File › Keep Mac Awake**, or right-click a chat in the list. The cup in the toolbar is filled and blue, and the chat's row shows a cup, while it holds the Mac awake. The display may still turn off, and a notebook still sleeps when its lid is closed. When the chat ends or is closed, the Mac sleeps again as it always did.
 - With the item in the menu bar, closing the window leaves the chats running: the window comes back from the menu bar or the Dock, and **Quit** ends the chats. The asterisk of its mark turns while a chat works. **Settings › General › Show in Menu Bar** turns the item off, and the app is its window again.
 - Under a chat that has ended, **Resume** goes on with that chat's conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. Under one that stopped by itself, **Resume with Another Model…** goes on with it on a model you choose. The conversation itself stays saved either way. Where the launcher does not know which conversation the chat was, Resume takes the folder's newest.
-- The chats listed again at the next start have a clock for a mark and **From last time** under the name. Such a row is only a reminder: nothing runs in it and no model is loaded until you press **Continue**, which goes on with the conversation that was open there. **New Chat** starts an empty one in its place, and **Close** takes the row off the list. **Settings › Chats › Reopen Chats After Quitting** turns this off.
+- The chats listed again at the next start have a clock for a mark and **From last time** under the name. Such a row is only a reminder: nothing runs in it and no model is loaded until you press **Continue**, which goes on with the conversation that was open there. **New Chat** starts an empty one in its place, and **Close** takes the row off the list. **Settings › General › Reopen Chats After Quitting** turns this off.
 - Closing a running chat and quitting ask first, because they stop the harness. So does closing the window when the app has no item in the menu bar. Nothing is lost: resume the conversation later.
 
 ### The terminal
@@ -157,6 +157,7 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 | Change the model for the folder | M or ⌘K | M |
 | Change the harness for the folder | **Harness** in the project's details | T |
 | Extra arguments for the folder | **Launch Options** in the project's details | |
+| What every agent should know about the folder | **Instructions** in the project's details | |
 | Load or unload the model | L or ⌘L | |
 | Choose a folder | N or ⌘O | N |
 | Pin or unpin | F or ⌘D | F |
@@ -191,6 +192,7 @@ The status bar under a running chat says what the chat is running on and how bus
 - While the model is at work the two speeds are what the engine reports for this second, as oMLX's own Live Activity shows them, summed over every reply that model is writing, and they are drawn in the stronger colour. Between replies each falls back to the speed oMLX measured in the hour that runs, else since the hour before, else today, else over the last seven days.
 - The Mac's memory turns orange when macOS runs short of it, and red when it is critical.
 - A chat whose harness gets the app's hooks, and Claude Code, says **Context almost full** in its row also while it is not shown.
+- In the Chat view a strip over the composer says it too, from 85%: **Compact Now** has the harness compact the conversation there and then, and **New Chat from Summary** opens a new chat in the same folder, on the same model, whose composer holds what this one came to (your messages, the plan, the files changed and the last reply) for you to change or send. The × puts the strip away until the context has grown by another five points. **Compact** in the context's popover does the same as Compact Now.
 - All facts show at first; **Settings › Status Bar** chooses them too. A narrow window leaves out the least telling ones, prefill and the model's memory first, then says the context short, `8K` for `8K of 128K`, and never wraps or cuts a number. **View › Hide Status Bar** or **Settings › Status Bar › Show Status Bar Under a Chat** turns it off.
 
 ## Models and memory
@@ -275,6 +277,19 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 - The line belongs to one harness in one folder. Switch the project to Codex and it has Codex's line, which starts empty.
 - `--cross-session` makes the chat reachable from other Claude Code sessions. For that, oMLX lets Claude Code send telemetry and feature-flag requests to Anthropic, which it otherwise keeps off. The sheet says so when you type it.
 - A tier model set with `--opus`, `--sonnet` or `--haiku` is not counted in the context window the project shows. That number still comes from the tier models in oMLX's settings.
+
+### Instructions
+
+**Instructions**, under Launch Options in a project's details, is what every agent should know about the project: how to build and test it, its rules. Write it once and every harness reads it when a chat starts there. The row says which file the project has and how long it is, `AGENTS.md · 15 lines`, and **Edit…** (or **Add…**, for a project without one) opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
+
+- **In the Project** is the folder's `AGENTS.md`, the one file ten of the eleven harnesses read, so that git keeps it and everyone who works on the project gets it. The app writes it only when you press **Save**, and never makes one from an empty sheet. If the file changed on disk while the sheet was open, Save asks first: **Use Theirs** shows the file as it is now, **Replace** writes yours over it.
+- **Just for Me** is yours alone, kept in the settings folder and never in the project or in git. The app gives it to the harness when it starts a chat there, after the project's own: as Claude Code's, Pi's, Oh My Pi's and Qwen Code's `--append-system-prompt`, Codex's developer instructions (after those in your `config.toml`), Goose's `--system`, an instructions file for OpenCode and Copilot CLI, and Hermes Agent's prompt for the run. Mistral Vibe and OpenClaw take nothing for one run.
+- **Read By** lists every harness and what it makes of what Save would leave: reads it, is given it by the app, misses it (with why), or cannot have it. OpenClaw reads its own workspace, never the project's folder.
+- Claude Code reads `AGENTS.md` beside its `CLAUDE.md` in every chat the app starts, through a setting of its built-in plugin that the app passes in its settings. A CLAUDE.md that imports `@AGENTS.md` is read once.
+- A folder with **CLAUDE.md and no AGENTS.md** gets a warning: Codex, Qwen Code, Goose and Mistral Vibe don't read it. The sheet offers **Read it in every harness that can**, which changes no file (Codex reads CLAUDE.md as its fallback name, Qwen Code and Goose are given it when a chat starts; Mistral Vibe still misses it), and **Move it to AGENTS.md**, which shows the text AGENTS.md will hold and, on Save, writes it and leaves CLAUDE.md the one line `@AGENTS.md`. Nothing happens until you choose one and press Save.
+- The sheet warns of the other traps: an `AGENTS.override.md`, which Codex, Pi and Hermes Agent read in place of AGENTS.md; Hermes Agent's own `.hermes.md`, which it reads in place of all the others; and a file longer than the 32 KB Codex reads.
+- Instructions are read at the start of every chat, before anything else, so the sheet counts what they cost: `15 lines · ~180 tokens in every chat`. With a local model, that is that much more to read each time. Changes reach new chats; a running one keeps what it started with.
+- A worktree's chats get the instructions of its repository, at the same place in it.
 
 ### Claude Code's settings
 

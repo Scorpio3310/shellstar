@@ -163,6 +163,14 @@ struct ChatCapabilities: Equatable, Sendable {
     /// Going on with a conversation, the harness says its past turns again, and they take the place of the ones the
     /// chat had (Codex's app-server, ACP's `session/load`).
     var replays = false
+    /// Begins a conversation of its own in the Chat view, with no terminal first: a new chat can start there
+    /// (Settings › Chats › Open New Chats In).
+    var begins = true
+    /// Compacts the conversation when asked, as Claude Code takes /compact for a message (`ChatEngine.compact`): Compact
+    /// in the context's popover, and the strip over the composer as the context fills up. A harness whose engine offers
+    /// a compact command of its own compacts with that, as Codex's and an ACP agent's may (see
+    /// `ChatSessionController.compacts`).
+    var compacts = true
 
     /// What the harness can do before its program has said, as the app knows each harness. An ACP agent says more of
     /// it as it starts (see `AcpEngine`).
@@ -174,11 +182,14 @@ struct ChatCapabilities: Equatable, Sendable {
         case "codex":
             can.turnDiff = true
             can.replays = true
+            // Codex compacts with its compact command (`thread/compact/start`), once its engine offers it.
+            can.compacts = false
             return can
         case "pi":
             // Pi's RPC: no modes, no approvals, no plan and no questions of its own.
             can.plan = false; can.todo = false; can.questions = false; can.modes = false; can.approvals = false
             can.compaction = false
+            can.compacts = false
             return can
         default:
             break
@@ -187,6 +198,7 @@ struct ChatCapabilities: Equatable, Sendable {
         // compacts. Questions, plans and to-do lists are each harness's own.
         can.replays = true
         can.compaction = false
+        can.compacts = false
         can.questions = false
         switch harness {
         case "copilot":
@@ -197,9 +209,10 @@ struct ChatCapabilities: Equatable, Sendable {
         case "vibe":
             can.plan = false
         case "omp":
-            can.diffs = false
+            // Its edits' diffs, as Goose's, are read from the calls' input and output (see `AcpHarness.diffs`).
+            break
         case "goose":
-            can.plan = false; can.todo = false; can.diffs = false; can.sessionList = false
+            can.plan = false; can.todo = false; can.sessionList = false
         case "opencode":
             break
         case "hermes":

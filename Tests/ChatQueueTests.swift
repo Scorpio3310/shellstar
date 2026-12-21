@@ -43,7 +43,11 @@ extension Tests {
         let picture = root.appendingPathComponent("queue-picture.png")
         FileManager.default.createFile(atPath: picture.path, contents: Data([0x89, 0x50, 0x4E, 0x47]))
         conversation.draft = "Not sent yet"
-        conversation.attachments = [ChatAttachment(path: picture.path, kind: .image), ChatAttachment(path: "/nowhere/gone.txt", kind: .file)]
+        let button = ChatElement(line: "[Browser: button \"Sign In\" [t1:e7] · #signin · localhost:5173/login]", label: "button \"Sign In\"",
+                                 host: "localhost:5173", ref: "t1:e7", selector: "#signin", page: "localhost:5173/login")
+        conversation.attachments = [ChatAttachment(path: picture.path, kind: .image, name: "Pasted Image"),
+                                    ChatAttachment(path: "/nowhere/gone.txt", kind: .file),
+                                    ChatAttachment(path: "/nowhere/gone.png", kind: .element, element: button)]
         conversation.queued = [ChatQueuedMessage(text: "Then the tests")]
         guard let kept = KeptComposer(conversation) else { return check(false, "A composer with words is kept") }
         check(KeptComposer(ChatSessionController(harness: "claude", folder: "/x", model: "m") { _ in FakeChatEngine() }) == nil,
@@ -53,12 +57,13 @@ extension Tests {
                             session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d", surface: .chat, composer: kept)
         try store.keep(chats: [chat])
         let back = store.openChats().first?.composer
-        check(back == kept && back?.draft.files.count == 2, "The composer's words, files and queue are written with the kept chat and read back")
+        check(back == kept && back?.draft.files.count == 3, "The composer's words, files and queue are written with the kept chat and read back")
         let later = ChatSessionController(harness: "claude", folder: "/Users/person/queue-project", model: "m") { _ in FakeChatEngine() }
         back?.restore(into: later)
-        check(later.draft == "Not sent yet" && later.attachments.map(\.path) == [picture.path] && later.attachments.first?.kind == .image
-              && later.queued.map(\.text) == ["Then the tests"],
-              "Reopened, the composer has its words, the files that are still there and its queue")
+        check(later.draft == "Not sent yet" && later.attachments.map(\.path) == [picture.path, ""]
+              && later.attachments.first?.kind == .image && later.attachments.first?.title == "Pasted Image"
+              && later.attachments.last?.element == button && later.queued.map(\.text) == ["Then the tests"],
+              "Reopened, the composer has its words, the files that are still there, the element pointed at and its queue: \(later.attachments)")
         var huge = kept
         huge.draft.text = String(repeating: "x", count: KeptComposer.longest + 1)
         check(!KeptChat(folder: "/a", harness: "claude", model: "m", composer: huge).sound, "A kept composer the app could not have written is refused")

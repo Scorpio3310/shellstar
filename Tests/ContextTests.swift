@@ -121,7 +121,9 @@ extension Tests {
         try write(top.appendingPathComponent("CLAUDE.md"), text("Above\n", 999))
         try write(work.appendingPathComponent("CLAUDE.md"), text("Work: see @shared/AGENTS.md\n", 300))
         try write(work.appendingPathComponent("shared/AGENTS.md"), text("Shared\n", 120))
-        // Imports: a path after `@`, relative to the file, not in code, not an address, each file once, five files deep.
+        // AGENTS.md beside CLAUDE.md, which Claude Code reads too in the app's chats.
+        try write(work.appendingPathComponent("AGENTS.md"), text("Work agents\n", 110))
+        // Imports: a path after `@`, relative to the file, not in code, not an address, each file once, four hops deep.
         let main = "Read @AGENTS.md and @docs/style.md, also @settings.json.\nMail me@example.com about `@inline.md`.\n```\n@fenced.md\n```\n"
         try write(app.appendingPathComponent("CLAUDE.md"), text(main, 400))
         try write(app.appendingPathComponent("AGENTS.md"), text("Agents @CLAUDE.md @deep/one.md\n", 500))
@@ -147,9 +149,10 @@ extension Tests {
             (managed.appendingPathComponent("CLAUDE.md"), 100), (config.appendingPathComponent("CLAUDE.md"), 200),
             (config.appendingPathComponent("rules/style.md"), 50),
             (work.appendingPathComponent("CLAUDE.md"), 300), (work.appendingPathComponent("shared/AGENTS.md"), 120),
+            (work.appendingPathComponent("AGENTS.md"), 110),
             (app.appendingPathComponent("CLAUDE.md"), 400), (app.appendingPathComponent("AGENTS.md"), 500),
             (app.appendingPathComponent("deep/one.md"), 30), (app.appendingPathComponent("deep/two.md"), 30),
-            (app.appendingPathComponent("deep/three.md"), 30), (app.appendingPathComponent("deep/four.md"), 30),
+            (app.appendingPathComponent("deep/three.md"), 30),
             (app.appendingPathComponent("docs/style.md"), 60), (app.appendingPathComponent("settings.json"), 70),
             (app.appendingPathComponent(".claude/CLAUDE.md"), 80), (app.appendingPathComponent("CLAUDE.local.md"), 90),
             (app.appendingPathComponent(".claude/rules/tests.md"), 40),
@@ -157,7 +160,7 @@ extension Tests {
         ]
         check(files == expected.map { ClaudeMemory.File(path: path($0.0), characters: $0.1) },
               "Claude Code's memory files: the administrator's, the person's and their rules, those of the folder and the folders above it with what "
-              + "they import, five files deep, the folder's rules and the first 200 lines of the auto memory. Each file once, by its size")
+              + "they import, four hops deep, their AGENTS.md, the folder's rules and the first 200 lines of the auto memory. Each file once, by its size")
         check(ClaudeMemory.files(for: "relative/folder", config: base.appendingPathComponent("none"), managed: base.appendingPathComponent("none"),
                                  projects: projects, top: top.path).isEmpty,
               "A folder that is not a path has none, and folders without the files have none")
@@ -481,10 +484,10 @@ extension Tests {
                                       talk: ContextReport.Talk(user: 9_600, assistant: 17_000, calls: 8_400, count: 19), harnessWindow: codex)
     }
     static func contextFacts(_ tool: String = "claude", window: Int? = 131_072, busy: Bool = false, chatMode: Bool = false, running: Bool = true,
-                             files: Bool = true) -> ContextPanel.Facts {
+                             files: Bool = true, compacts: Bool = false) -> ContextPanel.Facts {
         let folder = "/Users/someone/Sites/coffee-store"
         return ContextPanel.Facts(tool: tool, model: "Qwen4-35B-A3B", engine: "oMLX", engineWindow: window, tokens: 0, folder: folder,
-                                  running: running, chatMode: chatMode, busy: busy,
+                                  running: running, chatMode: chatMode, compacts: compacts, busy: busy,
                                   memoryFile: files ? folder + "/" + ContextFiles.memoryName(tool) : nil,
                                   mcpFile: files ? (tool == "codex" ? home + "/.codex/config.toml" : folder + "/.mcp.json") : nil)
     }
@@ -527,7 +530,7 @@ extension Tests {
 
         // Codex: its own window, the engine's agreeing or not, and AGENTS.md.
         let codex = ContextPanel.make(contextEstimateReport(at, codex: true, total: 61_300), contextFacts("codex"))
-        check(codex.subtitle == "Codex · Qwen4-35B-A3B" && codex.percent == "47%" && codex.totalTag && codex.memory.title == "Open AGENTS.md"
+        check(codex.subtitle == "Codex · Qwen4-35B-A3B" && codex.percent == "47%" && codex.totalTag && codex.memory.title == "Instructions…"
               && codex.row("memoryFiles")?.children.map(\.title) == ["AGENTS.md"]
               && codex.footer == ["Window 131,072 tokens from oMLX; Codex agrees.", "Only the total is exact; parts are estimated · updated \(clock)"],
               "Codex's popover: only the total is exact, its window agrees with the engine's, and its memory file is AGENTS.md")
@@ -569,19 +572,25 @@ extension Tests {
         check(own.compact.enabled && own.note == nil && own.compact.help.hasPrefix("Types /compact into the chat")
               && own.compact.help.hasSuffix("Press Return to send it.")
               && own.mcp.enabled && own.mcp.title == "MCP Settings…" && own.mcp.help == "Opens .mcp.json, where Claude Code keeps the MCP servers it starts"
-              && own.memory.enabled && own.memory.title == "Open CLAUDE.md"
+              && own.memory.enabled && own.memory.title == "Instructions…"
+              && own.memory.help == "Shows CLAUDE.md and what each harness reads in this project. New chats get the changes."
               && codex.mcp.help == "Opens ~/.codex/config.toml, where Codex keeps the MCP servers it starts",
-              "Compact, MCP Settings… and Open CLAUDE.md, each saying what it does")
+              "Compact, MCP Settings… and Instructions…, each saying what it does")
         let busy = ContextPanel.make(contextOwnReport(at), contextFacts(busy: true))
         let viewed = ContextPanel.make(contextOwnReport(at), contextFacts(chatMode: true))
+        let compacting = ContextPanel.make(contextOwnReport(at), contextFacts(chatMode: true, running: false, compacts: true))
+        let viewedBusy = ContextPanel.make(contextOwnReport(at), contextFacts(busy: true, chatMode: true, compacts: true))
         let ended = ContextPanel.make(contextOwnReport(at), contextFacts(running: false))
         let bare = ContextPanel.make(contextOwnReport(at), contextFacts(files: false))
         check(!busy.compact.enabled && busy.note == "Compact works when the chat is idle." && busy.compact.help == busy.note
-              && !viewed.compact.enabled && viewed.note == "Compact works in the chat's terminal."
+              && !viewed.compact.enabled && viewed.note == "Claude Code cannot compact in the Chat view."
+              && compacting.compact.enabled && compacting.note == nil
+              && compacting.compact.help == "Has Claude Code summarize the conversation so far, and the summary takes its place in the context."
+              && !viewedBusy.compact.enabled && viewedBusy.note == "Compact works when the chat is idle."
               && !ended.compact.enabled && ended.note == "Compact works while the chat runs."
-              && !bare.memory.enabled && bare.memory.help == "This project has no CLAUDE.md" && !bare.mcp.enabled
+              && bare.memory.enabled && bare.memory.help.hasPrefix("Write what every agent should know") && !bare.mcp.enabled
               && bare.mcp.help == "Claude Code has no file of MCP servers for this project" && bare.compact.enabled,
-              "Compact waits for an idle chat in its terminal, and a file that is not there cannot be opened")
+              "Compact waits for an idle chat in its terminal, a file that is not there cannot be opened, and instructions can be written")
         check(ContextPanel.busy(.working) && ContextPanel.busy(.waiting(ChatCall(headline: "Asks", text: "approve")))
               && !ContextPanel.busy(.done) && !ContextPanel.busy(.idle) && !ContextPanel.busy(nil),
               "A chat at work, or waiting for the person, is not idle")
@@ -710,9 +719,9 @@ extension Tests {
               && state.chatContext[chat.id]?.harnessWindow == true,
               "In the Chat view the engine's count is the chat's report: the total and the window, and nothing of what fills them")
         let panel = state.contextPanel(chat)
-        check(panel.percent == "41%" && panel.rows.isEmpty && !panel.compact.enabled && panel.note == "Compact works in the chat's terminal."
+        check(panel.percent == "41%" && panel.rows.isEmpty && panel.compact.enabled && panel.note == nil
               && panel.footer.first == "Window 131,072 tokens from Claude Code.",
-              "Its popover says the total, the window from the harness, and that Compact is the terminal's")
+              "Its popover says the total, the window from the harness, and Compact works there")
         await engine.say(.usage(ChatUsage(context: 60_000, window: 131_072)))
         check(await until { state.chatContext[chat.id]?.total == 60_000 }, "The next count replaces it")
         state.terminals.close(chat)
@@ -1014,16 +1023,19 @@ extension Tests {
         let chat = OpenChat.still(folder: project.path, model: "m", tool: "claude", phase: .running, activity: .idle)
         state.terminals.add(chat)
         state.openMemoryFile(chat)
+        check(state.screen == .instructions && state.instructions.path == project.path && state.instructions.files.claudeOnly
+              && opened.isEmpty && state.contextPanel(chat).memory.enabled,
+              "Instructions… opens the Instructions sheet for the chat's folder, and opens no file")
+        state.show(.projects)
         state.openMCPSettings(chat)
-        check(opened == [project.appendingPathComponent("CLAUDE.md").path, project.appendingPathComponent(".mcp.json").path] && state.notice.isEmpty,
-              "Open CLAUDE.md opens the project's CLAUDE.md, and MCP Settings… its .mcp.json")
+        check(opened == [project.appendingPathComponent(".mcp.json").path] && state.notice.isEmpty, "MCP Settings… opens its .mcp.json")
         opens = false
-        state.openMemoryFile(chat)
-        check(state.notice == "Could not open \(shortened(project.appendingPathComponent("CLAUDE.md").path)).", "A file that does not open says so")
+        state.openMCPSettings(chat)
+        check(state.notice == "Could not open \(shortened(project.appendingPathComponent(".mcp.json").path)).", "A file that does not open says so")
         state.notice = ""
-        try fm.removeItem(at: project.appendingPathComponent("CLAUDE.md"))
-        state.openMemoryFile(chat)
-        check(opened.count == 3 && state.notice == "That file is not there any more." && !state.contextPanel(chat).memory.enabled,
+        try fm.removeItem(at: project.appendingPathComponent(".mcp.json"))
+        state.openMCPSettings(chat)
+        check(opened.count == 2 && state.notice == "That file is not there any more." && !state.contextPanel(chat).mcp.enabled,
               "One that has gone since the popover opened is not opened")
         state.notice = ""
         let working = OpenChat.still(folder: project.path, model: "m", tool: "claude", phase: .running, activity: .working)

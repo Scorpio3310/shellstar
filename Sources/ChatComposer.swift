@@ -58,23 +58,7 @@ struct ChatComposer: View {
                     }
                 }
             }
-            if !conversation.attachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(conversation.attachments, id: \.path) { file in
-                            HStack(spacing: 4) {
-                                Image(systemName: file.kind == .image ? "photo" : "doc").foregroundStyle(.secondary)
-                                Text(URL(fileURLWithPath: file.path).lastPathComponent).lineLimit(1)
-                                Button("Remove", systemImage: "xmark.circle.fill") { conversation.attachments.removeAll { $0.path == file.path } }
-                                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                            .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 3)
-                            .background(ChatColumn.well, in: Capsule())
-                        }
-                    }
-                }
-            }
+            ChatAttachmentTray(conversation: conversation)
             // The files the text mentions with `@`.
             if !mentioned.isEmpty {
                 ChatMentionChips(paths: mentioned) { conversation.draft = ChatMention.remove($0, from: conversation.draft) }
@@ -200,6 +184,7 @@ struct ChatComposer: View {
             // A composer shown again with an @ being typed reads the files it lists.
             if mentions != nil { readFiles() }
         }
+        .chatAttachments(state: state, conversation: conversation, focused: $focused)
         .onChange(of: menu?.query) { before, now in
             chosen = 0
             if before == nil, now != nil { conversation.refreshCommands() }
@@ -281,6 +266,9 @@ struct ChatComposer: View {
             }
         case .terminal:
             Task { await Self.typeInTerminal(command.line(words), state: state, chat: chat) }
+        // Compact with nothing after it goes the way the context's popover compacts (`ChatSessionController.compact`).
+        case .engine where command.name == "compact" && words.isEmpty && conversation.compacts:
+            act(command, words) { try await conversation.compact() }
         case .engine, .prompt, .skill:
             act(command, words) { try await conversation.run(command, arguments: words) }
         }
@@ -340,10 +328,8 @@ struct ChatComposer: View {
         panel.directoryURL = URL(fileURLWithPath: chat.folder)
         panel.prompt = "Add"
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls where !conversation.attachments.contains(where: { $0.path == url.path }) {
-            let image = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
-            conversation.attachments.append(ChatAttachment(path: url.path, kind: image ? .image : .file))
-        }
+        let urls = panel.urls
+        Task { await conversation.attach(urls) }
     }
 }
 
@@ -437,7 +423,7 @@ enum ChatComposerKeys {
     /// A queued message in a line: its words, or the files it carries.
     static func line(_ message: ChatQueuedMessage) -> String {
         if !message.text.isEmpty { return message.text.split(whereSeparator: \.isNewline).joined(separator: " ") }
-        return message.attachments.map { URL(fileURLWithPath: $0.path).lastPathComponent }.joined(separator: ", ")
+        return message.attachments.map(\.title).joined(separator: ", ")
     }
 }
 

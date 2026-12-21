@@ -68,6 +68,10 @@ final class ChatSessionController {
     var draft = ""
     /// The files to send with it.
     var attachments: [ChatAttachment] = []
+    /// Why something the person added could not be, under the attachments until the next is added (ChatAttachment.swift).
+    var attachmentNote: String?
+    /// Whether the model takes pictures, as the engine's model list says. Pictures go to one that does not as their paths.
+    var vision = ChatVision.unknown
     /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
     var queued: [ChatQueuedMessage] = []
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
@@ -275,7 +279,7 @@ final class ChatSessionController {
 
     /// Sends the person's message. A chat with nothing running starts its harness first.
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
-        try await ready().send(ChatUserMessage(text: text, attachments: attachments))
+        try await ready().send(ChatUserMessage(text: text, attachments: Self.seen(attachments, by: sight)))
     }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
     /// (see `ChatEngine.run`). A chat with nothing running starts its harness first.
@@ -294,6 +298,29 @@ final class ChatSessionController {
         if replaying { await settled() }
         replaying = false
         return engine
+    }
+    /// The harness compacts the conversation when asked: it says it does (`ChatCapabilities.compacts`), or it offers a
+    /// compact command of its own, as an ACP agent may.
+    var compacts: Bool { capabilities.compacts || transcript.commands.contains { $0.name == "compact" } }
+    /// A turn is at work, or waits for the person: what is asked now would go into it.
+    var busy: Bool {
+        switch status {
+        case .working, .waitingApproval, .waitingQuestion, .retrying: true
+        case .starting, .idle, .ended: false
+        }
+    }
+    /// Compact, from the context's popover or the strip over the composer: the harness compacts the conversation.
+    /// A chat with nothing running starts its harness first, as a message does. Not while a turn is at work.
+    func compact() async throws {
+        guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
+        guard !busy else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
+        let engine = try await ready()
+        // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
+        if let command = transcript.commands.first(where: { $0.name == "compact" }) {
+            try await engine.run(command, arguments: "")
+        } else {
+            try await engine.compact()
+        }
     }
     /// Stops the turn that runs. The program stays, for the next message.
     func stop() async { await engine?.interrupt() }

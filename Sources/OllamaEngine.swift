@@ -123,7 +123,8 @@ struct OllamaEngine: Engine {
             let size = entry.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil }
             items.append(Model(id: entry.name, alias: "", loaded: running != nil, loading: false, favorite: false, limit: limit,
                                reason: reason, blocked: blocked, estimated: running == nil && (estimated || trained == nil),
-                               size: size, footprint: running?.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil }))
+                               size: size, footprint: running?.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil },
+                               vision: entry.capabilities.map { $0.contains("vision") }))
         }
         items.sort { ($0.blocked ? 0 : 2) + ($0.loaded ? 1 : 0) > ($1.blocked ? 0 : 2) + ($1.loaded ? 1 : 0) }
         var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: EngineKind.ollama.name)

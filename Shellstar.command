@@ -61,6 +61,9 @@ HOOK_WORDS=()
 NET_FENCE=(); NET_UNFENCED=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
+# The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
+# it. Also only in its window.
+INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
@@ -698,6 +701,22 @@ quiet_words() {  # → QUIET_WORDS
     done <<< "$SHELLSTAR_QUIET_WORDS"
   fi
   unset SHELLSTAR_QUIET_WORDS
+}
+
+# The project's instructions as the harness's words, from the app. A word may hold lines, so the words are separated by
+# the record separator (0x1E) rather than by lines. Nothing else unprintable comes through.
+instruction_words() {  # → INSTRUCTION_WORDS
+  local rest word sep=$'\x1e'
+  INSTRUCTION_WORDS=()
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_INSTRUCTION_WORDS:-}" ]; then
+    rest=$SHELLSTAR_INSTRUCTION_WORDS
+    while [ -n "$rest" ]; do
+      word=${rest%%"$sep"*}
+      if [ "$word" = "$rest" ]; then rest=""; else rest=${rest#*"$sep"}; fi
+      [ -n "$word" ] && INSTRUCTION_WORDS+=("$word")
+    done
+  fi
+  unset SHELLSTAR_INSTRUCTION_WORDS
 }
 
 # The words that start the harness in the mode and at the effort a chat had in the app's Chat view, one a line, on the
@@ -1720,6 +1739,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
+    ((${#INSTRUCTION_WORDS[@]})) && words+=("${INSTRUCTION_WORDS[@]}")
     ((${#MOVE_WORDS[@]})) && words+=("${MOVE_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
     # A chat on pipes: the harness's words for that go first, since Codex's app-server is a command of its own.
@@ -1788,7 +1808,29 @@ embedded_chat() {  # DIR ARGS… — does not return
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
   network_proxy
+  acp_stand_in "$TOOL"
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
+}
+
+# On oMLX, omlx-cli starts Mistral Vibe and Hermes Agent as their terminal programs, `vibe` and `hermes chat --tui`,
+# and has no word for their ACP agents, which the app's Chat view speaks with. A chat on pipes asks for those with the
+# word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last: then omlx-cli finds, first on the
+# PATH, a stand-in that starts the agent instead, with what omlx-cli set up for the terminal program (Vibe's variables,
+# Hermes Agent's config.yaml). Called any other way, as for its version, it is the program itself. The stand-in takes
+# its folder off the PATH and away as the agent starts, so nothing the agent runs meets it.
+acp_stand_in() {  # TOOL
+  local dir agent
+  ((PIPED)) && [ "$ENGINE" = omlx ] && [ "${LAUNCHER[0]}" = "$OMLX_CLI" ] && [ "${PIPE_WORDS[0]:-}" = acp ] || return 0
+  case $1 in
+    vibe) agent='vibe-acp' ;;
+    hermes) agent='hermes acp' ;;
+    *) return 0 ;;
+  esac
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-acp.XXXXXX") || return 0
+  printf '%s\n' '#!/bin/zsh -f' \
+    'here=${0:h}; path=(${path:#$here})' \
+    "if [ \"\${@[-1]:-}\" = acp ]; then rm -rf -- \"\$here\"; exec $agent; fi" \
+    "exec $1 \"\$@\"" > "$dir/$1" && chmod 700 "$dir/$1" && export PATH="$dir:$PATH"
 }
 
 # The tool gets the signal the script got, and a second to finish. Then it is killed: the script
@@ -1974,7 +2016,8 @@ resize_window() {
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
 # harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words);
 # SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence), SHELLSTAR_QUIET_WORDS quiets it (see quiet_words),
-# and SHELLSTAR_MOVE_WORDS starts it as it was in the Chat view (see move_words).
+# SHELLSTAR_INSTRUCTION_WORDS gives it the project's instructions (see instruction_words), and SHELLSTAR_MOVE_WORDS
+# starts it as it was in the Chat view (see move_words).
 # With SHELLSTAR_EMBEDDED=pipes the chat is all that, and the app speaks with the harness over pipes rather than a
 # terminal: the script reads nothing from them and writes what it says itself to standard error, and the harness starts
 # with SHELLSTAR_PIPE_WORDS (see pipe_words) and gets the pipes.
@@ -1993,7 +2036,8 @@ check_native() {
     case $5 in
       claude|codex|pi|omp|qwen|vibe|copilot) [[ $6 =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] || return 1 ;;
       opencode) [[ $6 =~ ^ses_[0-9A-Za-z]{4,60}$ ]] || return 1 ;;
-      hermes) [[ $6 =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{4,32}$ ]] || return 1 ;;
+      # Hermes Agent 1.0 names a conversation local-<hex>, in its terminal and over ACP alike; earlier ones by the time.
+      hermes) [[ $6 =~ ^[0-9]{8}_[0-9]{6}_[0-9a-f]{4,32}$ || $6 =~ ^local-[0-9a-f]{16,64}$ ]] || return 1 ;;
       goose) [[ $6 =~ ^[0-9]{8}_[0-9]{1,6}$ ]] || return 1 ;;
       *) return 1 ;;
     esac
@@ -2018,6 +2062,7 @@ main() {
   hook_words
   net_fence
   quiet_words
+  instruction_words
   move_words
   pipe_words
   browser_opener

@@ -3,8 +3,9 @@ import Foundation
 
 /// The app's end of the hooks' socket. A connection brings one report and gets "ok" back, or the question of the
 /// app's own launcher for the key of the engine its chat runs on, and gets the key back (see `HookAsk`). Either is
-/// taken from this user's processes only, and only from one that descends from a chat's shell in the window: the
-/// report, or the key, is that chat's, whatever the line itself says. The rest is dropped without an answer.
+/// taken from this user's processes only, and only from one that descends from a chat's shell in the window, or in the
+/// Chat view from its program on pipes (`OpenChat.process`): the report, or the key, is that chat's, whatever the line
+/// itself says. The rest is dropped without an answer.
 @MainActor final class HookControl {
     let socket: URL
     private let leaders: @MainActor () -> [BrowserControl.Shell]
@@ -30,7 +31,7 @@ import Foundation
         self.socket = socket
         leaders = { chats().compactMap { chat in chat.process.map { BrowserControl.Shell(id: chat.id, pid: $0.pid, started: $0.started) } } }
         deliver = { [weak network] report, id, started in
-            chats().first { $0.id == id }?.hookReported(report, started: started)
+            chats().first { $0.id == id }?.hooked(report, started: started)
             if let tool = report.tool { network?.called(tool, chat: id, at: NetworkHub.moment(started)) }
         }
         keys = { id in

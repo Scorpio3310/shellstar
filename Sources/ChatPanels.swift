@@ -263,7 +263,7 @@ struct ChatPanelView: View {
             case .status: ChatStatusPanel(state: state, chat: chat, conversation: conversation, close: close)
             case .usage:
                 ContextPopover(panel: state.contextPanel(chat),
-                               actions: ContextActions(compact: { compact() }, mcp: { state.openMCPSettings(chat) },
+                               actions: ContextActions(compact: { close(); state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
                                                        memory: { state.openMemoryFile(chat) }), close: close)
                     .chatPopoverCard()
             case .model: ChatModelPanel(state: state, conversation: conversation, close: close)
@@ -273,14 +273,6 @@ struct ChatPanelView: View {
             }
         }
         .onExitCommand(perform: close)
-    }
-
-    private func compact() {
-        close()
-        guard let command = conversation.commands.first(where: { $0.name == "compact" }) else { return }
-        Task {
-            do { try await conversation.run(command) } catch { state.notice = chatWords(error) }
-        }
     }
 }
 

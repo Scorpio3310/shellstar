@@ -8,7 +8,8 @@ import Synchronization
 // requests go back as lines of the app's (ClaudeStreamInput).
 //
 // How the app's commands go on the wire:
-// - send: a `user` line with the text, the pictures in base64 and other files as @-mentions, and an id of the app's,
+// - send: a `user` line with the text (a line for each element pointed at in the browser first), the pictures in
+//   base64 and other files as @-mentions, and an id of the app's,
 //   which Claude Code's echo (`--replay-user-messages`) carries back, so that the message is shown once.
 // - respond: the answer to Claude Code's `can_use_tool` request (`--permission-prompt-tool stdio`, as the Agent SDKs
 //   ask for it). Once allows the call with its input; for this session and always send the request's own suggestions
@@ -44,8 +45,8 @@ extension ClaudeStreamLink {
 /// Turns follow the person's messages: one begins when a message is sent while none runs, or when Claude Code starts
 /// on something by itself, and it ends with Claude Code's `result`. Items keep Claude Code's ids where it has them: a
 /// tool call's, a reply's with the block's index (`msg_…#1`), a request's for an approval or a question, and the app's
-/// own id for a message of the person's. TodoWrite is shown as the plan and AskUserQuestion as a question, not as tool
-/// calls. Lines that are not JSON, such as what the person's shell files print, are passed over, and standard error is
+/// own id for a message of the person's. TodoWrite and the task tools are shown as the plan (`ClaudeStreamTasks`) and
+/// AskUserQuestion as a question, not as tool calls. Lines that are not JSON, such as what the person's shell files print, are passed over, and standard error is
 /// shown only when the program ends in an error.
 actor ClaudeStreamEngine: ChatEngine {
     nonisolated let harness = "claude"
@@ -111,6 +112,8 @@ actor ClaudeStreamEngine: ChatEngine {
         var finished = false
         /// TodoWrite's list, which is the plan once Claude Code has taken it.
         var todos: [ChatTodo]?
+        /// A task tool's input, which its result applies to the task list.
+        var input: ClaudeStreamJSON?
     }
     /// How much of each streaming text, thinking and tool input has been passed on, in bytes.
     private var passed: [String: Int] = [:]
@@ -121,6 +124,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private var replies = 0
     /// How many blocks of each complete message have come, by the message's id.
     private var blocks: [String: Int] = [:]
+    /// Claude Code's task list, as its task tools have said it in this run.
+    private var tasks = ClaudeStreamTasks()
 
     /// The open turn's id.
     private var turn: String?
@@ -158,8 +163,12 @@ actor ClaudeStreamEngine: ChatEngine {
     /// Claude Code on pipes, started as a terminal chat is: `launch` makes the chat's launch, as `launch(_:engine:…)`
     /// does with the app's engine, switches and setup.
     init(launch: @escaping @Sendable (ChatStart) throws -> ChatLaunch) {
-        self.init { start, words in ClaudeStreamLink(try ChatPipe.start(try launch(start).piped(words))) }
+        self.init { start, words in ClaudeStreamLink(try ChatPipe.start(try launch(start).piped(words, adding: ClaudeStreamEngine.environment))) }
     }
+
+    /// Claude Code's own variables for a chat in the Chat view: its task list. 2.1.353 has no TodoWrite with `-p`, and
+    /// with this it has TaskCreate, TaskUpdate, TaskList and TaskGet, whose list is the plan (see `ClaudeStreamTasks`).
+    static let environment = ["CLAUDE_CODE_ENABLE_TODO_TOOLS": "1"]
 
     /// The words that make Claude Code speak stream-json on its pipes and ask the app for permissions, with the
     /// chat's permission mode, which `-p` does not keep for a chat it resumes. A new conversation the app has an id for
@@ -205,11 +214,15 @@ actor ClaudeStreamEngine: ChatEngine {
 
     func send(_ message: ChatUserMessage) async throws {
         guard running else { throw ChatEngineError.notRunning }
-        var images: [ClaudeStreamImage] = [], files: [String] = []
-        for attachment in message.attachments {
-            if attachment.kind == .image, let image = try Self.picture(at: attachment.path) { images.append(image) } else { files.append(attachment.path) }
+        var words = "", images: [ClaudeStreamImage] = [], files: [String] = []
+        for part in message.parts {
+            switch part {
+            case .text(let text): words = text
+            case .image(let path): if let image = try Self.picture(at: path) { images.append(image) } else { files.append(path) }
+            case .file(let path): files.append(path)
+            }
         }
-        let text = Self.prompt(message.text, mentioning: files)
+        let text = Self.prompt(words, mentioning: files)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else {
             throw ChatEngineError.refused("A message needs words or something attached.")
         }
@@ -673,6 +686,7 @@ actor ClaudeStreamEngine: ChatEngine {
         call.whole = true
         if call.hidden {
             if call.name == "TodoWrite" { call.todos = ClaudeStreamTools.todos(input) }
+            if ClaudeStreamTasks.tools.contains(call.name) { call.input = input }
             calls[id] = call
             return
         }
@@ -738,6 +752,11 @@ actor ClaudeStreamEngine: ChatEngine {
             // A plan Claude Code did not take is none: 2.1.353 has no TodoWrite in -p, and a model that calls it all the
             // same is told "No such tool available".
             if let todos = call.todos, !result.isError { item(.plan(id: id, todos), parent: call.parent) }
+            // The task list is the session's, a subagent's tasks included: one plan to a turn, which each change replaces.
+            if ClaudeStreamTasks.tools.contains(call.name), !result.isError,
+               tasks.take(call.name, input: call.input, result: alone ? user.toolUseResult : nil, text: result.text) {
+                item(.plan(id: "plan:" + (turn ?? tag), tasks.todos))
+            }
             return
         }
         // The change an edit made, as Claude Code reports it: it replaces the one read from the input.
@@ -907,11 +926,111 @@ extension ClaudeStreamPermissionMode {
     }
 }
 
+/// Claude Code's task list, as its task tools say it: the plan of a chat in the Chat view. Claude Code 2.1.353 has
+/// these with `CLAUDE_CODE_ENABLE_TODO_TOOLS` in place of TodoWrite, which `-p` leaves out, behind its tool search, and
+/// asks no permission for them. Each call is about one task by its number, "1" on, and Claude Code keeps the list with
+/// the session, so a conversation that goes on has the tasks of its earlier runs: one this run has not heard of shows
+/// once a call names its subject, as TaskList does with every task.
+///
+/// - TaskCreate `{subject, description, activeForm}`, whose result is `{task: {id, subject}}`, said "Task #1 created
+///   successfully: …";
+/// - TaskUpdate `{taskId, status, subject, …}`, `deleted` for a task that goes; its result says only what changed;
+/// - TaskList, `{tasks: [{id, subject, status}]}`, said "#1 [completed] …" a line; TaskGet `{task: {id, subject, status}}`.
+struct ClaudeStreamTasks: Equatable, Sendable {
+    static let tools: Set<String> = ["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]
+    struct Task: Equatable, Sendable {
+        var id: String
+        var subject: String
+        var status: ChatTodo.Status
+    }
+    private(set) var tasks: [Task] = []
+
+    /// The list as the plan shows it.
+    var todos: [ChatTodo] { tasks.map { ChatTodo(text: $0.subject, status: $0.status) } }
+
+    /// What a call that worked says of the list, from its input, and from its result where the stream has it, else its
+    /// text. False when the list is as it was.
+    mutating func take(_ name: String, input: ClaudeStreamJSON?, result: ClaudeStreamJSON?, text: String) -> Bool {
+        let before = tasks
+        switch name {
+        case "TaskCreate":
+            let made = result?["task"]
+            guard let id = Self.id(made?["id"]) ?? Self.created(text),
+                  let subject = Self.line(made?["subject"]?.string) ?? Self.line(input?["subject"]?.string) else { break }
+            put(Task(id: id, subject: subject, status: Self.status(input?["status"]?.string) ?? .pending))
+        case "TaskUpdate":
+            guard let id = Self.id(input?["taskId"]) ?? Self.id(result?["taskId"]) else { break }
+            let said = input?["status"]?.string ?? result?["statusChange"]?["to"]?.string
+            if said == "deleted" { tasks.removeAll { $0.id == id }; break }
+            guard let index = tasks.firstIndex(where: { $0.id == id }) else {
+                // A task of an earlier run: shown once its subject is known.
+                if let subject = Self.line(input?["subject"]?.string) { put(Task(id: id, subject: subject, status: Self.status(said) ?? .pending)) }
+                break
+            }
+            if let status = Self.status(said) { tasks[index].status = status }
+            if let subject = Self.line(input?["subject"]?.string) { tasks[index].subject = subject }
+        case "TaskList":
+            let listed = result?["tasks"]?.array.map { $0.compactMap(Self.task) } ?? Self.listed(text)
+            // The whole list, in Claude Code's order. A result that names no task says nothing new of one that is shown.
+            if let listed, !listed.isEmpty || result?["tasks"] != nil { tasks = listed }
+        case "TaskGet":
+            if let task = result?["task"].flatMap(Self.task) { put(task) }
+        default:
+            break
+        }
+        return tasks != before
+    }
+
+    private mutating func put(_ task: Task) {
+        if let index = tasks.firstIndex(where: { $0.id == task.id }) { tasks[index] = task } else { tasks.append(task) }
+    }
+    private static func task(_ value: ClaudeStreamJSON) -> Task? {
+        guard let id = id(value["id"]), let subject = line(value["subject"]?.string) else { return nil }
+        return Task(id: id, subject: subject, status: status(value["status"]?.string) ?? .pending)
+    }
+    /// A task's number, which the tools say as a string and a model may write as a number.
+    private static func id(_ value: ClaudeStreamJSON?) -> String? {
+        if let text = value?.string?.trimmingCharacters(in: .whitespaces), !text.isEmpty, text.count <= 32 { return text }
+        return value?.int.map(String.init)
+    }
+    private static func status(_ word: String?) -> ChatTodo.Status? {
+        switch word {
+        case "pending": .pending
+        case "in_progress": .active
+        case "completed": .done
+        default: nil
+        }
+    }
+    private static func line(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let plain = TerminalText.plain(text, limit: 200)
+        return plain.isEmpty ? nil : plain
+    }
+    /// "Task #3 created successfully: …"
+    private static func created(_ text: String) -> String? {
+        guard text.hasPrefix("Task #") else { return nil }
+        let number = text.dropFirst(6).prefix { $0.isNumber }
+        return number.isEmpty ? nil : String(number)
+    }
+    /// "#1 [completed] Read the notes", a line each. Nil when a line is not of that form.
+    private static func listed(_ text: String) -> [Task]? {
+        var found: [Task] = []
+        for line in text.split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            guard line.hasPrefix("#"), let space = line.firstIndex(of: " ") else { return nil }
+            let id = String(line[line.index(after: line.startIndex) ..< space]), rest = line[line.index(after: space)...]
+            guard !id.isEmpty, id.allSatisfy(\.isNumber), rest.hasPrefix("["), let close = rest.firstIndex(of: "]"),
+                  let subject = Self.line(String(rest[rest.index(after: close)...])) else { return nil }
+            found.append(Task(id: id, subject: subject, status: status(String(rest[rest.index(after: rest.startIndex) ..< close])) ?? .pending))
+        }
+        return found
+    }
+}
+
 /// What Claude Code's tools are in the Chat view: their kinds, a line about each call, the places and changes they are
 /// about, and the plan.
 enum ClaudeStreamTools {
     /// Tools that are shown as something else than a tool call: the plan, and a question.
-    static let hidden: Set<String> = ["TodoWrite", "AskUserQuestion"]
+    static let hidden: Set<String> = Set(["TodoWrite", "AskUserQuestion"]).union(ClaudeStreamTasks.tools)
 
     static func kind(_ name: String) -> ChatToolCall.Kind {
         switch name {
@@ -1159,15 +1278,6 @@ extension ClaudeStreamEngine {
     /// A picture to send, or nil for a file that is not one of the kinds the model reads. One that cannot be read is
     /// refused.
     static func picture(at path: String) throws -> ClaudeStreamImage? {
-        guard let data = FileManager.default.contents(atPath: path) else {
-            throw ChatEngineError.refused("Can't read \((path as NSString).lastPathComponent).")
-        }
-        let head = [UInt8](data.prefix(12))
-        let type: String? = if head.starts(with: [0x89, 0x50, 0x4E, 0x47]) { "image/png" }
-            else if head.starts(with: [0xFF, 0xD8, 0xFF]) { "image/jpeg" }
-            else if head.starts(with: Array("GIF8".utf8)) { "image/gif" }
-            else if head.count == 12, head.starts(with: Array("RIFF".utf8)), head[8...].elementsEqual("WEBP".utf8) { "image/webp" }
-            else { nil }
-        return type.map { ClaudeStreamImage(mediaType: $0, bytes: data) }
+        try ChatPicture.read(path).map { ClaudeStreamImage(mediaType: $0.mediaType, bytes: $0.data) }
     }
 }

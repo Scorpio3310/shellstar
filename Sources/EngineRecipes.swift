@@ -172,19 +172,35 @@ enum Recipe {
             return EngineRun.Plan(program: "codex", arguments: arguments, environment: [keyVariable: key])
         case "opencode":
             // OpenCode reads a configuration of this run from the variable, over its own files. The chat may
-            // have one already, with the app's browser in it, so the provider is added to that.
-            var config = (environment[BrowserWiring.opencodeVariable].flatMap { $0.data(using: .utf8) }
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
-            var providers = config["provider"] as? [String: Any] ?? [:]
+            // have one already, with the app's browser and the person's own rules in it, so the provider is added to
+            // that, and the rest stays as it was written: OpenCode reads its permission rules in order, the last that
+            // matches winning, so no object's members are put in another order.
+            var config: [OrderedJSON.Member] = []
+            if let existing = environment[BrowserWiring.opencodeVariable], case .object(let members)? = OpenCodeRules.parse(existing) {
+                config = members
+            }
+            var providers: [OrderedJSON.Member] = []
+            if case .object(let members)? = config[member: "provider"] { providers = members }
+            func flag(_ value: Bool) -> OrderedJSON { .literal(value ? "true" : "false") }
+            func words(_ list: [String]) -> OrderedJSON { .array(list.map(OrderedJSON.string)) }
             // Pictures go only to a model that sees them: OpenCode would send them to any other and have them refused.
-            var entry: [String: Any] = ["name": model, "tool_call": chosen.tools.value != false, "reasoning": chosen.reasons,
-                                        "attachment": chosen.sees, "modalities": ["input": chosen.sees ? ["text", "image"] : ["text"], "output": ["text"]]]
-            if let context { entry["limit"] = ["context": context, "output": output(context, chosen)] }
-            providers[provider] = ["npm": "@ai-sdk/openai-compatible", "name": target.name,
-                                   "options": ["baseURL": target.openAI, "apiKey": key], "models": [model: entry]] as [String: Any]
-            config["provider"] = providers
-            config["model"] = provider + "/" + model
-            let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
+            var entry: [OrderedJSON.Member] = [
+                .init("name", .string(model)), .init("tool_call", flag(chosen.tools.value != false)), .init("reasoning", flag(chosen.reasons)),
+                .init("attachment", flag(chosen.sees)),
+                .init("modalities", .object([.init("input", words(chosen.sees ? ["text", "image"] : ["text"])), .init("output", words(["text"]))])),
+            ]
+            if let context {
+                entry.append(.init("limit", .object([.init("context", .literal(String(context))),
+                                                     .init("output", .literal(String(output(context, chosen))))])))
+            }
+            providers[member: provider] = .object([
+                .init("npm", .string("@ai-sdk/openai-compatible")), .init("name", .string(target.name)),
+                .init("options", .object([.init("baseURL", .string(target.openAI)), .init("apiKey", .string(key))])),
+                .init("models", .object([.init(model, .object(entry))])),
+            ])
+            config[member: "provider"] = .object(providers)
+            config[member: "model"] = .string(provider + "/" + model)
+            let data = Data(OrderedJSON.object(config).text.utf8)
             // Words that name the model already, as the benchmark's `run … -m` do, are not given a second: OpenCode
             // would read two as a list, and end with "e.split is not a function".
             // `opencode acp` takes no model of its own, and prints its help for one: the configuration names it.

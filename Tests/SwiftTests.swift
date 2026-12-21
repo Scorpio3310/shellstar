@@ -5541,7 +5541,9 @@ extension Tests {
         sleep 300
         """#)
         let leaving = try project("Leaving", #"""
-        ( trap '' HUP; exec sleep 300 ) &
+        # Before the child begins: a shell that is quicker to end than its child to say so takes the child with it.
+        trap '' HUP
+        sleep 300 &
         echo $! > "$3/left"
         echo LEAVING
         exit 0

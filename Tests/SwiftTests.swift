@@ -944,6 +944,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1777,6 +1779,7 @@ struct Tests {
         chatSyntax()
         try await instructions(temp)
         try await security(temp)
+        try harnessTables(temp)
     }
 
     // MARK: Which version a harness is, and its update

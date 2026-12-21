@@ -45,6 +45,7 @@ extension Tests {
         try await endpoint(temp)
         try await engineChoice(temp)
         try launchScript()
+        try await engineLocal(temp)
     }
 
     // MARK: A first start, on a Mac with one engine or another

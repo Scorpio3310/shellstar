@@ -235,16 +235,9 @@ struct ChatFolderTrust: Equatable, Sendable {
         return trust["enabled"] as? Bool == true
     }
 
-    /// The files in the folder, and in the folders between it and the top of its repository, that the harness runs
-    /// something of as it starts, or that let commands run without asking: settings with hooks, rules and modes, MCP
-    /// servers, plugins and extensions, and skills, whose allowed tools run without asking while they are used. A
-    /// harness's own folder whose other files the app does not know is named as a whole.
-    ///
-    /// Outside a repository OpenCode goes on up to the top of the disk, and uses what it finds in any folder on the way
-    /// (its `project.ts` takes `/` for the project; so does `OpenCodeRules.files`): a downloaded folder's `opencode.json`
-    /// is used by a chat in a folder of it. The person's home folder is theirs, and is left out.
-    static func found(_ harness: String, folder: String, top: String?, from base: String, person: [String] = []) -> [String] {
-        let names: [String] = switch harness {
+    /// The files of a project that the harness runs something of as it starts, by their paths in it (see `found`).
+    static func names(_ harness: String) -> [String] {
+        switch harness {
         case "claude": [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".claude/skills"]
         case "codex": [".codex/config.toml", ".codex/rules"]
         case "copilot": [".github/hooks", ".github/copilot/settings.json", ".github/copilot/settings.local.json", ".mcp.json",
@@ -256,6 +249,18 @@ struct ChatFolderTrust: Equatable, Sendable {
         case "qwen": [".qwen/settings.json"]
         default: []
         }
+    }
+
+    /// The files in the folder, and in the folders between it and the top of its repository, that the harness runs
+    /// something of as it starts, or that let commands run without asking: settings with hooks, rules and modes, MCP
+    /// servers, plugins and extensions, and skills, whose allowed tools run without asking while they are used. A
+    /// harness's own folder whose other files the app does not know is named as a whole.
+    ///
+    /// Outside a repository OpenCode goes on up to the top of the disk, and uses what it finds in any folder on the way
+    /// (its `project.ts` takes `/` for the project; so does `OpenCodeRules.files`): a downloaded folder's `opencode.json`
+    /// is used by a chat in a folder of it. The person's home folder is theirs, and is left out.
+    static func found(_ harness: String, folder: String, top: String?, from base: String, person: [String] = []) -> [String] {
+        let names = Self.names(harness)
         let whole: String? = switch harness {
         case "opencode": ".opencode"
         case "omp": ".omp"

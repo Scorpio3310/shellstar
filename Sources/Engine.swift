@@ -62,6 +62,9 @@ protocol Engine: Sendable {
     /// Whether it answers at all, asked with more patience than the model list. See `ChatWatch`.
     func health() async -> Catalog.State
     func change(_ change: Catalog.Change, _ id: String) async -> Outcome
+    /// Loads a model for a chat that is about to start, for as long as the engine keeps one it loads itself: not
+    /// the person's Load, which keeps it until they unload it.
+    func prepare(_ id: String) async -> Outcome
     /// Requests it is answering or holding. Nil when it does not say.
     func activity() async -> Int?
     /// How fast each model works at this moment. Nil when it does not say.
@@ -82,6 +85,7 @@ extension Engine {
     func has(_ capability: EngineCapabilities) -> Bool { capabilities.contains(capability) }
     var target: Recipe.Target? { nil }
     var local: Bool { true }
+    func prepare(_ id: String) async -> Outcome { await change(.load, id) }
 }
 
 /// oMLX, through its own HTTP API and its own `omlx-cli`.

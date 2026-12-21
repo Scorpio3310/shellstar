@@ -166,6 +166,10 @@ enum Checks {
         if model.blocked {
             return CheckRow(id: row.id, verdict: .attention, title: "\(model.id) can't be used with \(harness)", detail: model.reason + ".", value: memory)
         }
+        if let remote = model.remote {
+            return CheckRow(id: row.id, verdict: .passed, title: "\(model.id) runs at \(remote)",
+                            detail: "\(engine) sends every prompt of a chat there. Nothing of it runs on this Mac.")
+        }
         if model.loading {
             return CheckRow(id: row.id, verdict: .unchecked, title: "\(model.id) is loading", detail: "This project's model for \(harness).", value: memory)
         }
@@ -197,8 +201,9 @@ enum Checks {
         guard let result else {
             guard let model else { row.detail = "There is no model to test."; return row }
             if model.loading { row.detail = "The model is still loading. Check again once it is in memory." }
-            else if model.served || !loads {
-                row.detail = "\(engine) may load the model for the test, so it runs only when you ask."
+            else if model.served || model.cloud || !loads {
+                row.detail = model.remote.map { "The test's one request would go to \($0), so it runs only when you ask." }
+                    ?? "\(engine) may load the model for the test, so it runs only when you ask."
                 row.actions = [.test]
             } else {
                 row.detail = "The test needs the model in memory, and Check Setup loads none unasked."
@@ -713,7 +718,7 @@ struct CheckProbes: Sendable {
         // The test is sent only for a model that is in memory already, or when the person asked for it.
         let test: Bool
         if let model, ready, !model.blocked, startable {
-            test = model.loaded || testing && (model.served || !loads)
+            test = model.loaded || testing && (model.served || model.cloud || !loads)
             modelRows.append(Checks.toolCalls(nil, model: model, engine: engine.name, harness: harness.name, route: route, loads: loads, busy: test))
             if let window = Checks.window(tool: tool, engine: engine, catalog: catalog, model: model.id, options: subject.options,
                                           claude: tool == "claude" ? overrides : [], files: files) {

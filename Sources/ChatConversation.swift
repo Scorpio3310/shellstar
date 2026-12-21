@@ -1168,13 +1168,15 @@ extension ChatSessionController {
         return kind.map { "\($0) agent: \(title)" } ?? "Agent: \(title)"
     }
 
-    /// The newest plan of steps while it matters: the turn that works on it runs, or steps are left. It shows over the
-    /// composer then, in place of its card in the column.
+    /// The newest plan of steps while it matters: the turn that works on it runs, steps are left, or the person has it
+    /// open. It shows over the composer then, in place of its card in the column.
     var pinnedPlan: (id: String, todos: [ChatTodo])? {
+        let turns = turns, open = transcript.openTurn == nil ? nil : turns.last?.id
         for turn in turns.reversed() {
             for item in turn.items.reversed() where item.parent == nil {
                 guard case .plan(let todos) = item.content else { continue }
-                guard !todos.isEmpty, transcript.openTurn != nil || todos.contains(where: { $0.status != .done }) else { return nil }
+                guard !todos.isEmpty, turn.id == open || todos.contains(where: { $0.status != .done })
+                        || ChatPlanStrip.open(self) else { return nil }
                 return (item.id, todos)
             }
         }

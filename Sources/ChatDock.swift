@@ -1,0 +1,224 @@
+import SwiftUI
+
+/// Something to know or to decide that stands over the Chat view's composer. One at a time: each of them is about what
+/// comes next, and two would ask at once.
+enum ChatDockNotice: Equatable, Sendable, CaseIterable {
+    // In the order they come. The first two always show: with a folder that waits for the person's trust nothing starts,
+    // and the edit of an earlier message is what the composer itself holds, begun by the person.
+    case folder, edit
+    /// Hooks that wait for trust; a chat that goes in circles; a context that is nearly full; and a line to know of.
+    case hooks, stuck, context, note
+
+    /// What the conversation is at, as far as its notices go.
+    enum Moment: Equatable, Sendable {
+        case resting, running
+        /// A card in the conversation asks the person: to allow something, or a question.
+        case asking
+        /// The conversation ends in the card of a failure, which says what helps.
+        case failed
+    }
+
+    /// Whether it may stand there now. Beside a question or a failure nothing else asks, and what to do with a context
+    /// that fills can wait until the turn is over: there is nothing to press before.
+    func shows(at moment: Moment) -> Bool {
+        switch self {
+        case .folder, .edit: true
+        case .hooks, .stuck, .note: moment == .resting || moment == .running
+        case .context: moment == .resting
+        }
+    }
+
+    /// The one that shows, of those that have something to say.
+    static func first(at moment: Moment, _ says: (ChatDockNotice) -> Bool) -> ChatDockNotice? {
+        allCases.first { $0.shows(at: moment) && says($0) }
+    }
+}
+
+extension ChatDockNotice.Moment {
+    @MainActor static func of(_ conversation: ChatSessionController) -> Self {
+        if conversation.endsInFailure { return .failed }
+        return switch conversation.status {
+        case .waitingApproval, .waitingQuestion: .asking
+        case .working, .retrying: .running
+        case .starting, .idle, .ended: .resting
+        }
+    }
+}
+
+/// Everything under the conversation: what a new chat can begin with, the strips over the composer as one card, and the
+/// composer. The strips are the model's plan and what the turn has changed, a line each, and under them, nearest to where
+/// one writes, at most one notice (`ChatDockNotice`).
+struct ChatDock: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+    /// Nothing stands in the conversation yet.
+    let empty: Bool
+    /// How full the context was when the person put its strip away.
+    @State private var putAway: Double?
+
+    var body: some View {
+        let todos = conversation.pinnedPlan?.todos
+        // What the turn that runs has changed so far. Once it is over, its card in the column says it instead.
+        let changed = ChatChangesStrip.files(of: conversation)
+        let notice = notice
+        let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: 8) {
+            if empty, ChatOpening.shows(conversation) {
+                ChatOpening(state: state, chat: chat, conversation: conversation).padding(.bottom, 6)
+            }
+            if todos != nil || !changed.isEmpty || notice != nil {
+                VStack(spacing: 0) {
+                    if let todos { ChatPlanStrip(conversation: conversation, todos: todos) }
+                    if !changed.isEmpty {
+                        if todos != nil { hairline }
+                        ChatChangesStrip(state: state, conversation: conversation, files: changed)
+                    }
+                    if let notice {
+                        if todos != nil || !changed.isEmpty { hairline }
+                        strip(notice)
+                    }
+                }
+                .environment(\.chatDocked, true)
+                // On a ground of its own: the column's last lines pass under it.
+                .background(ChatColumn.card, in: shape)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(ChatColumn.line))
+            }
+            ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil)
+        }
+    }
+
+    private var hairline: some View { Rectangle().fill(ChatColumn.line).frame(height: 1).accessibilityHidden(true) }
+
+    private var notice: ChatDockNotice? {
+        ChatDockNotice.first(at: .of(conversation)) { notice in
+            switch notice {
+            case .folder: conversation.folderTrust != nil
+            case .edit: conversation.editing != nil
+            case .hooks: conversation.hookTrust != nil
+            case .stuck: false
+            case .context: ChatContextStrip.shown(state.contextPanel(chat), putAway: putAway)
+            case .note: conversation.notice != nil
+            }
+        }
+    }
+
+    @ViewBuilder private func strip(_ notice: ChatDockNotice) -> some View {
+        switch notice {
+        case .folder: ChatFolderTrustCard(conversation: conversation)
+        case .edit: if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
+        case .hooks: ChatHookTrustCard(conversation: conversation)
+        case .stuck: EmptyView()
+        case .context: ChatContextStrip(state: state, chat: chat, conversation: conversation) { putAway = $0 }
+        case .note: ChatBanner(symbol: "info.circle", text: conversation.notice, close: { conversation.note(nil) })
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The strip is a row of the dock's card (`ChatDock`): it has no ground, edge or corners of its own.
+    @Entry var chatDocked = false
+}
+
+private struct ChatStripCard: ViewModifier {
+    let edge: AnyShapeStyle
+    @Environment(\.chatDocked) private var docked
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
+        if docked {
+            content
+        } else {
+            content.background(ChatColumn.card, in: shape).clipShape(shape).overlay(shape.strokeBorder(edge))
+        }
+    }
+}
+
+extension View {
+    /// The card of a strip that stands alone; in the dock, the dock's card is its ground.
+    func chatStripCard(edge: AnyShapeStyle = AnyShapeStyle(ChatColumn.line)) -> some View { modifier(ChatStripCard(edge: edge)) }
+}
+
+/// The main step of a notice or a card. It is blue while it can be pressed and the composer holds nothing to send: one
+/// button at a time says what a click by habit does.
+struct ChatMainButton: View {
+    let title: String
+    let conversation: ChatSessionController
+    var enabled = true
+    let action: () -> Void
+
+    /// Whether it is the blue one.
+    static func leads(enabled: Bool, sending: ChatComposerSend?) -> Bool { enabled && sending == nil }
+
+    var body: some View {
+        let button = Button(title, action: action).disabled(!enabled)
+        if Self.leads(enabled: enabled, sending: conversation.sending) { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+    }
+}
+
+/// The model's plan of steps over the composer, while it works on it: the step it is on and how far it is, in a line,
+/// and, opened by the person, every step. It stays open until the person closes it. Claude Code's to-do list and Codex's
+/// plan alike.
+struct ChatPlanStrip: View {
+    let conversation: ChatSessionController
+    let todos: [ChatTodo]
+    @Environment(\.chatType) private var type
+
+    /// The strip's name among what the person opened in the conversation.
+    static let fold = "todos"
+    @MainActor static func open(_ conversation: ChatSessionController) -> Bool { conversation.folds.shows(fold, standard: false) }
+
+    var body: some View {
+        let open = Self.open(conversation)
+        let done = todos.count { $0.status == .done }
+        let active = todos.first { $0.status == .active } ?? todos.first { $0.status == .pending }
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(ChatMotion.snappy) { conversation.folds.flip(Self.fold) }
+            } label: {
+                HStack(spacing: 10) {
+                    // The marks and the words of the dock's rows stand under one another.
+                    Image(systemName: "checklist").foregroundStyle(ChatInk.secondary).frame(width: 18).accessibilityHidden(true)
+                    if !open, let active {
+                        Text(active.text).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
+                    } else {
+                        Text("Plan").fontWeight(.semibold)
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 8) {
+                        Text("\(done) of \(todos.count)").monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
+                        ChatProgressRing(part: todos.isEmpty ? 0 : Double(done) / Double(todos.count))
+                        Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(ChatInk.secondary)
+                            .rotationEffect(.degrees(open ? 180 : 0))
+                    }
+                }
+                .padding(.horizontal, 12).frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(open ? "Hide the steps" : "Show every step")
+            .accessibilityLabel("Plan, \(done) of \(todos.count) done" + (open ? "" : active.map { ", now: " + $0.text } ?? ""))
+            .accessibilityHint(open ? "Hides the steps" : "Shows the steps")
+            if open {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(Array(todos.enumerated()), id: \.offset) { index, todo in
+                                ChatTodoRow(todo: todo).id(index)
+                            }
+                        }
+                        .padding(.horizontal, 12).padding(.top, 2).padding(.bottom, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    // Seven steps show whole; more scroll.
+                    .frame(maxHeight: 7 * (type.step + 9) + 6 * 5 + 12)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onAppear { if let at = todos.firstIndex(where: { $0.status == .active }) { reader.scrollTo(at, anchor: .center) } }
+                }
+            }
+        }
+        .font(.system(size: type.step))
+        .chatStripCard()
+    }
+}

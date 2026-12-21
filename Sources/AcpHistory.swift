@@ -104,7 +104,7 @@ enum AcpHistory {
             turns += 1
             events.append(.turnStarted(id: "\(tag)-turn-\(turns)"))
             open = true
-            events.append(.user(id: next(), ChatUserMessage(text: text)))
+            events.append(.user(id: next(), ChatUserMessage.restored(text)))
         }
         mutating func text(_ text: String?) {
             guard open, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

@@ -757,6 +757,10 @@ struct Tests {
                 try renderSlash(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "approval" {
+                try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "instructions" {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -916,6 +920,7 @@ struct Tests {
 
     static func run(_ temp: URL) async throws {
         // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "security" { try await security(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
@@ -939,6 +944,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1771,6 +1778,8 @@ struct Tests {
         try await chatAttachments(temp)
         chatSyntax()
         try await instructions(temp)
+        try await security(temp)
+        try harnessTables(temp)
     }
 
     // MARK: Which version a harness is, and its update

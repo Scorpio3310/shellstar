@@ -60,9 +60,13 @@ struct PiReplay {
         if turn != nil { close() }
         open()
         messages += 1
-        // Pi keeps a picture's bytes, not its file: the message says how many went with it.
-        let said = pictures == 0 ? text : text + (text.isEmpty ? "" : "\n") + (pictures == 1 ? "[1 picture]" : "[\(pictures) pictures]")
-        emit(.user(id: "\(tag)-message-\(messages)", ChatUserMessage(text: said)))
+        // Pi keeps a picture's bytes, not its file: the message says how many went with it, but for those of the
+        // elements pointed at, whose chips stand for them.
+        var said = ChatUserMessage.restored(text)
+        let elements = said.attachments.count { $0.kind == .element && $0.path.isEmpty }
+        let unnamed = pictures >= elements ? pictures - elements : pictures
+        if unnamed > 0 { said.text += (said.text.isEmpty ? "" : "\n") + (unnamed == 1 ? "[1 picture]" : "[\(unnamed) pictures]") }
+        emit(.user(id: "\(tag)-message-\(messages)", said))
     }
 
     private mutating func assistant(_ message: PiJSON) {

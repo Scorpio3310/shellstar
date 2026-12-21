@@ -114,8 +114,7 @@ extension Tests {
         let asked = stub.asked.withLock { $0 }
         check(asked.first == "GET /v1/models | Authorization: Bearer local-key" && asked.contains("POST /v1/responses | Authorization: Bearer local-key"),
               "The key goes along with every request")
-        check(stub.bodies.withLock { $0 }.allSatisfy { $0.contains(#""messages":[]"#) && $0.contains(#""model":"""#) },
-              "Each way is asked with no model and no message, which starts no reply")
+        check(stub.bodies.withLock { $0 } == ["[]", "[]", "[]"], "Each way is sent an empty list, which starts no reply")
 
         // MARK: The benchmark window looks at an endpoint that has not been looked at
         // Its address alone, as a file written by hand has it, or one saved while the server did not answer.

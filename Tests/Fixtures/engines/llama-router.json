@@ -1,0 +1,8 @@
+[
+  {"ask": "GET /v1/models", "code": 200, "answer": "{\"data\":[{\"id\":\"Qwen3-0.6B-Q8_0\",\"aliases\":[],\"tags\":[],\"object\":\"model\",\"owned_by\":\"llamacpp\",\"created\":1797884261,\"status\":{\"value\":\"unloaded\",\"args\":[\"/Users/person/engines/llama-b12977/llama-server\",\"--host\",\"127.0.0.1\",\"--jinja\",\"--log-colors\",\"off\",\"--port\",\"0\",\"--alias\",\"Qwen3-0.6B-Q8_0\",\"--ctx-size\",\"16384\",\"--model\",\"/Users/person/engines/models/qwen3-0.6b-gguf/Qwen3-0.6B-Q8_0.gguf\"],\"preset\":\"[Qwen3-0.6B-Q8_0]\\njinja = 1\\nlog-colors = off\\nctx-size = 16384\\nmodel = /Users/person/engines/models/qwen3-0.6b-gguf/Qwen3-0.6B-Q8_0.gguf\\n\\n\"},\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"source\":\"models_dir\",\"can_remove\":false,\"context_length\":40960}],\"object\":\"list\"}"},
+  {"ask": "GET /props", "code": 200, "answer": "{\"default_generation_settings\":{\"n_ctx\":0},\"role\":\"router\",\"model_alias\":\"llama-server\",\"build_info\":\"b12977-1579b0254\"}"},
+  {"ask": "POST /v1/messages", "body": [], "code": 400, "answer": "{\"error\":{\"code\":400,\"message\":\"model name is missing from the request\",\"type\":\"invalid_request_error\"}}"},
+  {"ask": "POST /v1/responses", "body": [], "code": 400, "answer": "{\"error\":{\"code\":400,\"message\":\"model name is missing from the request\",\"type\":\"invalid_request_error\"}}"},
+  {"ask": "POST /v1/chat/completions", "body": [], "code": 400, "answer": "{\"error\":{\"code\":400,\"message\":\"model name is missing from the request\",\"type\":\"invalid_request_error\"}}"},
+  {"ask": "POST /v1/nothing-here", "body": [], "code": 404, "answer": "{\"error\":{\"message\":\"File Not Found\",\"type\":\"not_found_error\",\"code\":404}}"}
+]

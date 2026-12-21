@@ -44,6 +44,7 @@ extension Tests {
         try modelProfiles(temp)
         try await endpoint(temp)
         try await engineChoice(temp)
+        try await engineLocal(temp)
     }
 
     // MARK: A first start, on a Mac with one engine or another

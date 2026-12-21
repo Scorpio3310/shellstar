@@ -81,7 +81,7 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 - The list covers chats started from a terminal in the selected folder. **Claude Code Picker**, and the picker of the other harnesses that have one, opens the harness's own list, which can also reach other folders.
 - A chat keeps its history when you resume it with a different model.
 - Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
-- Do not resume the same chat in two windows at once. Both would write to one transcript.
+- One conversation is open in one program at a time: two would each write their own turns into it and lose the other's. A chat that another chat here runs, or that Claude Code or Codex has open outside the app, in Terminal.app say, does not open a second time, in its terminal or the Chat view: the app says where it runs, and it goes on once that one has closed.
 
 ### Waiting chats and notifications
 
@@ -135,7 +135,7 @@ Only fingerprints of the tool calls are compared, never what they say ([The harn
 - **Keep Mac Awake** keeps the Mac from going to sleep for as long as a chat runs, so that a long task is not cut off when you walk away. Turn it on for the chat that is shown with the cup in the toolbar or **File › Keep Mac Awake**, or right-click a chat in the list. The cup in the toolbar is filled and blue, and the chat's row shows a cup, while it holds the Mac awake. The display may still turn off, and a notebook still sleeps when its lid is closed. When the chat ends or is closed, the Mac sleeps again as it always did.
 - With the item in the menu bar, closing the window leaves the chats running: the window comes back from the menu bar or the Dock, and **Quit** ends the chats. The asterisk of its mark turns while a chat works. **Settings › General › Show in Menu Bar** turns the item off, and the app is its window again.
 - Under a chat that has ended, **Resume** goes on with that chat's conversation in the same place, **New Chat** starts an empty one, and **Close** removes the chat from the list. Under one that stopped by itself, **Resume with Another Model…** goes on with it on a model you choose. The conversation itself stays saved either way. Where the launcher does not know which conversation the chat was, Resume takes the folder's newest.
-- The chats listed again at the next start have a clock for a mark and **From last time** under the name. Such a row is only a reminder: nothing runs in it and no model is loaded until you press **Continue**, which goes on with the conversation that was open there. **New Chat** starts an empty one in its place, and **Close** takes the row off the list. **Settings › Chats › Reopen Chats After Quitting** turns this off.
+- The chats listed again at the next start have a clock for a mark and **From last time** under the name. Such a row is only a reminder: nothing runs in it and no model is loaded until you press **Continue**, which goes on with the conversation that was open there. **New Chat** starts an empty one in its place, and **Close** takes the row off the list. **Settings › General › Reopen Chats After Quitting** turns this off.
 - Closing a running chat and quitting ask first, because they stop the harness. So does closing the window when the app has no item in the menu bar. Nothing is lost: resume the conversation later.
 
 ### The terminal
@@ -192,6 +192,7 @@ The status bar under a running chat says what the chat is running on and how bus
 - While the model is at work the two speeds are what the engine reports for this second, as oMLX's own Live Activity shows them, summed over every reply that model is writing, and they are drawn in the stronger colour. Between replies each falls back to the speed oMLX measured in the hour that runs, else since the hour before, else today, else over the last seven days.
 - The Mac's memory turns orange when macOS runs short of it, and red when it is critical.
 - A chat whose harness gets the app's hooks, and Claude Code, says **Context almost full** in its row also while it is not shown.
+- In the Chat view a strip over the composer says it too, from 85%: **Compact Now** has the harness compact the conversation there and then, and **New Chat from Summary** opens a new chat in the same folder, on the same model, whose composer holds what this one came to (your messages, the plan, the files changed and the last reply) for you to change or send. The × puts the strip away until the context has grown by another five points. **Compact** in the context's popover does the same as Compact Now.
 - All facts show at first; **Settings › Status Bar** chooses them too. A narrow window leaves out the least telling ones, prefill and the model's memory first, then says the context short, `8K` for `8K of 128K`, and never wraps or cuts a number. **View › Hide Status Bar** or **Settings › Status Bar › Show Status Bar Under a Chat** turns it off.
 
 ## Models and memory

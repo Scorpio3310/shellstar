@@ -11,6 +11,18 @@ enum ChatSurface: String, Codable, Sendable {
     /// The harnesses the app drives with structured events: Claude Code over stream-json, Codex over its app-server.
     static let harnesses: Set<String> = ["claude", "codex"]
     static func offered(_ harness: String) -> Bool { harnesses.contains(harness) }
+    /// Whether a new chat of the harness can begin in the Chat view: the app drives it there, and its engine begins a
+    /// conversation of its own (`ChatCapabilities.begins`).
+    static func begins(_ harness: String) -> Bool { offered(harness) && ChatCapabilities.standard(harness).begins }
+    /// The harnesses that write a conversation down only with its first message, and whose program in the Chat view says
+    /// a new one's id as it starts, before any message: Codex, whose rollout comes with the first turn and whose
+    /// `thread/start` answers with the thread. A chat of theirs whose conversation the app has not found in its terminal
+    /// has had no message, and moves to the Chat view by beginning one there. Claude Code's terminal says its id as it
+    /// starts, so one that is not known yet may have had messages all the same.
+    static let beginsUnknown: Set<String> = ["codex"]
+    /// The harnesses whose new conversation the app names as the Chat view begins it, with Claude Code's
+    /// `--session-id`: Claude Code says a conversation's id only with the first message's turn.
+    static let named: Set<String> = ["claude"]
     /// The mode a chat in this one moves to.
     var other: ChatSurface { self == .chat ? .terminal : .chat }
 
@@ -28,6 +40,7 @@ enum ChatSurface: String, Codable, Sendable {
         if mode == .update { return "An update of \(harness.name) is no conversation, so it has no Chat view." }
         guard offered(harness.id) else { return "\(harness.name) has no Chat view. Only Claude Code and Codex chats can move there." }
         guard let session, KeptChat.named(session) else {
+            if surface == .chat, beginsUnknown.contains(harness.id) { return nil }
             return "\(harness.name) has not said which conversation runs in this chat yet, so it could not go on in the "
                 + (surface == .chat ? "Chat view" : "terminal") + ". Try again once it has replied."
         }
@@ -78,9 +91,12 @@ enum ChatSurface: String, Codable, Sendable {
 
     /// Whether the harness has written the conversation down, so that a program can go on with it by its id. Claude
     /// Code says a new conversation's id as it starts, but writes its transcript only with the first message, and
-    /// refuses to go on with one it has not: "No conversation found with session ID". The app knows a Codex
-    /// conversation only from its rollout, which is written by then.
-    static func recorded(harness: String, folder: String, session: String, claude: URL = Sessions.root) -> Bool {
+    /// refuses to go on with one it has not: "No conversation found with session ID". Codex's `thread/start` names a
+    /// thread whose rollout comes only with its first turn, and `thread/resume` refuses one without: "no rollout found
+    /// for thread id". Codex 0.179.0, checked in the VM. Any other harness's is taken to be.
+    static func recorded(harness: String, folder: String, session: String, claude: URL = Sessions.root,
+                         codex: URL = CodexStore.root) -> Bool {
+        if harness == "codex" { return CodexStore.rollout(of: session, in: codex) != nil }
         guard harness == "claude" else { return true }
         guard UUID(uuidString: session) != nil, folder.hasPrefix("/"),
               let url = LiveSession.transcript(LiveSession.Entry(id: session, folder: folder), in: claude),
@@ -121,6 +137,9 @@ struct ChatModeHost {
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.
     var retire: (@MainActor (OpenChat.Retired) async -> Void)?
+    /// Why the chat cannot open the conversation by this id: another chat or a program outside the app has it open (see
+    /// `OpenChats.writing`). Nil when nobody else writes it, and until `OpenChats` lists the chat.
+    var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?
 }
 
 /// How a run in Chat mode is doing, in the terms a chat in its terminal uses (see `ChatActivity`), so that its row, the

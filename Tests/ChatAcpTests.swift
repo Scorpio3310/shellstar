@@ -5,7 +5,9 @@ import Synchronization
 // Tests/Fixtures/acp. Each recording is two programs, "= <status>" between them: a new session, then the same one
 // loaded by its id in a program of its own. "> " lines are what the app wrote (a driver of the research's), "< " lines
 // the agent's, "! " lines its standard error, "# " notes. The engine is driven the way the Chat view drives it, and has
-// to write what the recording's app wrote, request for request.
+// to write what the recording's app wrote, request for request. The agents' own descriptions of their commands, modes,
+// settings and sign-in methods, and their plan-mode instructions, are replaced by placeholders that keep the shape
+// ("Bundled command 12.", "A mode 3."); the names stay.
 
 /// An ACP agent's side of one program of a recording, played to the engine.
 final class AcpScript: Sendable {
@@ -346,6 +348,7 @@ extension Tests {
         try await acpStopFallback()
         try await acpLoadedStop()
         try await acpEnds()
+        try await acpSignIn()
         try await acpModelRelaunch()
         try await acpModeKept()
         try await acpCompactAndWords()
@@ -743,6 +746,41 @@ extension Tests {
         check(!started && watch.done && script.mismatches.isEmpty, "acp: a program that ends as it starts: \(script.mismatches)")
         check(chat.acpNotices.contains { $0.text.contains("no provider configured") }, "acp: says what it wrote last: \(watch.events)")
         check(watch.events.contains(.ended(error: "Qwen Code stopped (exit code 1).")), "acp: and how it ended: \(watch.events.last.map { "\($0)" } ?? "")")
+    }
+
+    /// An agent that is not signed in answers `session/new` with the protocol's `auth_required` error, as Copilot CLI
+    /// 1.0.129 and Qwen Code 0.30.3 do with no sign-in (VM, 2026-12-21). The chat's end says it in the agent's words,
+    /// which make the card a sign-in's, with the harness's terminal to sign in there.
+    static func acpSignIn() async throws {
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"Copilot","version":"1.0.129"},"authMethods":[{"id":"copilot-login","name":"Log in with Copilot CLI","description":"A sign-in method 1.","_meta":{"terminal-auth":{"command":"/Users/someone/.npm-global/bin/copilot","args":["login"],"label":"Copilot Login"}}}]}}"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#),
+        ])
+        let engine = AcpEngine(harness: "copilot") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        var thrown: String?
+        do { try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: .ask)) } catch {
+            thrown = (error as? LocalizedError)?.errorDescription
+        }
+        _ = await watch.wait(.seconds(3))
+        let ended = ChatBlock.ending([], phase: .ended(error: "Authentication required"))
+        check(thrown == "Authentication required" && watch.events.contains(.ended(error: "Authentication required")) && script.mismatches.isEmpty
+              && ended.map(\.block) == [.problem(turn: ChatProblem.program, .signIn("Authentication required"))],
+              "acp: an agent that is not signed in ends the start in its words, and the card is a sign-in's: \(watch.events.last.map { "\($0)" } ?? "-") \(script.mismatches)")
+        let qwen = #"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required: Use /auth to sign in or configure a model first.","data":{"authMethods":[{"id":"openai","name":"Use OpenAI API key","description":"A sign-in method 7."}]}}}"#
+        guard case .response(_, .failure(let failure)) = Acp.read(Data(qwen.utf8)) else { return check(false, "acp: Qwen Code's auth_required reads") }
+        check(failure.code == -32000 && failure.words.map(ChatProblem.signsIn) == true
+              && ChatProblem.signIn(failure.words ?? "").title(Harness.named("qwen").name) == "\(Harness.named("qwen").name) needs you to sign in",
+              "acp: Qwen Code's auth_required is said in its message, not its methods, and is a sign-in: \(failure.words ?? "-")")
+        let vibe = Acp.Failure(code: Acp.authRequired, message: "Sign in to Mistral to continue.")
+        let omp = Acp.Failure(code: -32603, message: "Internal error", details: "No model selected.\n\nUse /login, set an API key environment variable, or create a config")
+        let other = Acp.Failure(code: -32603, message: "Internal error", details: "Failed to resolve provider and model")
+        check(vibe.said == "Authentication required: Sign in to Mistral to continue." && ChatProblem.signsIn(vibe.said)
+              && failure.said == failure.words && ChatProblem.signsIn(omp.said) && other.said == "Failed to resolve provider and model"
+              && !ChatProblem.signsIn(other.said),
+              "acp: auth_required in an agent's own words is said after the protocol's name for it, as Mistral Vibe's; another error keeps its words: \(vibe.said)")
     }
 
     /// A model the agent does not offer starts the program again on it, on the same session, quietly.

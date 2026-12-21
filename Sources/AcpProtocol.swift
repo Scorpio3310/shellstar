@@ -15,6 +15,8 @@ enum Acp {
     static let protocolVersion = 1
     /// The JSON-RPC code for a method the app does not have.
     static let notFound = -32601
+    /// The protocol's `auth_required`: the agent is not signed in, and says so to `session/new`, `session/load` or a prompt.
+    static let authRequired = -32000
 
     /// One line of the program's, read.
     enum Incoming: Equatable, Sendable {
@@ -39,6 +41,15 @@ enum Acp {
             let said = message.trimmingCharacters(in: .whitespacesAndNewlines)
             if let details, !details.isEmpty, said.isEmpty || said.caseInsensitiveCompare("Internal error") == .orderedSame { return details }
             return said.isEmpty ? details : said
+        }
+
+        /// What it says for the chat: its words, and for `auth_required` words that say a sign-in (`ChatProblem.signsIn`)
+        /// whatever the agent's own are, such as Mistral Vibe's "Sign in to Mistral to continue.", after the protocol's
+        /// name for it.
+        var said: String {
+            let words = self.words ?? "Error \(code)"
+            guard code == Acp.authRequired, !ChatProblem.signsIn(words) else { return words }
+            return "Authentication required: " + words
         }
 
         static func details(_ data: AcpJSON?) -> String? {

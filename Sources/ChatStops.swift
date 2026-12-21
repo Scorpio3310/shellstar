@@ -14,7 +14,11 @@ enum ChatStop {
     /// What to tell the person about a run that has ended. Nil when nothing went wrong: the status 0, or
     /// a key the person pressed. `failure` is why nothing could be started, when nothing could.
     static func call(code: Int32?, failure: String = "", harness: String, update: Bool = false) -> ChatCall? {
-        if !failure.isEmpty { return ChatCall(headline: failure, stopped: true) }
+        if !failure.isEmpty {
+            // A Chat view's program that could not start for want of a sign-in says so, with its words under it.
+            if ChatProblem.signsIn(failure) { return ChatCall.signIn(failure).said(of: harness) }
+            return ChatCall(headline: failure, stopped: true)
+        }
         if let code, code == 0 || typed.contains(code) { return nil }
         let what = update ? "The \(harness) update" : harness
         let headline = switch code {

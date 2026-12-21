@@ -4,7 +4,9 @@ Anthropic Messages API server (fake-anthropic.js, which answers by a keyword in 
 `[edit …]`, `[ask]`, `[ask multi]`, `[ask two]`, `[todo]`, `[think]`, `[slow]`, `[late]`). The driver answered as the engine answers. Each line is prefixed:
 "> " what the app wrote, "< " what Claude Code wrote on standard output, "! " on standard error, "^C" Ctrl+C to the
 program's group, "= N" the program ended with status N, "# " a note. Home folders, the host's name and temporary
-folders are scrubbed to /Users/someone, Someones-Mac and xx/yyyy; the project is /Users/someone/project.
+folders are scrubbed to /Users/someone, Someones-Mac and xx/yyyy; the project is /Users/someone/project. Claude Code's own
+descriptions of its commands, skills, agents and models, and its words around a compaction's summary, are replaced by
+placeholders that keep the shape ("Bundled command 3.", "(removed) Bundled command 211."); the names stay.
 
 - session: thinking, set_model, get_context_usage, /context, /cost, /compact and turns after them.
 - permission: can_use_tool answered once, for the session, always, no, a question, a stop, and a mode for the session.

@@ -725,5 +725,26 @@ extension Tests {
               "Codex: a program that ends well leaves no notice, and the turn it left ends cancelled")
         do { try await calm.setModel("x"); check(false, "Codex: an engine whose program has gone takes no model") }
         catch { check(error as? ChatEngineError == .notRunning, "Codex: an engine whose program has gone takes no model") }
+
+        // A Codex with no sign-in and no key on OpenAI's own provider, as 0.179.0 ends its turn after its retries (VM,
+        // 2026-12-21): the turn's error is OpenAI's 401, and the card for it is a sign-in's.
+        let refused = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses"
+        let unsigned = CodexScript(try CodexScript.handshake() + [
+            .app(#"{"id":3,"method":"turn/start","params":{}}"#),
+            .server(#"{"id":3,"result":{"turn":{"id":"unsigned","items":[],"status":"inProgress"}}}"#),
+            .server(#"{"method":"turn/started","params":{"threadId":"\#(codexThread)","turn":{"id":"unsigned","items":[],"status":"inProgress"}}}"#),
+            .server(#"{"method":"error","params":{"error":{"message":"\#(refused)","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}},"willRetry":false,"threadId":"\#(codexThread)","turnId":"unsigned"}}"#),
+            .server(#"{"method":"turn/completed","params":{"threadId":"\#(codexThread)","turn":{"id":"unsigned","items":[],"status":"failed","error":{"message":"\#(refused)","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}}}}"#),
+        ])
+        let (signIn, _) = codexEngine(unsigned)
+        let signInWatch = CodexWatch(signIn, model: codexModel)
+        try await signIn.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto, resume: nil))
+        try await signIn.send(ChatUserMessage(text: "Say hello"))
+        let failed = await signInWatch.wait { $0.turns.first?.stop != nil }
+        let blocks = ChatBlock.of(failed.turns)
+        check(failed.turns.first?.stop == .error(refused) && blocks.last == .problem(turn: failed.turns.first?.id ?? "", .signIn(refused))
+              && !blocks.contains { if case .notice(_, let note) = $0 { note.level == .error } else { false } },
+              "Codex: a turn OpenAI refused for want of a sign-in has the sign-in card, in place of the error's note: \(blocks)")
+        await signIn.stop()
     }
 }

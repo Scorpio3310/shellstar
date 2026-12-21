@@ -90,7 +90,7 @@ extension Tests {
               && named("clear")?.aliases == ["reset", "new"] && named("clear")?.kind == .engine && named("rename")?.kind == .engine,
               "What Claude Code runs itself is the engine's, with its argument hint and aliases")
         check(named("code-review")?.kind == .skill && named("code-review")?.aliases == ["review"] && named("dataviz")?.kind == .skill
-              && named("dataviz")?.description == "Chart and dashboard design guidance",
+              && named("dataviz")?.description == "Bundled command 3, in short.",
               "A skill goes to the model as a skill, said in the menu's shorter words")
         check(named("init")?.kind == .prompt && named("security-review")?.kind == .prompt && named("init")?.source == .builtIn,
               "A built-in that writes a prompt is a prompt")

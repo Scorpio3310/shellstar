@@ -306,9 +306,11 @@ struct ChatCall: Equatable, Sendable {
     static let failed = ChatCall(headline: program + " stopped with an error", stopped: true)
     /// A turn that ended in an error, with the error's own first line.
     static func stopped(_ reason: String) -> ChatCall { ChatCall(headline: program + " stopped", text: reason, stopped: true) }
+    /// A turn or a start that failed because the harness is not signed in (`ChatProblem.signsIn`), with its words.
+    static func signIn(_ reason: String) -> ChatCall { ChatCall(headline: program + " needs you to sign in", text: reason, stopped: true) }
     /// How a turn ended, once the newest record has been read: the error it ended in, if any.
     static func turn(failed: Bool, reason: String?) -> ChatCall {
-        if let reason, !reason.isEmpty { return stopped(reason) }
+        if let reason, !reason.isEmpty { return ChatProblem.signsIn(reason) ? signIn(reason) : stopped(reason) }
         return failed ? .failed : .done
     }
     /// One line that says the most: the program's own words when it gave any, and for a stop, why. The mark beside

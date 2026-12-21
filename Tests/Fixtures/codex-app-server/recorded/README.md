@@ -4,6 +4,8 @@ Recorded from codex-cli 0.179.0 (`codex … app-server`) in a macOS VM, against 
 provider in -c words as the app's recipe has them and model_context_window=32768. The driver answered as the engine
 answers. "> " what the app wrote, "< " what the server wrote on standard output, "! " on standard error, "# " a note.
 Home folders and the host's name are scrubbed to /Users/someone and Someones-Mac; the project is /Users/someone/project.
+Codex's own descriptions of its models, reasoning efforts, service tiers and skills, and its collaboration-mode
+instructions, are replaced by placeholders that keep the shape ("A model 1.", "An effort 2."); the names stay.
 
 - session: approvals of commands (accept, decline, acceptForSession, acceptWithExecpolicyAmendment, cancel with
   turn/interrupt) and of patches (accept, decline, acceptForSession), and model/list.

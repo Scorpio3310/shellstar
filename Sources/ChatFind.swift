@@ -150,8 +150,8 @@ struct ChatFindBar: View {
                 .controlSize(.small)
         }
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ChatColumn.line))
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
         .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
         .onAppear { focused = true }
         .onChange(of: conversation.find.asked) { focused = true }

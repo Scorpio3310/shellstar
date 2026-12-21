@@ -237,7 +237,7 @@ struct ChatToolSummary: Equatable, Sendable {
     var text: String
     var tone: Tone
 
-    static func of(_ call: ChatToolCall, harness: String) -> ChatToolSummary? {
+    static func of(_ call: ChatToolCall) -> ChatToolSummary? {
         switch call.status {
         case .pending, .running: return nil
         case .cancelled: return ChatToolSummary(text: "Stopped", tone: .plain)
@@ -249,7 +249,8 @@ struct ChatToolSummary: Equatable, Sendable {
         if failed { return ChatToolSummary(text: "Failed", tone: .bad) }
         let lines = lineCount(call.output)
         switch call.kind {
-        case .execute: return harness == "codex" ? ChatToolSummary(text: "exit 0", tone: .good) : nil
+        // A command that went well says nothing more; one that failed says so above.
+        case .execute: return nil
         case .read: return lines > 0 ? ChatToolSummary(text: lines == 1 ? "1 line" : "\(lines) lines", tone: .plain) : nil
         case .search: return ChatToolSummary(text: lines == 1 ? "1 result" : "\(lines) results", tone: .plain)
         case .edit, .fetch, .other: return nil
@@ -275,9 +276,8 @@ struct ChatToolSummary: Equatable, Sendable {
 
 /// The words of a tool call's line.
 enum ChatToolWords {
-    /// Claude Code's own name for the tool, or what Codex's call did.
+    /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.
     static func verb(_ call: ChatToolCall) -> String {
-        if let first = call.name.first, first.isUppercase { return call.name }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         let done = call.status != .pending && call.status != .running
@@ -294,10 +294,27 @@ enum ChatToolWords {
             }
         case .read: return "Read"
         case .search: return done ? "Searched" : "Searching"
+        // A web search goes by what it looked for.
+        case .fetch where searches.contains(call.name): return done ? "Searched" : "Searching"
         case .fetch: return done ? "Fetched" : "Fetching"
-        case .other: return call.name.isEmpty ? "Tool" : call.name
+        case .other where delegates.contains(call.name): return done ? "Delegated" : "Delegating"
+        case .other: return named(call.name)
         }
     }
+    /// Tools that look something up on the web, and tools that start a subagent.
+    static let searches: Set<String> = ["WebSearch", "web_search", "websearch"]
+    static let delegates: Set<String> = ["Task", "Agent", "task", "agent", "spawn_agent", "subagent"]
+
+    /// A tool of no kind the column knows by its own name, an MCP server's (`mcp__server__tool`) by the tool's: its
+    /// line says the server.
+    static func named(_ name: String) -> String {
+        let parts = name.components(separatedBy: "__")
+        if parts.count >= 3, parts[0] == "mcp" { return parts[2...].joined(separator: "__") }
+        return name.isEmpty ? "Tool" : name
+    }
+
+    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
+    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -357,44 +374,45 @@ enum ChatToolWords {
     }
 }
 
-/// The words of an approval card and of its answers. What is remembered says where: Claude Code keeps an always-rule
-/// in the project's `.claude/settings.local.json`; Codex's for this chat is that exact command until the chat ends, and
-/// its always-rule a rule for commands that start like this one in `~/.codex/rules/default.rules`, which every project
-/// and every new chat follows.
+/// The words of an approval card and of its answers. An answer that is remembered says in its label what it lets
+/// through and for how long, as each harness keeps it: Claude Code a rule for calls like this one, for this chat or in the
+/// project's `.claude/settings.local.json`; Codex this exact command for this chat, and a rule for commands that start
+/// like this one in `~/.codex/rules/default.rules`, which every project follows; Pi every command until the chat ends.
 enum ChatApprovalWords {
-    static func title(_ option: ChatApproval.Option, harness: String) -> String {
+    static func title(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String {
         switch option {
         case .once: "Allow Once"
-        case .session: "Allow for This Chat"
-        case .always: harness == "codex" ? "Allow in All Projects" : "Allow in This Project"
+        case .session: "Allow \(what(option, harness: harness, kind: kind)) for This Chat"
+        case .always: "Allow \(what(option, harness: harness, kind: kind)) " + (harness == "codex" ? "in All Projects" : "in This Project")
         case .deny: "Deny"
         }
     }
 
-    /// Where an answer that is remembered is kept, and for how long. Nil for one that is not.
-    static func keeps(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String? {
+    /// What an answer that is remembered lets through, in a title's words: "This Command", "All Commands".
+    static func what(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind) -> String {
+        switch (harness, option, kind) {
         // Pi's for this chat is the app's extension letting the whole tool through from then on (`PiChat`).
-        if harness == "pi", option == .session {
-            return kind == .execute ? "Every command, until this chat ends." : "Every call of this tool, until this chat ends."
-        }
-        return switch (option, harness == "codex") {
-        // Codex remembers a change's files, and a command as it is written.
-        case (.session, true): kind == .edit ? "Changes to these files, until this chat ends." : "Only this exact command, until this chat ends."
+        case ("pi", .session, .execute): "All Commands"
+        case ("pi", .session, _): "This Tool"
+        // Codex remembers a command as it is written, and a change's files.
+        case ("codex", .session, .execute): "This Command"
+        case ("codex", .session, .edit): "Edits to These Files"
         // Claude Code's for an edit is its own "allow all edits during this session".
-        case (.session, false): kind == .edit ? "Every edit, until this chat ends." : "Calls like this one, until this chat ends."
-        case (.always, true): "Codex adds a rule for commands that start like this one to ~/.codex/rules/default.rules, which every project and every new chat follows."
-        case (.always, false): "Claude Code keeps a rule for calls like this one in this project’s .claude/settings.local.json."
-        default: nil
+        case (_, .session, .edit): "All Edits"
+        case (_, _, .execute): "Commands Like This"
+        case (_, _, .edit): "Edits Like This"
+        default: "Calls Like This"
         }
     }
 
-    /// The line under the card's command: where the answers on the card that are remembered are kept.
-    static func note(_ approval: ChatApproval, harness: String) -> String? {
-        let remembered = allowing(approval, harness: harness).filter { $0 != .once }
-        let words = remembered.compactMap { option in
-            keeps(option, harness: harness, kind: approval.kind).map { title(option, harness: harness) + ": " + $0 }
+    /// Where an answer that is remembered is kept, and for how long, for its help. Nil for one that is not.
+    static func keeps(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind = .execute) -> String? {
+        switch (option, harness) {
+        case (.session, _): "Until this chat ends."
+        case (.always, "codex"): "Saves a rule in ~/.codex/rules/default.rules, which every project follows."
+        case (.always, _): "Saves a rule in .claude/settings.local.json."
+        default: nil
         }
-        return words.isEmpty ? nil : words.joined(separator: " ")
     }
 
     /// What the card says under its command: the approval's paragraphs, without one that the card shows already, such
@@ -417,7 +435,7 @@ enum ChatApprovalWords {
 
     static func headline(_ approval: ChatApproval) -> String {
         switch approval.kind {
-        case .execute: "Run a command?"
+        case .execute: "Run this command?"
         case .edit: "Make this change?"
         case .read: "Read this file?"
         case .search: "Look through these files?"
@@ -468,8 +486,8 @@ enum ChatApprovalWords {
         let choices = approval.offered
         func made(_ choice: ChatApprovalChoice) -> Answer {
             let kept = choice.option == .deny || choice.option == .once ? nil : keeps(choice.option, harness: harness, kind: approval.kind)
-            let title = choice.label ?? title(choice.option, harness: harness)
-            let help = choice.label ?? kept ?? (choice.option == .deny ? "Don’t let it" : "Only this time")
+            let title = choice.label ?? title(choice.option, harness: harness, kind: approval.kind)
+            let help = choice.label ?? kept ?? (choice.option == .deny ? "Don’t let it. To say what to do instead, write it in the message field and press Return" : "Only this time")
             return Answer(id: choice.id, option: choice.option, title: title, help: help, keeps: choice.label == nil ? kept : nil,
                           kind: choice.kind)
         }
@@ -486,7 +504,8 @@ enum ChatApprovalWords {
     }
     /// The key an answer's button takes on the first card that waits (`first`). ⌘↩ gives the answer for this once,
     /// ⌥⌘↩ the one that is remembered, and Esc a refusal for this once, while find's bar does not have it. Once a note
-    /// is written, ⌘↩ denies with it and nothing else takes a key: the note is never dropped by an answer that allows.
+    /// is written in the composer, ⌘↩ denies with it and nothing else takes a key: the note is never dropped by an
+    /// answer that allows.
     static func key(_ answer: Answer, of answers: Answers, first: Bool, note: String, finding: Bool) -> ChatCardKey {
         guard first else { return .none }
         let isDeny = answer.id == answers.deny?.id
@@ -496,15 +515,14 @@ enum ChatApprovalWords {
         if answer.id == answers.remembered?.id { return .optionCommand }
         return .none
     }
-    /// The same for a plan's answers: ⌘↩ Accept Edits, ⌥⌘↩ Ask Before Edits, Esc Keep Planning; with what to change
-    /// written, ⌘↩ keeps planning with it, and the rest take none.
+    /// The same for a plan's answers: ⌘↩ Start, in the mode chosen beside it, and Esc Keep Planning; with what to
+    /// change written in the composer, ⌘↩ keeps planning with it, and Start takes none.
     static func planKey(_ option: ChatApproval.Option, first: Bool, feedback: String, finding: Bool) -> ChatCardKey {
         guard first else { return .none }
         if !feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return option == .deny ? .command : .none }
         switch option {
         case .deny: return finding ? .none : .escape
-        case .session: return .command
-        case .once: return .optionCommand
+        case .session, .once: return .command
         case .always: return .none
         }
     }
@@ -512,31 +530,38 @@ enum ChatApprovalWords {
     /// The harness by its name, for "tell Claude Code what to do instead".
     static func name(_ harness: String) -> String { Harness.named(harness).name }
 
-    /// A plan's answers, in the order of its card: Keep Planning at the left; Ask Before Edits, and Accept Edits last,
-    /// which is the default as in Claude Code's own terminal. Each names the mode the work goes on in.
+    /// A plan's answers, in the order of its card: Keep Planning at the left, then the modes Start can go on in, Ask
+    /// First and Accept Edits, which is the default as in Claude Code's own terminal.
     static func planning(_ approval: ChatApproval) -> [ChatApproval.Option] {
         [.deny, .once, .session].filter(approval.options.contains)
     }
+    /// The modes a plan's Start can go on in, and the one chosen until the person picks another.
+    static func starts(_ approval: ChatApproval) -> [ChatApproval.Option] { planning(approval).filter { $0 != .deny } }
+    static func start(_ approval: ChatApproval) -> ChatApproval.Option? {
+        let starts = starts(approval)
+        return starts.contains(.session) ? .session : starts.first
+    }
+    /// An answer of a plan's card in words: the mode that the work goes on in, by the names of the composer's menu.
     static func plan(_ option: ChatApproval.Option) -> String {
         switch option {
-        case .session, .always: "Accept Edits"
-        case .once: "Ask Before Edits"
+        case .session, .always: ChatPermissionMode.acceptEdits
+        case .once: ChatPermissionMode.askFirst
         case .deny: "Keep Planning"
         }
     }
-    /// What starting on the plan does, for its button's help.
+    /// What an answer of a plan does, for its help.
     static func planHelp(_ option: ChatApproval.Option, harness: String) -> String {
         switch option {
         case .session, .always: "Start on the plan, and make its changes without asking"
         case .once: "Start on the plan, and ask before each change"
-        case .deny: "Tell \(harness == "claude" ? "Claude" : "the model") what to change, and plan on"
+        case .deny: "Plan on. To say what to change, write it in the message field and press Return"
         }
     }
     /// One line for a plan that has been answered, with what the person wrote when they asked for more planning.
     static func planned(_ approval: ChatApproval, feedback: String? = nil) -> String {
         switch approval.resolution {
         case .chosen(.session), .chosen(.always): return "Started on the plan, accepting edits"
-        case .chosen(.once): return "Started on the plan, asking before edits"
+        case .chosen(.once): return "Started on the plan, asking first"
         case .chosen(.deny):
             let words = (feedback ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return words.isEmpty ? "Kept planning" : "Kept planning: " + words
@@ -554,13 +579,13 @@ enum ChatApprovalWords {
         }
     }
 
-    /// One line for an approval that has been answered.
+    /// One line for an approval that has been answered: "Allowed this command for this chat".
     static func resolved(_ approval: ChatApproval, harness: String) -> String {
         switch approval.resolution {
         case .chosen(.once): "Allowed once"
-        case .chosen(.session): "Allowed for this chat"
-        case .chosen(.always): harness == "codex" ? "Allowed in all projects" : "Allowed in this project"
-        case .chosen(.deny): "Denied"
+        case .chosen(let option) where option != .deny:
+            "Allowed" + title(option, harness: harness, kind: approval.kind).dropFirst("Allow".count).lowercased()
+        case .chosen: "Denied"
         case .cancelled: "Not answered"
         case nil: "Waiting"
         }
@@ -671,7 +696,8 @@ enum ChatComposerAction: Equatable, Sendable {
     }
 }
 
-/// The modes the composer's menu offers, in each harness's own words.
+/// The modes the composer's menu offers. A mode that means the same in every harness has the same name in each, and
+/// the harness's own name under it; a mode of one harness's own keeps its name.
 struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     var permission: ChatPermission
     var title: String
@@ -679,21 +705,27 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     var symbol: String
     var id: String { permission.rawValue }
 
+    /// The names that every harness's modes share.
+    static let askFirst = "Ask First"
+    static let acceptEdits = "Accept Edits"
+    static let plan = "Plan"
+    static let auto = "Auto"
+    static let neverAsk = "Never Ask"
     static let never = "Never asks before it acts"
 
     static func modes(_ harness: String) -> [ChatPermissionMode] {
         if harness == "codex" {
             return [ChatPermissionMode(permission: .plan, title: "Read Only", note: "Asks before it changes anything", symbol: "eye"),
-                    ChatPermissionMode(permission: .ask, title: "Ask First", note: "Asks before each change and each command not known to be safe", symbol: "hand.raised"),
-                    ChatPermissionMode(permission: .auto, title: "Auto", note: "Works in the project, asks to go further", symbol: "checkmark.shield"),
-                    ChatPermissionMode(permission: .bypass, title: "Full Access", note: never, symbol: "exclamationmark.shield")]
+                    ChatPermissionMode(permission: .ask, title: askFirst, note: "Asks before each change and each command not known to be safe", symbol: "hand.raised"),
+                    ChatPermissionMode(permission: .auto, title: auto, note: "Works in the project, asks to go further", symbol: "checkmark.shield"),
+                    ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Codex’s Full Access: never asks, and works outside the sandbox", symbol: "exclamationmark.shield")]
         }
         // Claude Code's modes as Shift-Tab goes through them in its terminal, and as `-p` takes them.
-        return [ChatPermissionMode(permission: .ask, title: "Ask Before Edits", symbol: "hand.raised"),
-                ChatPermissionMode(permission: .acceptEdits, title: "Accept Edits", symbol: "pencil"),
-                ChatPermissionMode(permission: .plan, title: "Plan Mode", symbol: "list.bullet.clipboard"),
-                ChatPermissionMode(permission: .auto, title: "Auto Mode", note: "Claude Code decides what needs asking", symbol: "checkmark.shield"),
-                ChatPermissionMode(permission: .bypass, title: "Bypass Permissions", note: never, symbol: "exclamationmark.shield")]
+        return [ChatPermissionMode(permission: .ask, title: askFirst, note: "Asks before each edit and each command", symbol: "hand.raised"),
+                ChatPermissionMode(permission: .acceptEdits, title: acceptEdits, note: "Edits files without asking, asks before commands", symbol: "pencil"),
+                ChatPermissionMode(permission: .plan, title: plan, note: "Reads and plans, and changes nothing", symbol: "list.bullet.clipboard"),
+                ChatPermissionMode(permission: .auto, title: auto, note: "Claude Code decides what needs asking", symbol: "checkmark.shield"),
+                ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Claude Code’s Bypass Permissions: " + never.lowercased(), symbol: "exclamationmark.shield")]
     }
 
     static func named(_ permission: ChatPermission, harness: String) -> ChatPermissionMode {
@@ -820,9 +852,47 @@ extension ChatSessionController {
     }
 
     /// Return in the composer: sends the message, and while a turn runs queues it for when the turn has ended, as
-    /// Claude Code and Codex do in their terminals.
+    /// Claude Code and Codex do in their terminals. While a card waits that can be refused, what the composer holds is
+    /// what to do instead: Return refuses the card with it, or plans on with it (see `answering`).
     func enter() async throws {
-        if ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop { queue() } else { try await submit() }
+        if let waiting = answering, attachments.isEmpty, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try await refuse(waiting.id, waiting.approval)
+        } else if ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
+            queue()
+        } else {
+            try await submit()
+        }
+    }
+
+    /// The card the composer answers while it waits: the first approval that can be refused, or a plan. The card has
+    /// no field of its own: what to do instead is written in the composer.
+    var answering: (id: String, approval: ChatApproval)? {
+        guard editing == nil, let waiting = transcript.pendingApproval else { return nil }
+        if waiting.approval.plan != nil { return waiting.approval.options.contains(.deny) ? waiting : nil }
+        return ChatApprovalWords.answers(waiting.approval, harness: harness).deny == nil ? nil : waiting
+    }
+
+    /// What the composer's field says while it is empty: while a card waits, that what is written there answers it.
+    func hint(_ name: String) -> String {
+        guard let waiting = answering else { return "Reply to \(name)…" }
+        return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
+    }
+
+    /// Refuses the card `id` with what the composer holds, as what to do instead, and empties the composer; a plan is
+    /// planned on with it. The words go back into the composer if the answer could not be given.
+    func refuse(_ id: String, _ approval: ChatApproval) async throws {
+        let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = ""
+        do {
+            if approval.plan != nil {
+                try await decide(id, .deny, feedback: words)
+            } else if let deny = ChatApprovalWords.answers(approval, harness: harness).deny {
+                try await answer(id, choosing: deny.id, option: .deny, saying: words, own: !approval.choices.isEmpty)
+            }
+        } catch {
+            if draft.isEmpty { draft = words }
+            throw error
+        }
     }
 
     /// Keeps the message for when the turn that runs has ended. Nothing to send keeps nothing.

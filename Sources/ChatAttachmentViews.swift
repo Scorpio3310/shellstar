@@ -41,7 +41,7 @@ struct ChatAttachmentTray: View {
                     ChatAttachmentNote(symbol: "eye.slash", text: blindness, warning: true)
                 }
                 if let note = conversation.attachmentNote {
-                    ChatAttachmentNote(symbol: "exclamationmark.triangle", text: note, warning: false) { conversation.attachmentNote = nil }
+                    ChatAttachmentNote(symbol: "exclamationmark.triangle.fill", text: note, warning: false) { conversation.attachmentNote = nil }
                 }
             }
             .quickLookPreview($preview, in: attachments.compactMap(ChatAttachmentChip.file))

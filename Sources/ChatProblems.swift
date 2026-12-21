@@ -39,15 +39,25 @@ enum ChatProblem: Equatable, Sendable {
             .contains { said.contains($0) }
     }
 
-    var title: String {
+    /// The card's title, with the harness by its name (`name`).
+    func title(_ name: String) -> String {
         switch self {
         case .failed: "The turn ended with an error"
-        case .cut: "The reply reached the longest the model may write"
+        case .cut: "The reply hit the model’s length limit"
         case .tooLarge: "The conversation no longer fits the model’s context"
         case .refused: "The model would not answer"
-        case .exited: "The harness stopped"
-        case .stopped: "The harness stopped. The next message starts it again."
+        case .exited: said(name) ?? "\(name) stopped"
+        case .stopped: "\(name) stopped. The next message starts it again."
         }
+    }
+
+    /// A program's end that the app said in a line of its own words, "Codex stopped (exit code 1).": the title says it,
+    /// without the period, and the card shows no well that says it again.
+    func said(_ name: String) -> String? {
+        guard case .exited(let words) = self else { return nil }
+        let line = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix(name + " "), !line.contains("\n"), line.count <= 80 else { return nil }
+        return line.hasSuffix(".") ? String(line.dropLast()) : line
     }
 
     /// The turn of the program's end, which is no turn.
@@ -62,13 +72,13 @@ enum ChatProblem: Equatable, Sendable {
         }
     }
 
+    /// The one mark of a failure, a red octagon, as every card that went wrong has it; a stop to know of has a quiet one.
     var symbol: String {
         switch self {
         case .cut: "text.append"
-        case .tooLarge: "rectangle.compress.vertical"
         case .refused: "hand.raised"
         case .stopped: "stop.circle"
-        case .failed, .exited: "exclamationmark.triangle.fill"
+        case .failed, .exited, .tooLarge: "xmark.octagon.fill"
         }
     }
     /// A problem to put right, in red, or a stop to know of.
@@ -160,8 +170,8 @@ struct ChatProblemCard: View {
     var body: some View {
         if problem.words == nil, !acts {
             // Nothing to do or to copy: a line, as a note is.
-            Label(problem.title, systemImage: problem.symbol)
-                .font(.callout).foregroundStyle(.secondary)
+            Label(problem.title(chat.harness.name), systemImage: problem.symbol)
+                .font(.callout).foregroundStyle(ChatInk.secondary)
         } else {
             card
         }
@@ -181,21 +191,21 @@ struct ChatProblemCard: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: problem.symbol)
-                    .foregroundStyle(problem.serious ? AnyShapeStyle(ChatColumn.removed) : AnyShapeStyle(.secondary))
+                Image(systemName: problem.symbol).font(.system(size: 14))
+                    .foregroundStyle(problem.serious ? AnyShapeStyle(.red) : AnyShapeStyle(ChatInk.secondary))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(problem.title).fontWeight(.semibold)
-                    if let advice { Text(advice).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    Text(problem.title(chat.harness.name)).fontWeight(.semibold)
+                    if let advice { Text(advice).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            if let words = problem.words?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty {
+            if let words = problem.words?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty, problem.said(chat.harness.name) == nil {
                 Text(words)
-                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(ChatInk.secondary)
                     .lineLimit(6).textSelection(.enabled)
                     .padding(.horizontal, 9).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
             }
             HStack(spacing: 8) {
                 if let words = problem.words, !words.isEmpty {
@@ -209,10 +219,10 @@ struct ChatProblemCard: View {
         .font(.callout)
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(problem.title)
+        .accessibilityLabel(problem.title(chat.harness.name))
     }
 
     /// What can be done, in a sentence.
@@ -226,7 +236,7 @@ struct ChatProblemCard: View {
             return conversation.compacts ? "Compact the conversation to make room for more, or go on in \(name)’s terminal."
                 : "Go on in \(name)’s terminal, which can compact the conversation, or begin a new chat."
         case .refused, .stopped: return nil
-        case .exited: return "Restart it to go on with the conversation here, or open the conversation in \(name)’s terminal."
+        case .exited: return "Restart it to go on here, or open the conversation in \(name)’s terminal."
         }
     }
 

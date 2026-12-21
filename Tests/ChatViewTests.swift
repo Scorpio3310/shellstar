@@ -219,17 +219,17 @@ extension Tests {
             guard case .tool(let call)? = transcript.item(id)?.content else { fatalError("FAILED: no call \(id)") }
             return call
         }
-        check(ChatToolSummary.of(call("bash-1"), harness: "claude") == ChatToolSummary(text: "1 failed", tone: .bad)
-              && ChatToolSummary.of(call("read-1"), harness: "claude") == ChatToolSummary(text: "84 lines", tone: .plain)
-              && ChatToolSummary.of(call("edit-1"), harness: "claude") == nil && ChatToolSummary.of(call("bash-2"), harness: "claude") == nil,
+        check(ChatToolSummary.of(call("bash-1")) == ChatToolSummary(text: "1 failed", tone: .bad)
+              && ChatToolSummary.of(call("read-1")) == ChatToolSummary(text: "84 lines", tone: .plain)
+              && ChatToolSummary.of(call("edit-1")) == nil && ChatToolSummary.of(call("bash-2")) == nil,
               "A test that failed says how many, a read how many lines, an edit its counts beside it, and a waiting call nothing")
         check(ChatToolSummary.tests(CartScript.passing) == ChatToolSummary(text: "12 passed", tone: .good) && ChatToolSummary.tests("ok") == nil,
               "Passing tests say how many passed")
         let codex = cartTranscript(CartScript().codex, harness: "codex")
-        check(ChatToolSummary.of(call("cmd-1", codex), harness: "codex") == ChatToolSummary(text: "exit 0", tone: .good)
+        check(ChatToolSummary.of(call("cmd-1", codex)) == nil
               && ChatToolWords.verb(call("cmd-1", codex)) == "Ran" && ChatToolWords.verb(call("fc-1", codex)) == "Edited"
-              && ChatToolWords.verb(call("bash-1")) == "Bash",
-              "Codex's commands say they ran, and how they exited; Claude Code's tools go by their own names")
+              && ChatToolWords.verb(call("bash-1")) == "Ran" && ChatToolWords.verb(call("read-1")) == "Read",
+              "A command that went well says nothing more; every harness's tools say what they did in the same verbs")
         var made = ChatTranscript(session: ChatSession(harness: "codex", folder: "/p", model: large, permission: .ask))
         for (id, created, deleted) in [("add", true, false), ("delete", false, true), ("mixed", true, false), ("mixed", false, false)] {
             made.apply(.toolStarted(id: id, name: "fileChange", kind: .edit, title: "draft.txt"))
@@ -259,23 +259,23 @@ extension Tests {
               "Codex's command is shown as it was written, without the shell its input runs it in, and one that waits has not run")
         var cancelled = call("bash-2")
         cancelled.status = .cancelled
-        check(ChatToolSummary.of(cancelled, harness: "claude")?.text == "Stopped", "A call that never finished says it stopped")
+        check(ChatToolSummary.of(cancelled)?.text == "Stopped", "A call that never finished says it stopped")
 
         let both = ChatApproval(tool: nil, kind: .execute, summary: "Run npm test", options: [.once, .session, .always, .deny])
         check(ChatApprovalWords.allowing(both, harness: "claude") == [.always, .once] && ChatApprovalWords.more(both, harness: "claude") == [.session]
               && ChatApprovalWords.allowing(both, harness: "codex") == [.session, .once] && ChatApprovalWords.more(both, harness: "codex") == [.always]
               && ChatApprovalWords.allowing(ChatApproval(tool: nil, kind: .edit, summary: "Edit a", options: [.once, .deny]), harness: "claude") == [.once],
-              "Claude Code's card offers the rule it would keep and Allow Once, Codex's Allow for This Chat and Allow Once, and the other goes in the menu")
+              "Claude Code's card offers the rule it would keep and Allow Once, Codex's this chat and Allow Once, and the other goes in the menu")
         let edit = ChatApproval(tool: nil, kind: .edit, summary: "Edit a", options: [.once, .session, .deny])
         let session = ChatApproval(tool: nil, kind: .execute, summary: "Run ls", options: [.once, .session, .deny])
         check(ChatApprovalWords.allowing(edit, harness: "claude") == [.session, .once] && ChatApprovalWords.more(edit, harness: "claude").isEmpty
-              && ChatApprovalWords.note(edit, harness: "claude") == "Allow for This Chat: Every edit, until this chat ends."
+              && ChatApprovalWords.title(.session, harness: "claude", kind: .edit) == "Allow All Edits for This Chat"
               && ChatApprovalWords.allowing(session, harness: "codex") == [.session, .once] && ChatApprovalWords.more(session, harness: "codex").isEmpty
-              && ChatApprovalWords.note(session, harness: "codex") == "Allow for This Chat: Only this exact command, until this chat ends."
-              && ChatApprovalWords.note(ChatApproval(tool: nil, kind: .execute, summary: "", options: [.once, .deny]), harness: "claude") == nil,
-              "The card has the answers the engine gives, three as well as four, and says how long one that is remembered lasts")
-        let patch = ChatApproval(tool: nil, kind: .edit, summary: "Edit added.txt, notes.txt", options: [.once, .session, .deny])
-        check(ChatApprovalWords.note(patch, harness: "codex") == "Allow for This Chat: Changes to these files, until this chat ends.",
+              && ChatApprovalWords.title(.session, harness: "codex") == "Allow This Command for This Chat"
+              && ChatApprovalWords.title(.session, harness: "pi") == "Allow All Commands for This Chat"
+              && ChatApprovalWords.keeps(.session, harness: "codex") == "Until this chat ends." && ChatApprovalWords.keeps(.once, harness: "claude") == nil,
+              "The card has the answers the engine gives, three as well as four, and each that is remembered says what it lets through")
+        check(ChatApprovalWords.title(.session, harness: "codex", kind: .edit) == "Allow Edits to These Files for This Chat",
               "Codex's card for a change says that it remembers the files, not a command")
         let described = ChatApproval(tool: nil, kind: .execute, summary: "Run ./test.sh",
                                      detail: "Write a greeting to a file\n\nThis command requires approval", options: [.once, .deny])
@@ -283,13 +283,14 @@ extension Tests {
               && ChatApprovalWords.detail(described, apart: [nil, nil]) == described.detail
               && ChatApprovalWords.detail(ChatApproval(tool: nil, kind: .execute, summary: "Run ls", detail: "List it", options: [.once]), apart: ["List it", nil]) == nil,
               "Under the command, the card says what it does not show beside it already: Claude Code's purpose is said once")
-        check(ChatApprovalWords.title(.always, harness: "claude") == "Allow in This Project"
-              && ChatApprovalWords.note(both, harness: "claude")?.contains("this project’s .claude/settings.local.json") == true
-              && ChatApprovalWords.title(.always, harness: "codex") == "Allow in All Projects"
-              && ChatApprovalWords.keeps(.always, harness: "codex")?.contains("~/.codex/rules/default.rules, which every project and every new chat follows") == true
-              && ChatApprovalWords.resolved(ChatApproval(tool: nil, kind: .execute, summary: "", resolution: .chosen(.always)), harness: "codex") == "Allowed in all projects",
+        check(ChatApprovalWords.title(.always, harness: "claude") == "Allow Commands Like This in This Project"
+              && ChatApprovalWords.keeps(.always, harness: "claude") == "Saves a rule in .claude/settings.local.json."
+              && ChatApprovalWords.title(.always, harness: "codex") == "Allow Commands Like This in All Projects"
+              && ChatApprovalWords.keeps(.always, harness: "codex")?.contains("~/.codex/rules/default.rules, which every project follows") == true
+              && ChatApprovalWords.resolved(ChatApproval(tool: nil, kind: .execute, summary: "", resolution: .chosen(.always)), harness: "codex")
+                == "Allowed commands like this in all projects",
               "A rule kept for good says where: Claude Code's in the project's settings, Codex's for every project")
-        check(ChatApprovalWords.headline(both) == "Run a command?" && ChatApprovalWords.title(.session, harness: "claude") == "Allow for This Chat"
+        check(ChatApprovalWords.headline(both) == "Run this command?" && ChatApprovalWords.title(.session, harness: "claude") == "Allow Commands Like This for This Chat"
               && ChatApprovalWords.resolved(ChatApproval(tool: nil, kind: .execute, summary: "", resolution: .chosen(.deny)), harness: "claude") == "Denied",
               "The card's words")
 
@@ -303,12 +304,12 @@ extension Tests {
               && ChatProgress.thought(ChatThinking(text: "", streaming: true), seconds: nil) == "Thinking…"
               && ChatProgress.doing(chat.openTurn) == "Waiting for you",
               "The line under a turn at work, and how long the model thought")
-        check(ChatPermissionMode.modes("claude").map(\.title) == ["Ask Before Edits", "Accept Edits", "Plan Mode", "Auto Mode", "Bypass Permissions"]
-              && ChatPermissionMode.modes("claude").last?.note == ChatPermissionMode.never
-              && ChatPermissionMode.named(.auto, harness: "claude").title == "Auto Mode"
-              && ChatPermissionMode.modes("codex").map(\.title) == ["Read Only", "Ask First", "Auto", "Full Access"]
+        check(ChatPermissionMode.modes("claude").map(\.title) == ["Ask First", "Accept Edits", "Plan", "Auto", "Never Ask"]
+              && ChatPermissionMode.modes("claude").last?.note?.hasPrefix("Claude Code’s Bypass Permissions") == true
+              && ChatPermissionMode.named(.auto, harness: "claude").title == "Auto"
+              && ChatPermissionMode.modes("codex").map(\.title) == ["Read Only", "Ask First", "Auto", "Never Ask"]
               && ChatPermissionMode.named(.auto, harness: "codex").title == "Auto" && ChatPermissionMode.named(.acceptEdits, harness: "codex").title == "Auto",
-              "The mode menu speaks each harness's words, with the modes Claude Code has, Auto Mode too")
+              "The mode menu has the same names where the modes mean the same, the harness's own under them, and Codex's Read Only its own")
         check(ChatPermissionMode.named(ChatPermission(rawValue: "dontAsk"), harness: "claude").title == "Don't Ask"
               && ChatPermissionMode.named(ChatPermission(rawValue: "on-failure workspace-write"), harness: "codex").title == "On Failure, Workspace Write"
               && ["low", "medium", "high", "xhigh", "max", "minimal"].map(ChatEffort.title) == ["Low", "Medium", "High", "XHigh", "Max", "Minimal"],
@@ -992,7 +993,10 @@ extension Tests {
         spin { review.hookTrust != nil && review.turns.last?.stop != nil }
         state.show(hooked)
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        check(review.hookTrust?.hooks == hooks && review.status == .idle, "A Codex chat whose hooks wait for trust shows the card · " + suffix)
+        check(review.hookTrust?.hooks == hooks && review.hookTrust?.listed == [hooks[2]] && review.hookTrust?.summary == "1 hook is new or changed."
+              && ChatHookTrust(hooks: Array(hooks.prefix(2))).summary == "Codex asks before it runs Shellstar’s hooks for this chat."
+              && review.status == .idle,
+              "A Codex chat whose hooks wait for trust shows the card, which lists the person's hooks but not Shellstar's own · " + suffix)
         try render(window, "ChatView-HookTrust-" + suffix, Self.chatViewSize)
         try render(AnyView(ChatHookTrustCard(conversation: review, listed: true).frame(width: ChatColumn.width).padding(20)
                     .background(ChatColumn.page)),
@@ -1010,7 +1014,7 @@ extension Tests {
 
         // Codex asks with its own answers, after the warning it says once in a chat.
         let (codexAsks, asks, _) = chat("codex", permission: .ask, message: "Clear the test cache and run the tests again.", events: [
-            .notice(id: nil, ChatNote(level: .warning, text: "Model metadata for `Qwen4-35B-A3B-oQ6e-mtp` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.")),
+            .notice(id: nil, ChatNote(level: .warning, text: CodexAppServerEngine.plain(warning: "Model metadata for `Qwen4-35B-A3B-oQ6e-mtp` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."))),
             .toolStarted(id: "cmd-2", name: "commandExecution", kind: .execute, title: "rm -rf node_modules/.vite && npm test"),
             .toolInput(id: "cmd-2", #"{"command":"/bin/zsh -lc 'rm -rf node_modules/.vite && npm test'"}"#),
             .usage(ChatUsage(input: 600, cachedInput: 18_000, output: 90, context: 19 * 1024, window: 128 * 1024)),
@@ -1022,7 +1026,7 @@ extension Tests {
         check(state.status(of: codexAsks).contains { $0.text == "19K of 128K" },
               "While Codex asks, the line under the chat counts the context it said · " + suffix)
         check(ChatApprovalWords.allowing(asks.pendingApproval!.approval, harness: "codex") == [.session, .once],
-              "Codex's card offers Allow for This Chat and Allow Once, and Allow in All Projects in its menu · " + suffix)
+              "Codex's card offers this command for this chat and Allow Once, and all projects in its menu · " + suffix)
         try render(window, "ChatView-CodexAsks-" + suffix, Self.chatViewSize)
         terminals.close(codexAsks)
 
@@ -1039,7 +1043,8 @@ extension Tests {
         state.show(piAsking)
         check(piAsking.surface == .chat && piAsks.permissionMode.title == "Ask First" && piAsks.permissionModes.map(\.title) == PiChat.modes.map(\.name)
               && state.status(of: piAsking).contains { $0.text == "14K of 128K" } && state.contextPanel(piAsking).window == 128 * 1024
-              && piAsks.pendingApproval.flatMap { ChatApprovalWords.note($0.approval, harness: "pi") } == "Allow for This Chat: Every command, until this chat ends.",
+              && piAsks.pendingApproval.map({ ChatApprovalWords.answers($0.approval, harness: "pi").buttons.map(\.title) })
+                == ["Allow All Commands for This Chat", "Allow Once"],
               "A Pi chat in the Chat view asks before a command, in Pi's modes from the app's extension · " + suffix)
         try render(window, "ChatView-PiAsks-" + suffix, Self.chatViewSize)
         terminals.close(piAsking)
@@ -1091,7 +1096,7 @@ extension Tests {
         state.show(readingChat)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         check(ChatTurnPhase.of(doing: ChatProgress.doing(reading.transcript.openTurn), engine: reading.meter.engine, waiting: 21).words
-              == "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached",
+              == "Reading your message… 40%",
               "While a local model reads its prompt, the line under the chat says how far · " + suffix)
         try render(window, "ChatView-LocalReading-" + suffix, Self.chatViewSize)
         terminals.close(readingChat)
@@ -1129,7 +1134,8 @@ extension Tests {
             .turnEnded(.endTurn, usage: ChatUsage(input: 1_840, cachedInput: 4_200, output: 312, context: 6_352, window: 32 * 1024))])
         spin { qwen.status == .idle && qwen.transcript.openTurn == nil }
         let qwenFigures = qwen.turns.last.flatMap { qwen.meter.figures[$0.id] }
-        check(qwenFigures?.output == 312 && qwenFigures?.line.hasSuffix("312 tokens · cache 70 %") == true,
+        check(qwenFigures?.output == 312 && qwenFigures?.detail.contains("rote 312 tokens") == true
+              && qwenFigures?.detail.hasSuffix("70% of the prompt from the cache") == true,
               "A Qwen Code turn in the Chat view has its figures under it, from Qwen Code's own counts · " + suffix)
         state.show(qwenChat)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
@@ -1150,7 +1156,7 @@ extension Tests {
         small.load(nil)
         state.show(smallChat)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        check(state.contextShortfall(of: smallChat)?.text.hasPrefix("Qwen3-4B-8K has 8K of context; Codex needs about 16K to start") == true
+        check(state.contextShortfall(of: smallChat)?.text.hasPrefix("Qwen3-4B-8K holds 8K; Codex needs about 16K. Choose another model") == true
               && small.turns.isEmpty, "A chat whose model has less context than Codex needs to start says so over the composer · " + suffix)
         try render(window, "ChatView-SmallContext-" + suffix, Self.chatViewSize)
         terminals.close(smallChat)

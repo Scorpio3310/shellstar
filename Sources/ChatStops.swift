@@ -30,6 +30,12 @@ enum ChatStop {
         }
         return ChatCall(headline: headline, stopped: true)
     }
+    /// How a Chat view's program ended in an error, in the same words as a terminal's run: "Codex stopped (exit code
+    /// 1).", "Pi crashed (SIGSEGV).". `status` is a shell's: 128 and a signal's number for a program a signal ended.
+    static func ended(_ status: Int32, harness: String) -> String {
+        (call(code: status, harness: harness)?.headline ?? "\(harness) stopped") + "."
+    }
+
     /// A signal's name as `kill -l` gives it, which is what people search for.
     static func name(_ signal: Int32) -> String {
         let names: [Int32: String] = [SIGHUP: "SIGHUP", SIGINT: "SIGINT", SIGQUIT: "SIGQUIT", SIGILL: "SIGILL", SIGTRAP: "SIGTRAP",

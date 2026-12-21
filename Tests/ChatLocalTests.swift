@@ -30,8 +30,9 @@ extension Tests {
               && ChatTurnPhase.of(doing: "Writing", engine: EngineTurnActivity(reading: reading), waiting: nil) == .writing
               && ChatTurnPhase.of(doing: "Waiting for you", engine: EngineTurnActivity(reading: reading), waiting: 9) == .other("Waiting for you"),
               "The phase: what streams first, then what the engine says, then a model asked 2 seconds ago without an answer reads its prompt")
-        check(ChatTurnPhase.reading(reading).words == "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached"
-              && ChatTurnPhase.reading(nil).words == "Reading prompt" && ChatTurnPhase.loading(left: 65).words == "Loading model · about 1:05 left"
+        check(ChatTurnPhase.reading(reading).words == "Reading your message… 40%" && ChatTurnPhase.reading(reading).share == 0.4
+              && ChatTurnPhase.reading(reading).detail == "12,400 of 31,000 tokens read · 18,600 from the cache"
+              && ChatTurnPhase.reading(nil).words == "Reading your message…" && ChatTurnPhase.loading(left: 65).words == "Loading model · about 1:05 left"
               && ChatTurnPhase.loading(left: nil).words == "Loading model" && ChatTurnPhase.queued(3).words == "Waiting for the engine · 2 ahead"
               && ChatTurnPhase.thinking.writes && !ChatTurnPhase.reading(nil).writes,
               "Each phase in words, with how far the prompt is read and what the cache held")
@@ -55,9 +56,10 @@ extension Tests {
         check(figures?.firstToken == 20 && figures?.output == 120 && figures?.generation == 20 && figures?.cached == 0.9
               && figures?.prefill == 100 && meter.waiting(at: start.addingTimeInterval(40)) == nil,
               "A turn's figures: the first token's wait, the tokens over the time spent writing, the cache's share, the new prompt over the wait")
-        check(figures?.line == "First token 20 s · prefill 100 tok/s · 20 tok/s · 120 tokens · cache 90 %"
-              && ChatTurnFigures(firstToken: 1.26).line == "First token 1.3 s",
-              "The footer says them in one line")
+        check(figures?.speed == "20 tok/s"
+              && figures?.detail == "First word after 20 s · read the prompt at 100 tok/s · wrote 120 tokens at 20 tok/s · 90% of the prompt from the cache"
+              && ChatTurnFigures(firstToken: 1.26).detail == "First word after 1.3 s" && ChatTurnFigures(firstToken: 1.26).speed == nil,
+              "The reply's row says how fast the model wrote, and its tooltip the rest in words")
         meter.take(.turnStarted(id: "t2"), turn: "t2", at: start.addingTimeInterval(50))
         meter.heard(EngineTurnActivity(reading: reading))
         meter.heard(EngineTurnActivity(writing: .init(tokens: 64, speed: 41)))
@@ -120,12 +122,12 @@ extension Tests {
             EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:8080", preset: preset), key: "", helper: "/nowhere", live: EndpointLive())
         }
         check(ContextShortfall.of(model: "Qwen3-8B", context: 8192, harness: "codex", engine: omlx)?.text
-              == "Qwen3-8B has 8K of context; Codex needs about 16K to start — pick a larger context in oMLX (the model's context window in its settings) or another model.",
+              == "Qwen3-8B holds 8K; Codex needs about 16K. Choose another model, or raise its context in oMLX.",
               "An 8K model for Codex on oMLX: what it has, what Codex needs, and where oMLX sets it")
         check(ContextShortfall.of(model: "llama3:8b", context: 8192, estimated: true, harness: "qwen", engine: ollama)?.text
-              == "llama3:8b most likely has 8K of context; Qwen Code needs about 13K to start — pick a larger context in Ollama (its Context length setting, or the model's num_ctx) or another model."
-              && ContextShortfall.of(model: "m", context: 4096, harness: "opencode", engine: endpoint(.lmstudio))?.place == "in LM Studio (the Context Length the model is loaded with)"
-              && ContextShortfall.of(model: "m", context: 4096, harness: "goose", engine: endpoint(.llama))?.place == "in llama-server (its --ctx-size)"
+              == "llama3:8b most likely holds 8K; Qwen Code needs about 13K. Choose another model, or raise its context in Ollama’s Context length setting."
+              && ContextShortfall.of(model: "m", context: 4096, harness: "opencode", engine: endpoint(.lmstudio))?.place == "in LM Studio’s Context Length"
+              && ContextShortfall.of(model: "m", context: 4096, harness: "goose", engine: endpoint(.llama))?.place == "with llama-server’s --ctx-size"
               && ContextShortfall.of(model: "m", context: 4096, harness: "pi", engine: endpoint(.generic))?.place == "on the server",
               "Each engine's own setting is named, and a window not yet known is said as likely")
         check(ContextShortfall.of(model: "m", context: 32 * 1024, harness: "codex", engine: omlx) == nil
@@ -166,7 +168,7 @@ extension Tests {
             }
             let figures = written.compactMap { meter.figures[$0.id] }
             check(written.count >= 5 && figures.count == written.count
-                  && figures.allSatisfy { ($0.firstToken ?? 0) >= 0.1 && ($0.output ?? 0) > 0 && !$0.line.isEmpty }
+                  && figures.allSatisfy { ($0.firstToken ?? 0) >= 0.1 && ($0.output ?? 0) > 0 && !$0.detail.isEmpty }
                   && noted.isEmpty, "\(harness): every turn it wrote in has its figures under it, and the checks say nothing of a sound run")
             if harness == "qwen" {
                 check(counted.values.contains { $0 > 0 }

@@ -53,7 +53,7 @@ enum ChatSurface: String, Codable, Sendable {
     /// server's cache of the prompt does not help: on a local model the first reply after a move can take a while.
     static func prefill(_ harness: Harness) -> String? {
         guard harness.id == "claude" else { return nil }
-        return "Claude Code reads the whole conversation again with your next message. On a local model that reply can take a while to start."
+        return "Claude Code rereads the whole conversation with your next message. On a local model the reply may take a while to start."
     }
 
     /// The words that start the harness in its terminal in the mode and at the effort the chat had in the Chat view: a

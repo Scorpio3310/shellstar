@@ -692,7 +692,7 @@ extension Tests {
         let chat = await watch.wait(.seconds(3))
         check(!started && watch.done && script.mismatches.isEmpty, "acp: a program that ends as it starts: \(script.mismatches)")
         check(chat.acpNotices.contains { $0.text.contains("no provider configured") }, "acp: says what it wrote last: \(watch.events)")
-        check(watch.events.contains(.ended(error: "Qwen Code ended with exit status 1.")), "acp: and how it ended: \(watch.events.last.map { "\($0)" } ?? "")")
+        check(watch.events.contains(.ended(error: "Qwen Code stopped (exit code 1).")), "acp: and how it ended: \(watch.events.last.map { "\($0)" } ?? "")")
     }
 
     /// A model the agent does not offer starts the program again on it, on the same session, quietly.

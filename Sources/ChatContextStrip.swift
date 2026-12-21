@@ -22,41 +22,26 @@ struct ChatContextStrip: View {
         let panel = state.contextPanel(chat)
         if Self.shown(panel, putAway: putAway), let percent = panel.percent {
             let summary = state.summaryRefusal(chat)
-            HStack(spacing: 10) {
-                Image(systemName: "gauge.with.dots.needle.67percent")
-                    .font(.body.weight(.medium)).foregroundStyle(.orange).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Context \(percent) full").font(.callout.weight(.medium))
-                    Text(conversation.compacts ? "Compact it, or go on in a new chat from a summary." : "Go on in a new chat from a summary.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-                .layoutPriority(1)
-                Spacer(minLength: 4)
+            ChatBanner(symbol: "exclamationmark.triangle.fill", title: "Context \(percent) full",
+                       text: conversation.compacts ? "Compact it, or go on in a new chat from a summary." : "Go on in a new chat from a summary.",
+                       tone: .warning, close: { putAway = panel.fraction }, closeHelp: "Hide until the context fills further") {
+                // The main step last: Compact Now where the harness compacts, else the new chat.
                 if conversation.compacts {
+                    fresh(summary).buttonStyle(.bordered)
                     Button("Compact Now") { _ = chat.compactContext() }
+                        .buttonStyle(.borderedProminent)
                         .disabled(!panel.compact.enabled).help(panel.compact.help)
+                } else {
+                    fresh(summary).buttonStyle(.borderedProminent)
                 }
-                Button("New Chat from Summary") { state.newChatFromSummary(chat) }
-                    .disabled(summary != nil).help(summary ?? "Opens a new \(chat.harness.name) chat in this folder, in the Chat view, "
-                        + "with a summary of this one in its composer to change or send.")
-                Button {
-                    putAway = panel.fraction
-                } label: {
-                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        .frame(width: 16, height: 16).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).help("Hide until the context fills further").accessibilityLabel("Hide")
             }
-            .controlSize(.small).buttonStyle(.bordered)
-            .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.orange.opacity(0.35)))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Context \(percent) full")
         }
+    }
+
+    private func fresh(_ refusal: String?) -> some View {
+        Button("New Chat from Summary") { state.newChatFromSummary(chat) }
+            .disabled(refusal != nil).help(refusal ?? "Opens a new \(chat.harness.name) chat in this folder, in the Chat view, "
+                + "with a summary of this one in its composer to change or send.")
     }
 }
 

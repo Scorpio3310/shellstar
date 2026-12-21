@@ -46,12 +46,11 @@ struct ChatEdit: Equatable, Sendable {
     /// Whether the files can be put back and anything would change.
     var restores: Bool { preview.map { $0.possible && !$0.files.isEmpty } ?? false }
 
-    /// "Sending goes back to before this message: it and 2 later ones go, with the replies." and the like.
+    /// "Sending replaces this message and the 2 after it, with their replies." and the like.
     var consequence: String {
         let later = messages - 1
-        let gone = later == 0 ? "it and the reply go" : later == 1 ? "it and 1 later message go, with the replies"
-            : "it and \(later) later messages go, with the replies"
-        return "Sending goes back to before this message: " + gone + "."
+        return later == 0 ? "Sending replaces this message and its reply."
+            : "Sending replaces this message and the \(later) after it, with their replies."
     }
 }
 
@@ -168,54 +167,50 @@ struct ChatEditBanner: View {
     let edit: ChatEdit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "pencil.line").foregroundStyle(.tint).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Editing an earlier message").fontWeight(.semibold)
-                    Text(edit.consequence).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Button("Cancel") { conversation.cancelEdit() }
-                    .controlSize(.small)
-                    .keyboardShortcut(.cancelAction)
-                    .help("Keep the conversation as it is")
-            }
-            files.padding(.leading, 24)
+        ChatBanner(symbol: "pencil.line", title: "Editing an earlier message", text: edit.consequence, tone: .asking) {
+            Button("Cancel") { conversation.cancelEdit() }
+                .keyboardShortcut(.cancelAction)
+                .help("Keep the conversation as it is")
+        } detail: {
+            files
         }
-        .font(.callout)
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Editing an earlier message")
+    }
+
+    /// "Also undo file changes (1 file, +3 −1)", the counts in their colours; a count of none left out, as ChatCounts does.
+    static func undo(files: Int, added: Int, removed: Int) -> AttributedString {
+        func run(_ text: String, _ color: Color? = nil) -> AttributedString {
+            var run = AttributedString(text)
+            if let color { run.swiftUI.foregroundColor = color }
+            return run
+        }
+        var line = run("Also undo file changes ") + run("(" + (files == 1 ? "1 file" : "\(files) files") + ", ", ChatInk.secondary)
+        if added > 0 || removed == 0 { line += run("+\(added)", ChatColumn.added) }
+        if added > 0, removed > 0 { line += run(" ") }
+        if removed > 0 { line += run("−\(removed)", ChatColumn.removed) }
+        return line + run(")", ChatInk.secondary)
     }
 
     @ViewBuilder private var files: some View {
         if !conversation.rewinding.contains(.files) {
-            Text("\(chat.harness.name) leaves the project’s files as they are.").font(.caption).foregroundStyle(.secondary)
+            Text("\(chat.harness.name) leaves the project’s files as they are.").font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
         } else if let preview = edit.preview {
             if edit.restores {
                 Toggle(isOn: Binding(get: { conversation.editing?.files ?? false }, set: { conversation.editing?.files = $0 })) {
-                    HStack(spacing: 6) {
-                        Text("Also put the files back as they were")
-                        Text(preview.files.count == 1 ? "1 file" : "\(preview.files.count) files").foregroundStyle(.secondary)
-                        ChatCounts(added: preview.added, removed: preview.removed)
-                    }
+                    Text(ChatEditBanner.undo(files: preview.files.count, added: preview.added, removed: preview.removed))
+                        .font(.system(size: 12))
                 }
                 .toggleStyle(.checkbox)
                 .help(preview.files.map { ChatToolWords.short($0, folder: conversation.folder) }.joined(separator: "\n"))
             } else if preview.possible {
-                Text("No files changed since this message.").font(.caption).foregroundStyle(.secondary)
+                Text("No files changed since this message.").font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
             } else {
                 Text("The files stay as they are: \(chat.harness.name) kept no copy of them for this chat.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
             }
         } else {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("Asking what changed in the files since…").font(.caption).foregroundStyle(.secondary)
+                Text("Asking what changed in the files since…").font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
             }
         }
     }

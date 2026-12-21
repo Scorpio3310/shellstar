@@ -57,6 +57,11 @@ final class ChatSessionController {
     private(set) var phase = Phase.resting
     /// The turns from before this run.
     private(set) var earlier: [ChatTurn] = []
+    /// The earlier turns were read from the harness's records: the column marks where they end ("Earlier, from the last
+    /// session").
+    private(set) var restored = false
+    /// The last turn read from the records, while there is one.
+    var restoredTurn: String? { restored ? earlier.last?.id : nil }
     /// This run's.
     private(set) var transcript: ChatTranscript
     /// The harness's records have been read, or there was nothing to read.
@@ -254,6 +259,7 @@ final class ChatSessionController {
         unread = history == nil
         guard runs == 0, let history else { return }
         earlier = history.turns
+        restored = !history.turns.isEmpty
         before = history.usage
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
         if let mode = history.permission { permission = mode }
@@ -774,6 +780,8 @@ struct ChatChanges: Equatable, Sendable {
             file.hunks += diff.hunks
             file.numbered = file.numbered && diff.numbered
             file.binary = file.binary || diff.binary
+            // Written over whole once, what it held before that is not known.
+            file.overwritten = file.overwritten || diff.overwritten
             file.deleted = diff.deleted
             if diff.path != file.path {
                 file.oldPath = file.oldPath ?? file.path

@@ -886,7 +886,7 @@ actor AcpEngine: ChatEngine {
         guard !stopping, status != 0 else { return finish(error: nil) }
         if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
         let name = Harness.named(harness).name
-        finish(error: status > 128 ? "\(name) was ended by signal \(status - 128)." : "\(name) ended with exit status \(status).")
+        finish(error: ChatStop.ended(status, harness: name))
     }
 
     private func finish(error: String?) {

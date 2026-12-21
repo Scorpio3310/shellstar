@@ -293,7 +293,7 @@ extension Tests {
         check(ClaudeStreamTools.plain("\u{1B}[31mError:\u{1B}[0m \u{1B}]0;title\u{07}bad\u{0}thing  ") == "Error: badthing"
               && ClaudeStreamTools.plain(String(repeating: "x", count: 900)).count == 500,
               "A line of standard error loses a terminal's escapes and control characters, and is cut when it is long")
-        check(ClaudeStreamTools.ending(1) == "Claude Code quit with code 1." && ClaudeStreamTools.ending(128 + 9) == "Claude Code was ended by signal 9."
+        check(ClaudeStreamTools.ending(1) == "Claude Code stopped (exit code 1)." && ClaudeStreamTools.ending(128 + 9) == "Claude Code stopped (SIGKILL)."
               && ClaudeStreamTools.ending(78) == "Claude Code could not be started.",
               "How the program ended is said in words")
 
@@ -489,7 +489,7 @@ extension Tests {
 
         let fail = try await replay("claude-fail").chat
         check(fail.turns.first?.stop == .error("There's an issue with the selected model (no-such-model:1b). It may not exist or you may not have access to it. Run --model to pick a different model.")
-              && fail.session.status == .ended(error: "Claude Code quit with code 1.")
+              && fail.session.status == .ended(error: "Claude Code stopped (exit code 1).")
               && fail.notices == [ChatNote(level: .error, text: #"[claude-code:unrecognized_model] {"model":"no-such-model:1b","query_source":"sdk"}"#)]
               && fail.texts.isEmpty,
               "A model the engine does not have ends the turn with Claude Code's words, and the program's error end shows standard error")
@@ -497,7 +497,7 @@ extension Tests {
         let lost = try await replay("claude-engine-lost").chat
         check(lost.notices.first?.retry?.attempt == 10 && lost.notices.first?.retry?.attempts == 10 && lost.notices.count == 2
               && lost.turns.first?.stop == .error("API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)")
-              && lost.session.status == .ended(error: "Claude Code quit with code 1."),
+              && lost.session.status == .ended(error: "Claude Code stopped (exit code 1)."),
               "An engine that is gone: ten retries in one note, and the turn ends with why")
     }
 
@@ -787,8 +787,8 @@ extension Tests {
         script.play([String(repeating: " ", count: 3)])
         script.end(1)
         let chat = await log.finished()
-        check(chat.session.status == .ended(error: "Claude Code quit with code 1.") && chat.notices == [ChatNote(level: .error, text: "warning: something")]
-              && chat.turns.count == 1 && chat.turns.first?.stop == .error("Claude Code quit with code 1.")
+        check(chat.session.status == .ended(error: "Claude Code stopped (exit code 1).") && chat.notices == [ChatNote(level: .error, text: "warning: something")]
+              && chat.turns.count == 1 && chat.turns.first?.stop == .error("Claude Code stopped (exit code 1).")
               && chat.tool("toolu_long")?.status == .cancelled && chat.users.isEmpty,
               "Lines that are not Claude Code's are passed over, and a program that fails says what it wrote on standard error")
         await engine.stop()

@@ -185,7 +185,7 @@ extension Tests {
         let moved = await chat.switchToChat()
         let note = ChatSurface.prefill(chat.harness)
         guard let conversation = chat.conversation else { check(false, "The chat moved to the Chat view"); return }
-        check(moved == .switched(note: note) && note?.contains("reads the whole conversation again") == true && conversation.notice == note,
+        check(moved == .switched(note: note) && note?.contains("rereads the whole conversation") == true && conversation.notice == note,
               "The move says that Claude Code reads the conversation again with the next message")
         check(await until { chat.running } && chat.surface == .chat && log.lines == ["retire with its terminal", "retired", "engine"]
               && log.starts.first == ChatStart(folder: chat.folder, model: "demo-model", permission: .ask, resume: id)
@@ -1616,7 +1616,8 @@ extension Tests {
         let trustedFirst = await engine.trusted
         check(asks && codex.running && trustedFirst.isEmpty,
               "Once it runs, the hooks that wait for trust are asked about, and none is trusted yet")
-        check(codex.hookTrust?.summary == "2 hooks are new or changed." && ChatHookTrust(hooks: [hooks[0]]).summary == "1 hook is new or changed."
+        check(codex.hookTrust?.summary == "1 hook is new or changed." && ChatHookTrust(hooks: [hooks[1], hooks[1]]).summary == "2 hooks are new or changed."
+              && ChatHookTrust(hooks: [hooks[0]]).summary == "Codex asks before it runs Shellstar’s hooks for this chat."
               && ChatHookTrust.why == "Hooks can run outside the sandbox after you trust them.",
               "The card says it in Codex's words")
         try await codex.trustHooks()

@@ -268,8 +268,8 @@ struct InstructionsSheet: View {
         if editor.files.claudeOnly && editor.claudeChoice != .move {
             return "Nothing is written in the folder unless you choose to move CLAUDE.md to AGENTS.md and press Save."
         }
-        return "Saved in \(shortened(URL(fileURLWithPath: editor.path).appendingPathComponent("AGENTS.md").path)) when you press Save, "
-            + "so that git can keep it and everyone on the project gets it. New chats read it."
+        return "Saved in \(shortened(URL(fileURLWithPath: editor.path).appendingPathComponent("AGENTS.md").path)), "
+            + "so git keeps it and the whole team gets it. New chats read it."
     }
 
     /// The two ways out of a folder that has CLAUDE.md and no AGENTS.md, and the one that leaves it.
@@ -278,8 +278,8 @@ struct InstructionsSheet: View {
         let moved = editor.files.claude.map { ProjectInstructions.importLine($0, folder: editor.path).trimmingCharacters(in: .newlines) } ?? "@AGENTS.md"
         let missing = ProjectInstructions.missing(editor.files, readsClaude: false)
         return VStack(alignment: .leading, spacing: 6) {
-            Label("This folder has \(name), not AGENTS.md", systemImage: "exclamationmark.triangle.fill")
-                .font(.callout.weight(.semibold)).symbolRenderingMode(.multicolor)
+            Label { Text("This folder has \(name), not AGENTS.md") } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                .font(.callout.weight(.semibold))
             if !missing.isEmpty {
                 Text(InstructionsRow.list(missing) + (missing.count == 1 ? " doesn't" : " don't") + " read it.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -303,7 +303,8 @@ struct InstructionsSheet: View {
 
     private func trap(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Label(title, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.callout.weight(.semibold))
+            Label { Text(title) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                .font(.callout.weight(.semibold))
             Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
@@ -311,8 +312,10 @@ struct InstructionsSheet: View {
 
     private func conflict(_ file: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Label("\(file) changed on disk since this sheet opened.", systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor).font(.callout)
+            Label { Text("\(file) changed on disk since this sheet opened.") } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            .font(.callout)
             Spacer()
             Button("Use Theirs") { state.reloadInstructions() }.controlSize(.small)
                 .help("Shows \(file) as it is now, without your changes")

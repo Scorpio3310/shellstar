@@ -1346,8 +1346,7 @@ enum ClaudeStreamTools {
     /// How the program ended, when it ended in an error.
     static func ending(_ status: Int32) -> String {
         if status == 78 { return "Claude Code could not be started." }
-        if status > 128 { return "Claude Code was ended by signal \(status - 128)." }
-        return "Claude Code quit with code \(status)."
+        return ChatStop.ended(status, harness: "Claude Code")
     }
 
     /// A line of standard error as it can be shown: without a terminal's colours and other escapes, and not too long.

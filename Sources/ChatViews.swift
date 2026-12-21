@@ -28,7 +28,7 @@ struct ChatEndBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Label(chat.outcome, systemImage: chat.dormant ? "clock.arrow.circlepath"
-                  : chat.phase == .ended(0) ? "checkmark.circle" : "exclamationmark.triangle")
+                  : chat.phase == .ended(0) ? "checkmark.circle" : "xmark.octagon.fill")
                 .foregroundStyle(.secondary).lineLimit(1)
                 .accessibilityLabel(chat.outcome)
             Spacer(minLength: 12)

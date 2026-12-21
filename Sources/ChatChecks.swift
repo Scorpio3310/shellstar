@@ -16,17 +16,18 @@ enum ChatCheck: String, CaseIterable, Sendable {
     func note(_ detail: String = "") -> ChatNote {
         switch self {
         case .toolAsText:
-            return ChatNote(level: .warning, text: "The model wrote a tool call as text instead of making it, so nothing ran. "
-                + "The engine may not parse this model's tool calls: try another model, or a lower temperature.")
+            // The reply itself is folded into a row that says it wrote a tool call as text (`ChatCallAsText`).
+            return ChatNote(level: .warning, text: "Nothing ran: the engine may not parse this model’s tool calls. "
+                + "Try another model, or a lower temperature.")
         case .toolLoop:
             return ChatNote(level: .warning, text: "The model made the same tool call\(detail). "
-                + "Stop the turn and say what to do differently, or try another model.")
+                + "Stop the turn and say what to do instead, or try another model.")
         case .repeating:
-            return ChatNote(level: .warning, text: "The reply looks stuck in a loop, repeating itself. "
-                + "Stop the turn; a lower temperature or a repetition penalty in the engine's settings helps.")
+            return ChatNote(level: .warning, text: "The reply is repeating itself. "
+                + "Stop the turn; a lower temperature or a repetition penalty in the engine’s settings helps.")
         case .leaked:
-            return ChatNote(level: .info, text: "The reply has the model's own tokens in it\(detail): the engine isn't parsing "
-                + "this model's format. A newer engine, or the model's own chat template, usually fixes it.")
+            return ChatNote(level: .info, text: "The reply shows the model’s own tokens\(detail): the engine doesn’t parse this "
+                + "model’s format. A newer engine, or the model’s own chat template, usually fixes it.")
         }
     }
 

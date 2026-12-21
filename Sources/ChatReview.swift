@@ -194,8 +194,9 @@ enum ChatRevert {
             try text.write(to: url, atomically: true, encoding: .utf8)
             return
         }
-        // A file the chat did not make, written whole: all its lines are new, and what it held before is not known.
-        if !file.created, hunks.contains(where: { $0.oldStart == 0 && $0.lines.allSatisfy { $0.kind == .added } }) {
+        // A file the chat did not make, written whole: all its lines are new, and what it held before is not known. The
+        // harness may say so (`overwritten`); else a part that adds every line from nothing tells.
+        if file.overwritten || !file.created && hunks.contains(where: { $0.oldStart == 0 && $0.lines.allSatisfy { $0.kind == .added } }) {
             throw Failure.overwritten(name)
         }
         guard there, let data = manager.contents(atPath: url.path) else { throw Failure.missing(name) }
@@ -243,11 +244,11 @@ struct ChatChangesStrip: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "plusminus").font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(systemName: "plusminus").font(.callout).foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
             Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").fontWeight(.medium)
             ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
             Text(ChatChangesStrip.names(files, folder: conversation.folder))
-                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                .foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 8)
             Button("Review") { reviewing = true }
                 .controlSize(.small)
@@ -255,8 +256,8 @@ struct ChatChangesStrip: View {
         }
         .font(.callout)
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line))
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
         .accessibilityElement(children: .combine)
         .sheet(isPresented: $reviewing) {
             ChatReviewSheet(state: state, conversation: conversation)
@@ -293,7 +294,7 @@ struct ChatReviewSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Changes in This Chat").font(.headline)
                     HStack(spacing: 6) {
-                        Text(files.count == 1 ? "1 file" : "\(files.count) files").foregroundStyle(.secondary)
+                        Text(files.count == 1 ? "1 file" : "\(files.count) files").foregroundStyle(ChatInk.secondary)
                         ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
                     }
                     .font(.callout)
@@ -308,7 +309,7 @@ struct ChatReviewSheet: View {
             Divider()
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(ChatInk.secondary)
                     .padding(.horizontal, 18).padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(ChatColumn.removedGround)
@@ -348,7 +349,7 @@ struct ChatReviewSheet: View {
                         if open { folded.insert(file.path) } else { folded.remove(file.path) }
                     }
                 } label: {
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(ChatInk.secondary)
                         .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 14)
                 }
                 .buttonStyle(.plain)
@@ -375,15 +376,15 @@ struct ChatReviewSheet: View {
                 }
             }
         }
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ChatColumn.line))
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
     }
 
     private func hunkView(_ hunk: DiffModel.Hunk, of file: DiffModel, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(file.numbered ? ChatReviewSheet.place(hunk) : "Change \(index + 1)")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(ChatInk.secondary)
                 Spacer()
                 Button("Revert") { revert([index], of: file) }
                     .controlSize(.small)
@@ -395,7 +396,7 @@ struct ChatReviewSheet: View {
     }
 
     private func badge(_ words: String) -> some View {
-        Text(words).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        Text(words).font(.caption.weight(.medium)).foregroundStyle(ChatInk.secondary)
             .padding(.horizontal, 6).padding(.vertical, 1)
             .background(ChatColumn.well, in: Capsule())
     }

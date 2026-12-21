@@ -995,7 +995,7 @@ extension Tests {
         try await broken.start(ChatStart(folder: piProject, model: "demo", permission: .bypass))
         try await broken.send(ChatUserMessage(text: "Hi"))
         chat = await gone.wait(.seconds(5)) { $0.session.ended }
-        check(chat.session.status == .ended(error: "Pi ended with exit status 1.") && broken.modes.isEmpty && !broken.capabilities.approvals
+        check(chat.session.status == .ended(error: "Pi stopped (exit code 1).") && broken.modes.isEmpty && !broken.capabilities.approvals
               && chat.session.permission == .bypass
               && chat.turns.flatMap(\.items).contains { if case .notice(let note) = $0.content { note.text == "Error: No API key found for shellstar." } else { false } },
               "pi: without the extension Pi asks nothing and has no modes; a program that ends in an error says why")

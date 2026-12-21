@@ -40,10 +40,10 @@ struct ContextShortfall: Equatable, Sendable {
     /// Where to choose a larger context: "in oMLX (…)".
     var place: String
 
-    /// "Llama-3-8B has 8K of context; Codex needs about 16K to start — pick a larger context in Ollama (…) or another model."
+    /// "Llama-3-8B holds 8K; Codex needs about 16K. Choose another model, or raise its context in Ollama's settings."
     var text: String {
-        (estimated ? "\(model) most likely has " : "\(model) has ") + Catalog.size(context) + " of context; "
-            + "\(harness) needs about \(Catalog.size(needs)) to start — pick a larger context \(place) or another model."
+        (estimated ? "\(model) most likely holds " : "\(model) holds ") + Catalog.size(context) + "; "
+            + "\(harness) needs about \(Catalog.size(needs)). Choose another model, or raise its context \(place)."
     }
 
     static func of(model: String, context: Int?, estimated: Bool = false, harness tool: String, engine: any Engine) -> ContextShortfall? {
@@ -58,12 +58,12 @@ struct ContextShortfall: Equatable, Sendable {
     /// The engine's own setting for the context it gives a model, where it has one.
     static func place(_ engine: any Engine) -> String {
         switch engine.kind {
-        case .omlx: "in oMLX (the model's context window in its settings)"
-        case .ollama: "in Ollama (its Context length setting, or the model's num_ctx)"
+        case .omlx: "in oMLX"
+        case .ollama: "in Ollama’s Context length setting"
         case .endpoint:
             switch (engine as? EndpointEngine)?.settings.preset ?? .generic {
-            case .lmstudio: "in LM Studio (the Context Length the model is loaded with)"
-            case .llama: "in llama-server (its --ctx-size)"
+            case .lmstudio: "in LM Studio’s Context Length"
+            case .llama: "with llama-server’s --ctx-size"
             case .generic: "on the server"
             }
         }
@@ -92,7 +92,7 @@ struct ContextShortNote: View {
     let state: PickerState
     var body: some View {
         if let short = state.contextShortfall {
-            Label(short.text, systemImage: "exclamationmark.triangle")
+            Label(short.text, systemImage: "exclamationmark.triangle.fill")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -108,7 +108,7 @@ struct ChatContextNote: View {
 
     var body: some View {
         if !dismissed, conversation.turns.isEmpty, let short = state.contextShortfall(of: chat) {
-            ChatAttachmentNote(symbol: "exclamationmark.triangle", text: short.text, warning: true) { dismissed = true }
+            ChatAttachmentNote(symbol: "exclamationmark.triangle.fill", text: short.text, warning: true) { dismissed = true }
         }
     }
 }

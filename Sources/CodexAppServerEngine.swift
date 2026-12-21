@@ -702,7 +702,7 @@ actor CodexAppServerEngine: ChatEngine {
         case .warning(let warning):
             guard warning.threadId.map(ours) ?? true, warned.insert(warning.message).inserted else { return }
             // Codex says it before its answer to turn/start: it goes in the turn, after the person's message.
-            let note = ChatNote(level: .warning, text: warning.message)
+            let note = ChatNote(level: .warning, text: Self.plain(warning: warning.message))
             if !sending.isEmpty { held.append(note) } else { emit(.notice(id: nil, note)) }
         // The thread's own state follows from its turns and approvals, and the reasoning's parts from their deltas.
         case .unknown("thread/name/updated", let params):
@@ -982,12 +982,21 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.approval(id: id, shown))
     }
 
+    /// A warning of Codex's in the app's words where the app knows it: a local model Codex has no metadata for is the
+    /// usual one, and says nothing the person can act on but that Codex guesses its limits.
+    static func plain(warning: String) -> String {
+        if warning.hasPrefix("Model metadata for"), warning.contains("not found") {
+            return "Codex doesn’t know this model, and uses default limits for it."
+        }
+        return warning
+    }
+
     // MARK: The end
 
     private func exited(_ status: Int32) {
         guard !stopping, status != 0 else { return finish(error: nil) }
         if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
-        finish(error: status > 128 ? "Codex was ended by signal \(status - 128)." : "Codex ended with exit status \(status).")
+        finish(error: ChatStop.ended(status, harness: "Codex"))
     }
 
     private func finish(error: String?) {

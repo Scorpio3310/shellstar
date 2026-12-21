@@ -29,8 +29,16 @@ struct ChatHookTrust: Equatable, Sendable {
     }
     var hooks: [Hook]
 
-    /// Codex's own words for them.
-    var summary: String { hooks.count == 1 ? "1 hook is new or changed." : "\(hooks.count) hooks are new or changed." }
+    /// The hooks the person set: Shellstar's own for the chat (`sessionFlags`) are trusted with them, and not listed.
+    var listed: [Hook] { hooks.filter { $0.source != "sessionFlags" } }
+    /// Codex's own words for them; Shellstar's own hooks alone are named as Shellstar's.
+    var summary: String {
+        switch listed.count {
+        case 0: "Codex asks before it runs Shellstar’s hooks for this chat."
+        case 1: "1 hook is new or changed."
+        default: "\(listed.count) hooks are new or changed."
+        }
+    }
     static let why = "Hooks can run outside the sandbox after you trust them."
 
     /// The hooks of Codex's `hooks/list` result that wait for trust: the ones that are on, not an administrator's, and
@@ -65,7 +73,7 @@ struct ChatHookTrust: Equatable, Sendable {
     /// Where a hook is set, in words for the person.
     static func place(_ source: String) -> String {
         switch source {
-        case "sessionFlags": "Given for this chat"
+        case "sessionFlags": "Allowed until this chat ends"
         case "user": "Your config.toml"
         case "project": "The project's .codex folder"
         case "plugin": "A plugin"
@@ -90,63 +98,47 @@ struct ChatHookTrustCard: View {
 
     var body: some View {
         if let trust = conversation.hookTrust {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "lock.shield")
-                        .font(.body.weight(.medium)).foregroundStyle(.tint).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Hooks need review").font(.callout.weight(.medium))
-                        Text(trust.summary + " " + ChatHookTrust.why)
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ChatBanner(symbol: "lock.shield", title: "Hooks need review", text: trust.summary + " " + ChatHookTrust.why, tone: .asking) {
+                Button("Not Now") {
+                    failure = nil
+                    conversation.putOffHooks()
+                }
+                .help("The hooks stay untrusted and do not run. Codex asks again when it starts in its terminal.")
+                Button("Trust and Continue") { allow() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(trusting || !conversation.running)
+                    .help("Has Codex trust these hooks, as its own review does, and run them from the next turn on")
+            } detail: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !trust.listed.isEmpty {
                         Button {
                             withAnimation(.easeOut(duration: 0.15)) { listed.toggle() }
                         } label: {
                             Label(listed ? "Hide Hooks" : "Show Hooks", systemImage: listed ? "chevron.down" : "chevron.right")
                                 .labelStyle(DisclosureLabel())
                         }
-                        .buttonStyle(.link).font(.caption)
+                        .buttonStyle(.link).font(.system(size: 12))
                         .help("What Codex would run, and where each hook is set")
                     }
-                    .layoutPriority(1)
-                    Spacer(minLength: 4)
-                    Button("Not Now") {
-                        failure = nil
-                        conversation.putOffHooks()
-                    }
-                    .help("The hooks stay untrusted and do not run. Codex asks again when it starts in its terminal.")
-                    Button("Trust and Continue") { allow() }
-                        .disabled(trusting || !conversation.running)
-                        .help("Has Codex trust these hooks, as its own review does, and run them from the next turn on")
-                }
-                if listed {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(trust.hooks) { hook in
+                    if listed {
+                        ForEach(trust.listed) { hook in
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(ChatHookTrust.event(hook.event) + " · " + ChatHookTrust.place(hook.source)
                                      + (hook.changed ? " · Changed" : ""))
                                     .font(.caption.weight(.medium))
                                 if let command = hook.command, !command.isEmpty {
-                                    Text(command).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    Text(command).font(.caption.monospaced()).foregroundStyle(ChatInk.secondary)
                                         .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                                 }
                             }
                         }
                     }
-                    .padding(.leading, 30)
-                }
-                if let failure {
-                    Text(failure).font(.caption).foregroundStyle(.red).padding(.leading, 30)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let failure {
+                        Text(failure).font(.system(size: 12)).foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            .controlSize(.small).buttonStyle(.bordered)
-            .padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.accentColor.opacity(0.3)))
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Hooks need review")
         }
     }
 

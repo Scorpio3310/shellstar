@@ -950,7 +950,7 @@ actor PiRpcEngine: ChatEngine {
         guard !quiet else { return }
         guard !stopping, status != 0 else { return finish(error: nil) }
         if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
-        finish(error: status > 128 ? "Pi was ended by signal \(status - 128)." : "Pi ended with exit status \(status).")
+        finish(error: ChatStop.ended(status, harness: "Pi"))
     }
 
     private func finish(error: String?) {

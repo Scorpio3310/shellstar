@@ -26,7 +26,7 @@ struct ChatRow: View {
             }
             Spacer(minLength: 8)
             if oversized {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     .help("About \(chat.size) tokens, more than the selected model's context window. The chat has to be compacted before the model can go on with it.")
                     .accessibilityLabel("Larger than the context window")
             }

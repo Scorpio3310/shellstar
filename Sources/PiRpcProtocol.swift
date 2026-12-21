@@ -252,7 +252,8 @@ enum PiChat {
     /// The answers its dialog offers, by their ids (ACP's kinds of answer).
     static let choices: [ChatApprovalChoice] = [
         ChatApprovalChoice(id: ChatApprovalChoice.Kind.allowOnce.rawValue, label: nil, kind: .allowOnce, option: .once),
-        ChatApprovalChoice(id: ChatApprovalChoice.Kind.allowAlways.rawValue, label: "Allow this tool for this chat", kind: .allowAlways, option: .session),
+        // The app's words for it say what it lets through: every command, for bash (`ChatApprovalWords.what`).
+        ChatApprovalChoice(id: ChatApprovalChoice.Kind.allowAlways.rawValue, label: nil, kind: .allowAlways, option: .session),
         ChatApprovalChoice(id: ChatApprovalChoice.Kind.rejectOnce.rawValue, label: nil, kind: .rejectOnce, option: .deny),
     ]
 

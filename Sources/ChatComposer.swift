@@ -68,7 +68,7 @@ struct ChatComposer: View {
             if !mentioned.isEmpty {
                 ChatMentionChips(paths: mentioned) { conversation.draft = ChatMention.remove($0, from: conversation.draft) }
             }
-            TextField("Reply to \(chat.harness.name)…", text: $conversation.draft, axis: .vertical)
+            TextField(conversation.hint(chat.harness.name), text: $conversation.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1 ... 10)
                 .focused($focused)

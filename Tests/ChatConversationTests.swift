@@ -224,8 +224,9 @@ extension Tests {
     static func chatConversationPlanWords() {
         let approval = ChatApproval(tool: nil, kind: .other, summary: "Plan", options: [.session, .once, .deny])
         check(ChatApprovalWords.planning(approval) == [.deny, .once, .session]
-              && ChatApprovalWords.planning(approval).map(ChatApprovalWords.plan) == ["Keep Planning", "Ask Before Edits", "Accept Edits"],
-              "A plan's card offers Keep Planning, Ask Before Edits and Accept Edits")
+              && ChatApprovalWords.planning(approval).map(ChatApprovalWords.plan) == ["Keep Planning", "Ask First", "Accept Edits"]
+              && ChatApprovalWords.start(approval) == .session && ChatApprovalWords.starts(approval) == [.once, .session],
+              "A plan's card offers Keep Planning, and Start in Ask First or Accept Edits, Accept Edits until another is chosen")
         var kept = approval
         kept.resolution = .chosen(.deny)
         check(ChatApprovalWords.planned(kept, feedback: " Add docs ") == "Kept planning: Add docs"
@@ -284,7 +285,7 @@ extension Tests {
         conversation.draft = "kept words"
         conversation.edit("user-1")
         check(conversation.draft == "First" && conversation.editing?.messages == 2 && conversation.editing?.turns == 2
-              && conversation.editing?.consequence == "Sending goes back to before this message: it and 1 later message go, with the replies.",
+              && conversation.editing?.consequence == "Sending replaces this message and the 1 after it, with their replies.",
               "Edit puts the message in the composer, and says what sending it takes back")
         let previewed = await waitFor { conversation.editing?.preview != nil }
         let askedPreview = await engine.asked.contains("preview user-1")
@@ -398,14 +399,20 @@ extension Tests {
         check(stopped.count == placed.count + 1 && stopped.last?.block == .problem(turn: ChatProblem.program, .stopped)
               && ChatProblem.stopped.words == nil && ChatBlock.ending([], phase: .ended(error: nil)).isEmpty,
               "One that went with no error says so in a line, after a conversation that has something in it")
-        let gone = ChatBlock.ending(placed, phase: .ended(error: "Codex exited with status 1"))
-        check(gone.count == placed.count + 1 && gone.last?.block == .problem(turn: ChatProblem.program, .exited("Codex exited with status 1")),
+        let gone = ChatBlock.ending(placed, phase: .ended(error: "Codex stopped (exit code 1)."))
+        check(gone.count == placed.count + 1 && gone.last?.block == .problem(turn: ChatProblem.program, .exited("Codex stopped (exit code 1).")),
               "A program that went with no turn open has a card of its own at the end")
+        check(ChatProblem.exited("Codex stopped (exit code 1).").title("Codex") == "Codex stopped (exit code 1)"
+              && ChatProblem.exited("Codex stopped (exit code 1).").said("Codex") != nil
+              && ChatProblem.exited("thread 'main' panicked\nat src/main.rs").title("Codex") == "Codex stopped"
+              && ChatProblem.exited("thread 'main' panicked\nat src/main.rs").said("Codex") == nil
+              && ChatProblem.cut.title("Codex") == "The reply hit the model’s length limit",
+              "The card's title names the harness, and says the app's own line of how it ended once, without a well under it")
         chat.apply(.turnStarted(id: "t3"))
         chat.apply(.user(id: "u3", ChatUserMessage(text: "Once more")))
-        chat.apply(.ended(error: "Codex exited with status 1"))
-        let cut = ChatBlock.placed(chat.turns), ended = ChatBlock.ending(cut, phase: .ended(error: "Codex exited with status 1"))
-        check(ended.count == cut.count && ended.last?.block == .problem(turn: "t3", .exited("Codex exited with status 1")),
+        chat.apply(.ended(error: "Codex stopped (exit code 1)."))
+        let cut = ChatBlock.placed(chat.turns), ended = ChatBlock.ending(cut, phase: .ended(error: "Codex stopped (exit code 1)."))
+        check(ended.count == cut.count && ended.last?.block == .problem(turn: "t3", .exited("Codex stopped (exit code 1).")),
               "The turn the program's end cut short says that the harness stopped")
     }
 
@@ -417,7 +424,7 @@ extension Tests {
         try await conversation.submit()
         _ = await waitFor { conversation.status == .working }
         check(conversation.draft.isEmpty && conversation.unanswered?.text == "Fix the total", "A sent message waits for its answer")
-        await engine.say(.ended(error: "Claude Code exited with status 1"))
+        await engine.say(.ended(error: "Claude Code stopped (exit code 1)."))
         check(await waitFor { conversation.draft == "Fix the total" } && conversation.unanswered == nil,
               "The program went before it answered: the message is back in the composer")
         guard case .ended(let error)? = Optional(conversation.phase), error != nil else { return check(false, "The program's end is known") }
@@ -429,7 +436,7 @@ extension Tests {
         _ = await waitFor { answered.status == .working }
         await next.say(.textDelta(id: "r", "Hi"))
         _ = await waitFor { answered.unanswered == nil }
-        await next.say(.ended(error: "Claude Code exited with status 1"))
+        await next.say(.ended(error: "Claude Code stopped (exit code 1)."))
         _ = await waitFor { if case .ended = answered.phase { true } else { false } }
         check(answered.draft.isEmpty, "A message that was answered stays in the conversation")
         await conversation.end()
@@ -441,8 +448,8 @@ extension Tests {
     static func chatConversationAnswers() {
         let claude = ChatApproval(tool: nil, kind: .execute, summary: "Run ls", options: [.once, .session, .always, .deny])
         let made = ChatApprovalWords.answers(claude, harness: "claude")
-        check(made.deny?.title == "Deny" && made.buttons.map(\.title) == ["Allow in This Project", "Allow Once"]
-              && made.more.map(\.title) == ["Allow for This Chat"] && made.once?.option == .once && made.remembered?.option == .always,
+        check(made.deny?.title == "Deny" && made.buttons.map(\.title) == ["Allow Commands Like This in This Project", "Allow Once"]
+              && made.more.map(\.title) == ["Allow Commands Like This for This Chat"] && made.once?.option == .once && made.remembered?.option == .always,
               "Claude Code's card: Deny, its rule and Allow Once, this chat in the menu")
         let codex = ChatApprovalWords.answers(claude, harness: "codex")
         check(codex.buttons.map(\.option) == [.session, .once] && codex.more.map(\.option) == [.always] && codex.remembered?.option == .session,
@@ -638,6 +645,13 @@ extension Tests {
         check(failure { try ChatRevert.revert(overwritten.hunks, of: overwritten, folder: folder, whole: true, since: .distantPast) } == .overwritten("README.md")
               && (try? String(contentsOfFile: folder + "/README.md", encoding: .utf8)) == "new readme\n",
               "A file written over whole, its old text not known, is neither emptied nor trashed")
+        // As the harness says it, with an edit after it: the file put together from both is still one written over.
+        let said = DiffModel.writing("new readme\n", path: "README.md", existed: nil)
+        let merged = ChatChanges.merged([said, DiffModel.replacing("new readme", with: "newer readme", path: "README.md", line: 1)])
+        check(said.overwritten && merged.count == 1 && merged[0].overwritten
+              && failure { try ChatRevert.revert(merged[0].hunks, of: merged[0], folder: folder) } == .overwritten("README.md")
+              && (try? String(contentsOfFile: folder + "/README.md", encoding: .utf8)) == "new readme\n",
+              "A file the harness says it wrote over stays, also after an edit on top")
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("chat-outside-\(UUID().uuidString).txt").path
         FileManager.default.createFile(atPath: outside, contents: Data("x\n".utf8))
         defer { try? FileManager.default.removeItem(atPath: outside) }
@@ -674,7 +688,7 @@ extension Tests {
         check(both.deny?.id == "no" && both.more.contains { $0.id == "never" }, "Deny is the refusal for this once, the other one in the menu")
 
         check(ChatApprovalWords.planKey(.session, first: true, feedback: "", finding: false) == .command
-              && ChatApprovalWords.planKey(.once, first: true, feedback: "", finding: false) == .optionCommand
+              && ChatApprovalWords.planKey(.once, first: true, feedback: "", finding: false) == .command
               && ChatApprovalWords.planKey(.deny, first: true, feedback: "", finding: false) == .escape, "A plan's keys")
         check(ChatApprovalWords.planKey(.deny, first: true, feedback: "Smaller steps", finding: false) == .command
               && ChatApprovalWords.planKey(.once, first: true, feedback: "Smaller steps", finding: false) == .none
@@ -733,7 +747,7 @@ extension Tests {
         edit.diffs = [DiffModel(path: "a.ts", hunks: [])]
         check(ChatToolTab.tabs(edit) == [.shown, .input] && ChatToolTab.shown.title(edit) == "Changes", "An edit shows its changes, and its input")
         edit.output = "The file was edited."
-        check(ChatToolTab.tabs(edit) == [.shown, .input, .output], "and its output where it has one")
+        check(ChatToolTab.tabs(edit) == [.shown, .output, .input], "and its output where it has one, before its input")
         let writing = ChatToolCall(name: "Bash", kind: .execute, title: "", input: "{\"comm", inputState: .streaming)
         check(ChatToolTab.tabs(writing).isEmpty && !ChatToolWords.opens(writing), "A call still being written does not open")
         check(ChatToolTab.input(ChatToolCall(name: "x", kind: .other, title: "", input: "not json", inputState: .incomplete)) == "not json",
@@ -915,7 +929,7 @@ extension Tests {
             ("Now add every commit since 2.0.", [.turnEnded(.error("Prompt is too long: 212480 tokens > 200000 maximum"), usage: nil)]),
         ])
         spin { fail.status == .idle }
-        Task { await failEngine.say(.ended(error: "Claude Code exited with status 1")) }
+        Task { await failEngine.say(.ended(error: "Claude Code stopped (exit code 1).")) }
         spin { if case .ended = fail.phase { true } else { false } }
         state.show(failing)
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))

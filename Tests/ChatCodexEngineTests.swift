@@ -250,7 +250,7 @@ extension Tests {
         check(mixed.map(ChatHookTrust.codex) == [ChatHookTrust.Hook(key: "a", hash: "h1", event: "preToolUse", command: "one", source: "user", changed: true),
                                                  ChatHookTrust.Hook(key: "e", hash: "h5", event: "sessionStart", command: nil, source: "plugin")],
               "Codex: a trusted hook, an administrator's, one that is off and one listed twice do not wait")
-        check(ChatHookTrust.event("postToolUse") == "PostToolUse" && ChatHookTrust.place("sessionFlags") == "Given for this chat"
+        check(ChatHookTrust.event("postToolUse") == "PostToolUse" && ChatHookTrust.place("sessionFlags") == "Allowed until this chat ends"
               && ChatHookTrust.place("user") == "Your config.toml" && ChatHookTrust.place("cloudRequirements") == "cloudRequirements",
               "Codex: a hook's event and where it is set, in words for the person")
 
@@ -701,12 +701,12 @@ extension Tests {
             try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto, resume: nil))
             check(false, "Codex: a program that ends as it starts does not start")
         } catch {
-            check(error as? ChatEngineError == .refused("Codex ended with exit status 101."), "Codex: a program that ends as it starts says how it ended")
+            check(error as? ChatEngineError == .refused("Codex stopped (exit code 101)."), "Codex: a program that ends as it starts says how it ended")
         }
         let chat = await watch.wait()
         let notes = chat.turns.flatMap(\.items).compactMap { item -> ChatNote? in if case .notice(let note) = item.content { return note }; return nil }
         check(notes == [ChatNote(level: .error, text: "thread 'main' panicked at app-server/src/lib.rs:12:5:\nnote: run with `RUST_BACKTRACE=1` to display a backtrace")]
-              && chat.session.status == .ended(error: "Codex ended with exit status 101.") && watch.done,
+              && chat.session.status == .ended(error: "Codex stopped (exit code 101).") && watch.done,
               "Codex: standard error is a notice of a program that ended in an error, and stray lines on its output are passed over")
 
         // It ends well: what it said on standard error stays out of the chat.

@@ -24,6 +24,8 @@ struct EngineTurnActivity: Equatable, Sendable {
         var cached: Int?
         var speed: Double?
         var left: Double?
+        /// How far it is read, from 0 to 1.
+        var share: Double { min(1, max(0, Double(done) / Double(max(1, total)))) }
     }
     var reading: Reading?
     /// The reply being written: its tokens so far and the speed.
@@ -105,23 +107,32 @@ enum ChatTurnPhase: Equatable, Sendable {
         return .other(doing)
     }
 
-    /// "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached", "Loading model · about 0:20 left", "Thinking".
+    /// "Reading your message… 40%", "Loading model · about 0:20 left", "Thinking". How many tokens are in the tooltip
+    /// (`detail`).
     var words: String {
         switch self {
         case .loading(let left):
             guard let left, left >= 1 else { return "Loading model" }
             return "Loading model · about \(ChatProgress.clock(left)) left"
         case .queued(let ahead): return ahead > 1 ? "Waiting for the engine · \(ahead - 1) ahead" : "Waiting for the engine"
-        case .reading(let reading?):
-            let share = Int((Double(reading.done) / Double(max(1, reading.total)) * 100).rounded(.down))
-            var text = "Reading prompt \(reading.done.grouped) / \(reading.total.grouped) · \(share) %"
-            if let cached = reading.cached, cached > 0 { text += " · \(cached.grouped) cached" }
-            return text
-        case .reading(nil): return "Reading prompt"
+        case .reading(let reading?): return "Reading your message… \(Int(((reading.share) * 100).rounded(.down)))%"
+        case .reading(nil): return "Reading your message…"
         case .thinking: return "Thinking"
         case .writing: return "Writing"
         case .other(let doing): return doing
         }
+    }
+    /// How far the prompt is read, from 0 to 1, where the engine says.
+    var share: Double? {
+        if case .reading(let reading?) = self { return reading.share }
+        return nil
+    }
+    /// The figures of reading, for the line's tooltip: "12,400 of 31,000 tokens read · 18,600 from the cache".
+    var detail: String? {
+        guard case .reading(let reading?) = self else { return nil }
+        var text = "\(reading.done.grouped) of \(reading.total.grouped) tokens read"
+        if let cached = reading.cached, cached > 0 { text += " · \(cached.grouped) from the cache" }
+        return text
     }
     /// The model's speed belongs on the line while it thinks or writes.
     var writes: Bool { self == .thinking || self == .writing }
@@ -141,15 +152,24 @@ struct ChatTurnFigures: Equatable, Sendable {
 
     var empty: Bool { firstToken == nil && prefill == nil && generation == nil && output == nil && cached == nil }
 
-    /// "First token 21.4 s · prefill 1,450 tok/s · 38 tok/s · 1,204 tokens · cache 92 %".
-    var line: String {
+    /// The figure the reply's row shows: how fast the model wrote, "38 tok/s".
+    var speed: String? { generation.map { Speed.rounded($0) + " tok/s" } }
+    /// All of them in words, for the row's tooltip: "First word after 21 s · read the prompt at 1,450 tok/s · wrote
+    /// 1,204 tokens at 38 tok/s · 92% of the prompt from the cache".
+    var detail: String {
         var parts: [String] = []
-        if let firstToken { parts.append("First token " + Self.seconds(firstToken)) }
-        if let prefill { parts.append("prefill " + Speed.rounded(prefill) + " tok/s") }
-        if let generation { parts.append(Speed.rounded(generation) + " tok/s") }
-        if let output { parts.append(output == 1 ? "1 token" : "\(output.grouped) tokens") }
-        if let cached { parts.append("cache \(Int((cached * 100).rounded())) %") }
-        return parts.joined(separator: " · ")
+        if let firstToken { parts.append("First word after " + Self.seconds(firstToken)) }
+        if let prefill { parts.append("read the prompt at " + Speed.rounded(prefill) + " tok/s") }
+        let tokens = output.map { $0 == 1 ? "1 token" : "\($0.grouped) tokens" }
+        switch (tokens, generation) {
+        case let (tokens?, speed?): parts.append("wrote \(tokens) at " + Speed.rounded(speed) + " tok/s")
+        case let (tokens?, nil): parts.append("wrote " + tokens)
+        case let (nil, speed?): parts.append("wrote at " + Speed.rounded(speed) + " tok/s")
+        case (nil, nil): break
+        }
+        if let cached { parts.append("\(Int((cached * 100).rounded()))% of the prompt from the cache") }
+        let line = parts.joined(separator: " · ")
+        return line.prefix(1).uppercased() + line.dropFirst()
     }
     static func seconds(_ value: TimeInterval) -> String {
         value < 10 ? String(format: "%.1f s", value) : value < 60 ? "\(Int(value.rounded())) s" : ChatProgress.clock(value)
@@ -293,9 +313,14 @@ struct ChatPhaseLine: View {
                 Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating).foregroundStyle(.tint)
                 Text(([phase.words, phase.writes ? speed : nil] + [elapsed.map(ChatProgress.clock)]).compactMap { $0 }.joined(separator: " · "))
                     .monospacedDigit()
+                // How far the prompt is read, where the engine says.
+                if let share = phase.share {
+                    ProgressView(value: share).progressViewStyle(.linear).controlSize(.small).frame(width: 120)
+                }
             }
-            .font(.caption).foregroundStyle(.secondary)
-            .help(Self.help(phase, waited: meter.waiting(at: context.date)))
+            .font(.caption).foregroundStyle(ChatInk.secondary)
+            .help(([phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty })
+                .joined(separator: "\n"))
         }
         .accessibilityElement(children: .combine)
         .task(id: conversation.turnBegan) {
@@ -325,22 +350,6 @@ struct ChatPhaseLine: View {
             return "The model reads the prompt before its first word." + long
         default: return ""
         }
-    }
-}
-
-/// Under a finished turn: how fast the model was. Quiet, and only for a turn this run timed.
-struct ChatTurnFooter: View {
-    let figures: ChatTurnFigures
-
-    var body: some View {
-        Label {
-            Text(figures.line).monospacedDigit().textSelection(.enabled)
-        } icon: {
-            Image(systemName: "gauge.with.dots.needle.33percent")
-        }
-        .labelStyle(.titleAndIcon)
-        .font(.caption2).foregroundStyle(.tertiary)
-        .help("Time to the first token, the speeds of reading the prompt and of writing, the reply's tokens and the share of the prompt the engine's cache held")
     }
 }
 

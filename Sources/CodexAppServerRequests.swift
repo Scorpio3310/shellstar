@@ -22,6 +22,9 @@ extension CodexAppServer {
         case turnInterrupt(TurnInterruptParams)
         /// The models the server can use, with the reasoning efforts of each.
         case modelList(ModelListParams)
+        /// Takes the thread back to before a turn: it and every turn after it go from the thread's history, which the
+        /// model reads from the next turn on. The files the turns changed stay as they are. `thread/reverted` follows.
+        case threadRevert(ThreadRevertParams)
         /// Any other request, by its method, whose result the app reads as it comes: `skills/list`, `review/start`,
         /// `thread/compact/start`, `thread/name/set`, `mcpServerStatus/list`, `config/read`.
         case call(String, JSON)
@@ -34,6 +37,7 @@ extension CodexAppServer {
             case turnStart = "turn/start"
             case turnInterrupt = "turn/interrupt"
             case modelList = "model/list"
+            case threadRevert = "thread/revert"
             /// A `call`, whose method is its own.
             case other
         }
@@ -46,6 +50,7 @@ extension CodexAppServer {
             case .turnStart: .turnStart
             case .turnInterrupt: .turnInterrupt
             case .modelList: .modelList
+            case .threadRevert: .threadRevert
             case .call: .other
             }
         }
@@ -62,6 +67,7 @@ extension CodexAppServer {
             case .turnStart(let params): params
             case .turnInterrupt(let params): params
             case .modelList(let params): params
+            case .threadRevert(let params): params
             case .call(_, let params): params
             }
         }
@@ -222,6 +228,12 @@ extension CodexAppServer {
     struct TurnInterruptParams: Encodable, Sendable {
         var threadId: String
         var turnId: String
+    }
+
+    struct ThreadRevertParams: Encodable, Sendable {
+        var threadId: String
+        /// The first turn that goes.
+        var beforeTurnId: String
     }
 
     struct ModelListParams: Encodable, Sendable {

@@ -257,6 +257,10 @@ struct ChatApproval: Equatable, Sendable {
     var choices: [ChatApprovalChoice] = []
     /// The one of `choices` the person took, by its id.
     var picked: String?
+    /// The plan the model asks to start on, in Markdown, as Claude Code's ExitPlanMode asks. The card shows the plan,
+    /// and its answers are a plan's: `session` starts on it accepting edits, `once` starts asking before edits, and
+    /// `deny` keeps planning, with what the person wrote (see `ChatEngine.respond(to:with:saying:)`).
+    var plan: String? = nil
 
     var pending: Bool { resolution == nil }
 }

@@ -124,6 +124,7 @@ extension Tests {
         chatViewScroll()
         chatViewDiffWidth()
         try await chatViewMove(root)
+        try await chatConversation()
     }
 
     private static func cartTranscript(_ events: [ChatEvent], harness: String = "claude") -> ChatTranscript {
@@ -149,6 +150,9 @@ extension Tests {
             case .notice: "notice"
             case .compaction: "compaction"
             case .changes(_, let files): "changes \(files.count)"
+            case .proposal: "proposal"
+            case .footer: "footer"
+            case .problem: "problem"
             }
         }
         check(kinds == ["user", "thinking", "tools 2", "text", "tools 2", "approval"],
@@ -181,7 +185,8 @@ extension Tests {
 
         let codex = cartTranscript(CartScript().codex, harness: "codex")
         let ends = ChatBlock.of(codex.turns)
-        guard case .changes(_, let files)? = ends.last else { return check(false, "A Codex turn ends with what it changed") }
+        // The reply's actions come under its changes.
+        guard case .footer? = ends.last, case .changes(_, let files)? = ends.dropLast().last else { return check(false, "A Codex turn ends with what it changed") }
         check(files.map(\.path) == [CartScript().folder + "/src/lib/cart.ts", CartScript().folder + "/src/lib/cart.test.ts"]
               && files.map(\.added) == [2, 4] && files.map(\.removed) == [1, 0],
               "A finished Codex turn ends with its changes, file by file")
@@ -1104,5 +1109,6 @@ extension Tests {
         state.catalog = listed
         state.recent = [:]
         state.select(state.projects[0])
+        try renderChatConversation(state, suffix, render: render)
     }
 }

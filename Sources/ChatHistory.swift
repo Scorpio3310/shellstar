@@ -83,7 +83,8 @@ struct ChatHistory: Equatable, Sendable {
 enum ClaudeHistory {
     static func events(_ lines: [Substring], folder: String, cut: Bool = false) -> [ChatEvent] {
         var reader = Reader(folders: [folder], waiting: cut)
-        for line in lines { reader.take(line) }
+        // A conversation that went back to an earlier message is read as it is now.
+        for line in current(lines) { reader.take(line) }
         return reader.end()
     }
 

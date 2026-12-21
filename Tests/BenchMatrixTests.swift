@@ -692,6 +692,10 @@ extension Tests {
         for result in [old, matrix, quick] { try archive.save(result) }
         model.reload()
         try render(AnyView(BenchmarkView(model: model)), "Benchmark-Tiers-" + suffix, BenchWindow.size)
+        // The setup to its end, with Hard chosen: what it is, how long it takes and its mark.
+        model.suiteChoice = .hard
+        try render(AnyView(BenchmarkView(model: model)), "Benchmark-Hard-" + suffix, CGSize(width: BenchWindow.size.width, height: 1500))
+        model.suiteChoice = .quick
 
         state.path = state.projects.first?.path ?? state.path
         model.project = state.path

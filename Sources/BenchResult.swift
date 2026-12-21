@@ -99,6 +99,8 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
 
         /// The suite of before, kept for one release as Classic so that its results stay comparable.
         static let classic = "core"
+        /// The suite of tasks a local model is meant to fail about half the time.
+        static let hard = "hard"
         /// What the window calls it: the tier it ran, or Classic for the suite of before, whose Quick was three of
         /// its tasks.
         var label: String {

@@ -18,10 +18,12 @@ struct BenchPreset: Equatable {
 @MainActor @Observable
 final class BenchWindowModel {
     enum Selection: Hashable { case new, result(String) }
-    /// The tasks a run takes: a tier of the suite of work, or the suite of before.
+    /// The tasks a run takes: a tier of the suite of work, or another suite whole.
     enum SuiteChoice: String, CaseIterable, Identifiable {
         /// The tiers are nested: Standard holds Quick's tasks, Full holds Standard's.
         case quick, standard, full
+        /// The suite of tasks that a local model often fails, to tell harnesses apart by what they solve.
+        case hard
         /// The suite of before, kept for one release as Classic. Without a suite of tiers, Quick is three of its tasks.
         case core
         var id: String { rawValue }
@@ -30,7 +32,7 @@ final class BenchWindowModel {
             case .quick: .quick
             case .standard: .standard
             case .full: .full
-            case .core: nil
+            case .hard, .core: nil
             }
         }
         init(_ tier: BenchTask.Tier) {
@@ -149,11 +151,13 @@ final class BenchWindowModel {
     var work: BenchSuite? { suites.first { $0.default && !$0.tiers.isEmpty } ?? suites.first { !$0.tiers.isEmpty } }
     /// The suite of before. Without a suite of work, whatever suite there is.
     var core: BenchSuite? { suites.first { $0.id == BenchResult.Suite.classic } ?? (work == nil ? suites.first : nil) }
-    /// The choices of tasks the window offers: the suite of work's tiers, then Classic.
+    /// The suite of hard tasks, where the app has it.
+    var hard: BenchSuite? { suites.first { $0.id == BenchResult.Suite.hard } }
+    /// The choices of tasks the window offers: the suite of work's tiers, Hard, then Classic.
     var choices: [SuiteChoice] {
-        let tiers = work?.tiers.map(SuiteChoice.init) ?? []
-        guard core != nil else { return tiers }
-        return tiers + (tiers.isEmpty ? [.quick, .core] : [.core])
+        let tiers = work?.tiers.map(SuiteChoice.init) ?? [], hard: [SuiteChoice] = hard == nil ? [] : [.hard]
+        guard core != nil else { return tiers + hard }
+        return (tiers.isEmpty ? [.quick] : tiers) + hard + [.core]
     }
     /// Quick, where there is a suite of work. The suite of before alone, as a Mac without the new tasks has it, is run whole.
     var defaultChoice: SuiteChoice {
@@ -167,12 +171,14 @@ final class BenchWindowModel {
             picked.title = work.title
             return picked
         }
+        if choice == .hard { return hard }
         guard let core else { return nil }
         return choice == .quick ? core.quick() : core
     }
     var suite: BenchSuite? { suite(suiteChoice) }
-    /// A choice's name: "Quick", "Classic".
+    /// A choice's name: "Quick", "Hard", "Classic".
     func name(_ choice: SuiteChoice) -> String {
+        if choice == .hard { return hard?.title ?? "Hard" }
         if choice == .core { return work == nil ? "Core" : "Classic" }
         return choice.tier?.title ?? "Quick"
     }
@@ -188,12 +194,19 @@ final class BenchWindowModel {
         if let plan = plan(for: choice) {
             text += " · about " + BenchWindowModel.rounded(plan.estimate(history: history, skipping: skipped(plan.suite), speeds: speeds))
         }
-        if choice.tier != nil, work?.preview == true { text += " · Preview" }
+        if previewed(choice) { text += " · Preview" }
         return text
     }
+    /// Whether a choice's tasks are still being checked against real models.
+    private func previewed(_ choice: SuiteChoice) -> Bool { (choice == .hard ? hard : choice.tier == nil ? nil : work)?.preview == true }
     /// What the window says of a suite whose tasks are still being checked against real models.
     var preview: String {
-        guard suiteChoice.tier != nil, let work, work.preview else { return "" }
+        guard previewed(suiteChoice) else { return "" }
+        if suiteChoice == .hard {
+            return "Preview: tasks a local model is meant to fail about half the time, to tell harnesses apart by what they solve and not only "
+                + "by their time. How hard they are is still being checked against real models, so read its results as a first look."
+        }
+        guard let work else { return "" }
         return "Preview: the \(work.title) suite is new, and how hard its tasks are is still being checked against real models. "
             + "Read its results as a first look. Classic is the suite of before."
     }
@@ -388,6 +401,7 @@ final class BenchWindowModel {
     /// The choice of tasks a result ran: its tier, or the suite of before, whose Quick is offered only without a suite of tiers.
     func choice(for result: BenchResult) -> SuiteChoice {
         if let tier = result.suite.tier, work?.id == result.suite.id, work?.tiers.contains(tier) == true { return SuiteChoice(tier) }
+        if result.suite.id == hard?.id { return .hard }
         if result.suite.id == core?.id {
             return work == nil && result.suite.tasks.count < (core?.tasks.count ?? 8) ? .quick : .core
         }
@@ -781,7 +795,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Classic is the suite of before, for comparing with its results.")
+                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks a local model often fails. Classic is the suite of before, for comparing with its results.")
                 if !model.preview.isEmpty {
                     Label(model.preview, systemImage: "flask")
                         .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

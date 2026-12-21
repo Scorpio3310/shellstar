@@ -12,6 +12,7 @@ extension Tests {
         benchNoisyStart()
         try await benchClocks(root)
         try await benchStubborn(root)
+        try await benchEveryTaskReachable(root)
         try await benchEngineGone(root)
         try await benchTwoVersions(root)
         try benchUnread(root)
@@ -86,6 +87,50 @@ extension Tests {
         check(ended.status == 0 && left != nil && !runs, "What a run left behind ends with it, also when it ignores being asked to")
     }
     private static func null() -> Int32 { open("/dev/null", O_WRONLY | O_CLOEXEC) }
+
+    // MARK: Every suite can be chosen
+
+    private static func benchEveryTaskReachable(_ root: URL) async throws {
+        var services = inert
+        services.harnesses = { _, _ in Harness.parse("  claude  Claude Code (installed)\n  opencode  OpenCode (not installed)\n  pi  Pi (installed)") }
+        let picker = PickerState(store: Store(root.appendingPathComponent("suites-store")), handoff: { _ in }, chats: { _ in [] },
+                                 fetch: { _, _ in Catalog(state: .offline) }, services: services)
+        picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        await picker.survey()
+        let folder = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Benchmark/Suites")
+        let shipped = BenchSuite.available(in: folder)
+        let archive = BenchArchive(folder: root.appendingPathComponent("suites-results"))
+        let coordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: archive)
+        coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": "/usr/local/bin/node"]) }
+        let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: shipped, state: picker)
+        await model.look()
+        model.model = large
+        model.chosen = ["pi"]
+        var reached: [String: Set<String>] = [:]
+        for choice in model.choices { if let suite = model.suite(choice) { reached[suite.id, default: []].formUnion(suite.tasks.map(\.id)) } }
+        let all = Dictionary(uniqueKeysWithValues: shipped.map { ($0.id, Set($0.tasks.map(\.id))) })
+        let folders = try fm.contentsOfDirectory(atPath: folder.path).filter { fm.fileExists(atPath: folder.appendingPathComponent($0 + "/suite.json").path) }
+        check(reached == all && all.count == folders.count && all.count >= 3,
+              "Every suite that comes with the app, and every task of it, can be chosen in the window"
+              + (reached == all ? "" : ": out of reach are \(all.filter { reached[$0.key] != $0.value }.keys.sorted())"))
+        let choices = model.choices.map(model.name)
+        check(choices == ["Quick", "Standard", "Full", "Hard", "Classic"] && Set(choices).count == model.choices.count && model.suiteChoice == .quick,
+              "The choices have names of their own, Hard between the tiers and Classic, and Quick is still the one chosen first")
+        model.suiteChoice = .hard
+        check(model.suite?.id == "hard" && model.suite?.tasks.count == 6 && model.detail(.hard).hasPrefix("6 tasks · about 1 h ") && model.detail(.hard).hasSuffix(" · Preview")
+              && model.preview.contains("fail about half the time") && !model.preview.contains("Work suite") && model.title(.hard) == "Hard (6 tasks)",
+              "Hard says how many tasks it has, how long they take, what they are for, and that it is a preview: \(model.detail(.hard))")
+        var hard = benchShippedSample(shipped.first { $0.id == "core" }!, model: large)
+        hard.suite = .init(id: "hard", version: 1, title: "Hard", tasks: shipped.first { $0.id == "hard" }!.tasks.map(\.id))
+        model.suiteChoice = .quick
+        model.runAgain(hard)
+        check(model.suiteChoice == .hard && hard.suite.label == "Hard", "A result of Hard runs again as Hard")
+        model.lid = true
+        let lidded = model.summary
+        model.lid = false
+        check(lidded.contains("If it sleeps with its lid closed, the benchmark waits until it wakes") && !model.summary.contains("lid"),
+              "A Mac with a lid is told what closing it does to a benchmark, and one without is not")
+    }
 
     // MARK: Stand-ins for a coordinator
 

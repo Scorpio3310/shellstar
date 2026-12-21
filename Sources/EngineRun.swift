@@ -248,7 +248,14 @@ enum EngineRun {
         posix_spawnattr_init(&attributes)
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawnattr_destroy(&attributes); posix_spawn_file_actions_destroy(&actions) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                     | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        // It starts from a thread of the concurrency pool, whose signals are blocked: the program gets none blocked.
+        var none = sigset_t(), all = sigset_t()
+        sigemptyset(&none)
+        sigfillset(&all)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setsigdefault(&attributes, &all)
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_APPEND, 0o600)
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
@@ -260,6 +267,13 @@ enum EngineRun {
         return pid
     }
 
+    /// No signal blocked on the calling thread, before it becomes another program.
+    static func unblockSignals() {
+        var none = sigset_t()
+        sigemptyset(&none)
+        pthread_sigmask(SIG_SETMASK, &none, nil)
+    }
+
     /// Prints or becomes what a step says. It does not return.
     static func perform(_ step: Step) -> Never {
         switch step {
@@ -269,6 +283,10 @@ enum EngineRun {
         case .become(let program, let arguments, let values):
             let argv = ([program] + arguments).map { strdup($0) } + [nil]
             let envp = ChatEnvironment.list(values).map { strdup($0) } + [nil]
+            // The step was worked out on a thread of the concurrency pool, whose signals are blocked, and a program keeps
+            // the mask of the thread that becomes it. With SIGCHLD blocked Goose never hears that a command it ran has
+            // ended, and leaves it running for good; with HUP and TERM blocked no harness hears the app stop it.
+            unblockSignals()
             execve(program, argv, envp)
             fputs("Could not start \(program): \(String(cString: strerror(errno)))\n", stderr)
             exit(127)

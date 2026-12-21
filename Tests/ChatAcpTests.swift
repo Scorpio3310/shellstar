@@ -353,6 +353,7 @@ extension Tests {
         try acpListed()
         try await acpOverwrites()
         try acpStandInFolder()
+        try acpSignals()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }

@@ -100,7 +100,6 @@ enum AcpHarness {
         }
     }
 
-    /// A tool call's title as the card shows it.
     /// Words an agent says in its reply that only say the turn was stopped, which the column says already: Copilot
     /// CLI's "Info: Operation cancelled by user", glued to the reply it cut short.
     static func stopWords(_ harness: String, _ text: String) -> Bool {
@@ -108,16 +107,85 @@ enum AcpHarness {
             .caseInsensitiveCompare("Info: Operation cancelled by user") == .orderedSame
     }
 
+    /// A tool call's title as the card shows it.
     static func title(_ text: String) -> String? {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return line.isEmpty ? nil : line
     }
 
-    /// The name of an option of a permission request, unless it is only its id, as Goose's are ("allow_once"): the
-    /// app's words for its kind say it better.
-    static func label(_ name: String?, id: String) -> String? {
-        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != id else { return nil }
-        return name
+    /// The same, without what the row's verb says already: Qwen Code's tool before a colon ("ReadFile: notes.txt",
+    /// "WriteFile: Writing to notes.txt") and a command's purpose after it in brackets, as its input has it; Goose's
+    /// tool before a middle dot ("shell · ls").
+    static func title(_ text: String, harness: String, tool: String?, input: AcpJSON?) -> String? {
+        guard var line = title(text) else { return nil }
+        switch harness {
+        case "qwen":
+            if let colon = line.range(of: ": "), line[..<colon.lowerBound].allSatisfy({ $0.isLetter || $0.isNumber }),
+               line.first?.isUppercase == true {
+                let rest = line[colon.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty { line = rest.hasPrefix("Writing to ") ? String(rest.dropFirst("Writing to ".count)) : rest }
+            }
+            if let purpose = input?["description"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !purpose.isEmpty,
+               line.hasSuffix(" (\(purpose))") {
+                line = String(line.dropLast(purpose.count + 3))
+            }
+        case "goose":
+            if let tool, !tool.isEmpty, line.hasPrefix(tool + " · "), line.count > tool.count + 3 {
+                line = String(line.dropFirst(tool.count + 3))
+            }
+        default:
+            break
+        }
+        return title(line)
+    }
+
+    /// Whether the `size` an agent's usage says is the model's context window, which the line under the chat counts the
+    /// conversation against. Mistral Vibe's is where it compacts the conversation, and Copilot CLI's what is left of
+    /// the window after room for the reply: parts of the window, which the line would say beside the model's whole
+    /// window in the composer ("6K of 69K" by "128K"). For them the line says the model's window, as for Claude Code,
+    /// which compacts before its window is full too.
+    static func sizeIsWindow(_ harness: String) -> Bool { !["vibe", "copilot"].contains(harness) }
+
+    /// An option of a permission request in the app's words, as the card's buttons are in Title Case. Nil where the
+    /// app's own words for its kind say it: an option named by its id alone, as Goose's are ("allow_once"), and "Allow
+    /// once", "Always allow", "Reject" and the like. A refusal that is remembered is "Always Deny", as the app's Deny
+    /// is for this once. The rest in Title Case, with a session called a chat as the app does ("Allow This Command for
+    /// This Chat", Mistral Vibe's "Allow for remainder of this session (this exact command)"), and what follows a colon
+    /// as the agent wrote it (Qwen Code's "Always Allow in This Project: echo *").
+    static func label(_ name: String?, id: String, kind: ChatApprovalChoice.Kind) -> String? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != id else {
+            return kind == .rejectAlways ? "Always Deny" : nil
+        }
+        let plain = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!"))
+        switch kind {
+        case .allowOnce where ["allow", "allow once", "approve", "approve once", "yes", "once"].contains(plain): return nil
+        case .allowAlways where ["always allow", "allow always", "always"].contains(plain): return nil
+        case .rejectOnce where ["deny", "reject", "reject once", "deny once", "no", "decline", "cancel"].contains(plain): return nil
+        case .rejectAlways where ["always deny", "always reject", "reject always", "deny always", "never"].contains(plain): return "Always Deny"
+        default: break
+        }
+        var head = name, tail = ""
+        if let colon = name.range(of: ": ") { head = String(name[..<colon.lowerBound]); tail = String(name[colon.lowerBound...]) }
+        var words = head.lowercased()
+        for (said, meant) in [("allow for remainder of this session (this exact command)", "allow this command for this chat"),
+                              ("always allow (this exact command)", "always allow this command"),
+                              ("for remainder of this session", "for this chat"), ("in this session", "for this chat"),
+                              ("for this session", "for this chat"), ("for the session", "for this chat"),
+                              ("in project", "in this project"), ("for user", "in all projects")]
+        where words.contains(said) {
+            words = words.replacingOccurrences(of: said, with: meant)
+        }
+        // A word the agent wrote with a capital inside it keeps it ("OpenCode").
+        let kept = Dictionary(head.split(separator: " ").map { (String($0).lowercased(), String($0)) }) { first, _ in first }
+        let minor: Set<String> = ["a", "an", "the", "and", "or", "for", "in", "on", "at", "to", "by", "of", "as", "with"]
+        let titled = words.split(separator: " ").enumerated().map { index, word -> String in
+            let word = String(word)
+            if let own = kept[word], own.dropFirst().contains(where: \.isUppercase) { return own }
+            if index > 0, minor.contains(word) { return word }
+            guard let first = word.firstIndex(where: \.isLetter) else { return word }
+            return word.replacingCharacters(in: first...first, with: word[first].uppercased())
+        }
+        return titled.joined(separator: " ") + tail
     }
 
     /// The tool's name, where the agent says it: Qwen Code's `_meta.toolName`, Mistral Vibe's `_meta.tool_name`,

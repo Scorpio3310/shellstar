@@ -573,7 +573,7 @@ actor AcpEngine: ChatEngine {
             guard let waiter = waiters.removeValue(forKey: id) else { return }
             switch result {
             case .success(let value): waiter.resume(returning: value)
-            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.message.isEmpty ? "Error \(failure.code)" : failure.message))
+            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.words ?? "Error \(failure.code)"))
             }
         case .notification(let method, let params):
             guard method == "session/update", params["sessionId"]?.string.map({ session == nil || $0 == session }) ?? true,
@@ -593,7 +593,7 @@ actor AcpEngine: ChatEngine {
         let stop: ChatTurn.Stop
         switch result {
         case .success(let value): stop = Acp.stop(value["stopReason"]?.string)
-        case .failure(let failure): stop = .error(failure.message.isEmpty ? nil : failure.message)
+        case .failure(let failure): stop = .error(failure.words)
         }
         close(stop)
     }
@@ -617,7 +617,7 @@ actor AcpEngine: ChatEngine {
             if before.0 != mode { emit(.session(id: nil, model: nil, permission: mode.map(ChatPermission.init(rawValue:)))) }
         case "usage_update":
             if let used = update["used"]?.int { usage.context = used }
-            if let size = update["size"]?.int, size > 0 { usage.window = size }
+            if let size = update["size"]?.int, size > 0, AcpHarness.sizeIsWindow(harness) { usage.window = size }
             if let cost = update["cost"]?["amount"]?.double { usage.cost = cost }
             if !loading { emit(.usage(usage)) }
         case "available_commands_update":
@@ -725,11 +725,14 @@ actor AcpEngine: ChatEngine {
         if turn == nil { open() }
         endSegment()
         replayed = nil
-        let title = update["title"]?.string.flatMap(AcpHarness.title)
         let name = AcpHarness.toolName(update)
+        let title = update["title"]?.string.flatMap {
+            AcpHarness.title($0, harness: harness, tool: name ?? tools[id]?.name, input: update["rawInput"] ?? tools[id]?.input)
+        }
         var kind = Acp.kind(update["kind"]?.string)
         // An agent that calls every tool `other` says what it is in its name.
         if kind == nil || kind == .other, let guess = (name ?? title).map(Acp.kind(named:)), guess != .other { kind = guess }
+        let fresh = tools[id] == nil
         if var known = tools[id] {
             var change = ChatToolUpdate()
             if let title, title != known.title { known.title = title; change.title = title }
@@ -753,7 +756,10 @@ actor AcpEngine: ChatEngine {
         let existed = tools[id]?.existed ?? [:]
         var diffs = Acp.diffs(update["content"]) { existed[$0] }
         if !diffs.isEmpty { tools[id]?.diffed = true }
-        let status = Acp.status(update["status"]?.string)
+        var status = Acp.status(update["status"]?.string)
+        // A call that comes with no status runs: Goose and Hermes Agent say none, and only that it ended. One that is
+        // to wait for an answer waits once it is asked about (see `permission`).
+        if fresh, update["status"] == nil { status = .running }
         // An edit that ends without a diff of its own has one from what it wrote, where that says it.
         if status == .done, tools[id]?.diffed == false, tools[id]?.kind == .edit {
             diffs = AcpHarness.diffs(input: tools[id]?.input, output: update["rawOutput"]) { existed[$0] }
@@ -810,6 +816,8 @@ actor AcpEngine: ChatEngine {
             tools[toolID]?.input = input
             emit(.toolInput(id: toolID, Acp.plain(input)))
         }
+        // The call waits for the answer, whatever the agent said of it before.
+        if let known = tools[toolID], !known.done, !known.asked { emit(.toolUpdated(id: toolID, ChatToolUpdate(status: .pending))) }
         look(toolID, call)
         proposed(toolID, call)
         asking += 1
@@ -825,8 +833,8 @@ actor AcpEngine: ChatEngine {
         var choices: [ChatApprovalChoice] = []
         for (index, option) in options.enumerated() {
             guard let id = option["optionId"]?.string, !choices.contains(where: { $0.id == id }) else { continue }
-            choices.append(ChatApprovalChoice(id: id, label: AcpHarness.label(option["name"]?.string, id: id), kind: kinds[index],
-                                              option: mapped[index]))
+            choices.append(ChatApprovalChoice(id: id, label: AcpHarness.label(option["name"]?.string, id: id, kind: kinds[index]),
+                                              kind: kinds[index], option: mapped[index]))
         }
         let known = tools[toolID]
         let reason = Acp.text(call["content"])

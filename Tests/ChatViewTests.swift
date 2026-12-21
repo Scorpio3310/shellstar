@@ -1013,6 +1013,39 @@ extension Tests {
         check(moved.notice != nil, "The note about the move shows until the next reply begins · " + suffix)
         try render(window, "ChatView-Moved-" + suffix, Self.chatViewSize)
         terminals.close(movedChat)
+
+        // A local model reads a long agent prompt before its first word, as oMLX says it, and a finished turn on one
+        // with its figures under it and the checks' notes in it.
+        let (readingChat, reading, _) = chat("codex", permission: .ask, message: "Why does the cart drop the discount?", events: [])
+        reading.meter.heard(EngineTurnActivity(reading: .init(done: 12_400, total: 31_000, cached: 18_600, speed: 1_450, left: 12)))
+        reading.turnBegan = Date().addingTimeInterval(-21)
+        state.show(readingChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        check(ChatTurnPhase.of(doing: ChatProgress.doing(reading.transcript.openTurn), engine: reading.meter.engine, waiting: 21).words
+              == "Reading prompt 12,400 / 31,000 · 40 % · 18,600 cached",
+              "While a local model reads its prompt, the line under the chat says how far · " + suffix)
+        try render(window, "ChatView-LocalReading-" + suffix, Self.chatViewSize)
+        terminals.close(readingChat)
+
+        let read: [ChatEvent] = (1 ... 3).flatMap { index -> [ChatEvent] in
+            [.toolStarted(id: "read-\(index)", name: "commandExecution", kind: .execute, title: "sed -n 1,80p src/lib/cart.ts"),
+             .toolInput(id: "read-\(index)", #"{"command":"/bin/zsh -lc 'sed -n 1,80p src/lib/cart.ts'"}"#),
+             .toolFinished(id: "read-\(index)", output: "export function total(items: Item[], code?: string) {", failed: false)]
+        }
+        let (localChat, local, _) = chat("codex", permission: .auto, message: "Fix the discount, then run the tests.", events: read + [
+            .text(id: "said-local", "<tool_call>\n{\"name\": \"edit\", \"arguments\": {\"path\": \"src/lib/cart.ts\"}}\n</tool_call>"),
+            .turnEnded(.endTurn, usage: ChatUsage(input: 2_480, cachedInput: 28_520, output: 1_204, context: 31 * 1024, window: 64 * 1024))])
+        spin { local.status == .idle && local.transcript.openTurn == nil }
+        if let last = local.turns.last?.id {
+            local.meter.figures[last] = ChatTurnFigures(firstToken: 21.4, prefill: 1_450, generation: 38, output: 1_204, cached: 0.92)
+        }
+        state.show(localChat)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        let noted = local.turns.last?.items.compactMap { item -> String? in if case .notice = item.content { item.id } else { nil } } ?? []
+        check(noted == ["shellstar-check-tool-loop-" + (local.turns.last?.id ?? ""), "shellstar-check-tool-as-text-" + (local.turns.last?.id ?? "")],
+              "A local model that runs one command three times and writes its edit as text gets two quiet notes · " + suffix)
+        try render(window, "ChatView-LocalChecks-" + suffix, Self.chatViewSize)
+        terminals.close(localChat)
         state.recent = [:]
         state.select(state.projects[0])
     }

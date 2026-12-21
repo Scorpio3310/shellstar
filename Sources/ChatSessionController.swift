@@ -85,6 +85,10 @@ final class ChatSessionController {
     var thought: [String: TimeInterval] = [:]
     /// When each thinking that still comes in began.
     @ObservationIgnored private var thinkingSince: [String: Date] = [:]
+    /// How the turns go for a slow local model: their phases and figures (see ChatTurnMeter.swift).
+    let meter = ChatTurnMeter()
+    /// The checks on what a local model gets wrong (see ChatChecks.swift).
+    @ObservationIgnored private var checks = ChatChecks()
 
     /// The chat that this controller is for listens here.
     @ObservationIgnored var heard: (Update) -> Void = { _ in }
@@ -350,6 +354,10 @@ final class ChatSessionController {
         if replaying, case .turnStarted = event, !earlier.isEmpty { earlier = [] }
         transcript.apply(event)
         time(event)
+        if !replaying {
+            meter.take(event, turn: transcript.openTurn?.id)
+            for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
+        }
         // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
         switch event {

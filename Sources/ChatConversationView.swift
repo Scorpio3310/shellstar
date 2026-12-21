@@ -56,9 +56,12 @@ struct ChatConversationView: View {
                 ForEach(blocks) { block in
                     ChatBlockView(state: state, chat: chat, conversation: conversation, block: block)
                 }
-                // Under the words that come: what the turn does, how fast and how long it has taken.
+                // Under the words that come: what the turn does, how fast and how long it has taken; under a finished
+                // turn, how fast the model was (see ChatTurnMeter.swift).
                 if conversation.running, conversation.turnBegan != nil {
-                    ChatProgressLine(state: state, chat: chat, conversation: conversation).id("progress")
+                    ChatPhaseLine(state: state, chat: chat, conversation: conversation).id("progress")
+                } else if let last = conversation.turns.last, !last.open, let figures = conversation.meter.figures[last.id] {
+                    ChatTurnFooter(figures: figures).id("figures")
                 }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)

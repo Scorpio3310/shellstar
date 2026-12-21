@@ -24,8 +24,13 @@ struct DiffModel: Equatable, Sendable {
     /// Where the file was before, when the change moved it.
     var oldPath: String?
     var hunks: [Hunk] = []
+    /// The file was not there before. Only when that is known: the harness says so, or the file was not there as the
+    /// change began.
     var created = false
     var deleted = false
+    /// The whole file was written over, and what it held before is not known: every line shows as new, and the file
+    /// cannot be put back as it was. Never with `created`.
+    var overwritten = false
     /// The file is not text, and only that it changed is known.
     var binary = false
     /// Whether the line numbers are the file's. An edit seen without its file is counted from its own first line.
@@ -47,10 +52,13 @@ struct DiffModel: Equatable, Sendable {
         let lines = compare(split(old), split(new))
         return DiffModel(path: path, hunks: hunks(lines, oldStart: start, newStart: start), numbered: line != nil)
     }
-    /// A whole file written. `previous` is what it held before, when known: without it every line is new.
-    static func writing(_ content: String, path: String, previous: String? = nil) -> DiffModel {
+    /// A whole file written. `previous` is what it held before, when known. Without it every line is new, and
+    /// `existed` says whether the file was there: one that was not is new (`created`); one that was, or one nobody knows
+    /// of (nil), was written over (`overwritten`). The default is for a caller that knows the file is new.
+    static func writing(_ content: String, path: String, previous: String? = nil, existed: Bool? = false) -> DiffModel {
         let lines = compare(split(previous ?? ""), split(content))
-        return DiffModel(path: path, hunks: hunks(lines, oldStart: 1, newStart: 1), created: previous == nil)
+        return DiffModel(path: path, hunks: hunks(lines, oldStart: 1, newStart: 1), created: previous == nil && existed == false,
+                         overwritten: previous == nil && existed != false)
     }
 
     /// Text as lines. The break at the end of the last one does not make another.

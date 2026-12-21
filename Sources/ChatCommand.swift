@@ -73,3 +73,166 @@ enum ChatPanel: String, Hashable, Sendable, CaseIterable {
     /// A review of the changes, by the harness's own reviewer.
     case review
 }
+
+// MARK: How the menu shows a command
+
+extension ChatCommand {
+    /// The part of the `/` menu a command is listed in, in the menu's order.
+    enum Group: Int, CaseIterable, Sendable, Comparable {
+        case conversation, settings, skills, terminal
+        static func < (a: Group, b: Group) -> Bool { a.rawValue < b.rawValue }
+
+        var title: String {
+            switch self {
+            case .conversation: "Conversation"
+            case .settings: "Settings"
+            case .skills: "Skills and commands"
+            case .terminal: "In Terminal"
+            }
+        }
+    }
+
+    /// What the tag on the right of its row says choosing it does. Nil for a command the harness runs itself.
+    enum Tag: String, Sendable {
+        case menu = "Menu", panel = "Panel", prompt = "Prompt", skill = "Skill", terminal = "Terminal"
+
+        var symbol: String {
+            switch self {
+            case .menu: "chevron.up.chevron.down"
+            case .panel: "rectangle.on.rectangle"
+            case .prompt: "text.bubble"
+            case .skill: "wand.and.stars"
+            case .terminal: "terminal"
+            }
+        }
+    }
+
+    var tag: Tag? {
+        switch kind {
+        case .engine: nil
+        case .prompt: .prompt
+        case .skill: .skill
+        case .app(let panel): panel == .model ? .menu : .panel
+        case .terminal: .terminal
+        }
+    }
+
+    /// The commands about the conversation itself, in the order the menu lists them.
+    static let conversationNames = ["compact", "clear", "new", "resume", "rename", "review", "context", "usage", "recap", "rewind",
+                                    "goal", "loop", "fork", "export", "copy", "diff"]
+    /// The commands that change how the harness works, in the menu's order.
+    static let settingsNames = ["model", "permissions", "approvals", "mcp", "skills", "status", "effort", "fast", "config",
+                                "output-style", "autocompact", "color", "focus", "reload-skills", "reload-plugins", "list-agents",
+                                "auto-mode-setup", "agents", "hooks", "memory", "plugin", "add-dir", "statusline", "theme",
+                                "personality", "experimental"]
+
+    var group: Group {
+        if kind == .terminal { return .terminal }
+        if case .prompt = kind { return .skills }
+        if kind == .skill { return .skills }
+        if Self.conversationNames.contains(name) { return .conversation }
+        if Self.settingsNames.contains(name) { return .settings }
+        if case .app = kind { return .settings }
+        return .skills
+    }
+
+    /// Its symbol in the menu: one of its own for the harnesses' built-in commands, else its kind's.
+    var symbol: String {
+        if let own = Self.symbols[name] { return own }
+        return switch kind {
+        case .prompt: source == .project ? "folder" : "text.bubble"
+        case .skill: "wand.and.stars"
+        case .terminal: "terminal"
+        case .app: "rectangle.on.rectangle"
+        case .engine: "command"
+        }
+    }
+
+    static let symbols: [String: String] = [
+        "compact": "arrow.down.right.and.arrow.up.left", "clear": "square.and.pencil", "new": "square.and.pencil",
+        "resume": "clock.arrow.circlepath", "rename": "pencil", "review": "list.bullet.indent", "code-review": "list.bullet.indent",
+        "security-review": "checkmark.shield", "context": "gauge.with.dots.needle.33percent", "usage": "chart.bar",
+        "recap": "text.alignleft", "rewind": "arrow.uturn.backward", "goal": "flag", "loop": "repeat", "model": "cube",
+        "permissions": "hand.raised", "approvals": "hand.raised", "mcp": "server.rack", "skills": "wand.and.stars",
+        "status": "info.circle", "effort": "brain", "fast": "hare", "config": "gearshape", "output-style": "textformat",
+        "autocompact": "arrow.down.right.and.arrow.up.left", "color": "paintpalette", "focus": "scope",
+        "reload-skills": "arrow.clockwise", "reload-plugins": "arrow.clockwise", "list-agents": "person.2",
+        "init": "doc.badge.plus", "doctor": "stethoscope", "insights": "lightbulb", "release-notes": "doc.text",
+        "login": "person.crop.circle", "logout": "rectangle.portrait.and.arrow.right", "hooks": "link", "memory": "brain.head.profile",
+        "diff": "plus.forwardslash.minus", "fork": "arrow.triangle.branch", "export": "square.and.arrow.up",
+    ]
+
+    /// Whether it needs words after its name to do anything: its hint names one that is not optional, as `<model>`.
+    var needsArguments: Bool { argumentHint.hasPrefix("<") || argumentHint.hasSuffix("=") }
+
+    /// Whether `word` names it, by its name or an alias, without the slash.
+    func named(_ word: String) -> Bool { name == word || aliases.contains(word) }
+}
+
+// MARK: The menu's list
+
+extension ChatCommand {
+    /// The `/` menu's list for a chat: what the engine says its harness has, with the app's own panels in place of the
+    /// harness's commands that do the same, and those only the harness's terminal has. A harness's command the app
+    /// answers itself keeps its description and aliases where the app has none of its own. Hidden ones are left out.
+    static func menu(engine: [ChatCommand], harness: String) -> [ChatCommand] {
+        var list: [ChatCommand] = []
+        var taken: Set<String> = []
+        func add(_ command: ChatCommand) {
+            guard !taken.contains(command.name), !hidden.contains(command.name), !command.name.hasPrefix("__") else { return }
+            taken.insert(command.name)
+            taken.formUnion(command.aliases)
+            list.append(command)
+        }
+        let own = app(harness)
+        for command in own {
+            var command = command
+            if let theirs = engine.first(where: { $0.named(command.name) }) {
+                command.aliases = Array(Set(command.aliases + theirs.aliases).subtracting([command.name])).sorted()
+            }
+            add(command)
+        }
+        for command in engine { add(command) }
+        for command in terminal(harness) where !engine.contains(where: { $0.named(command.name) }) { add(command) }
+        return list
+    }
+
+    /// Commands a harness lists that are no use in the Chat view: internal ones, and ones it says are gone.
+    static let hidden: Set<String> = ["heapdump", "workflow-launch-exec", "agents"]
+
+    /// The app's own panels for a harness, which take the place of its commands of the same name.
+    static func app(_ harness: String) -> [ChatCommand] {
+        var list = [
+            ChatCommand(name: "model", description: "Choose the model", kind: .app(.model)),
+            ChatCommand(name: "permissions", description: "Allow, Ask and Deny rules", aliases: harness == "codex" ? ["approvals"] : [],
+                        kind: .app(.permissions)),
+            ChatCommand(name: "mcp", description: "MCP servers: status, reconnect", kind: .app(.mcp)),
+            ChatCommand(name: "skills", description: "Skills you can run", kind: .app(.skills)),
+            ChatCommand(name: "status", description: "Harness, version, model and mode", kind: .app(.status)),
+            ChatCommand(name: "context", description: "What fills the context window", kind: .app(.usage)),
+            ChatCommand(name: "resume", description: "Earlier conversations", kind: .app(.resume)),
+            ChatCommand(name: "rename", description: "Rename the conversation", argumentHint: "[name]", kind: .app(.rename)),
+        ]
+        if harness == "codex" {
+            list.insert(ChatCommand(name: "review", description: "Review changes: uncommitted, a branch, a commit", kind: .app(.review)), at: 0)
+        }
+        return list
+    }
+
+    /// What only a harness's terminal has, which the Chat view moves the chat there for.
+    static func terminal(_ harness: String) -> [ChatCommand] {
+        let names: [(String, String)] = switch harness {
+        case "claude": [("memory", "Edit Claude's memory files"), ("hooks", "Manage hook configurations"),
+                        ("plugin", "Manage plugins"), ("add-dir", "Add a working directory"), ("export", "Export the conversation"),
+                        ("rewind", "Go back to an earlier point"), ("ide", "Connect to an IDE"), ("vim", "Vim editing mode"),
+                        ("statusline", "Set up the status line"), ("tasks", "Background tasks"), ("release-notes", "What's new"),
+                        ("privacy-settings", "Privacy settings"), ("login", "Sign in"), ("logout", "Sign out"),
+                        ("terminal-setup", "Set up the terminal's keys"), ("upgrade", "Upgrade the plan"), ("sandbox", "Sandbox settings")]
+        case "codex": [("diff", "Show the git diff"), ("fork", "Fork the conversation"), ("personality", "Choose how Codex talks"),
+                       ("experimental", "Experimental features"), ("theme", "Syntax highlighting theme"), ("feedback", "Send feedback"),
+                       ("login", "Sign in"), ("logout", "Sign out")]
+        default: []
+        }
+        return names.map { ChatCommand(name: $0.0, description: $0.1, kind: .terminal) }
+    }
+}

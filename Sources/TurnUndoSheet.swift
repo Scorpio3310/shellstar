@@ -1,0 +1,326 @@
+import SwiftUI
+
+// What Undo a Turn shows: the card a turn ends with, the sheet "Undo This Turn?", the line under a message that told
+// the harness, the line over the composer of a folder without Undo, and the row in Settings.
+
+/// The card a turn ends with: what it changed, and what can be done with that. `extra` are more buttons beside Undo and
+/// Review, which go into the menu with Undo where the column is narrow; `check` is a line of its own at the foot, set off
+/// by a divider.
+struct ChatTurnCard<Extra: View, Check: View>: View {
+    let changes: ChatTurnChanges
+    let folder: String
+    var open = false
+    /// The changes read for the files whose harness did not say them.
+    var read: [UndoPath: DiffModel] = [:]
+    let toggle: () -> Void
+    let undo: () -> Void
+    let redo: () -> Void
+    /// Nil when there is nothing to review.
+    var review: (() -> Void)?
+    @ViewBuilder var extra: Extra
+    @ViewBuilder var check: Check
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                // What gives way in a narrow column: the sum of the counts first, as each file has its own below, and only
+                // then Undo and the rest, into a menu. Review stays.
+                ViewThatFits(in: .horizontal) {
+                    top(counts: true, menu: false)
+                    top(counts: false, menu: false)
+                    top(counts: true, menu: true)
+                    top(counts: false, menu: true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(changes.rows) { row in
+                        HStack {
+                            ChatPathLink(path: row.diff?.path ?? row.path, shown: row.diff.map { ChatToolWords.short($0.path, folder: folder) } ?? row.path)
+                                .font(.system(.callout, design: .monospaced)).foregroundStyle(ChatInk.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                            if let badge = row.badge { ChatFileBadge(words: badge) }
+                            Spacer(minLength: 8)
+                            if let added = row.added, let removed = row.removed { ChatCounts(added: added, removed: removed) }
+                        }
+                    }
+                    if changes.more > 0 { Text("And \(changes.more) more").foregroundStyle(ChatInk.secondary) }
+                    if let foot = changes.foot {
+                        Text(foot).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+                    }
+                }
+                .padding(.leading, 24)
+                .opacity(changes.undo == .undone ? 0.5 : 1)
+                if let trouble = changes.trouble { ChatUndoTrouble(words: trouble).padding(.leading, 24) }
+                if open {
+                    ForEach(changes.rows) { row in
+                        if let diff = row.diff ?? row.kept.flatMap({ read[$0] }) { ChatDiffView(diff: diff, path: true, folder: folder) }
+                    }
+                }
+            }
+            .padding(12)
+            check
+        }
+        .font(.callout)
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
+    }
+
+    private func top(counts: Bool, menu: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button(action: toggle) {
+                HStack(spacing: 8) {
+                    Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
+                    Text(changes.heading).fontWeight(.semibold).lineLimit(menu ? 2 : 1).multilineTextAlignment(.leading)
+                    if counts, changes.undo == .none || changes.undo == .can, changes.added + changes.removed > 0 {
+                        ChatCounts(added: changes.added, removed: changes.removed)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(open ? 90 : 0)).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(open ? "Hides the changes" : "Shows the changes")
+            Spacer(minLength: 4)
+            HStack(spacing: 8) {
+                if changes.slow { ProgressView().controlSize(.mini).accessibilityLabel("At work") }
+                if menu {
+                    reviewing
+                    Menu {
+                        undoing
+                        extra
+                    } label: {
+                        Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
+                    }
+                    .menuIndicator(.hidden)
+                } else {
+                    undoing
+                    reviewing
+                    if changes.undo != .undone { extra }
+                }
+            }
+            .controlSize(.small).fixedSize()
+        }
+    }
+    @ViewBuilder private var undoing: some View {
+        switch changes.undo {
+        case .none: EmptyView()
+        case .can: Button("Undo", action: undo).disabled(changes.blocked != nil).help(help ?? "Put the files this turn changed back as they were before it")
+        case .undone, .partly: Button("Redo", action: redo).disabled(changes.blocked != nil).help(help ?? "Put this turn’s changes back")
+        }
+    }
+    private var help: String? { changes.blocked.flatMap { $0.isEmpty ? nil : $0 } }
+    @ViewBuilder private var reviewing: some View {
+        if let review, changes.undo != .undone {
+            Button("Review", action: review).help("Read what the chat changed, and take back what you don’t want")
+        }
+    }
+}
+
+/// What went wrong with an undo.
+struct ChatUndoTrouble: View {
+    let words: String
+
+    var body: some View {
+        Label { Text(words).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            .font(.callout)
+    }
+}
+
+/// "Undo This Turn?": asked when it is not sure whose changes all of the files are. It stays open to say what could not
+/// be put back.
+struct ChatUndoSheet: View {
+    let ask: ChatUndoAsk
+    let project: String
+    let harness: String
+    var working = false
+    var slow = false
+    let undo: (Set<UndoPath>) -> Void
+    let close: () -> Void
+    @State private var ticked: Set<UndoPath>
+
+    init(ask: ChatUndoAsk, project: String, harness: String, working: Bool = false, slow: Bool = false, undo: @escaping (Set<UndoPath>) -> Void, close: @escaping () -> Void) {
+        self.ask = ask
+        self.project = project
+        self.harness = harness
+        self.working = working
+        self.slow = slow
+        self.undo = undo
+        self.close = close
+        _ticked = State(initialValue: ask.plan.ticked)
+    }
+
+    /// Some of it was done: nothing is left to ask.
+    private var over: Bool { ask.done > 0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Undo This Turn?").font(.title2.bold())
+                Spacer()
+                Text(project).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            }
+            .padding([.top, .horizontal], 18)
+            ViewThatFits(in: .vertical) {
+                content
+                ScrollView { content }
+            }
+            .frame(maxHeight: 460)
+            Divider()
+            HStack(spacing: 8) {
+                Spacer()
+                if slow { ProgressView().controlSize(.small).accessibilityLabel("At work") }
+                if over {
+                    Button("Done", action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel", action: close).keyboardShortcut(.cancelAction).disabled(working)
+                    Button("Undo") { undo(ticked) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(working || ticked.isEmpty)
+                }
+            }
+            .padding(16)
+        }
+        .frame(width: 540)
+        .interactiveDismissDisabled(working)
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if !over { quiet(ask.intro(ticked.count, harness: harness)) }
+            if let trouble = ask.trouble { ChatUndoTrouble(words: trouble) }
+            if !over {
+                let said = ask.plan.files(.said), unsaid = ask.plan.files(.unsaid), since = ask.plan.files(.since)
+                if !said.isEmpty { box(said) }
+                if !unsaid.isEmpty { group("Changed without \(harness) saying so", company, unsaid) }
+                if !since.isEmpty { group("Changed again since", AttributedString("These stay as they are."), since) }
+                quiet(ask.stays)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)
+    }
+    /// The names of the other chats in italics.
+    private var company: AttributedString {
+        var words = AttributedString(ask.company)
+        for name in ask.plan.turn.others { if let range = words.range(of: name) { words[range].inlinePresentationIntent = .emphasized } }
+        return words
+    }
+    private func quiet(_ words: String) -> some View {
+        Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+    private func group(_ title: String, _ detail: AttributedString, _ files: [UndoFile]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let name = Text(title).fontWeight(.medium), more = Text(detail).font(.callout).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) { name; more }.lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) { name; more.fixedSize(horizontal: false, vertical: true) }
+            }
+            box(files)
+        }
+    }
+    /// A lazy column only guesses its height, and the sheet would cut its last line: only a list so long that it has to
+    /// be scrolled anyway is one.
+    private func box(_ files: [UndoFile]) -> some View {
+        Group {
+            if files.count > 40 {
+                LazyVStack(alignment: .leading, spacing: 0) { rows(files) }
+            } else {
+                VStack(alignment: .leading, spacing: 0) { rows(files) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quinary.opacity(0.7), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+    private func rows(_ files: [UndoFile]) -> some View {
+        ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+            if index > 0 { Divider().padding(.leading, 34) }
+            row(file)
+        }
+    }
+    private func row(_ file: UndoFile) -> some View {
+        HStack(spacing: 8) {
+            if file.group == .since {
+                Image(systemName: "minus").foregroundStyle(.tertiary).frame(width: 14).accessibilityHidden(true)
+            } else {
+                Toggle(file.shown, isOn: Binding(get: { ticked.contains(file.path) }, set: { tick(file, $0) })).toggleStyle(.checkbox).labelsHidden().controlSize(.small)
+                    .disabled(working)
+            }
+            Text(file.shown).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle).help(file.shown)
+            if file.kind != .changed { ChatFileBadge(words: file.kind == .new ? "New" : "Deleted") }
+            Spacer(minLength: 8)
+            if let added = file.added, let removed = file.removed { ChatCounts(added: added, removed: removed).font(.callout) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .opacity(file.group == .since ? 0.55 : 1)
+        .accessibilityElement(children: .combine)
+    }
+    /// A file and the ones that can only go with it.
+    private func tick(_ file: UndoFile, _ on: Bool) {
+        let all = [file.path] + file.tied
+        if on { ticked.formUnion(all) } else { ticked.subtract(all) }
+    }
+}
+
+/// The quiet line under a message with which the harness was told of files that were undone or redone.
+struct ChatUndoTold: View {
+    /// One line each, as `ChatUndo.parted` gives them.
+    let notes: [String]
+
+    var body: some View {
+        if !notes.isEmpty {
+            VStack(alignment: .trailing, spacing: 4) {
+                ForEach(notes, id: \.self) { Label($0, systemImage: "arrow.uturn.backward") }
+            }
+            .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+            .padding(.top, 6)
+            .help("The message told the harness of this, so that it reads those files again")
+        }
+    }
+}
+
+/// Said once in a chat whose folder has no Undo.
+struct ChatUndoOff: View {
+    let reason: UndoReason
+    let close: () -> Void
+
+    var body: some View {
+        ChatBanner(symbol: "arrow.uturn.backward", title: "Undo is off in this folder", text: reason.words, close: close)
+    }
+}
+
+/// Settings › Chats › Undo: whether copies are kept, how much they take, and the way to be rid of them.
+struct UndoCopiesLine: View {
+    let text: SettingText
+    @Binding var keeps: Bool
+    /// Nil until it is known.
+    var size: Int64?
+    var delete: () -> Void
+    @State private var asking = false
+
+    static let question = "Delete the copies kept for Undo?"
+    static let message = "Turns so far can’t be undone after this. Your files stay as they are."
+
+    static func detail(_ words: String, _ size: Int64?) -> String {
+        size.map { words + ($0 == 0 ? "" : " " + UndoReason.size($0) + " now.") } ?? words
+    }
+
+    var body: some View {
+        SettingLine(text: SettingText(id: text.id, pane: text.pane, section: text.section, title: text.title, detail: Self.detail(text.detail, size), help: text.help, keywords: text.keywords)) {
+            HStack(spacing: 12) {
+                Button("Delete Copies…") { asking = true }.disabled(size == 0)
+                Toggle(text.title, isOn: $keeps).labelsHidden()
+            }
+        }
+        .alert(Self.question, isPresented: $asking) {
+            Button("Delete", role: .destructive, action: delete)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.message)
+        }
+    }
+
+    /// The row's words, for the catalog.
+    nonisolated static let words = SettingText(id: "undo-copies", pane: .chats, section: "Undo", title: "Keep Copies for Undo",
+                                   detail: "Keeps the files each turn changed for 7 days, so that it can be undone.",
+                                   help: "Before each message in the Chat view, and at the end of each turn, \(appName) keeps a copy of what changed in the project, on this Mac and for your account only, and in no backup. Files that git ignores, files whose names say that they hold secrets, such as .env, and files over 20 MB are never copied. Copies go after 7 days, or sooner when they take more than 5 GB together.",
+                                   keywords: ["undo", "redo", "revert", "restore", "copies", "snapshot", "checkpoint", "disk", "delete"])
+}

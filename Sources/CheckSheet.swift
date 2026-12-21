@@ -81,7 +81,10 @@ final class CheckEditor {
         stop = nil
     }
     /// For the pictures.
-    func show(_ run: CheckRun) { tried = run }
+    func show(_ run: CheckRun) {
+        tried = run
+        stop = run.running ? CheckStop() : nil
+    }
 }
 
 /// The project page's row, under Keep to This Folder.
@@ -212,7 +215,7 @@ struct CheckSheet: View {
                     }
                     .labelsHidden().fixedSize()
                 }
-                Toggle("Send Failures Back by Itself", isOn: $editor.sends).labelsHidden().toggleStyle(.switch)
+                Toggle("Send Failures Back by Itself", isOn: $editor.sends).labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
         }

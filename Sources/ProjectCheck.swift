@@ -344,8 +344,8 @@ struct CheckRun: Equatable, Sendable {
         case .failed(let status): counted.flatMap { $0.tone == .bad ? $0.text : nil } ?? "Failed (exit \(status))"
         case .late: "Stopped after \(check.minutes) min"
         case .missing(let program): "\(program) was not found"
-        case .unstarted(.untrusted): "This folder isn’t trusted"
-        case .unstarted(.unfenced): "Can’t be kept to this folder"
+        case .unstarted(.untrusted): "This folder isn't trusted"
+        case .unstarted(.unfenced): "Can't be kept to this folder"
         case .unstarted(.broken): "Could not start"
         case .stopped(.message): "Stopped: you sent a message"
         case .stopped: "Stopped"
@@ -624,7 +624,7 @@ struct CheckRunner: Sendable {
     @concurrent func run(_ check: ProjectCheck, folder path: String, fence: CheckFence = .open, stop: CheckStop = CheckStop(),
                          began: @escaping @Sendable (Date) async -> Void = { _ in }) async -> CheckRun {
         var run = CheckRun(check)
-        guard check.sound else { return CheckRun(check, state: .unstarted(.broken("The command can’t be used as it is."))) }
+        guard check.sound else { return CheckRun(check, state: .unstarted(.broken("The command can't be used as it is."))) }
         guard folder(path) else { return CheckRun(check, state: .unstarted(.broken(LauncherError.missing.rawValue))) }
         var held: [String] = [], variables = environment
         switch fence {
@@ -693,7 +693,7 @@ struct CheckRunner: Sendable {
             return .unstarted(.broken(said.isEmpty ? "The shell ended before the command began." : "The shell ended before the command began: " + said))
         }
         // The system could not say how it ended.
-        guard ending.status >= 0 else { return .unstarted(.broken("The app can’t tell how the command ended.")) }
+        guard ending.status >= 0 else { return .unstarted(.broken("The app can't tell how the command ended.")) }
         if ending.status == 0 { return .passed }
         if ending.status == 127, let program = missing(output) { return .missing(program) }
         return .failed(ending.status)

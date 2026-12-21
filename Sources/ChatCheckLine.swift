@@ -151,7 +151,7 @@ struct ChatCheckBanner: View {
         ChatBanner(symbol: "checkmark.seal", title: banner.title, text: banner.text, tone: banner.warning ? .warning : .plain,
                    close: banner.action == .stop ? nil : { close() }) {
             switch banner.action {
-            case .stop: Button("Stop", action: stop).help("Stops the chat’s turn or the check, and sends nothing more by itself")
+            case .stop: Button("Stop", action: stop).help("Stops the chat's turn or the check, and sends nothing more by itself")
             case .keepGoing: Button("Keep Going", action: sendBack).help("Sends the last failure back and tries as often again")
             case .sendBack: Button("Send Failure Back", action: sendBack)
             case nil: EmptyView()

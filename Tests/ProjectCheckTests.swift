@@ -240,7 +240,7 @@ extension Tests {
         check(state(Ending(status: 0), reached: false) != .passed, "Never passed when the command was not reached")
         check(state(Ending(status: 0, timedOut: true)) == .late, "Never passed when it ran out of its time")
         check(state(Ending(status: 0, stopped: true), stop: .message) == .stopped(.message) && state(Ending(status: 0, stopped: true)) == .stopped(.person), "Never passed when it was stopped")
-        check(state(Ending(status: -1)) == .unstarted(.broken("The app can’t tell how the command ended.")), "Never passed or failed when nobody can tell")
+        check(state(Ending(status: -1)) == .unstarted(.broken("The app can't tell how the command ended.")), "Never passed or failed when nobody can tell")
         check(state(Ending(status: 2)) == .failed(2) && state(Ending(status: 137)) == .failed(137), "Failed")
         check(state(Ending(status: 0), reached: false, "hello\nzsh: bad option\n") == .unstarted(.broken("The shell ended before the command began: zsh: bad option")), "Why it was not reached")
         for (line, name) in [("zsh:1: command not found: npm", "npm"), ("(eval):1: command not found: npm", "npm"), ("bash: line 1: npm: command not found", "npm"),
@@ -447,7 +447,7 @@ extension Tests {
         if case .unstarted(.broken) = result.state {} else { check(false, "A folder that is gone: \(result)") }
         let marker = place.appendingPathComponent("ran")
         result = await runner.run(ProjectCheck(command: "touch ran\u{202E}"), folder: place.path)
-        check(result.state == .unstarted(.broken("The command can’t be used as it is.")) && !there(marker), "A command that the sheet can't show as it is does not run: \(result)")
+        check(result.state == .unstarted(.broken("The command can't be used as it is.")) && !there(marker), "A command that the sheet can't show as it is does not run: \(result)")
     }
 
     private static func checkShells(_ root: URL) async throws {
@@ -550,7 +550,7 @@ extension Tests {
         let command = ProjectCheck(command: "touch ran; echo x > ../outside || exit 9"), runner = runner(root)
         var run = await runner.run(command, folder: place.path, fence: .unproved("The fence did not hold when it was tried."))
         check(run.state == .unstarted(.unfenced("The fence did not hold when it was tried.")) && !there(marker) && !there(outside), "Without a proof nothing runs: \(run)")
-        check(run.words == "Can’t be kept to this folder" && run.detail == "The fence did not hold when it was tried.", "And it says so")
+        check(run.words == "Can't be kept to this folder" && run.detail == "The fence did not hold when it was tried.", "And it says so")
         for nothing in [[], ["sandbox-exec"]] as [[String]] {
             run = await runner.run(command, folder: place.path, fence: .inside(nothing))
             if case .unstarted(.unfenced) = run.state {} else { check(false, "A fence without a program is none: \(run)") }

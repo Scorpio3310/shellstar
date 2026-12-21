@@ -258,49 +258,18 @@ enum AcpHarness {
     /// session") while the turn goes on; asked again, it aborts what runs by then. The program is ended only after that.
     static func cancelsAgain(_ harness: String) -> Bool { harness == "opencode" }
 
-    /// What the agent's program gets in its environment for the Chat view, over what the chat's launch gives it.
-    /// OpenCode's Build agent, and the General one it hands tasks to, run commands and edit files without asking by
-    /// default: its configuration of this run has them ask, as Build says it does, and has Plan ask before a command,
-    /// as it changes nothing. They are each agent's own rules, which OpenCode reads after the defaults, its own and the
-    /// person's, from every file; a top-level `permission` would come after Plan's refusal of edits, and undo it.
-    /// The configuration the launch has already, with the app's browser in it, keeps the rest.
-    static func environment(_ harness: String, existing: [String: String]) -> [String: String] {
+    /// What the agent's program gets in its environment for the Chat view, over what the chat's launch gives it, for a
+    /// chat in `folder`. OpenCode's agents run commands and edit files without asking by default: its configuration
+    /// of this run has them ask, as the composer's mode says, over the person's own rules (`OpenCodeRules`). The
+    /// configuration the launch has already, with the app's browser in it, keeps the rest. One that the app cannot
+    /// read stops the chat from starting, as OpenCode would then not ask.
+    static func environment(_ harness: String, existing: [String: String], folder: String) throws -> [String: String] {
         guard harness == "opencode" else { return [:] }
         let variable = BrowserWiring.opencodeVariable
-        var config: [OrderedJSON.Member] = []
-        if let text = existing[variable], !text.allSatisfy(\.isWhitespace) {
-            // One that is not an object is left as it is, as the browser's wiring leaves it.
-            guard case .object(let members)? = OrderedJSON.parse(text) else { return [:] }
-            config = members
-        }
-        var agents: [OrderedJSON.Member] = []
-        switch config[member: "agent"] {
-        case nil: break
-        case .object(let members)?: agents = members
-        default: return [:]
-        }
-        for (name, tools) in opencodeAsks {
-            var agent: [OrderedJSON.Member] = []
-            if case .object(let members)? = agents[member: name] { agent = members }
-            var rules: [OrderedJSON.Member] = []
-            switch agent[member: "permission"] {
-            case .object(let members)?: rules = members
-            // OpenCode's own reading of the short form: one action for every tool.
-            case .string(let action)?: rules = [.init("*", .string(action))]
-            default: break
-            }
-            for tool in tools {
-                rules.removeAll { $0.key == tool }
-                rules.append(.init(tool, .string("ask")))
-            }
-            agent[member: "permission"] = .object(rules)
-            agents[member: name] = .object(agent)
-        }
-        config[member: "agent"] = .object(agents)
-        return [variable: OrderedJSON.object(config).text]
+        guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing))
+        else { throw ChatEngineError.refused(OpenCodeRules.unreadable) }
+        return [variable: config]
     }
-    /// OpenCode's agents and the tools each asks before, in the Chat view: `edit` stands for every tool that writes.
-    static let opencodeAsks: [(String, [String])] = [("build", ["edit", "bash"]), ("general", ["edit", "bash"]), ("plan", ["bash"])]
 
     /// What to know of a harness's agent before the first message, said once as a new conversation begins in the
     /// Chat view. Hermes Agent's modes are about edits alone: none makes it ask before a command, and neither does any

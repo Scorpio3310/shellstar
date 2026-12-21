@@ -163,8 +163,24 @@ extension Tests {
             return .array([.object(block)])
         }
         let said = Acp.diffs(diff(nil)), there = Acp.diffs(diff(nil)) { _ in true }
-        check(said.first?.created == true && said.first?.overwritten == false && there.first?.created == false && there.first?.overwritten == true,
-              "acp: a diff without old text is a new file, unless the file was there as the call began")
+        let absentWhole = Acp.diffs(diff(nil)) { _ in false }
+        check(said.first.map { !$0.created && $0.overwritten } == true && there.first?.created == false && there.first?.overwritten == true
+              && absentWhole.first.map { $0.created && !$0.overwritten } == true,
+              "acp: a diff without old text is a new file only where the file was known not to be there; unknown is written over, which Revert leaves")
+        // Written whole at a path whose state is not known (relative, or replayed as a session loads): Revert File
+        // leaves it and says why, and never sends it to the Trash.
+        let folder = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-revert-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        scratch.append(folder)
+        let written = folder.appendingPathComponent("notes.txt")
+        try Data("new\n".utf8).write(to: written)
+        let unsure = Acp.diffs(.array([.object(["type": .string("diff"), "path": .string("notes.txt"), "newText": .string("new\n")])])).first
+        var refusal: ChatRevert.Failure?
+        if let unsure {
+            do { try ChatRevert.revert(unsure.hunks, of: unsure, folder: folder.path, whole: true, since: .distantPast) } catch { refusal = error as? ChatRevert.Failure }
+        }
+        check(unsure?.overwritten == true && refusal == .overwritten("notes.txt") && fm.fileExists(atPath: written.path),
+              "acp: Revert File leaves a file written whole whose state was not known: \(String(describing: refusal))")
         let empty = Acp.diffs(diff("")), absent = Acp.diffs(diff("")) { _ in false }
         check(empty.first.map { !$0.created && !$0.overwritten && $0.added == 1 && $0.removed == 0 } == true && absent.first?.created == true,
               "acp: empty old text is a file that was there and empty, unless it was not there")

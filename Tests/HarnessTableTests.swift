@@ -82,9 +82,8 @@ extension Tests {
         // The readers read the person's own records, so what each switch names is read from the source.
         walk.cases("Recent Chats' readers", "Sources/Histories.swift", from: "static func list(_ tool", to: "default:",
                    Histories.readable, "`Histories.readable`")
-        let byFolder: Set = ["pi"]  // By its folder's newest conversation, for a move to the Chat view: `PickerState.identify`.
         walk.cases("Which conversation runs", "Sources/PickerState.swift", from: "var identify:", to: "default:",
-                   Histories.identified.union(byFolder), "`Histories.identified` and Pi")
+                   Histories.found, "`Histories.found`")
         walk.cases("Figures of the newest reply", "Sources/PickerState.swift", from: "var figures:", to: "default:",
                    Histories.identified.subtracting([Harness.standard]), "`Histories.identified` without Claude Code")
         walk.table("The Chat view's records of an ACP agent", "Sources/AcpHistory.swift", of: acp, names: AcpHistory.harnesses) {

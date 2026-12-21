@@ -394,13 +394,20 @@ private struct ChatCardInset: ViewModifier {
 /// remembered, its label saying what it lets through and for how long, with the other answers under its arrow, and
 /// Allow Once last. What to do instead is written in the composer, and Deny or Return there sends it with the refusal.
 /// The first card that waits takes the keys: ⌘↩ allows once, ⌥⌘↩ gives the answer that is remembered, Esc denies.
-/// Once answered it is one line.
+/// A command longer than its box scrolls in it, and no key allows it before its end has been in view: until then ⌘↩
+/// goes a page on. Characters that do not show are drawn as marks (`ChatMarks`). Once answered it is one line.
 struct ChatApprovalCard: View {
     let state: PickerState
     let conversation: ChatSessionController
     let id: String
     let approval: ChatApproval
     @State private var sending = false
+    /// The text whose end has been in view, for each part of the card that can scroll. The text itself: another one in
+    /// its place has not been.
+    @State private var seen: [Part: String] = [:]
+    /// Counted up by ⌘↩ while a part has more below: the part goes a page on.
+    @State private var pages: [Part: Int] = [:]
+    enum Part: CaseIterable { case command, detail }
 
     var body: some View {
         if approval.pending { card } else { answered }
@@ -415,31 +422,61 @@ struct ChatApprovalCard: View {
         let call = self.call, harness = conversation.harness
         let command = ChatToolWords.command(call, harness: harness), purpose = ChatToolWords.purpose(call)
         let detail = ChatApprovalWords.detail(approval, apart: [purpose, command])
-        let answers = ChatApprovalWords.answers(approval, harness: harness)
+            .map { ChatMarks.shown(ChatToolWords.short($0, folder: conversation.folder)) }
+        let answers = ChatApprovalWords.answers(approval, harness: harness, command: command)
+        let asked = ChatMarks.shown(command.map { "$ " + $0 }
+                                    ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder))
+        // The first part whose end has not been in view, which ⌘↩ goes on in.
+        let unseen: Part? = seen[.command] != asked ? .command : detail != nil && seen[.detail] != detail ? .detail : nil
         // Only the first card that waits takes the keys, and Esc is find's while its bar is up. What the composer holds
         // is the note that Deny sends.
         let keys = conversation.transcript.pendingApproval?.id == id
         let note = conversation.answering?.id == id ? conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         return ChatAskingCard(symbol: "bell.fill", title: ChatApprovalWords.headline(approval), byline: conversation.asker(of: id)) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(command.map { "$ " + $0 } ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder))
-                    .font(.system(.callout, design: command == nil ? .default : .monospaced))
-                    .lineLimit(4).textSelection(.enabled)
-                Spacer(minLength: 8)
-                if let purpose { Text(purpose).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing) }
+            ChatApprovalText(text: asked, limit: 172, pages: pages[.command] ?? 0, seen: { seen[.command] = $0 }) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(asked)
+                        .font(.system(.callout, design: command == nil ? .default : .monospaced)).textSelection(.enabled)
+                    Spacer(minLength: 8)
+                    if let purpose {
+                        Text(ChatMarks.shown(purpose)).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
             .modifier(ChatCardInset())
             if let detail {
-                Text(ChatToolWords.short(detail, folder: conversation.folder)).font(.callout).foregroundStyle(ChatInk.secondary)
-                    .lineLimit(6).textSelection(.enabled)
+                ChatApprovalText(text: detail, limit: 120, pages: pages[.detail] ?? 0, seen: { seen[.detail] = $0 }) {
+                    Text(detail).font(.callout).foregroundStyle(ChatInk.secondary).textSelection(.enabled)
+                }
+            }
+            ForEach(notes(call, command: command, answers: answers, marks: asked == unmarked(call, command: command) ? nil : ChatMarks.note(asked)), id: \.self) { note in
+                Text(note).font(.caption).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         } leading: {
             if let deny = answers.deny { denying(deny, answers, keys: keys, note: note) }
         } trailing: {
-            allowing(answers, keys: keys, note: note)
+            allowing(answers, keys: keys, note: note, seen: unseen == nil)
+        }
+        .background {
+            if keys, note.isEmpty, let unseen {
+                Button("") { pages[unseen, default: 0] += 1 }.modifier(ChatCardShortcut(key: .command)).opacity(0).accessibilityHidden(true)
+            }
         }
         .disabled(sending)
+    }
+
+    /// What the card says in a line of its own, where there is something: how the command runs, that it has characters
+    /// that do not show, what the answers that are remembered let through, or why there are none.
+    private func notes(_ call: ChatToolCall?, command: String?, answers: ChatApprovalWords.Answers, marks: String?) -> [String] {
+        [ChatToolWords.circumstances(call, harness: conversation.harness, folder: conversation.folder),
+         marks,
+         ChatApprovalWords.ruled(approval, answers: answers, harness: conversation.harness),
+         ChatApprovalWords.withheld(approval, harness: conversation.harness, command: command) ? ChatApprovalWords.withheldWords : nil]
+            .compactMap { $0 }
+    }
+    private func unmarked(_ call: ChatToolCall?, command: String?) -> String {
+        command.map { "$ " + $0 } ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder)
     }
 
     /// Deny, with what the composer holds as what to do instead. With a note written it is what the card is for: it
@@ -454,11 +491,11 @@ struct ChatApprovalCard: View {
 
     /// The answers that allow: the one that is remembered, with the rest under its arrow, and Allow Once, the default.
     @ViewBuilder
-    private func allowing(_ answers: ChatApprovalWords.Answers, keys: Bool, note: String) -> some View {
+    private func allowing(_ answers: ChatApprovalWords.Answers, keys: Bool, note: String, seen: Bool) -> some View {
         let remembered = answers.buttons.filter { $0.id != answers.once?.id }
         let rest = Array(remembered.dropFirst()) + answers.more
         if let first = remembered.first {
-            let key = ChatApprovalWords.key(first, of: answers, first: keys, note: note, finding: conversation.find.shown)
+            let key = ChatApprovalWords.key(first, of: answers, first: keys, note: note, finding: conversation.find.shown, seen: seen)
             if rest.isEmpty {
                 Button(first.title) { answer(first) }.help(first.help + key.hint).modifier(ChatCardShortcut(key: key))
             } else {
@@ -478,9 +515,10 @@ struct ChatApprovalCard: View {
             Menu("Other Answers") { menu(rest) }.menuStyle(.button).fixedSize()
         }
         if let once = answers.once {
-            let key = ChatApprovalWords.key(once, of: answers, first: keys, note: note, finding: conversation.find.shown)
-            let made = Button(once.title) { answer(once) }.help(once.help + key.hint).modifier(ChatCardShortcut(key: key))
-            if note.isEmpty { made.buttonStyle(.borderedProminent) } else { made }
+            let key = ChatApprovalWords.key(once, of: answers, first: keys, note: note, finding: conversation.find.shown, seen: seen)
+            let made = Button(once.title) { answer(once) }.modifier(ChatCardShortcut(key: key))
+                .help(once.help + (seen || !keys ? key.hint : ". There is more below: ⌘↩ goes on, and allows it at the end"))
+            if note.isEmpty, seen { made.buttonStyle(.borderedProminent) } else { made }
         }
     }
 
@@ -504,7 +542,7 @@ struct ChatApprovalCard: View {
         return Label {
             // The harness's own words for the answer that was given, where it has them.
             Text((approval.taken?.label ?? ChatApprovalWords.resolved(approval, harness: conversation.harness)) + ": "
-                 + ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder) + said)
+                 + ChatMarks.shown(ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder)) + said)
                 .lineLimit(1).truncationMode(.middle)
         } icon: {
             Image(systemName: allowed ? "checkmark.circle" : "xmark.circle")
@@ -531,6 +569,69 @@ struct ChatApprovalCard: View {
             }
             sending = false
         }
+    }
+}
+
+/// What an approval is about, whole: as tall as it is up to `limit`, and in a box that scrolls when it is taller, with a
+/// button over its lower edge while there is more below. `seen` is told the text once its end has been in view, at once
+/// for one that fits.
+private struct ChatApprovalText<Content: View>: View {
+    let text: String
+    let limit: CGFloat
+    /// Counted up to go a page on.
+    var pages = 0
+    let seen: (String) -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var place = ScrollPosition(edge: .top)
+    @State private var shown = Shown(offset: 0, height: 0, content: 0)
+
+    struct Shown: Equatable {
+        var offset, height, content: CGFloat
+        /// Nothing is known before the first layout: then there is more.
+        var ended: Bool { height > 0 && content > 0 && offset + height >= content - 2 }
+    }
+
+    var body: some View {
+        ChatCapped(limit: limit) {
+            ViewThatFits(in: .vertical) {
+                content().fixedSize(horizontal: false, vertical: true)
+                    .onChange(of: text, initial: true) { seen(text) }
+                ScrollView {
+                    content().frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollPosition($place)
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: Shown.self) {
+                    Shown(offset: $0.contentOffset.y, height: $0.containerSize.height, content: $0.contentSize.height)
+                } action: { _, now in
+                    shown = now
+                    if now.ended { seen(text) }
+                }
+                .onChange(of: pages) { page() }
+                .overlay(alignment: .bottomTrailing) {
+                    if !shown.ended {
+                        Button(action: page) { Label("More", systemImage: "arrow.down") }
+                            .buttonStyle(.bordered).controlSize(.small).buttonBorderShape(.capsule).background(ChatColumn.page, in: .capsule)
+                            .padding(6)
+                            .help("Show the next lines")
+                            .accessibilityLabel("Show the next lines")
+                    }
+                }
+            }
+        }
+    }
+    private func page() {
+        withAnimation(.easeOut(duration: 0.15)) { place.scrollTo(y: min(shown.offset + max(shown.height - 24, 24), max(0, shown.content - shown.height))) }
+    }
+}
+/// Offers its one view at most `limit` in height, where the column it stands in sets none.
+private struct ChatCapped: Layout {
+    let limit: CGFloat
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: limit)) ?? .zero
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: limit))
     }
 }
 
@@ -591,7 +692,8 @@ enum ChatToolTab: Hashable, Sendable {
               let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
               let pretty = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         else { return call.input }
-        return String(decoding: pretty, as: UTF8.self)
+        // A character that does not show is written as its escape, which says the same in JSON.
+        return ChatMarks.escaped(String(decoding: pretty, as: UTF8.self))
     }
 }
 

@@ -499,6 +499,9 @@ final class PickerState {
     private var retrieval: Task<Void, Never>?
     private var staged: [Project] = []
     private var removed: (Project, Int)?
+    private static let removedNotice = "Removed from history. Press U to undo."
+    /// Whether the notice shown is about a removal that can still be taken back.
+    var offersUndo: Bool { removed != nil && notice == Self.removedNotice }
     private(set) var transitions: [String: Transition] = [:]
     private(set) var unloadRequest: UnloadRequest?
     /// Unload Other Models, until the person has said yes or no.
@@ -646,7 +649,7 @@ final class PickerState {
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
     var unresponsive: Bool { misses >= 3 }
     var status: String {
-        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Offline" : catalog.message
+        starting ? "Starting…" : unresponsive ? "Not responding" : catalog.state == .offline ? "Not running" : catalog.message
     }
 
     func begin() {
@@ -1357,6 +1360,8 @@ final class PickerState {
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()
         setDefaultEngine(.standard)
+        // As at the first start: a Mac with Ollama alone is back on Ollama.
+        Task { await settled(); await goByWhatIsThere() }
         setUpdateChecks(true)
         // The app's own updates go back to Stable. Whether GitHub is asked at all stays as chosen: a reset starts no request.
         setUpdateChannel(.stable)
@@ -1401,7 +1406,7 @@ final class PickerState {
                 if remove {
                     staged.removeAll { $0.path == project.path }
                     removed = (project,index)
-                    notice = "Removed from history. Press U to undo."
+                    notice = Self.removedNotice
                     offerUndo()
                 } else if touched == asked { path = project.path; notice = "" }
                 reload()
@@ -1466,8 +1471,12 @@ final class PickerState {
     /// The engine may be installed while the window is open, as the first start suggests. Once its tool is
     /// there it is asked what it finds, without a reload.
     func noticeInstall() async {
-        guard absent, attended, services.present(engine) else { return }
-        await survey()
+        guard absent, attended else { return }
+        if services.present(engine) { return await survey() }
+        // Ollama may be the one that was installed instead.
+        guard engine.kind == .omlx, !ollamaThere, lookingForOllama == nil, services.present(engines(.ollama, store)) else { return }
+        ollamaThere = true
+        await goByWhatIsThere()
     }
     /// Asks the engine which harnesses it finds. What is installed depends on the `PATH`, and a chat gets
     /// its `PATH` from the account's shell, so that shell is what asks.
@@ -1491,6 +1500,7 @@ final class PickerState {
         // oMLX's tool lists the harnesses, so a list says it is there. The helper lists them for any other engine.
         let gone = !services.present(asked) && (found == nil || asked.kind != .omlx)
         if absent != gone { absent = gone }
+        goByWhatIsInstalled()
         if let asked = installRequest, harness(asked.id).installed { installRequest = nil }
     }
     // MARK: Harness Benchmark questions
@@ -1567,8 +1577,26 @@ final class PickerState {
                 guard let self else { return }
                 if there { ollamaThere = true }
                 lookingForOllama = nil
+                if there { await goByWhatIsThere() }
             }
         }
+    }
+    /// A Mac that has Ollama and no oMLX runs its projects on Ollama, without being told to. Only while nobody has said
+    /// otherwise: no engine is chosen, no model on oMLX, and no oMLX answers. It is kept as the Engine row keeps a choice,
+    /// so the Terminal menu has it too.
+    private func goByWhatIsThere() async {
+        guard ollamaThere, defaultEngine == .omlx, store.choosesNoEngine else { return }
+        let omlx = engines(.omlx, store)
+        // Something else may listen at oMLX's port: an answer that is not oMLX's own says nothing of it.
+        guard !services.present(omlx), [.offline, .invalid].contains(await services.health(omlx)),
+              defaultEngine == .omlx, store.choosesNoEngine else { return }
+        setDefaultEngine(.ollama)
+    }
+    /// The same for the harness new projects start with: Claude Code until one is chosen, or the first that is
+    /// installed where Claude Code is not.
+    private func goByWhatIsInstalled() {
+        guard let listed, store.choosesNoHarness, !harness(fallbackTool).usable, let first = listed.first(where: \.usable) else { return }
+        setDefaultHarness(first.id)
     }
 
     /// The engine the shown project runs on, chosen for it or that of new projects.

@@ -15,9 +15,10 @@ enum ChatVision: Equatable, Sendable {
     init(_ vision: Bool?) { self = vision.map { $0 ? .sees : .blind } ?? .unknown }
 }
 
-/// A message as the parts every harness's input is made of. Claude Code takes them as content blocks (the words with
-/// the files as @-mentions, and each picture in base64), Codex as input items (`localImage` for a picture), and ACP as
-/// content blocks (`acpBlocks`).
+/// A message as the parts every harness's input is made of, by the one builder of each engine. Claude Code takes them as
+/// content blocks (the words with the files as @-mentions, and each picture in base64, `ClaudeStreamEngine.send`), Codex
+/// as input items (`localImage` for a picture, `CodexAppServerEngine.input`), the ACP agents as content blocks
+/// (`AcpEngine.prompt`), and Pi as its prompt's words and images (`PiRpcEngine.prompt`).
 enum ChatInputPart: Equatable, Sendable {
     /// What the person wrote, after a line for each element pointed at, and the paths of pictures the model can't see.
     case text(String)
@@ -49,28 +50,6 @@ extension ChatUserMessage {
         }
         let said = words.joined(separator: "\n")
         return (said.isEmpty ? [] : [.text(said)]) + rest
-    }
-
-    /// The message as ACP's `session/prompt` content blocks, each one JSON object of strings. `images`: the agent's
-    /// `promptCapabilities.image`. Without it a picture goes as a link to its file, as every other file does.
-    func acpBlocks(images: Bool) throws -> [[String: String]] {
-        try parts.map { part in
-            switch part {
-            case .text(let text): return ["type": "text", "text": text]
-            case .image(let path):
-                if images, let picture = try ChatPicture.read(path) {
-                    return ["type": "image", "mimeType": picture.mediaType, "data": picture.data.base64EncodedString()]
-                }
-                return Self.link(path)
-            case .file(let path): return Self.link(path)
-            }
-        }
-    }
-
-    private static func link(_ path: String) -> [String: String] {
-        var block = ["type": "resource_link", "uri": URL(fileURLWithPath: path).absoluteString, "name": (path as NSString).lastPathComponent]
-        if let type = UTType(filenameExtension: (path as NSString).pathExtension)?.preferredMIMEType { block["mimeType"] = type }
-        return block
     }
 }
 

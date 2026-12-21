@@ -7,7 +7,8 @@ struct Requirement: Identifiable, Equatable {
     /// What the window can offer when it is missing. `reveal`: Claude Code's settings files that send chats
     /// elsewhere, each with a way to it.
     /// `configure`: Settings › Engine, where the custom endpoint's address and key are.
-    enum Remedy: Equatable { case none, start, download, install, configure, reveal([ClaudeOverride]) }
+    /// `model`: where the engine's models are to be had (`ModelSource`).
+    enum Remedy: Equatable { case none, start, download, install, configure, model, reveal([ClaudeOverride]) }
     let kind: Kind
     var id: Kind { kind }
     /// What there is of it, in a few words.
@@ -29,7 +30,7 @@ struct Requirement: Identifiable, Equatable {
         switch kind {
         case .server: "server.rack"
         case .harness: "terminal"
-        case .models: "cpu"
+        case .models: "cube"
         case .settings: "doc.badge.gearshape"
         }
     }
@@ -48,7 +49,8 @@ struct Requirement: Identifiable, Equatable {
             server = Requirement(kind: .server, text: "Starting…", met: false)
         case .checking:
             server = Requirement(kind: .server, text: "Checking…", met: false)
-        case .offline:
+        // Something else that listens at the port answers in words that aren't the engine's.
+        case .offline, .invalid where absent:
             server = absent ? Requirement(kind: .server, text: "Not installed", met: false, remedy: .download)
                 : Requirement(kind: .server, text: "Not running", met: false, remedy: startable ? .start : .none)
         case .timeout, .auth, .invalid, .localOnly:
@@ -83,9 +85,10 @@ struct Requirement: Identifiable, Equatable {
         case .ready:
             let usable = catalog.models.filter { !$0.blocked }, loaded = usable.filter(\.loaded).count
             models = Requirement(kind: .models, text: usable.isEmpty ? "None that fit"
-                                 : "\(usable.count) available" + (loaded > 0 ? " · \(loaded) loaded" : ""), met: !usable.isEmpty)
+                                 : "\(usable.count) available" + (loaded > 0 ? " · \(loaded) loaded" : ""), met: !usable.isEmpty,
+                                 remedy: usable.isEmpty && catalog.lacksModel ? .model : .none)
         case .empty:
-            models = Requirement(kind: .models, text: "None yet", met: false)
+            models = Requirement(kind: .models, text: "None yet", met: false, remedy: .model)
         default:
             models = Requirement(kind: .models, text: "Waiting for \(engine)", met: false)
         }
@@ -93,6 +96,98 @@ struct Requirement: Identifiable, Equatable {
         let settings = Requirement(kind: .settings, text: first.line, met: false, remedy: .reveal(overrides))
         return [server, harness, models, settings]
     }
+}
+
+extension Catalog {
+    /// Why there is no model to chat with and what to do about it, in a sentence or two, wherever a model is chosen.
+    /// Empty while there is one, and while the engine does not answer, which its own row says.
+    var need: String {
+        // What the engine's own answer explains goes first, such as one tier model that is too small for all.
+        if !issue.isEmpty { return issue }
+        let harness = Harness.named(tool), floor = harness.minimum.map(Catalog.size)
+        switch state {
+        case .empty:
+            let enough = floor.map { " \(harness.name) needs one with a context window of \($0) or more." } ?? ""
+            return switch engine {
+            case EngineKind.ollama.name: "Ollama lists no chat model. Download one in its app, or with “ollama pull” and its name in Terminal.\(enough)"
+            case EngineKind.endpoint.name: "The endpoint's server lists no chat model. Load one there, and it shows up here.\(enough)"
+            default: "\(engine) lists no chat model. Download one in \(engine).\(enough)"
+            }
+        case .ready:
+            guard let floor, !models.isEmpty, models.allSatisfy(\.blocked) else { return "" }
+            let most = models.compactMap(\.limit).max().map { ", and the longest here is \(Catalog.size($0))" } ?? ""
+            let raise = switch engine {
+            case EngineKind.ollama.name: "Download a model with more"
+            case EngineKind.endpoint.name: "Start the server with a longer one"
+            default: "Download a model with more, raise the window in \(engine)'s settings"
+            }
+            return "\(harness.name) needs a context window of \(floor)\(most). \(raise), or choose another harness."
+        default: return ""
+        }
+    }
+    /// Whether another model would help: there is none, or all are too small in themselves. Ollama's window, and a
+    /// server that does not say its own, are the same for every model.
+    var lacksModel: Bool { state == .empty || state == .ready && models.allSatisfy(\.blocked) && (issue.isEmpty || engine == EngineKind.omlx.name) }
+}
+
+/// Where an engine's models are to be had: its own app where it has one, else its page of models.
+enum ModelSource {
+    /// oMLX's app, found from its tool, which is inside it. Nil when `OMLX_CLI` names one that is in no app.
+    static func app(_ engine: any Engine) -> URL? {
+        guard engine.kind == .omlx, let tool = engine.runner.first else { return nil }
+        var url = URL(fileURLWithPath: tool)
+        while url.path != "/" {
+            if url.pathExtension == "app" { return fm.fileExists(atPath: url.path) ? url : nil }
+            url.deleteLastPathComponent()
+        }
+        return nil
+    }
+    /// Ollama's list of models, each with the command that downloads it.
+    static let ollama = URL(string: "https://ollama.com/search")!
+}
+
+/// The way to a first model, or to one that fits.
+struct ModelSourceButton: View {
+    let engine: any Engine
+    var body: some View {
+        switch engine.kind {
+        case .omlx:
+            if let app = ModelSource.app(engine) {
+                Button("Open oMLX") { NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) }
+                    .help("Opens oMLX, where models are downloaded and set up")
+            }
+        case .ollama:
+            Link("Browse Models", destination: ModelSource.ollama)
+                .help("Opens Ollama's list of models in your browser, each with the command that downloads it")
+        case .endpoint: EmptyView()
+        }
+    }
+}
+
+/// In a project's details: what keeps its model from being chosen, and the way out. The engine first, since without
+/// one there are no models, then the models.
+struct ModelNeed: View {
+    let state: PickerState
+    var body: some View {
+        if state.lacksOnlyOMLX {
+            row("oMLX is not installed. Ollama is.") {
+                Button("Use Ollama") { state.pickEngine(.ollama) }.help("Runs this project on Ollama")
+            }
+        } else if !state.catalog.need.isEmpty {
+            row(state.catalog.need) { if state.catalog.lacksModel { ModelSourceButton(engine: state.engine).fixedSize() } }
+        }
+    }
+    private func row(_ text: String, @ViewBuilder button: () -> some View) -> some View {
+        HStack(spacing: 12) {
+            TierIssue(text: text).frame(maxWidth: .infinity, alignment: .leading)
+            button()
+        }
+    }
+}
+
+extension PickerState {
+    /// The engine is oMLX, which is not on this Mac, and Ollama is.
+    var lacksOnlyOMLX: Bool { engine.kind == .omlx && absent && ollamaThere && [.offline, .invalid].contains(catalog.state) }
 }
 
 /// What the welcome screen says about notifications: the app's own switch and macOS's leave together. Nil where
@@ -136,8 +231,15 @@ struct GetStarted: View {
                         row(item)
                     }
                 }
-                // Why no model fits, such as a window the engine gives that is too short, and what to set.
-                if state.requirements.contains(where: { $0.kind == .models && !$0.met }) { TierIssue(text: state.catalog.issue) }
+                // Why there is no model to use, and what to do about it.
+                if state.requirements.contains(where: { $0.kind == .models && !$0.met }) { TierIssue(text: state.catalog.need) }
+                // Neither engine is there: what one is, and that either will do.
+                if state.engine.kind == .omlx, !state.ollamaThere, state.requirements.contains(where: { $0.remedy == .download }) {
+                    Label {
+                        Text("An engine runs the models on this Mac. Install oMLX, or [Ollama](https://ollama.com), and this page goes on by itself.")
+                    } icon: { Image(systemName: "info.circle") }
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             } header: {
                 identity
             } footer: {
@@ -148,7 +250,7 @@ struct GetStarted: View {
                         HStack(spacing: 4) {
                             Text("Not sure which harness suits your model?")
                             Button("Compare Harnesses…") { state.openBenchmark() }
-                                .buttonStyle(.link)
+                                .buttonStyle(.link).controlSize(.small)
                                 .help("Opens the Harness Benchmark, which gives each harness the same tasks on your model")
                         }
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -167,6 +269,7 @@ struct GetStarted: View {
             }
         }
         .formStyle(.grouped)
+        .labelReservedIconWidth(ProjectDetail.icons)
         .safeAreaBar(edge: .bottom) {
             HStack {
                 Text("Or drop a folder on this window.").foregroundStyle(.secondary)
@@ -188,10 +291,12 @@ struct GetStarted: View {
                 .frame(width: 92, height: 92).accessibilityHidden(true)
             Text(state.projects.isEmpty ? "Welcome to \(appName)" : "Open a Project")
                 .font(.title.bold()).foregroundStyle(.primary)
-            Text(state.engine.kind == .endpoint ? "Start a coding harness in a folder, on a model that your endpoint serves."
-                 // oMLX, the engine of everyone who chooses none, is named first, and the others it can be.
-                 : state.engine.kind == .omlx ? "Start a coding harness in a folder, on a model that oMLX, Ollama or another local server runs on this Mac."
-                 : "Start a coding harness in a folder, on a model that \(state.engine.name) runs on this Mac.")
+            // What a harness is, once: the word is everywhere after this.
+            Text("A coding harness, such as Claude Code, lets a model work on your files. Choose a folder, and it starts on a model that "
+                 + (state.engine.kind == .endpoint ? "your endpoint serves."
+                    // oMLX, the engine of everyone who chooses none, is named first, and the others it can be.
+                    : state.engine.kind == .omlx ? "oMLX, Ollama or another local server runs."
+                    : "\(state.engine.name) runs on this Mac."))
                 .font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity).padding(.bottom, 14)
@@ -209,6 +314,11 @@ struct GetStarted: View {
                 case .start:
                     Button("Start \(state.engine.name)") { state.startServer() }
                         .help("Starts the \(state.engine.name) server, as its own app does")
+                case .download where state.lacksOnlyOMLX:
+                    // Ollama is there already: one click, and nothing to download.
+                    Button("Use Ollama") { state.setDefaultEngine(.ollama) }
+                        .help("Ollama is on this Mac. New projects run on it, as the Engine row above then says.")
+                case .model: ModelSourceButton(engine: state.engine)
                 case .download:
                     Link("Get \(state.engine.name)", destination: state.engine.source)
                         .help("Opens \(state.engine.name)'s page in your browser. It serves the models\(state.engine.kind == .omlx ? " and sets up each harness" : "").")

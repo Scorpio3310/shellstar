@@ -378,7 +378,7 @@ struct BenchMemory: Equatable, Sendable, Codable {
     var swapGrowth: Int?
 }
 
-/// Where a run's files are, for its detail: Reveal Folder and Open Event Log.
+/// Where a run's files are, for its detail: Show in Finder and Open Event Log.
 struct BenchFiles: Equatable, Sendable, Codable {
     var folder: String
     var events: String

@@ -73,6 +73,8 @@ final class BenchWindowModel {
     var confirming = false
     /// The run whose detail is open.
     var detail: BenchRun?
+    /// A result that could not go to the Trash, until the person says whether it goes for good.
+    var undisposed: BenchResult?
     var notice = ""
     private(set) var toolchains: BenchToolchains?
     @ObservationIgnored weak var state: PickerState?
@@ -458,9 +460,18 @@ final class BenchWindowModel {
         coordinator.resume(result, plan: plan)
         selection = .result(result.id)
     }
-    func delete(_ result: BenchResult) {
+    /// Move to Trash. Where there is no Trash, the window asks before it deletes the result for good.
+    func trash(_ result: BenchResult) {
         guard !running(result) else { return }
-        archive.delete(result.id)
+        guard archive.trash(result.id) else { undisposed = result; return }
+        forget(result)
+    }
+    /// The answer to that question. A file that can't be removed keeps its row.
+    func delete(_ result: BenchResult) {
+        guard !running(result), (try? archive.delete(result.id)) != nil else { return }
+        forget(result)
+    }
+    private func forget(_ result: BenchResult) {
         history.removeAll { $0.id == result.id }
         if selection == .result(result.id) { selection = .new }
         state?.noteBenchmark(history)
@@ -658,7 +669,7 @@ struct BenchHistoryList: View {
                             }
                             Button("Run Again…") { model.runAgain(result) }
                             Divider()
-                            Button("Delete", role: .destructive) { model.delete(result) }.disabled(model.running(result))
+                            Button("Move to Trash") { model.trash(result) }.disabled(model.running(result))
                         }
                 }
             }
@@ -666,6 +677,13 @@ struct BenchHistoryList: View {
         .listStyle(.sidebar)
         // Under the list, as the projects' window has Open Folder: what the runs' copies take, and a way to clear them.
         .safeAreaInset(edge: .bottom, spacing: 0) { BenchFoldersBar(model: model) }
+        .alert("Delete this result for good?", isPresented: Binding(get: { model.undisposed != nil }, set: { if !$0 { model.undisposed = nil } }),
+               presenting: model.undisposed) { result in
+            Button("Delete", role: .destructive) { model.delete(result) }
+            Button("Cancel", role: .cancel) {}
+        } message: { result in
+            Text("\(BenchFormat.models(result.models)), \(BenchFormat.day(result.started)). It can't be moved to the Trash on this disk, and there is no way to bring it back.")
+        }
     }
 }
 
@@ -759,7 +777,7 @@ struct BenchSetupView: View {
                     .help("Runs the same harnesses and tasks on each model, one model at a time: harnesses as rows, models as columns.")
                 }
                 if model.loadable {
-                    Toggle("Unload other models first", isOn: $model.unloadOthers)
+                    Toggle("Unload Other Models First", isOn: $model.unloadOthers)
                         .help("Headroom changes speed. The models are unloaded before the first run.")
                 }
             } header: {
@@ -815,7 +833,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.segmented)
                 .help("Multiplies each task's time limit, for a slow model or Mac.")
-                Picker("Keep run folders", selection: $model.keeping) {
+                Picker("Keep Run Folders", selection: $model.keeping) {
                     ForEach(BenchSandbox.Keeping.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .help("How long each run's copy of its task stays, for its detail. Results stay either way.")
@@ -1775,7 +1793,7 @@ struct BenchRunDetail: View {
                 .frame(height: 110)
             }
             HStack {
-                Button("Reveal Folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: run.files.folder)]) }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: run.files.folder)]) }
                     .help(run.files.folder)
                     .disabled(!FileManager.default.fileExists(atPath: run.files.folder))
                 Button("Open Event Log") { NSWorkspace.shared.open(URL(fileURLWithPath: run.files.events)) }

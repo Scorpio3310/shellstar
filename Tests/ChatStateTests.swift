@@ -2630,16 +2630,17 @@ extension Tests {
         let before = log.asks
         await conversation.restart()
         _ = await until { conversation.running }
-        check(log.asks == before && log.made == 2, "A trusted chat starts again without asking")
+        check(log.asks == before + 1 && conversation.folderTrust == nil && log.made == 2,
+              "A trusted chat starts again without a question: the app looks again, and the yes that was kept covers the folder")
         await conversation.end()
 
-        // A folder the harness trusts already starts at once, and is asked about once.
+        // A folder the harness trusts already starts at once.
         let other = FolderTrustLog()
         let trusted = ChatSessionController(harness: "codex", folder: "/someone/trusted", model: "m") { _ in FakeChatEngine(harness: "codex") }
         trusted.gate = ChatFolderGate(ask: { _, _ in other.asks += 1; return nil }, keep: { _ in check(false, "Nothing is kept") })
         trusted.begin()
-        check(await until { trusted.running } && trusted.folderTrust == nil && other.asks == 1 && trusted.gate == nil,
-              "A trusted folder starts at once")
+        check(await until { trusted.running } && trusted.folderTrust == nil && other.asks == 1 && trusted.gate != nil,
+              "A trusted folder starts at once, and is looked at again at the next start")
         await trusted.end()
     }
 

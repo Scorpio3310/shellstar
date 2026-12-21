@@ -25,6 +25,8 @@ enum ChatRevert {
         case older(String)
         /// The file was written over whole, and what it held before is not known.
         case overwritten(String)
+        /// The chat moved the file, and another is where it was.
+        case taken(String)
 
         var errorDescription: String? {
             switch self {
@@ -35,6 +37,7 @@ enum ChatRevert {
             case .nowhere(let name): "That part of \(name) only took lines out, and where from is not known, so it cannot be put back here."
             case .outside(let name): "\(name) is outside the chat’s folder, so it is not put back here."
             case .older(let name): "\(name) may have been there before the chat, so it does not go to the Trash. Delete it yourself if the chat made it."
+            case .taken(let name): "Another \(name) is where that file was, so it could not be moved back."
             case .overwritten(let name): "\(name) was written over whole, and what it held before is not known, so it cannot be put back here."
             }
         }
@@ -233,7 +236,8 @@ enum ChatRevert {
     /// there again; one it made and then deleted has nothing to put back. A file written over whole, whose old text is
     /// not known, stays as it is. `places` says where each part's lines are, as `places(_:of:reverted:)` gives them.
     ///
-    /// A link stays a link, and the file it goes to is the one written. A byte order mark stays too.
+    /// With `whole`, a file the chat moved is moved back. A link stays a link, and the file it goes to is the one
+    /// written. A byte order mark stays too.
     static func revert(_ hunks: [DiffModel.Hunk], of file: DiffModel, folder: String, whole: Bool = false, since: Date? = nil,
                        places: [[Int]]? = nil) throws {
         let url = url(file.path, folder: folder), name = url.lastPathComponent
@@ -270,7 +274,18 @@ enum ChatRevert {
             try manager.trashItem(at: url, resultingItemURL: nil)
             return
         }
+        // The whole of a file that the chat moved goes back to where it was.
+        let old = whole ? file.oldPath.map { self.url($0, folder: folder) } : nil
+        if let old {
+            guard inside(old, folder: folder) else { throw Failure.outside(old.lastPathComponent) }
+            // Only the case of its letters may have changed, on a disk that takes both for one name.
+            guard !manager.fileExists(atPath: old.path) || old.path.lowercased() == url.path.lowercased() else { throw Failure.taken(old.lastPathComponent) }
+        }
         try (mark + Data(text.utf8)).write(to: url.resolvingSymlinksInPath(), options: .atomic)
+        if let old {
+            try manager.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try manager.moveItem(at: url, to: old)
+        }
     }
     private static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
 }
@@ -293,8 +308,10 @@ extension ChatSessionController {
         reverted.formUnion(chosen.map { keyed[$0].key })
         // A file with parts goes by them alone, so that what is changed in it from here on shows (`ChatRevert.remaining`).
         if whole, full.hunks.isEmpty { reverted.insert(ChatRevert.whole(file.path)) }
-        let path = ChatRevert.relative(file.path, folder: folder)
-        if !untold.contains(path) { untold.append(path) }
+        for path in [file.path] + (whole ? [file.oldPath].compactMap { $0 } : []) {
+            let path = ChatRevert.relative(path, folder: folder)
+            if !untold.contains(path) { untold.append(path) }
+        }
     }
 }
 
@@ -458,7 +475,7 @@ struct ChatReviewSheet: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(ChatMotion.snappy) {
                         if open { folded.insert(file.path) } else { folded.remove(file.path) }
                     }
                 } label: {
@@ -544,7 +561,9 @@ struct ChatReviewSheet: View {
                 + (outside ? " Files outside the project stay as they are." : "")
         case .file(let file):
             if file.created { return "The chat made this file. It goes to the Trash." }
-            return "Its \(file.hunks.count == 1 ? "change goes" : "\(file.hunks.count) changes go") back as they were before the chat made them."
+            let moved = file.oldPath.map { "The chat moved this file. It goes back to \(ChatRevert.relative($0, folder: conversation.folder))." }
+            if let moved, file.hunks.isEmpty { return moved }
+            return (moved.map { $0 + " " } ?? "") + "Its \(file.hunks.count == 1 ? "change goes" : "\(file.hunks.count) changes go") back as they were before the chat made them."
         }
     }
 

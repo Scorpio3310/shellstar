@@ -795,6 +795,21 @@ extension Tests {
               && failure { try ChatRevert.revert(merged[0].hunks, of: merged[0], folder: folder) } == .overwritten("README.md")
               && (try? String(contentsOfFile: folder + "/README.md", encoding: .utf8)) == "new readme\n",
               "A file the harness says it wrote over stays, also after an edit on top")
+        // A file the chat moved goes back to where it was, with its lines, and only where nothing is there since
+        // (review of 21 December: Low 1).
+        FileManager.default.createFile(atPath: folder + "/new.ts", contents: Data("a\nB\n".utf8))
+        var moved = DiffModel.replacing("a\nb\n", with: "a\nB\n", path: "new.ts", line: 1)
+        moved.oldPath = "lib/old.ts"
+        check(failure { try ChatRevert.revert(moved.hunks, of: moved, folder: folder, whole: true) } == nil
+              && (try? String(contentsOfFile: folder + "/lib/old.ts", encoding: .utf8)) == "a\nb\n"
+              && !FileManager.default.fileExists(atPath: folder + "/new.ts"), "A file the chat moved goes back to where it was, as it was")
+        FileManager.default.createFile(atPath: folder + "/new.ts", contents: Data("a\n".utf8))
+        let renamed = DiffModel(path: "new.ts", oldPath: "lib/old.ts")
+        check(failure { try ChatRevert.revert([], of: renamed, folder: folder, whole: true) } == .taken("old.ts")
+              && FileManager.default.fileExists(atPath: folder + "/new.ts"), "It stays where another file is there")
+        try? FileManager.default.removeItem(atPath: folder + "/lib/old.ts")
+        check(failure { try ChatRevert.revert([], of: renamed, folder: folder, whole: true) } == nil
+              && FileManager.default.fileExists(atPath: folder + "/lib/old.ts"), "One that was only moved goes back too")
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("chat-outside-\(UUID().uuidString).txt").path
         FileManager.default.createFile(atPath: outside, contents: Data("x\n".utf8))
         defer { try? FileManager.default.removeItem(atPath: outside) }

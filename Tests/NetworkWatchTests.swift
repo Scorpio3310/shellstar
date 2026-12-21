@@ -473,6 +473,15 @@ extension Tests {
         hub.policy.keepHistory = false
         try await Task.sleep(for: .milliseconds(100))
         check(hub.history == nil, "Keep Network History off closes the history")
+        // The connections of a chat that runs are shown all the same: only the file is not written.
+        let later = UUID()
+        hub.watched(NetFlow(id: 7, chat: later, started: Date(), ended: nil, host: "github.com", address: "github.com:443", port: 443,
+                            seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: 3, received: 30, outcome: .open, detail: nil))
+        check(hub.flows[later]?.map(\.host) == ["github.com"] && hub.latest(later).count == 1,
+              "With Keep Network History off, the chat's connections still show while it runs")
+        hub.relabel(later, 7, cause: .harness("update"), detail: "a tool call")
+        check(hub.flows[later]?.first?.cause == .harness("update") && hub.flows[later]?.first?.detail == "a tool call",
+              "And their causes can still be named later")
     }
 
     /// The Network History window's lines: one per chat while its connections are kept, the day's sums after, and

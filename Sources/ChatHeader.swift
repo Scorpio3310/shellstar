@@ -182,6 +182,9 @@ struct EngineStatusMenu: View {
     let chat: OpenChat
     /// The status bar's model, said after the engine. Nil: the bar is set not to show the model.
     let model: StatusItem?
+    /// Whether the item says the model beside the engine, as under a terminal. In the Chat view the composer has it, two
+    /// lines above, and the item says the engine alone.
+    var says = true
     /// The last width the bar tries: the model's name is shortened in its middle.
     var shortens = false
 
@@ -209,9 +212,9 @@ struct EngineStatusMenu: View {
             HStack(spacing: 5) {
                 EngineDot(engine: facts.engine, small: true)
                 Text(facts.words).fontWeight(.medium)
-                    .foregroundStyle(facts.engine == .trouble ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(facts.engine == .trouble ? AnyShapeStyle(ChatInk.warning) : AnyShapeStyle(ChatInk.secondary))
                     .fixedSize()
-                if let model {
+                if says, let model {
                     Text("·").foregroundStyle(.tertiary)
                     // At the bar's narrowest the model's name keeps 120 points at most, shortened in its middle.
                     if shortens {
@@ -222,11 +225,11 @@ struct EngineStatusMenu: View {
                 }
                 Image(systemName: "chevron.up.chevron.down").imageScale(.small).font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ChatInk.secondary)
             .contentShape(Rectangle())
             // One element for VoiceOver, not one for each word.
             .accessibilityElement(children: .ignore)
-            .accessibilityValue([facts.words, model?.text].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue([facts.words, says ? model?.text : nil].compactMap { $0 }.joined(separator: ", "))
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize()

@@ -1133,10 +1133,11 @@ final class PickerState {
         let here = (chat.engine ?? engine).identity == engine.identity
         // In the Chat view the context is the one count and window that the context's popover and the strip over the
         // composer say as well (see `shownContext`). In the terminal the window is the engine's for the model, as ever.
-        var window: Int?, usage = chat.usage
-        if chat.conversation != nil {
+        var window: Int?, usage = chat.usage, uncounted: StatusItem.Uncounted?
+        if let conversation = chat.conversation {
             let shown = shownContext(chat)
             window = shown?.window
+            if shown == nil { uncounted = openWindow(chat).map { StatusItem.Uncounted(window: $0, new: conversation.fresh) } }
             var counted = usage ?? HookUsage()
             counted.context = shown?.total ?? 0
             usage = counted
@@ -1144,7 +1145,8 @@ final class PickerState {
         var items = !kinds.contains(where: { !$0.load }) ? [] : StatusItem.line(
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
-            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window)
+            recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window,
+            uncounted: uncounted)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }

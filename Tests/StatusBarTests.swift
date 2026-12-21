@@ -7,6 +7,9 @@ extension Tests {
     @MainActor static func statusBarChecks(_ temp: URL) async throws {
         inkChecks()
         composerChecks()
+        wordChecks()
+        let root = temp.appendingPathComponent("statusbar", isDirectory: true)
+        try await countChecks(root)
     }
 
     /// What the bar says, the composer leaves out.
@@ -17,6 +20,115 @@ extension Tests {
               && ChatModelMenu.telling(badges, counted: false, small: false).map(\.kind) == [.window]
               && ChatModelMenu.telling(badges, counted: true, small: true).map(\.kind) == [.window],
               "Beside the model's name its window stands only where the bar does not say it, or where it is too small")
+    }
+
+    /// The bar's words, and what goes first when room is short.
+    @MainActor private static func wordChecks() {
+        func item(_ kind: StatusItem.Kind, _ text: String, short: String? = nil, pressure: MemoryPressure = .normal) -> StatusItem {
+            StatusItem(kind: kind, text: text, short: short, help: "", pressure: pressure)
+        }
+        let models = #"{"models":[{"id":"\#(medium)","model_type":"llm","loaded":true,"actual_size":18253611008,"max_context_window":262144}]}"#
+        guard var catalog = try? Catalog.parse(Data(models.utf8), tool: "claude", settings: LocalSettings(), defaultID: medium) else { return check(false, "The list reads") }
+        let load = StatusItem.load(SystemLoad(cpu: 9, gpu: 87, used: 38, total: 64))
+        let line = StatusItem.line(launched: medium, facts: ChatFacts(model: medium, effort: "high", tokens: 52 * 1024), catalog: catalog,
+                                   recent: [medium: Speed(generation: 58, prompt: 1180)]) + load
+        let said = line.map(\.said)
+        check(said == [medium, "high", "Context 52K of 256K", "Writes 58 tok/s", "Reads 1180 tok/s", "Model 17 GB", "CPU 9%", "GPU 87%", "Memory 38 of 64 GB"],
+              "Every fact in the bar says in words what it is: \(said)")
+        check(line.filter(\.marked).map(\.kind) == [.model, .effort] && item(.memory, "61 of 64 GB", pressure: .critical).marked
+              && item(.context, "230K of 256K", pressure: .warning).marked,
+              "So it needs no symbol, but for a name and for a warning")
+
+        // With less and less room: whole facts go, the least telling first; then the words; then the window.
+        let bar = line.filter { $0.kind != .model }
+        let steps = ChatStatusBar.layouts(bar.count, lead: true).map { layout in
+            StatusItem.fitting(bar, count: layout.count).map { $0.said(tight: layout.tight, short: layout.short) }
+        }
+        let went = zip(steps, steps.dropFirst()).prefix(bar.count - 1).map { wide, narrow in wide.filter { !narrow.contains($0) } }
+        check(went == [["Reads 1180 tok/s"], ["Model 17 GB"], ["CPU 9%"], ["high"], ["GPU 87%"], ["Memory 38 of 64 GB"], ["Writes 58 tok/s"]],
+              "The least telling goes first when room is short: \(went)")
+        check(steps.suffix(4) == [["Context 52K of 256K"], ["52K of 256K"], ["52K"], []], "The context stays longest, and says less at the last: \(steps.suffix(4))")
+
+        // Renamed, and still found and still chosen.
+        check(StatusItem.Kind.speed.title == "Writing Speed" && StatusItem.Kind.prefill.title == "Reading Speed"
+              && StatusItem.Kind.read("speed\nprefill\nmodel-memory\n") == [.speed, .prefill, .modelMemory]
+              && StatusItem.Kind.written([.speed, .prefill]) == "speed\nprefill\n",
+              "The speeds are called by what they are, and a choice made under the old names holds")
+        let found = SettingsCatalog.search("prefill").flatMap(\.rows).map(\.title)
+        check(found.contains("Reading Speed"), "Settings finds Reading Speed by its old name: \(found)")
+
+        // A model that runs elsewhere takes no memory here.
+        catalog.models[0].remote = "ollama.com"
+        catalog.engine = "Ollama"
+        let cloud = StatusItem.line(launched: medium, facts: nil, catalog: catalog).first { $0.kind == .modelMemory }
+        check(cloud?.said == "Model in the cloud" && cloud?.help.contains("ollama.com") == true, "A cloud model says so in the place of its memory: \(cloud?.said ?? "-")")
+    }
+
+    /// A window of the app with one chat in the Chat view, run by `engine`.
+    @MainActor private static func windowed(_ root: URL, _ harness: String, session: String? = nil, services: Services = inert, catalog: Catalog,
+                                            fetch: (@Sendable () async -> Catalog)? = nil, notify: @escaping @MainActor (ChatNotice) -> Void = { _ in },
+                                            active: @escaping @MainActor () -> Bool = { true })
+        throws -> (PickerState, OpenChat, ChatSessionController, FakeChatEngine) {
+        let folder = root.appendingPathComponent("site-" + UUID().uuidString.prefix(6), isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let state = PickerState(store: Store(root.appendingPathComponent("config-" + UUID().uuidString.prefix(6))), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in await fetch?() ?? catalog }, services: services)
+        state.catalog = catalog
+        state.terminals.effects = ChatEffects(active: active, bounce: {}, badge: { _ in }, bell: { _ in }, notify: notify)
+        let engine = FakeChatEngine(harness: harness)
+        let chat = OpenChat.still(folder: folder.path, model: medium, tool: harness, phase: .running, engine: state.engine)
+        state.terminals.add(chat)
+        let talk = ChatSessionController(harness: harness, folder: folder.path, model: medium, permission: .ask, session: session) { _ in engine }
+        chat.enterChat(talk, resting: false)
+        talk.recorded = session != nil
+        talk.load(nil)
+        state.show(chat)
+        return (state, chat, talk, engine)
+    }
+    private static var oneModel: Catalog {
+        let models = #"{"models":[{"id":"\#(medium)","model_type":"llm","loaded":true,"actual_size":18253611008,"max_context_window":262144}]}"#
+        return (try? Catalog.parse(Data(models.utf8), tool: "claude", settings: LocalSettings(), defaultID: medium)) ?? Catalog(state: .offline)
+    }
+
+    /// The context's count: empty for a new chat alone, the last known one once the program has stopped, and no meter
+    /// while nothing has counted it. And the speed of the newest reply.
+    @MainActor private static func countChecks(_ root: URL) async throws {
+        let catalog = oneModel
+        let (state, chat, talk, engine) = try windowed(root, "codex", catalog: catalog), first = chat
+        let (other, resumed, went, counting) = try windowed(root, "codex", session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d", catalog: catalog)
+        func context(_ chat: OpenChat) -> StatusItem? { (chat === first ? state : other).status(of: chat).first { $0.kind == .context } }
+        func reads(_ chat: OpenChat) -> String { context(chat).map { "\($0.said) \($0.fraction.map { "\($0)" } ?? "no meter")" } ?? "-" }
+        check(context(chat)?.said == "Context 256K" && context(chat)?.fraction == 0, "A new chat's context is empty: \(reads(chat))")
+        state.recent = [medium: Speed(generation: 61, prompt: 1180)]
+        func speeds() -> [String] { state.status(of: chat).filter { [.speed, .prefill].contains($0.kind) }.map(\.said) }
+        check(speeds() == ["Writes 61 tok/s", "Reads 1180 tok/s"], "Before the first reply the speeds are the usual ones: \(speeds())")
+
+        try await talk.send("Hi")
+        check(await until { !talk.turns.isEmpty } && context(chat)?.fraction == nil && context(chat)?.said == "Context 256K",
+              "Once something is said, nothing calls it empty before it is counted: \(reads(chat))")
+        await engine.say(.usage(ChatUsage(context: 52 * 1024, window: 256 * 1024)))
+        check(await until { context(chat)?.said == "Context 52K of 256K" } && context(chat)?.fraction == 52.0 / 256, "Counted, it says how much: \(reads(chat))")
+
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { talk.status == .idle }, "The turn is over")
+        await engine.say(.ended(error: nil))
+        check(await until { chat.over } && state.statusBar(under: chat) && context(chat)?.said == "Context 52K of 256K",
+              "The program stopped: the bar stays, with the last known count: \(reads(chat))")
+        state.setStatusBar(false)
+        check(!state.statusBar(under: chat) && state.status(of: chat).isEmpty && !state.statusBar(under: chat, says: .context), "Turned off, it is gone there too")
+        state.setStatusBar(true)
+
+        check(context(resumed)?.said == "Context 256K" && context(resumed)?.fraction == nil, "One gone on with has no empty meter before it is counted: \(reads(resumed))")
+        went.begin()
+        check(await until { went.running }, "It goes on")
+        await counting.say(.usage(ChatUsage(context: 200 * 1024, window: 256 * 1024)))
+        check(await until { context(resumed)?.said == "Context 200K of 256K" }, "Counted: \(reads(resumed))")
+        await counting.say(.compaction(id: "c-1", ChatCompaction(automatic: false, before: 200 * 1024, done: true)))
+        check(await until { context(resumed)?.said == "Context 256K" } && context(resumed)?.fraction == nil,
+              "Compacted and not counted since, it says no count, and no empty meter: \(reads(resumed))")
+
+        let typed = OpenChat.still(folder: root.path, model: medium, phase: .ended(0), engine: state.engine)
+        check(!state.statusBar(under: typed), "Under a terminal that ended the bar goes, as ever")
     }
 
     /// Every ink reads on every ground it stands on.

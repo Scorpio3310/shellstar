@@ -31,6 +31,8 @@ extension Tests {
         chatCommandCapabilities()
         await chatComposerMenuKeys(root)
         try await chatQueue(root)
+        try await chatSteer()
+        await chatModelBadges()
     }
 
     /// The line a command makes for the harness, with what follows its name, trimmed.
@@ -163,7 +165,7 @@ extension Tests {
               "The menu shows while a slash and a word are typed, and not once words follow")
         check(ChatSlashMenu.split("/rename  Cart fix ")! == ("rename", "Cart fix") && ChatSlashMenu.split("/compact")! == ("compact", "")
               && ChatSlashMenu.split("compact") == nil && ChatSlashMenu.split("/") == nil, "A typed command splits into its name and words")
-        check(named("code-review")?.shortHint == "[low|…|max]" && named("compact")?.shortHint == "<optional custom summarization instructions>".prefix(27) + "…"
+        check(named("code-review")?.shortHint == "[low|…|max]" && named("compact")?.shortHint == "<optional cust…>"
               && named("rename")?.shortHint == "[name]", "A long argument hint is shortened for the row")
         check(named("effort")?.needsArguments == true && named("rename")?.needsArguments == false && named("compact")?.needsArguments == true,
               "A hint in angle brackets needs words")
@@ -418,12 +420,21 @@ extension Tests {
             let end = Date().addingTimeInterval(5)
             while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         }
+        // What the models can do, for the composer's badges: as oMLX says it of a model that thinks and calls tools and
+        // of one that sees. Put back as it was at the end.
+        let before = state.catalog.models
+        defer { state.catalog.models = before }
+        for index in state.catalog.models.indices {
+            state.catalog.models[index].traits = state.catalog.models[index].id == large
+                ? ModelTraits(vision: false, tools: true, thinking: true) : ModelTraits(vision: true, tools: true)
+        }
         let recorded = recordedClaudeCommands()
         let project = [ChatCommand(name: "hello", description: "Say hello to the project", argumentHint: "[name]", kind: .prompt, source: .project),
                        ChatCommand(name: "greet", description: "Greets the person in the project’s style", kind: .skill, source: .project)]
         func chat(_ harness: String, commands: [ChatCommand]) -> (OpenChat, ChatSessionController) {
             let engine = FakeChatEngine(harness: harness)
-            let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: "Find out why the total ignores WELCOME20")
+            let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: "Find out why the total ignores WELCOME20",
+                                      engine: state.engine)
             chat.note(session: harness == "codex" ? "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" : "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
             terminals.add(chat)
             let conversation = ChatSessionController(harness: harness, folder: folder, model: large, permission: .acceptEdits,
@@ -502,6 +513,7 @@ extension Tests {
         try panel(ChatSkillsPanel(conversation: codexChat, insert: { _ in }, close: {}), "Slash-Skills", height: 300)
         try panel(ChatReviewPanel(state: state, conversation: codexChat, close: {}), "Slash-Review", height: 300)
         try panel(ChatStatusPanel(state: state, chat: codex, conversation: codexChat, close: {}), "Slash-Status", height: 420)
+        try panel(ChatModelPanel(state: state, conversation: codexChat, close: {}), "Slash-Model", height: 300)
         terminals.close(codex)
     }
 }
@@ -610,10 +622,27 @@ extension Tests {
         let renamed = await commandSoon { conversation.transcript.title == "Cart fix" }
         check(renamed && conversation.draft.isEmpty, "/rename with a name renames the conversation")
 
-        // Up in an empty field brings back the last message.
+        // Up in an empty field writes the last message again, as Edit on it does, where the harness can go back: the
+        // field has it, and Escape leaves it as it was.
         await typed("")
         await press(up)
-        check(conversation.draft == "/hel", "Up in an empty field brings back the last message: \(conversation.draft)")
+        let editing = await commandSoon { conversation.editing != nil }
+        check(editing && conversation.draft == "/hel" && conversation.editing?.text == "/hel",
+              "Up in an empty field edits the last message: \(conversation.draft), \(String(describing: conversation.editing?.message))")
+        await press(escape)
+        let first = "\(conversation.draft.debugDescription) \(conversation.editing != nil)"
+        // A new event: SwiftUI takes the same one only once.
+        await press(key("\u{1B}", 53))
+        check(conversation.editing == nil && conversation.draft.isEmpty,
+              "Escape closes the menu, then leaves the message as it was: after one \(first), after two \(conversation.draft.debugDescription) \(conversation.editing != nil)")
+        // Edit clicked on the message, with the keys elsewhere: the field takes them.
+        window.makeFirstResponder(nil)
+        if let last = conversation.messages.last { conversation.edit(last.item.id) }
+        let focused = await commandSoon {
+            window.firstResponder.map { responder in editable(composer).contains { $0 === responder || ($0 as? NSTextField)?.currentEditor() === responder } } ?? false
+        }
+        check(conversation.editing != nil && focused, "Edit on a message puts the keys in the composer: \(String(describing: window.firstResponder))")
+        conversation.cancelEdit()
 
         // @ lists the project's files; Return puts the chosen one in the text.
         await typed("Look at @cart")
@@ -633,6 +662,12 @@ extension Tests {
         await press(enter)
         let handle = await commandSoon { await sent().last == "send Ask @nobody" }
         check(handle, "An @ that matches no file shows no list, and Return sends: \(await sent())")
+        // While a turn runs nothing can be written again: Up brings back the last message's words.
+        _ = await commandSoon { conversation.status == .working }
+        await typed("")
+        await press(up)
+        check(conversation.editing == nil && conversation.draft == "Ask @nobody", "Up while a turn runs brings back the last message's words: \(conversation.draft)")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
         window.contentView = nil
         terminals.close(chat)
         ChatSessionController.remembered["claude\u{0}" + folder] = nil

@@ -810,6 +810,7 @@ actor AcpEngine: ChatEngine {
             emit(.toolInput(id: toolID, Acp.plain(input)))
         }
         look(toolID, call)
+        proposed(toolID, call)
         asking += 1
         if let parts = AcpHarness.question(call), !parts.isEmpty {
             let id = unique("question:" + toolID)
@@ -834,6 +835,22 @@ actor AcpEngine: ChatEngine {
         let id = unique("approval:" + toolID)
         approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking)
         emit(.approval(id: id, approval))
+    }
+
+    /// The change an edit asks to make, shown before it is allowed. Qwen Code says it as a diff in the request alone,
+    /// its call having said only "Edit" with no input; an agent that sends no diff has one from its input, which the
+    /// call's end makes again from what it wrote (see `tool`).
+    private func proposed(_ id: String, _ call: AcpJSON) {
+        guard let known = tools[id], !known.done, !known.diffed else { return }
+        let existed = known.existed
+        var diffs = Acp.diffs(call["content"]) { existed[$0] }
+        if !diffs.isEmpty {
+            tools[id]?.diffed = true
+        } else if known.kind == .edit {
+            diffs = AcpHarness.diffs(input: known.input, output: nil) { existed[$0] }
+        }
+        guard !diffs.isEmpty else { return }
+        emit(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs)))
     }
 
     private func unique(_ id: String) -> String {

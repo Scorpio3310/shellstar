@@ -356,6 +356,7 @@ extension Tests {
         try acpSignals()
         acpOpenCodeAsks()
         try await acpQwenRetries()
+        try await acpProposedEdits()
         try acpGooseInstructions()
         try await acpCaveatsAndCancel()
     }
@@ -901,6 +902,49 @@ extension Tests {
         await second.stop()
     }
 
+    /// The change an edit asks to make is on its card before it is allowed: Qwen Code says it as a diff in the request
+    /// alone, and another agent's input says what it replaces.
+    static func acpProposedEdits() async throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-proposed-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        scratch.append(temp)
+        let file = temp.appendingPathComponent("edit-me.txt").path
+        try Data("canned line\nsecond line\n".utf8).write(to: URL(fileURLWithPath: file))
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        let options = #"[{"optionId":"proceed_once","name":"Allow","kind":"allow_once"},{"optionId":"cancel","name":"Reject","kind":"reject_once"}]"#
+        let call = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","status":"pending","title":"Edit","content":[],"locations":[],"kind":"edit","rawInput":{}}}}"#
+        let asked = #"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"ses_1","options":\#(options),"toolCall":{"toolCallId":"call_1","status":"pending","title":"edit-me.txt","content":[{"type":"diff","path":"\#(file)","oldText":"canned line\nsecond line\n","newText":"edited line\nsecond line\n"}],"locations":[{"path":"\#(file)"}]}}}"#
+        let goose = #"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call","toolCallId":"call_2","status":"pending","title":"edit","kind":"edit"}}}"#
+        let input = #"{"jsonrpc":"2.0","id":8,"method":"session/request_permission","params":{"sessionId":"ses_1","options":\#(options),"toolCall":{"toolCallId":"call_2","rawInput":{"path":"\#(file)","old_str":"second line","new_str":"last line"}}}}"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Edit it"}]}}"#),
+            .agent(call), .agent(asked),
+            .app(#"{"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"proceed_once"}}}"#),
+            .agent(goose), .agent(input),
+            .app(#"{"jsonrpc":"2.0","id":8,"result":{"outcome":{"outcome":"selected","optionId":"proceed_once"}}}"#),
+            .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
+        ])
+        let engine = AcpEngine(harness: "qwen") { _, _ in script.connection }
+        let watch = AcpWatch(engine, folder: temp.path)
+        try await engine.start(ChatStart(folder: temp.path, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Edit it"))
+        var chat = await watch.wait { $0.pendingApproval != nil }
+        var diff = chat.acpCalls.first?.diffs.first
+        check(chat.pendingApproval != nil && diff?.path == file && diff?.added == 1 && diff?.removed == 1 && diff?.created == false,
+              "acp: Qwen Code's edit shows its diff before it is allowed: \(chat.acpCalls.first?.diffs ?? [])")
+        if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
+        chat = await watch.wait { $0.pendingApproval?.approval.tool == "call_2" }
+        diff = chat.acpCalls.last?.diffs.first
+        check(chat.pendingApproval?.approval.tool == "call_2" && diff?.path == file && diff?.added == 1 && diff?.removed == 1,
+              "acp: an edit whose request says only its input shows the change it asks to make: \(chat.acpCalls.last?.diffs ?? [])")
+        if let pending = chat.pendingApproval { try await engine.respond(to: pending.id, with: .once) }
+        chat = await watch.wait { $0.turns.last?.stop != nil }
+        check(chat.turns.last?.stop == .endTurn && script.mismatches.isEmpty, "acp: the edits are allowed and the turn ends: \(script.mismatches)")
+        await engine.stop()
+    }
+
     /// One harness's real agent, run with the canned model server: SHELLSTAR_ACP_HARNESS names it, SHELLSTAR_ACP_COMMAND
     /// is its command as a JSON array, where "{words}" stands for the engine's words, and SHELLSTAR_ACP_PROJECT the folder.
     /// Only in the VM, with a throwaway home and the canned model server (see the research's `acp-live` folder).
@@ -1006,6 +1050,27 @@ extension Tests {
         try await second.send(ChatUserMessage(text: "After resuming, say hello"))
         chat = await again.wait(.seconds(60)) { $0.turns.last?.stop != nil && $0.acpUsers.last == "After resuming, say hello" }
         say("resume", chat.turns.last?.stop == .endTurn && again.chat.session.id == session, "session \(again.chat.session.id ?? "-")")
+
+        // SHELLSTAR_ACP_EDIT=1: an edit it asks about shows its change before it is allowed.
+        if given["SHELLSTAR_ACP_EDIT"] == "1" {
+            let ended = acpEnded(again.chat)
+            try await second.send(ChatUserMessage(text: "[edit edit-me.txt] Edit the file"))
+            chat = await again.wait(.seconds(60)) { $0.pendingApproval?.approval.kind == .edit || acpEnded($0) > ended }
+            if let asked = chat.pendingApproval {
+                let call = chat.acpItems.lazy.compactMap { item -> ChatToolCall? in
+                    guard item.id == asked.approval.tool, case .tool(let call) = item.content else { return nil }
+                    return call
+                }.first
+                say("proposed", call?.diffs.first.map { $0.added > 0 && $0.removed > 0 } == true,
+                    "\(asked.approval.summary): \(call?.diffs.map { "\(($0.path as NSString).lastPathComponent) +\($0.added) -\($0.removed)" } ?? [])")
+                if let once = asked.approval.choices.first(where: { $0.option == .once }) { try await second.respond(to: asked.id, choosing: once.id) }
+            } else {
+                say("proposed", false, "no approval for the edit")
+            }
+            chat = await again.wait(.seconds(60)) { acpEnded($0) > ended }
+            let edited = (try? String(contentsOfFile: project + "/edit-me.txt", encoding: .utf8)) ?? ""
+            say("edit", acpEnded(chat) > ended && edited.contains("edited line"), "file \(edited.prefix(30).debugDescription)")
+        }
         await second.stop()
         print("LIVE \(harness) done, \(failed) failed")
         exit(failed == 0 ? 0 : 1)

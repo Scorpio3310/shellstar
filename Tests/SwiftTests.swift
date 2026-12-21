@@ -347,7 +347,7 @@ struct Tests {
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, and =instructions
         /// those of a project's instructions on its page and in their sheet, and =welcome only those of a first start and of
-        /// a project with no model.
+        /// a project with no model, and =gitwork only those of committing, merging back and removing a worktree.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -761,6 +761,10 @@ struct Tests {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "gitwork" {
+                try renderGitWork(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "instructions" {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -944,6 +948,10 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=gitwork runs the checks of committing, merging back and removing worktrees alone, and
+        // =gitsheets those of their sheets, their question and the draft of a message.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1777,6 +1785,8 @@ struct Tests {
         chatSyntax()
         try await instructions(temp)
         try await security(temp)
+        try await gitWork(temp)
+        try await gitSheets(temp)
     }
 
     // MARK: Which version a harness is, and its update

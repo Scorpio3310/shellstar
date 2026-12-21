@@ -39,7 +39,7 @@ GROUPS = {
     "benchMatrix": "bench", "browser": "browser", "hooks": "hooks", "chatClaude": "chatclaude", "network": "network",
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
-    "instructions": "instructions", "security": "security",
+    "instructions": "instructions", "security": "security", "gitWork": "gitwork", "gitSheets": "gitsheets",
 }
 # The groups that run the helpers that the app's build compiles: they wait for it too.
 NEEDS_APP = {"browser", "hooks"}

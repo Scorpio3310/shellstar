@@ -1088,7 +1088,7 @@ struct BenchStepRow: View {
             Image(systemName: symbol).foregroundStyle(step.failed ? Color.red : Color.secondary).frame(width: 16)
             Text(step.text).lineLimit(1).truncationMode(.tail)
             if !step.result.isEmpty {
-                Text("· " + step.result).foregroundStyle(step.failed ? Color.red : Color.secondary).lineLimit(1)
+                Text("· " + step.result).foregroundStyle(step.failed ? ChatInk.critical : Color.secondary).lineLimit(1)
             }
         }
         .font(.callout)

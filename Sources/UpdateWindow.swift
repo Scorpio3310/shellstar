@@ -177,7 +177,7 @@ struct UpdateView: View {
         } else {
             if case .failed(let text) = updates.progress {
                 Label(text, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.orange)
+                    .font(.callout).foregroundStyle(ChatInk.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {

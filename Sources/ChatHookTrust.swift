@@ -134,7 +134,7 @@ struct ChatHookTrustCard: View {
                         }
                     }
                     if let failure {
-                        Text(failure).font(.system(size: 12)).foregroundStyle(.red)
+                        Text(failure).font(.system(size: 12)).foregroundStyle(ChatInk.critical)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

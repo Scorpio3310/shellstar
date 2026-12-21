@@ -113,7 +113,7 @@ struct CheckSummary: View {
                 Text(report.tally).font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if !model.fault.isEmpty {
-                    Text(model.fault).font(.callout).fontWeight(.regular).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    Text(model.fault).font(.callout).fontWeight(.regular).foregroundStyle(ChatInk.critical).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

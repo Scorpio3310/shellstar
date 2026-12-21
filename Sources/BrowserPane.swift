@@ -1265,7 +1265,7 @@ struct BrowserCustomSize: View {
                 }
             }
             Text("CSS pixels, each from \(Int(BrowserViewport.smallest)) to \(Int(BrowserViewport.largest)).")
-                .font(.callout).foregroundStyle(size == nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .font(.callout).foregroundStyle(size == nil ? AnyShapeStyle(ChatInk.warning) : AnyShapeStyle(.secondary))
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

@@ -146,18 +146,14 @@ struct NetFilterPicker: View {
 
 // MARK: The tab
 
-/// Colours for words in the Network views. The system's green and orange read well on a dark surface; on a light one
-/// they are too pale for text, and deeper shades say the same.
+/// Colours for words in the Network views: the window's inks for a warning and a failure, and a green that reads as text
+/// too, which the system's does not on a light surface.
 enum NetTone {
     static let green = Color(nsColor: NSColor(name: "NetGreen") {
         $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemGreen : NSColor(srgbRed: 0.1, green: 0.52, blue: 0.2, alpha: 1)
     })
-    static let orange = Color(nsColor: NSColor(name: "NetOrange") {
-        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemOrange : NSColor(srgbRed: 0.76, green: 0.36, blue: 0, alpha: 1)
-    })
-    static let red = Color(nsColor: NSColor(name: "NetRed") {
-        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemRed : NSColor(srgbRed: 0.8, green: 0.13, blue: 0.1, alpha: 1)
-    })
+    static let orange = ChatInk.warning
+    static let red = ChatInk.critical
 }
 
 /// Each of the chat's connections, the newest first: when, where to and by which program, why, how much each way, and

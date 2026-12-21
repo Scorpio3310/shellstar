@@ -187,7 +187,11 @@ final class OpenChats {
             let chat = OpenChat.kept(item, font: font, theme: theme)
             add(chat)
             // One that was in the Chat view shows its conversation there again.
-            if item.surface == .chat { chat.restInChat() }
+            if item.surface == .chat {
+                chat.restInChat()
+                // What its composer held, as it was left.
+                if let composer = item.composer, let conversation = chat.conversation { composer.restore(into: conversation) }
+            }
         }
     }
     private func startSoon(_ chat: OpenChat) {

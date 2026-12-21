@@ -1736,6 +1736,8 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
                   if ((${#words[@]})) && [[ ${words[${#words[@]}-1]} == *= ]]; then words[${#words[@]}-1]+=$session; else words+=("$session"); fi
                 fi ;;
     esac
+    # An ACP agent on pipes gets of the folder's words only those it takes.
+    ((${#PIPE_WORDS[@]})) && acp_folder_words "$TOOL"
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
@@ -1807,8 +1809,8 @@ embedded_chat() {  # DIR ARGS… — does not return
 # Runs beside the script, in a subshell of its own, and becomes the tool.
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
-  network_proxy
   acp_stand_in "$TOOL"
+  network_proxy
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
 }
 
@@ -1818,6 +1820,55 @@ embedded_tool() {  # DIR ARGS…
 # PATH, a stand-in that starts the agent instead, with what omlx-cli set up for the terminal program (Vibe's variables,
 # Hermes Agent's config.yaml). Called any other way, as for its version, it is the program itself. The stand-in takes
 # its folder off the PATH and away as the agent starts, so nothing the agent runs meets it.
+# A chat in the Chat view of a harness that speaks ACP gets the folder's own words for the harness (Launch Options) only
+# where its agent takes them. Goose's and OpenCode's agents are commands of their own with a few options, and Mistral
+# Vibe's and Hermes Agent's take none. Copilot CLI, Qwen Code and Oh My Pi are their terminal programs, which take all
+# but the words that would make them something else: a prompt, a conversation to go on with, another mode. A word that
+# does not begin with "-" goes with the option before it. The words left out go to the app on standard error after
+# "shellstar-left-out:", for the Chat view to say (AcpEngine.leftOutMark). "NAME=" in a list takes a value. Goose's
+# agent has no word for the folder's instructions either (its terminal's --system): those are left out as well, and
+# said after "shellstar-left-out-instructions".
+acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS
+  ((PIPED)) || return 0
+  if [ "$1" = goose ] && ((${#INSTRUCTION_WORDS[@]})); then
+    INSTRUCTION_WORDS=()
+    printf 'shellstar-left-out-instructions\n' >&2
+  fi
+  ((${#POST_WORDS[@]})) || return 0
+  local only="" never="" word name fate takes i=0 n=${#POST_WORDS[@]}
+  local kept=() left=()
+  case $1 in
+    goose)       only=" --with-builtin= --enable-scheduler " ;;
+    opencode)    only=" --pure --print-logs --log-level= " ;;
+    vibe|hermes) only=" " ;;
+    copilot)     never=" -p= --prompt= -i= --interactive= --resume= --continue --acp --stdio --output-format= " ;;
+    qwen)        never=" -p= --prompt= -i= --prompt-interactive= -c --continue -r= --resume= --acp --experimental-acp -o= --output-format= --input-format= " ;;
+    omp)         never=" --mode= -p --print -r= --resume= -c --continue --session= --approval-mode= " ;;
+    *) return 0 ;;
+  esac
+  while ((i < n)); do
+    word=${POST_WORDS[i]}; i=$((i + 1))
+    if [[ $word != -* ]]; then left+=("$word"); continue; fi
+    name=${word%%=*}
+    case "${only:-$never}" in
+      *" $name= "*) fate=listed; takes=1 ;;
+      *" $name "*)  fate=listed; takes=0 ;;
+      *)            fate=other; takes=1 ;;
+    esac
+    # Listed in "only" it stays, listed in "never" it goes; any other option the other way round.
+    if [ -n "$only" ]; then [ $fate = listed ] && fate=keep || fate=leave
+    else [ $fate = listed ] && fate=leave || fate=keep; fi
+    if [ $fate = keep ]; then kept+=("$word"); else left+=("$word"); fi
+    if ((takes)) && [[ $word != *=* ]] && ((i < n)) && [[ ${POST_WORDS[i]} != -* ]]; then
+      if [ $fate = keep ]; then kept+=("${POST_WORDS[i]}"); else left+=("${POST_WORDS[i]}"); fi
+      i=$((i + 1))
+    fi
+  done
+  if ((${#kept[@]})); then POST_WORDS=("${kept[@]}"); else POST_WORDS=(); fi
+  ((${#left[@]})) && printf 'shellstar-left-out: %s\n' "${left[*]}" >&2
+  return 0
+}
+
 acp_stand_in() {  # TOOL
   local dir agent
   ((PIPED)) && [ "$ENGINE" = omlx ] && [ "${LAUNCHER[0]}" = "$OMLX_CLI" ] && [ "${PIPE_WORDS[0]:-}" = acp ] || return 0

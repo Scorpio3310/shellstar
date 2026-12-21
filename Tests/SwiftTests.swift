@@ -663,6 +663,10 @@ struct Tests {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "slash" {
+                try renderSlash(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "instructions" {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue

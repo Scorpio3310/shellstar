@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Codex in the Chat view: `codex app-server`, the person's own Codex without its terminal, driven with the messages of
 /// `CodexAppServer` and told in the app's own words (`ChatEvent`).
@@ -116,6 +117,17 @@ actor CodexAppServerEngine: ChatEngine {
     private var stopping = false, ended = false
     /// Why the program ended, when it ended in an error.
     private var reason: String?
+    /// The model the thread started on, or the one chosen since: a new thread starts on it.
+    private var model: String?
+    /// The skills `skills/list` said the project has, and the commands as the chat has them, which `commands` says
+    /// outside the actor.
+    private var skills: [ChatCommand] = []
+    private let offered = Mutex<[ChatCommand]>([])
+    /// The person asked for the compaction with /compact.
+    private var compactingByHand = false
+    /// A new thread of /new is being started: what came before goes once it has opened.
+    private var clearing = false
+    private var listing = false
 
     /// A request of the server's that waits for the person.
     private struct Asked {
@@ -176,6 +188,7 @@ actor CodexAppServerEngine: ChatEngine {
         }
         folder = start.folder
         permission = start.permission
+        model = start.model.isEmpty ? nil : start.model
         nextEffort = start.effort.flatMap { efforts.contains($0) ? $0 : nil }
         let connection: Connection
         do { connection = try connect(start, Self.words) } catch {
@@ -208,6 +221,7 @@ actor CodexAppServerEngine: ChatEngine {
             default: throw ChatEngineError.refused("Codex did not say which conversation it opened.")
             }
             if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+            offerCommands()
         } catch {
             // Why, before the program goes: its end is then no longer news.
             stopping = true
@@ -217,7 +231,10 @@ actor CodexAppServerEngine: ChatEngine {
         }
     }
 
-    func send(_ message: ChatUserMessage) async throws {
+    func send(_ message: ChatUserMessage) async throws { try await send(message, adding: []) }
+
+    /// The message as a turn's input, with more input after it: a skill.
+    private func send(_ message: ChatUserMessage, adding more: [CodexAppServer.UserInput]) async throws {
         guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
         messages += 1
         let id = "\(tag)-\(messages)"
@@ -243,7 +260,7 @@ actor CodexAppServerEngine: ChatEngine {
         }
         let reply: CodexAppServer.Reply
         do {
-            reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message), model: model, effort: effort,
+            reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message) + more, model: model, effort: effort,
                                                        approvalPolicy: policy?.approval, sandboxPolicy: policy.map { .init($0.sandbox) },
                                                        clientUserMessageId: id)), carrying: id)
         } catch {
@@ -320,6 +337,7 @@ actor CodexAppServerEngine: ChatEngine {
     func setModel(_ model: String) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
         nextModel = model
+        self.model = model
         emit(.session(id: nil, model: model, permission: nil))
     }
 
@@ -332,6 +350,113 @@ actor CodexAppServerEngine: ChatEngine {
         nextPolicy = policy
         self.permission = permission
         emit(.session(id: nil, model: nil, permission: permission))
+    }
+
+    // MARK: Commands of Codex's terminal
+
+    /// What the app does with Codex's requests for the commands of its terminal, its skills and its prompt files (see
+    /// `ChatCommand.codex`).
+    nonisolated var commands: [ChatCommand] { offered.withLock { $0 } }
+
+    /// The folder of the person's prompt files: `$CODEX_HOME/prompts`, else `~/.codex/prompts`.
+    static var prompts: URL {
+        let home = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        return home.appendingPathComponent("prompts")
+    }
+
+    private func offerCommands() {
+        let now = ChatCommand.codex + skills + ChatCommand.codexPrompts(in: Self.prompts)
+        guard offered.withLock({ $0 }) != now else { return }
+        offered.withLock { $0 = now }
+        emit(.commands(now))
+    }
+
+    /// Asks Codex for the project's skills, once the menu that lists them is opened: they are said with the commands.
+    func listSkills() async {
+        guard !listing else { return }
+        listing = true
+        defer { listing = false }
+        guard !folder.isEmpty, case .unknown(let answer)? = try? await request(.call("skills/list", .object(["cwds": .array([.string(folder)])])))
+        else { return }
+        skills = ChatCommand.codexSkills(answer)
+        offerCommands()
+    }
+
+    /// Codex's app server runs no commands of its own: each is one of its requests, or a message.
+    func run(_ command: ChatCommand, arguments: String) async throws {
+        guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
+        let words = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch command.name {
+        case "compact":
+            compactingByHand = true
+            do { try settle(await request(.call("thread/compact/start", .object(["threadId": .string(thread)])))) } catch {
+                compactingByHand = false
+                throw error
+            }
+        case "new", "clear":
+            try await startThread()
+        case "init":
+            try await send(ChatUserMessage(text: ChatCommand.codexInit))
+        default:
+            if command.kind == .skill, let path = command.path {
+                // As Codex's terminal sends a skill: its name in the words, and the skill as an input of its own.
+                let skill: CodexAppServer.JSON = .object(["type": .string("skill"), "name": .string(command.name), "path": .string(path)])
+                try await send(ChatUserMessage(text: "$" + command.name + (words.isEmpty ? "" : " " + words)), adding: [.other(skill)])
+            } else if command.name.hasPrefix("prompts:"), let path = command.path {
+                guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+                    throw ChatEngineError.refused("The prompt file \(shortened(path)) could not be read.")
+                }
+                try await send(ChatUserMessage(text: ChatCommand.expand(prompt: ChatCommand.body(text), arguments: words)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)))
+            } else {
+                try await send(ChatUserMessage(text: command.line(words)))
+            }
+        }
+    }
+
+    /// /new: a new thread in the same folder, on the same model and in the same mode. The conversation so far goes
+    /// once the thread has opened.
+    private func startThread() async throws {
+        guard turn == nil, sending.isEmpty else { throw ChatEngineError.refused("Stop the turn that runs before starting a new thread.") }
+        guard let policy = nextPolicy ?? Self.policy(permission) else {
+            throw ChatEngineError.unsupported("run in the permission mode “\(permission.rawValue)”")
+        }
+        clearing = true
+        defer { clearing = false }
+        let reply = try await request(.threadStart(.init(model: nextModel ?? model, cwd: folder, approvalPolicy: policy.approval, sandbox: policy.sandbox)))
+        switch reply {
+        case .threadStart: break
+        case .failed(let error): throw ChatEngineError.refused(error.message)
+        default: throw ChatEngineError.refused("Codex did not say which thread it opened.")
+        }
+    }
+
+    /// /review: Codex's reviewer on the changes `target` names, in a turn of the thread (`review/start`):
+    /// `{"type": "uncommittedChanges"}`, `{"type": "baseBranch", "branch": …}`, `{"type": "commit", "sha": …}` or
+    /// `{"type": "custom", "instructions": …}`.
+    func review(_ target: CodexAppServer.JSON) async throws {
+        guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
+        try settle(await request(.call("review/start", .object(["threadId": .string(thread), "target": target]))))
+    }
+
+    /// A new name for the thread. Codex says it back with `thread/name/updated`.
+    func rename(_ name: String) async throws {
+        guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
+        try settle(await request(.call("thread/name/set", .object(["threadId": .string(thread), "name": .string(name)]))))
+    }
+
+    /// One of the app server's other requests, by its method, for the Chat view's panels: its result as it came.
+    func call(_ method: String, _ params: CodexAppServer.JSON = .object([:])) async throws -> CodexAppServer.JSON {
+        let reply = try await request(.call(method, params))
+        try settle(reply)
+        if case .unknown(let result) = reply { return result }
+        return .null
+    }
+
+    /// Throws Codex's words for a request it refused.
+    private func settle(_ reply: CodexAppServer.Reply) throws {
+        if case .failed(let error) = reply { throw ChatEngineError.refused(error.message) }
     }
 
     func stop() async {
@@ -541,6 +666,11 @@ actor CodexAppServerEngine: ChatEngine {
             let note = ChatNote(level: .warning, text: warning.message)
             if !sending.isEmpty { held.append(note) } else { emit(.notice(id: nil, note)) }
         // The thread's own state follows from its turns and approvals, and the reasoning's parts from their deltas.
+        case .unknown("thread/name/updated", let params):
+            guard let id = params["threadId"]?.string, ours(id), let name = params["threadName"]?.string else { return }
+            emit(.title(name))
+        case .unknown("skills/changed", _):
+            Task { await listSkills() }
         case .threadStarted, .threadStatusChanged, .reasoningSummaryPartAdded, .unknown: break
         }
     }
@@ -613,6 +743,11 @@ actor CodexAppServerEngine: ChatEngine {
 
     /// The thread as `thread/start` or `thread/resume` opened it, and the turns it has had.
     private func open(_ opened: CodexAppServer.ThreadOpened) {
+        if clearing {
+            clearing = false
+            closed = []
+            emit(.cleared(session: opened.thread.id))
+        }
         thread = opened.thread.id
         let now = Self.policy(approval: opened.approvalPolicy, sandbox: opened.sandbox).map { Self.permission($0, asked: permission) }
         if let now { permission = now }
@@ -636,10 +771,10 @@ actor CodexAppServerEngine: ChatEngine {
         case .fileChange(let change): changed(change, whole: false)
         case .mcpToolCall(let call): called(call, whole: false)
         case .webSearch(let search): searched(search, whole: false)
-        case .contextCompaction(let id): emit(.compaction(id: id, ChatCompaction(automatic: true, done: false)))
+        case .contextCompaction(let id): emit(.compaction(id: id, ChatCompaction(automatic: !compactingByHand, done: false)))
         // Their words come in pieces, and whole at the end.
         case .agentMessage, .reasoning, .plan: break
-        // Review modes, subagents, pictures and the like are not shown yet.
+        // Subagents, pictures and the like are not shown yet. A review says what it reviews as it ends.
         case .unknown: break
         }
     }
@@ -667,7 +802,16 @@ actor CodexAppServerEngine: ChatEngine {
         case .fileChange(let change): changed(change, whole: true)
         case .mcpToolCall(let call): called(call, whole: true)
         case .webSearch(let search): searched(search, whole: true)
-        case .contextCompaction(let id): emit(.compaction(id: id, ChatCompaction(automatic: true, done: true)))
+        case .contextCompaction(let id):
+            emit(.compaction(id: id, ChatCompaction(automatic: !compactingByHand, done: true)))
+            compactingByHand = false
+        case .unknown("enteredReviewMode", let raw):
+            guard let id = raw["id"]?.string, let what = raw["review"]?.string, !what.isEmpty else { return }
+            emit(.notice(id: id, ChatNote(level: .info, text: "Reviewing " + what)))
+        case .unknown("exitedReviewMode", let raw):
+            // The reviewer's findings, as Codex's terminal shows them.
+            guard let id = raw["id"]?.string, let review = raw["review"]?.string, !review.isEmpty else { return }
+            emit(.text(id: id, review))
         case .unknown: break
         }
     }

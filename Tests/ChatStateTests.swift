@@ -1510,7 +1510,7 @@ extension Tests {
         // What session/load says again.
         await engine.say(.turnStarted(id: "old-turn"), .user(id: "old-user", ChatUserMessage(text: "Why does the build fail?")),
                          .text(id: "old-reply", "The test target misses a file."), .turnEnded(.endTurn, usage: nil))
-        check(await until { conversation.turns.map(\.id) == ["old-turn"] } && conversation.turns.first?.stop == .endTurn,
+        check(await until { conversation.turns.map(\.id) == ["old-turn"] && conversation.turns.first?.stop == .endTurn },
               "The turns it says again show: \(conversation.turns.map(\.id)) \(conversation.turns.map { $0.stop.map { "\($0)" } ?? "-" }) \(conversation.status)")
         chat.wakeInChat()
         try? await Task.sleep(for: .milliseconds(30))

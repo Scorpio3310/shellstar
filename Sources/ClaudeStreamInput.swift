@@ -31,6 +31,8 @@ enum ClaudeStreamControl: Sendable, Equatable {
     /// `initialize`'s answer, as `--effort` sets it at the start (the `apply_flag_settings` request). Nil goes back to
     /// the default. Claude Code answers success to a level it does not have as well, and keeps the one before.
     case effort(String?)
+    /// Any other request, by its subtype, with its fields: `get_settings`, `mcp_status`, `mcp_toggle`, `rename_session`.
+    case other(String, [String: ClaudeStreamJSON] = [:])
 }
 
 /// The app's answer to a can_use_tool request.
@@ -124,6 +126,7 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
             case .contextUsage: ["subtype": .string("get_context_usage")]
             case .effort(let level): ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null])]
+            case .other(let subtype, let fields): fields.merging(["subtype": .string(subtype)]) { _, own in own }
             }
             return .object(["type": .string("control_request"), "request_id": .string(id), "request": .object(request)])
         case .permission(let id, let answer):

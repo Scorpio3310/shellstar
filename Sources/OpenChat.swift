@@ -562,6 +562,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if phase == .starting { phase = .running }
         case .session(let id):
             if KeptChat.named(id) { session = id }
+        case .title(let words):
+            // As the harness named the conversation, or the person renamed it: the row says it.
+            name(topic: words)
         case .activity(let next, let reason):
             guard running else { return }
             turnReason = reason

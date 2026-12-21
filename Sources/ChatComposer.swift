@@ -9,30 +9,60 @@ struct ChatComposer: View {
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
     @FocusState private var focused: Bool
+    /// The `/` menu's row that the arrows move, by its place among the rows.
+    @State private var chosen = 0
+    /// The draft the menu was closed at with Escape: it stays closed until the draft changes.
+    @State private var closedAt: String?
+    /// The panel a command opened over the composer.
+    @State private var panel: ChatPanel?
+    /// When the composer's own handling last took the Return key. The field's submit that follows the same key, a
+    /// moment later, does nothing more.
+    @State private var returned: ContinuousClock.Instant?
+
+    /// The `/` menu, while a command's name is being typed and it has not been closed.
+    /// The project's files for the `@` list, once read, and whether they are being read.
+    @State private var files: ChatFileIndex?
+    @State private var reading = false
+
+    /// The `@` list, while an `@` is being typed at the end of the text and no `/` menu or panel shows.
+    private var mentions: ChatMentionMenu? {
+        guard closedAt != conversation.draft, panel == nil, ChatSlashMenu.query(conversation.draft) == nil,
+              let (_, query) = ChatMentionMenu.query(conversation.draft) else { return nil }
+        let index = files ?? ChatFileIndex.of(cached: chat.folder)
+        let list = ChatMentionMenu(index: index ?? ChatFileIndex(), query: query)
+        // Nothing in the project matches what follows the @: a handle or a word, not a file. The list stays away.
+        if index != nil, !query.isEmpty, list.rows.isEmpty { return nil }
+        return list
+    }
+
+    private var menu: ChatSlashMenu? {
+        guard closedAt != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
+        return ChatSlashMenu(commands: conversation.commands, query: query)
+    }
 
     var body: some View {
         let action = ChatComposerAction.of(conversation.status, draft: conversation.draft, attachments: conversation.attachments.count)
+        let menu = menu, mentions = mentions
+        let mentioned = ChatMention.paths(in: conversation.draft, folder: chat.folder)
         VStack(alignment: .leading, spacing: 10) {
-            // What waits for the turn to end, oldest first, each to be taken back.
+            // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
+            // taken out.
             if !conversation.queued.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(conversation.queued) { message in
-                        HStack(spacing: 6) {
-                            Image(systemName: "clock").foregroundStyle(.tertiary)
-                            Text(ChatComposerKeys.line(message)).lineLimit(1).truncationMode(.tail)
-                            Spacer(minLength: 4)
-                            Text("Queued").foregroundStyle(.tertiary)
-                            Button("Remove", systemImage: "xmark.circle.fill") { conversation.unqueue(message.id) }
-                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                                .help("Don't send this message")
-                        }
-                        .font(.callout).foregroundStyle(.secondary)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("Queued: " + ChatComposerKeys.line(message))
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(conversation.queued.enumerated()), id: \.element.id) { place, message in
+                        ChatQueuedRow(message: message, place: place, count: conversation.queued.count,
+                                      edit: { conversation.editQueued(message.id); focused = true },
+                                      sendNow: { sendNow(message.id) },
+                                      move: { conversation.moveQueued(message.id, to: $0) },
+                                      remove: { conversation.unqueue(message.id) })
                     }
                 }
             }
             ChatAttachmentTray(conversation: conversation)
+            // The files the text mentions with `@`.
+            if !mentioned.isEmpty {
+                ChatMentionChips(paths: mentioned) { conversation.draft = ChatMention.remove($0, from: conversation.draft) }
+            }
             TextField("Reply to \(chat.harness.name)…", text: $conversation.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .lineLimit(1 ... 10)
@@ -41,26 +71,62 @@ struct ChatComposer: View {
                 // that an input method takes to finish what it composes are its own.
                 .onKeyPress(.return, phases: .down) { press in
                     switch ChatComposerKeys.enter(press.modifiers, composing: ChatComposerKeys.composing()) {
-                    case .send: enter()
+                    case .send:
+                        returned = .now
+                        returnKey()
                     case .newline: ChatComposerKeys.newline(in: $conversation.draft)
-                    case .pass: return .ignored
+                    case .pass:
+                        returned = nil
+                        return .ignored
                     }
                     return .handled
                 }
-                // Escape stops the turn that runs, as in the harness's own terminal and as ⌘. does here.
+                // The arrows choose in the `/` menu. Up in an empty field brings back the last message, to change it.
+                .onKeyPress(.upArrow, phases: [.down, .repeat]) { _ in
+                    if let count = menu?.rows.count ?? mentions?.rows.count {
+                        chosen = ChatComposerKeys.moved(chosen, by: -1, count: count)
+                        return .handled
+                    }
+                    guard conversation.draft.isEmpty, conversation.attachments.isEmpty, !ChatComposerKeys.composing(),
+                          let last = conversation.lastMessage else { return .ignored }
+                    conversation.draft = last
+                    return .handled
+                }
+                .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in
+                    guard let count = menu?.rows.count ?? mentions?.rows.count else { return .ignored }
+                    chosen = ChatComposerKeys.moved(chosen, by: 1, count: count)
+                    return .handled
+                }
+                // Tab puts the chosen command's name in the field, for the words that follow it.
+                .onKeyPress(.tab, phases: .down) { _ in
+                    if let file = mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
+                    guard let row = menu.flatMap({ row(chosen, of: $0) }) else { return .ignored }
+                    insert(row.command)
+                    return .handled
+                }
+                // Escape closes a panel or the menu; else it stops the turn that runs, as in the harness's own terminal
+                // and as ⌘. does here.
                 .onKeyPress(.escape, phases: .down) { _ in
+                    if panel != nil { panel = nil; return .handled }
+                    if menu != nil || mentions != nil { closedAt = conversation.draft; return .handled }
                     guard ChatComposerAction.of(conversation.status, draft: "") == .stop, !ChatComposerKeys.composing() else { return .ignored }
                     chat.interrupt()
                     return .handled
                 }
-                .onSubmit { enter() }
+                // A Return the key handler took submits the field too: what it did is all it does.
+                // The field submits on Return too, now and then instead of the key handler: it does the same, once.
+                .onSubmit {
+                    defer { returned = nil }
+                    if let returned, ContinuousClock.now - returned < .milliseconds(100) { return }
+                    returnKey()
+                }
                 .accessibilityLabel("Message to \(chat.harness.name)")
             HStack(spacing: 6) {
                 Button("Add Files…", systemImage: "plus") { attach() }
                     .labelStyle(.iconOnly)
                     .help("Add files or pictures to the message")
                 ChatModelMenu(state: state, conversation: conversation)
-                ChatModeMenu(state: state, conversation: conversation)
+                if conversation.capabilities.modes { ChatModeMenu(state: state, conversation: conversation) }
                 Spacer(minLength: 4)
                 if action == .stop {
                     Button { chat.interrupt() } label: {
@@ -94,17 +160,164 @@ struct ChatComposer: View {
         .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.primary.opacity(focused ? 0.2 : 0.12)))
         .shadow(color: .black.opacity(0.07), radius: 10, y: 3)
+        // The `/` menu and the panels hang over the composer, left-aligned with it.
+        .overlay(alignment: .topLeading) {
+            Group {
+                if let panel {
+                    ChatPanelView(panel: panel, state: state, chat: chat, conversation: conversation,
+                                  insert: { conversation.draft = $0; focused = true }, close: { self.panel = nil; focused = true })
+                } else if let mentions {
+                    ChatMentionMenuView(menu: mentions, chosen: chosen, loading: files == nil && ChatFileIndex.of(cached: chat.folder) == nil,
+                                        hover: { chosen = $0 }) { mention($0) }
+                } else if let menu {
+                    ChatSlashMenuView(menu: menu, selected: chosen, hover: { chosen = $0 }, choose: { index in
+                        guard let row = row(index, of: menu) else { return }
+                        if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
+                    })
+                }
+            }
+            .alignmentGuide(.top) { $0[.bottom] + 8 }
+        }
         .defaultFocus($focused, true)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            // A composer shown again with an @ being typed reads the files it lists.
+            if mentions != nil { readFiles() }
+        }
         .chatAttachments(state: state, conversation: conversation, focused: $focused)
+        .onChange(of: menu?.query) { before, now in
+            chosen = 0
+            if before == nil, now != nil { conversation.refreshCommands() }
+        }
+        // The project's files are read when the `@` list opens, and again when it opens later.
+        .onChange(of: mentions?.query) { before, now in
+            chosen = 0
+            if before == nil, now != nil { readFiles() }
+        }
+        .onChange(of: conversation.draft) { _, now in
+            if closedAt != nil, closedAt != now { closedAt = nil }
+            if panel != nil, !now.isEmpty { panel = nil }
+        }
     }
 
-    /// Sends the message, or queues it while a turn runs.
+    /// Return: in the `@` list it puts the chosen file in the text. In the `/` menu it runs the chosen command; one
+    /// that needs words is put in the field for them. Elsewhere it sends, or queues while a turn runs.
+    private func returnKey() {
+        if let file = mentions.flatMap({ row(chosen, of: $0) }) {
+            mention(file)
+        } else if let row = menu.flatMap({ row(chosen, of: $0) }) {
+            if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
+        } else {
+            enter()
+        }
+    }
+
+    private func row(_ index: Int, of menu: ChatSlashMenu) -> ChatSlashMenu.Row? {
+        let rows = menu.rows
+        return rows.indices.contains(index) ? rows[index] : nil
+    }
+    private func row(_ index: Int, of menu: ChatMentionMenu) -> ChatMentionMenu.Row? {
+        menu.rows.indices.contains(index) ? menu.rows[index] : nil
+    }
+
+    /// Puts the file in the text in place of the `@` being typed. A folder stays open for a file in it, and is
+    /// mentioned itself when it is chosen again.
+    private func mention(_ row: ChatMentionMenu.Row) {
+        if row.folder, let (at, typed) = ChatMentionMenu.query(conversation.draft), typed != row.path {
+            conversation.draft = String(conversation.draft[..<at]) + "@" + row.path
+        } else {
+            conversation.draft = ChatMention.insert(row.path, into: conversation.draft)
+        }
+        focused = true
+    }
+
+    private func readFiles() {
+        guard !reading else { return }
+        reading = true
+        let folder = chat.folder
+        Task {
+            files = await ChatFileIndex.of(folder)
+            reading = false
+        }
+    }
+
+    /// The command's name in the field, for the words that follow it.
+    private func insert(_ command: ChatCommand) {
+        conversation.draft = "/" + command.name + " "
+        focused = true
+    }
+
+    /// Does what a command is for: the app's panel, the move to the terminal, or the harness's own (`ChatEngine.run`).
+    private func perform(_ command: ChatCommand, arguments: String) {
+        let words = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        conversation.draft = ""
+        closedAt = nil
+        switch command.kind {
+        case .app(let opened):
+            switch opened {
+            case .model where !words.isEmpty:
+                act(command, words) { try await conversation.setModel(words) }
+            case .rename where !words.isEmpty:
+                act(command, words) { try await conversation.rename(words) }
+            case .review where !words.isEmpty:
+                act(command, words) { try await conversation.review(ChatReviewPanel.target(.custom, words)) }
+            default:
+                panel = opened
+            }
+        case .terminal:
+            Task { await Self.typeInTerminal(command.line(words), state: state, chat: chat) }
+        // Compact with nothing after it goes the way the context's popover compacts (`ChatSessionController.compact`).
+        case .engine where command.name == "compact" && words.isEmpty && conversation.compacts:
+            act(command, words) { try await conversation.compact() }
+        case .engine, .prompt, .skill:
+            act(command, words) { try await conversation.run(command, arguments: words) }
+        }
+    }
+
+    /// Runs what a command does. What fails goes back into the field, and the notice line says why.
+    private func act(_ command: ChatCommand, _ words: String, _ work: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await work() } catch {
+                if conversation.draft.isEmpty { conversation.draft = command.line(words) }
+                state.notice = chatWords(error)
+            }
+        }
+    }
+
+    /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.
+    /// The terminal's program takes a moment to start, and the line waits for it.
+    static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
+        await state.move(chat, to: .terminal)
+        let clock = ContinuousClock(), end = clock.now + .seconds(20)
+        while clock.now < end {
+            guard let shown = state.terminals.shown, shown.folder == chat.folder else { return }
+            if shown.surface == .terminal, shown.running {
+                try? await Task.sleep(for: .seconds(1.5))
+                if shown.insert(line) { state.terminals.focus() }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    /// Sends the message, or queues it while a turn runs. A message that is a command of the menu's does what the
+    /// command does, with the words after it: `/rename Cart fix`.
     private func enter() {
+        if conversation.attachments.isEmpty, let typed = ChatSlashMenu.split(conversation.draft),
+           let command = conversation.commands.first(where: { $0.named(typed.name) }) {
+            perform(command, arguments: typed.arguments)
+            return
+        }
         Task {
             do { try await conversation.enter() } catch {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
+        }
+    }
+
+    private func sendNow(_ id: UUID) {
+        Task {
+            do { try await conversation.sendNow(id) } catch { state.notice = chatWords(error) }
         }
     }
 
@@ -120,6 +333,61 @@ struct ChatComposer: View {
     }
 }
 
+/// A message that waits for the turn to end, over the composer: a handle to drag it elsewhere in the queue, its words,
+/// and Edit, Send Now and Remove.
+struct ChatQueuedRow: View {
+    let message: ChatQueuedMessage
+    let place: Int
+    let count: Int
+    let edit: () -> Void
+    let sendNow: () -> Void
+    let move: (Int) -> Void
+    let remove: () -> Void
+    @State private var dragged: CGFloat = 0
+
+    static let height: CGFloat = 24
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: count > 1 ? "line.3.horizontal" : "clock")
+                .foregroundStyle(.tertiary)
+                .frame(width: 14, height: Self.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { dragged = $0.translation.height }
+                    .onEnded { value in
+                        dragged = 0
+                        let steps = Int((value.translation.height / Self.height).rounded())
+                        if steps != 0 { move(place + steps) }
+                    }, including: count > 1 ? .all : .none)
+                .help(count > 1 ? "Drag to send it earlier or later" : "Waits for the turn to end")
+            Text(ChatComposerKeys.line(message)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Text("Queued").foregroundStyle(.tertiary)
+            Button("Edit", systemImage: "pencil", action: edit).help("Take it back into the field to change it")
+            Button("Send Now", systemImage: "arrow.up.circle", action: sendNow).help("Stop the turn and send this now")
+            Button("Remove", systemImage: "xmark.circle.fill", action: remove).help("Don't send this message")
+        }
+        .labelStyle(.iconOnly).buttonStyle(.borderless)
+        .font(.callout).foregroundStyle(.secondary)
+        .frame(height: Self.height)
+        .background(dragged == 0 ? AnyShapeStyle(.clear) : AnyShapeStyle(ChatColumn.well), in: RoundedRectangle(cornerRadius: 6))
+        .offset(y: dragged)
+        .zIndex(dragged == 0 ? 0 : 1)
+        .contextMenu {
+            Button("Edit", action: edit)
+            Button("Send Now", action: sendNow)
+            Divider()
+            Button("Move Up") { move(place - 1) }.disabled(place == 0)
+            Button("Move Down") { move(place + 1) }.disabled(place >= count - 1)
+            Divider()
+            Button("Remove", action: remove)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Queued: " + ChatComposerKeys.line(message))
+    }
+}
+
 /// What the composer's keys do.
 enum ChatComposerKeys {
     enum Enter: Equatable { case send, newline, pass }
@@ -130,6 +398,12 @@ enum ChatComposerKeys {
         if composing || modifiers.contains(.control) { return .pass }
         if modifiers.contains(.shift) || modifiers.contains(.option) { return .newline }
         return .send
+    }
+
+    /// The row the arrows move to in a list of `count`, round from the last to the first and back.
+    static func moved(_ row: Int, by step: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return ((row + step) % count + count) % count
     }
 
     /// Whether an input method composes in the field that has the keyboard.
@@ -153,26 +427,29 @@ enum ChatComposerKeys {
     }
 }
 
-/// The model for the next message: the engine's models, each with its context and whether it is loaded.
+/// The model for the next message: the engine's models, each with its context and whether it is loaded. A harness
+/// that names its own models (an ACP agent's `ChatEngine.models`) has those of them that run on the engine.
 struct ChatModelMenu: View {
     let state: PickerState
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = state.catalog.models.filter { !$0.blocked }
+        let current = conversation.model, models = Self.models(state, conversation)
+        // A harness that cannot change its model while it runs changes it with its next start.
+        let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
             Section(state.engine.name) {
                 ForEach(models) { model in
                     Toggle(isOn: Binding(get: { model.id == current }, set: { if $0 { choose(model.id) } })) {
                         Text(model.id)
-                        Text(Self.note(model))
+                        Text(Self.note(model, conversation))
                     }
                 }
             }
             if models.isEmpty { Text("\(state.engine.name) lists no models").foregroundStyle(.secondary) }
             // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
             // that one click chooses.
-            if !conversation.efforts.isEmpty {
+            if conversation.capabilities.effort, !conversation.efforts.isEmpty {
                 Section("Effort") {
                     ForEach(conversation.efforts, id: \.self) { effort in
                         Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
@@ -184,14 +461,25 @@ struct ChatModelMenu: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize()
-        .help("The model for the next message")
+        .disabled(fixed)
+        .help(fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
         .accessibilityLabel("Model")
         .accessibilityValue(current)
     }
 
-    /// "128K · loaded".
-    static func note(_ model: Model) -> String {
-        [model.limit.map(Catalog.size), model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }.joined(separator: " · ")
+    /// The engine's models the chat can have: all of them, or those the harness offers when it names its own.
+    static func models(_ state: PickerState, _ conversation: ChatSessionController) -> [Model] {
+        let offered = ChatModelOption.local(conversation.models)
+        return state.catalog.models.filter { model in
+            !model.blocked && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
+        }
+    }
+
+    /// "128K · loaded", and the harness's own name for the model where it has one.
+    static func note(_ model: Model, _ conversation: ChatSessionController? = nil) -> String {
+        let theirs = conversation?.models.first { $0.engineModel == model.id && $0.name != model.id }?.name
+        return [theirs, model.limit.map(Catalog.size), model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
+            .joined(separator: " · ")
     }
 
     private func choose(effort: String) {
@@ -217,9 +505,9 @@ struct ChatModeMenu: View {
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = ChatPermissionMode.named(conversation.permission, harness: conversation.harness)
+        let current = conversation.permissionMode
         Menu {
-            ForEach(ChatPermissionMode.modes(conversation.harness)) { mode in
+            ForEach(conversation.permissionModes) { mode in
                 Toggle(isOn: Binding(get: { mode.permission == current.permission }, set: { if $0 { choose(mode.permission) } })) {
                     Text(mode.title)
                     if let note = mode.note { Text(note) }
@@ -237,7 +525,10 @@ struct ChatModeMenu: View {
 
     private func choose(_ permission: ChatPermission) {
         Task {
-            do { try await conversation.setPermission(permission) } catch {
+            do {
+                // A harness with modes of its own is put in one by its id; the others take the app's permission.
+                if conversation.modes.isEmpty { try await conversation.setPermission(permission) } else { try await conversation.setMode(permission.rawValue) }
+            } catch {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }

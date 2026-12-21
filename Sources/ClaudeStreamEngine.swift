@@ -79,6 +79,11 @@ actor ClaudeStreamEngine: ChatEngine {
     private var models: [ClaudeStreamModel] = []
     /// The efforts of the model the chat uses, which `efforts` says outside the actor.
     private let levels = Mutex<[String]>([])
+    /// The commands `initialize` listed, and the skills and command names the last `system/init` said.
+    private var listed: [ClaudeStreamJSON] = []
+    private var skillNames: [String] = [], slashNames: [String] = []
+    /// The commands as the chat has them, which `commands` says outside the actor.
+    private let offered = Mutex<[ChatCommand]>([])
     private enum Control {
         case initialize
         case interrupt(turn: String?)
@@ -312,6 +317,23 @@ actor ClaudeStreamEngine: ChatEngine {
         say(.session(id: nil, model: nil, permission: mode.permission))
     }
 
+    /// Claude Code's commands, as `initialize` and the last `system/init` said them (see `ChatCommand.claude`).
+    nonisolated var commands: [ChatCommand] { offered.withLock { $0 } }
+
+    /// Says the commands again when they have changed.
+    private func offerCommands() {
+        let now = ChatCommand.claude(listed, skills: skillNames, named: slashNames)
+        guard offered.withLock({ $0 }) != now else { return }
+        offered.withLock { $0 = now }
+        say(.commands(now))
+    }
+
+    /// One of Claude Code's other requests, by its subtype, for the Chat view's panels: `get_settings`, `mcp_status`,
+    /// `mcp_reconnect`, `mcp_toggle`, `rename_session`. Its answer, or an error with Claude Code's words.
+    func control(_ subtype: String, _ fields: [String: ClaudeStreamJSON] = [:]) async throws -> ClaudeStreamJSON? {
+        try await request(.other(subtype, fields))
+    }
+
     /// What fills the context window now, by Claude Code's own count, part by part (the `get_context_usage` request).
     func contextUsage() async throws -> ClaudeStreamContextUsage {
         guard let usage = ClaudeStreamContextUsage(try await request(.contextUsage)) else {
@@ -439,6 +461,9 @@ actor ClaudeStreamEngine: ChatEngine {
             if !models.isEmpty { offer(model) }
             cwd = start.cwd.isEmpty ? cwd : start.cwd
             say(.session(id: session, model: model, permission: start.permissionMode?.permission))
+            skillNames = start.skills
+            slashNames = start.slashCommands
+            offerCommands()
         case .retry(let retry):
             open()
             let id = retrying ?? "\(tag)-retry-\(turns)-\(retry.attempt)"
@@ -477,6 +502,13 @@ actor ClaudeStreamEngine: ChatEngine {
             if let id = raw["tool_use_id"]?.string, let call = calls[id], !call.hidden, !call.finished {
                 item(.toolUpdated(id: id, ChatToolUpdate(status: .running)), parent: call.parent)
             }
+        case .system("session_title_changed", let raw):
+            if let title = raw["title"]?.string { say(.title(title)) }
+        case .unknown("conversation_reset", let raw):
+            // /clear: Claude Code goes on in a new conversation, whose `system/init` follows.
+            let id = raw["new_conversation_id"]?.string
+            if let id, !id.isEmpty { session = id }
+            say(.cleared(session: id))
         case .thinkingTokens, .system, .streamEvent, .assistant, .keepAlive, .unknown, .notJSON:
             break
         }
@@ -777,6 +809,8 @@ actor ClaudeStreamEngine: ChatEngine {
             // The first thing the program says: it is there, and waits for a message.
             models = answer?["models"]?.array?.compactMap(ClaudeStreamModel.init) ?? []
             offer(model ?? begun?.model)
+            listed = answer?["commands"]?.array ?? []
+            offerCommands()
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
         case (.initialize, .error(let words)):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))

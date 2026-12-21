@@ -41,7 +41,7 @@ struct ChatHistory: Equatable, Sendable {
             (history.permission, history.effort) = ClaudeHistory.settings(read.lines)
             return history
         case "codex":
-            guard let url = CodexStore.rollout(of: session, in: codex), let read = lines(of: url) else { return nil }
+            guard let url = CodexStore.rollout(of: session, in: codex), let read = CodexHistory.lines(of: url, in: codex) else { return nil }
             var history = of(CodexHistory.events(read.lines, cut: read.cut, pictures: pictures), harness: harness, folder: folder)
             (history.permission, history.effort) = CodexHistory.settings(read.lines)
             return history
@@ -67,15 +67,15 @@ struct ChatHistory: Equatable, Sendable {
     }
 
     /// A file's lines: the newest `most` bytes of it. `cut` says that the file is longer, and its first line read is
-    /// then left out, as it is likely a piece of one.
-    static func lines(of url: URL) -> (lines: [Substring], cut: Bool)? {
+    /// then left out, as it is likely a piece of one. With `end` the file counts as ending there.
+    static func lines(of url: URL, most: Int = most, upTo end: UInt64 = .max) -> (lines: [Substring], cut: Bool)? {
         // A regular file only: a pipe or a device in its place would keep the read waiting.
         var info = stat()
         guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0,
               let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        let size = UInt64(info.st_size), start = size > UInt64(most) ? size - UInt64(most) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.read(upToCount: most) else { return nil }
+        let size = min(UInt64(info.st_size), end), start = size > UInt64(most) ? size - UInt64(most) : 0
+        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.read(upToCount: Int(size - start)) else { return nil }
         var lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
         if start > 0, !lines.isEmpty { lines.removeFirst() }
         return (lines, start > 0)
@@ -437,6 +437,35 @@ enum ClaudeHistory {
 /// and what Codex showed the person (`event_msg`). The person's words are taken from what Codex showed, which leaves out
 /// what it adds to the prompt itself; the replies, the reasoning and the tool calls from what came from the model.
 enum CodexHistory {
+    /// A conversation's lines, from its file and the ones that file goes on from. Going back to an earlier message
+    /// (`thread/revert`) copies nothing: the conversation goes on in a new file, whose first line names the file with what
+    /// was kept, and where in it that ends (`history_base`). That file may go on from another in turn, as a fork does. The
+    /// newest `ChatHistory.most` bytes of them all are read.
+    static func lines(of url: URL, in root: URL) -> (lines: [Substring], cut: Bool)? {
+        guard var read = ChatHistory.lines(of: url) else { return nil }
+        var room = ChatHistory.most - size(read.lines), seen: Set<String> = [url.path]
+        var files: [String: URL]?
+        while !read.cut, let base = read.lines.first.flatMap(base) {
+            let known = files ?? CodexStore.files(in: root)
+            files = known
+            guard let file = known[base.file], seen.insert(file.path).inserted else { break }
+            guard room > 0, let earlier = ChatHistory.lines(of: file, most: room, upTo: base.end) else { read.cut = room <= 0; break }
+            room -= size(earlier.lines)
+            read = (earlier.lines + read.lines, earlier.cut)
+        }
+        return read
+    }
+    private static func size(_ lines: [Substring]) -> Int { lines.reduce(0) { $0 + $1.utf8.count + 1 } }
+
+    /// What a file's first line (`session_meta`) says it goes on from: the id of the file, which its name ends with, and
+    /// the bytes of it that count. Codex names the id `thread_id`, from before a file had an id of its own.
+    private static func base(_ line: Substring) -> (file: String, end: UInt64)? {
+        guard line.contains("\"history_base\""), let record = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(line.utf8)),
+              record["type"]?.string == "session_meta", let base = record["payload"]?["history_base"],
+              let file = base["thread_id"]?.string, let end = base["end_byte_offset"]?.int, end > 0 else { return nil }
+        return (file.lowercased(), UInt64(end))
+    }
+
     /// `pictures`: where a picture that the rollout holds only as its bytes is kept to be shown. Codex keeps the path
     /// of a picture from a file.
     static func events(_ lines: [Substring], cut: Bool = false, pictures: URL? = nil) -> [ChatEvent] {
@@ -870,8 +899,9 @@ enum CodexHistory {
 }
 
 extension CodexStore {
-    /// A conversation's file, by the conversation's id: where Codex's list of threads says it is, or else the file in
-    /// its sessions folder whose name ends in the id.
+    /// A conversation's file, by the conversation's id: where Codex's list of threads says it is, or else the newest file
+    /// in its sessions folder whose name has the id. Each time the conversation goes back to an earlier message it goes
+    /// on in a new one (see `id(of:)`).
     static func rollout(of session: String, in root: URL = CodexStore.root) -> URL? {
         guard UUID(uuidString: session) != nil else { return nil }
         if let url = database(in: root) {
@@ -881,13 +911,20 @@ extension CodexStore {
             }
             if let found = paths?.first.flatMap({ rollout($0, in: root) }), fm.fileExists(atPath: found.path) { return found }
         }
-        let ending = "-" + session.lowercased() + ".jsonl"
+        return files(in: root).values.filter { id(of: $0)?.lowercased() == session.lowercased() }
+            .max { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// The files of Codex's sessions folder, by the id each one's name ends with.
+    static func files(in root: URL = CodexStore.root) -> [String: URL] {
         let sessions = root.appendingPathComponent("sessions", isDirectory: true)
-        guard let walk = fm.enumerator(at: sessions, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return nil }
-        for case let url as URL in walk {
-            let name = url.lastPathComponent.lowercased()
-            if name.hasPrefix("rollout-"), name.hasSuffix(ending) { return url }
+        guard let walk = fm.enumerator(at: sessions, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return [:] }
+        var files: [String: URL] = [:]
+        for case let url as URL in walk where url.pathExtension == "jsonl" {
+            let name = url.deletingPathExtension().lastPathComponent
+            guard name.hasPrefix("rollout-"), name.count > 36 else { continue }
+            files[name.suffix(36).lowercased()] = url
         }
-        return nil
+        return files
     }
 }

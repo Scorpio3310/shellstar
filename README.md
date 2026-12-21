@@ -7,7 +7,7 @@
 </p>
 
 <h1 align="center">Shellstar</h1>
-<p align="center"><b>Your coding agents, on your own Mac</b><br>Claude Code, Codex, OpenCode and eight more harnesses on a model that runs on your Mac, through oMLX, Ollama or a server of your own. One native window for every project and every chat.</p>
+<p align="center"><b>Your coding agents, on your own Mac</b><br>Claude Code, Codex, OpenCode and eight more harnesses on a model that runs on your Mac, through oMLX, Ollama or a server of your own. One native window for every project and every chat, as a conversation you can read or in its terminal.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
@@ -29,7 +29,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat that fixed a colour token, with its harness, model and engine in the toolbar; the sidebar with four projects and their chats, one at work, one done, one on a worktree's branch, one waiting with a bell and one stopped; and the status bar under the chat" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with its steps folded into rows, the new colours in a code block, the two files it changed with Review, and the composer with the model; the sidebar with four projects, two chats waiting with a bell and two done; and the status bar with the engine, the model, the context and the Mac's load" width="840">
 </picture></p>
 
 ## Why Shellstar
@@ -39,7 +39,7 @@
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="A chat's toolbar with its harness, model and engine: Claude Code, Gemma-4-12B-oQ8e and oMLX, over the start of the chat" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the model, Qwen3.8-27B-oQ4e-mtp, and its 256K, and the status bar: oMLX, 19K of 256K, 61 tok/s, the CPU and the memory" width="400">
 </picture><br><b>Runs on your Mac</b><br>Claude Code, Codex and nine more harnesses work on a model of your own, through oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
@@ -49,10 +49,22 @@
 </tr></tbody>
 <tbody><tr>
 <td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-chat-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-chat-light.png">
+  <img src="docs/images/why-chat-light.png" alt="A Qwen Code chat in the Chat view, with Chat and Terminal in the toolbar: the edit it was allowed to make, the tests it ran and its reply" width="400">
+</picture><br><b>One Chat view for every harness</b><br>Every harness but OpenClaw reads as a conversation: steps fold into rows, approvals and plans are cards, and @ adds a file. ⌘J shows the same chat in its terminal.</td>
+<td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-sidebar-light.png">
   <img src="docs/images/why-sidebar-light.png" alt="The sidebar: four projects and their chats, one at work with a cup, one done, one on a worktree's branch, one waiting with a bell and one stopped" width="400">
 </picture><br><b>Every chat at a glance</b><br>Your projects and their chats in one list: which one works, which waits for you and what it asks, which stopped and why.</td>
+</tr></tbody>
+<tbody><tr>
+<td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-instructions-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-instructions-light.png">
+  <img src="docs/images/why-instructions-light.png" alt="Instructions for design-system: the project's AGENTS.md, and Read By, which says how Claude Code, Codex, OpenCode, Pi and the other harnesses read it" width="400">
+</picture><br><b>Instructions once, for every harness</b><br>Write a project's AGENTS.md, or notes just for you, and every harness gets them when a chat starts. Read By says how each one reads them.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
@@ -87,29 +99,38 @@ It needs:
 
 ## Quickstart
 
-Open Shellstar. While the project list is empty, the window says what a chat needs and where each stands: the engine, the harness and the models, with notifications and the update check below. Then choose a folder with **Open Folder…** or drop one on the window, press **Return** and pick a model the first time. The chat starts in the window, and the folder remembers its engine, harness and model. [First start](docs/guide.md#first-start) in the guide says what each row means.
+Open Shellstar. While the project list is empty, the window says what a chat needs and where each stands: the engine, the harness and the models, with notifications and the update check below and **Check Setup…** at the foot. Then choose a folder with **Open Folder…** or drop one on the window, press **Return** and pick a model the first time. The chat starts in the window, in the Chat view, and the folder remembers its engine, harness and model. [First start](docs/guide.md#first-start) in the guide says what each row means.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">
-  <img src="docs/images/welcome-light.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, Compare Harnesses, notifications and the update check, and Open Folder" width="840">
+  <img src="docs/images/welcome-light.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, Compare Harnesses, notifications and the update check, and Check Setup and Open Folder" width="840">
 </picture></p>
 
 ## Features
 
 Shellstar is a launcher. The engine runs the models and the harness you chose does the work. The app connects the two, one project folder at a time, and keeps an eye on the chats while they run.
 
-### Chats in the window
+### The Chat view
 
-A chat runs in a built-in terminal and stays in the sidebar under its project until you close it, so several can run at once. The toolbar says what the chat runs on: its harness, model and engine. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, or a blue check when it is done; the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
+A new chat opens as a conversation, in every harness but OpenClaw, which stays in its terminal. Your messages are bubbles and the model's words are text with its Markdown and code blocks. Its steps fold into rows that say what each came to, such as "12 passed", and open on a command's output or an edit's diff. Approvals, questions and plans are cards in the flow, with the answer the harness can remember. The composer chooses the model and the mode, adds a file with `@` and a picture you paste or drop, and lists the commands at `/`. A turn that changed files ends with them and **Review**, and the context figure in the status bar says what fills the window and offers **Compact**. **Chat | Terminal** in the toolbar, or ⌘J, shows the same conversation in its terminal and back; **Settings › Chats › Open New Chats In** starts new chats there instead.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat-light.png" alt="A Claude Code chat that fixed a login redirect and asks whether it may run the tests, with the projects and their chats in the sidebar and the status bar under it" width="840">
+  <img src="docs/images/chat-light.png" alt="A Claude Code chat in the Chat view that changed the cookie a session is read from and asks before it runs npm test -- auth, with Deny, Allow Commands Like This in This Project and Allow Once; under it the file it changed with Review, and the composer" width="840">
+</picture></p>
+
+### Chats in the window
+
+A chat stays in the sidebar under its project until you close it, so several can run at once. The window's subtitle names its harness and folder, and the status bar starts with its engine and model. **New Chat** (Return) starts an empty conversation, **Continue** (C) goes on with the newest, and **Recent Chats** lists the earlier ones of every harness, each tagged with the harness it ran in (R shows them all). When a chat asks for permission, has a question or has finished while you are elsewhere, its row gets a bell and says what it waits for, or a blue check when it is done; the Dock icon counts it, and a notification takes you there. A chat that stops by itself says why, with a bar that offers **Compact**, **Unload Other Models…** or **Resume with Another Model…**.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
+  <img src="docs/images/plan-light.png" alt="A Claude Code chat in Plan mode whose plan waits on an orange card, with Keep Planning, Accept Edits and Start; in the sidebar its row has a bell and says Start on the plan, and a chat in another project waits to run npm test -- auth" width="840">
 </picture></p>
 
 ### When a chat goes in circles
 
-A local model sometimes gets stuck: it runs the same failing command again and again, keeps failing to edit one file, or writes one reply for minutes without doing anything. Within the turn, a bar over the chat's terminal says so, with **Interrupt**, **Interrupt and Ask Why**, which stops the turn and asks the model what blocks it, and **Resume with Another Model…**. The chat's row gets orange arrows in a circle and a line such as "Same failing command 5×", and a chat you are not looking at sends a notification. Only fingerprints of the tool calls are compared, never what they print. [When a chat may be stuck](docs/guide.md#when-a-chat-may-be-stuck) in the guide says what each harness reports.
+A local model sometimes gets stuck: it runs the same failing command again and again, keeps failing to edit one file, or writes one reply for minutes without doing anything. Within the turn, a bar over the chat says so, with **Interrupt**, **Interrupt and Ask Why**, which stops the turn and asks the model what blocks it, and **Resume with Another Model…**. The chat's row gets orange arrows in a circle and a line such as "Same failing command 5×", and a chat you are not looking at sends a notification. Only fingerprints of the tool calls are compared, never what they print. [When a chat may be stuck](docs/guide.md#when-a-chat-may-be-stuck) in the guide says what each harness reports.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/stuck-dark.png">
@@ -127,20 +148,29 @@ oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custo
 
 ### Harnesses
 
-Claude Code is what a folder starts until you choose otherwise. **Harness** lists Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose too, and the choice is kept for that folder alone. On oMLX, oMLX sets up the harnesses it knows for the model; the app sets up the others itself on every engine, oMLX included, as it sets up every harness on Ollama and on an endpoint: for that chat alone, without writing a file of the harness's own. When a newer version of a harness is out, a line under **Harness** says so, and **Update…** runs the harness's own update in the window.
+Claude Code is what a folder starts until you choose otherwise. **Harness** lists Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose too, and the choice is kept for that folder alone. On oMLX, oMLX sets up the harnesses it knows for the model; the app sets up the others itself on every engine, oMLX included, as it sets up every harness on Ollama and on an endpoint: for that chat alone, without writing a file of the harness's own. When a newer version of a harness is out, a line under **Harness** says so, and **Update…** runs the harness's own update in the window. Every harness but OpenClaw runs in the Chat view too, as Qwen Code does below.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/harness-dark.png">
-  <img src="docs/images/harness-light.png" alt="The Harness menu: the installed harnesses, those not installed, the version of Claude Code, Update Claude Code, and the Harness Benchmark's Compare Harnesses and Compare Models" width="840">
+  <img src="docs/images/harness-light.png" alt="A Qwen Code chat in the Chat view: the edit to the checkout form it was allowed to make, the checkout tests it ran, which passed, and its reply with a code block; the sidebar with Qwen beside its chat" width="840">
+</picture></p>
+
+### Instructions
+
+**Instructions** in a project's details says which instructions the project has, such as `AGENTS.md · 15 lines`, and warns when a harness would miss them. **Edit…** opens them: **In the Project** is the folder's AGENTS.md, which the app writes only when you press **Save**, and **Just for Me** is yours alone, kept in the app and given to the harness when a chat starts. **Read By** says what each of the eleven harnesses makes of them, and why one misses them. Claude Code reads AGENTS.md beside CLAUDE.md in every chat the app starts, and a folder with only a CLAUDE.md can have it read by every harness that can, with no file changed.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/instructions-dark.png">
+  <img src="docs/images/instructions-light.png" alt="Instructions for design-system: In the Project and Just for Me, the project's AGENTS.md with its build steps and rules, and Read By, where Claude Code, Codex, OpenCode, Pi, Oh My Pi, Copilot CLI, Qwen Code, Goose, Hermes Agent and Mistral Vibe each read AGENTS.md" width="840">
 </picture></p>
 
 ### Models, memory and the status bar
 
-Under **Model** in a project's details, one line says whether the model is loaded, the context window the harness gets, the memory the model takes and how fast it answers, with **Load** or **Unload** beside it. The model list (M) shows every model with its size and speed, the memory in use, and which one needs more memory than oMLX may use. Under a running chat the status bar shows the model and its effort, how much of the context window the conversation takes, tokens a second, prefill, and the Mac's CPU, GPU and memory.
+Under **Model** in a project's details, one line says whether the model is loaded, the context window the harness gets, the memory the model takes and how fast it answers, with **Load** or **Unload** beside it. The model list (M) shows every model with its size and speed, the memory in use, and which one needs more memory than oMLX may use. Under a running chat the status bar starts with the engine and the model, then the effort, how much of the context window the conversation takes, tokens a second, prefill, and the Mac's CPU, GPU and memory; a right-click chooses which of them it shows.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/models-dark.png">
-  <img src="docs/images/models-light.png" alt="Choose Model: four models, loaded, on disk and too large, each with its context window, memory and speed, and the memory in use" width="840">
+  <img src="docs/images/models-light.png" alt="Choose Model: the engine's models, loaded, on disk and too large, each with its context window, memory and speed, and 41 of 48 GB in use" width="840">
 </picture></p>
 
 ### Check Setup
@@ -154,7 +184,7 @@ Under **Model** in a project's details, one line says whether the model is loade
 
 ### Browser for agents
 
-A chat can have a browser beside its terminal (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types, and reads the console and the page's requests, so that it can check what it builds. A second pointer with the harness's name shows each click, and while the agent works in the page your scroll waits, so that it doesn't lose its place. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) types a line about the element you click into the chat. Pages on your Mac open at once; any other site asks you first.
+A chat can have a browser beside it (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types, and reads the console and the page's requests, so that it can check what it builds. A second pointer with the harness's name shows each click, and while the agent works in the page your scroll waits, so that it doesn't lose its place. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) types a line about the element you click into the chat. Pages on your Mac open at once; any other site asks you first.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
@@ -163,7 +193,7 @@ A chat can have a browser beside its terminal (⌥⌘B). The agent opens your de
 
 ### Network
 
-The Network button in the toolbar shows what the shown chat has reached, beside the terminal in the browser's place: the hosts off your Mac, why each was reached (the harness's telemetry or update check, a tool, a command) and how much went each way, with the local model apart. On top, **Block Internet** keeps the chat's harness, and everything it runs, off the internet while the local model stays reachable, and **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. **Window › Network History…** sums the connections over days and months.
+The Network button in the toolbar shows what the shown chat has reached, beside the chat in the browser's place: the hosts off your Mac, why each was reached (the harness's telemetry or update check, a tool, a command) and how much went each way, with the local model apart. On top, **Block Internet** keeps the chat's harness, and everything it runs, off the internet while the local model stays reachable, and **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. **Window › Network History…** sums the connections over days and months.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
@@ -193,6 +223,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 
 - The app talks to oMLX and Ollama on this Mac alone. A custom endpoint on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
 - It reads the harnesses' records of conversations and oMLX's usage history read-only, and takes of a conversation only what it shows, such as its title, size, model and token counts.
+- Its own state is in `~/.config/shellstar`: your projects and their settings, the open chats with what each Chat view's composer holds (words you have not sent and queued messages), the titles of Chat-view conversations, and the pictures you paste or drop into a chat, kept in `attachments` for 30 days and readable by you alone.
 - For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off, so that looking at a folder runs no code from it.
 - The hooks through which a harness says that its chat waits pass on only the state, one short line and token counts, never a prompt, a reply or a tool's output, over a socket that only your user can open. To notice a chat that goes in circles they add fingerprints of each tool call, made with a key of that run's own, the tool's name, a command's first words and an edited file's name. The notification is made on your Mac and sent nowhere.
 - Check Setup's test of tool calls is one short request with a fixed prompt to the project's engine, sent only to a model that is loaded already. Of the harnesses' settings files it reads only the names of keys, never a value.
@@ -229,4 +260,4 @@ MIT. See [LICENSE](LICENSE). SwiftTerm is MIT as well. Its notice is in [THIRD-P
 
 ## Not affiliated
 
-This is an independent project. It is not made, endorsed or supported by Anthropic or by the oMLX project. Claude and Claude Code are trademarks of Anthropic.
+This is an independent project. It is not made, endorsed or supported by Anthropic, OpenAI, GitHub, Alibaba's Qwen team, Mistral AI or Nous Research, nor by the people behind OpenCode, OpenClaw, Pi, Oh My Pi, Goose, oMLX, Ollama, llama.cpp or LM Studio. Claude and Claude Code are trademarks of Anthropic; the names of the other harnesses, engines and models belong to their owners.

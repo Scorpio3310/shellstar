@@ -21,6 +21,8 @@ enum ChatBlock: Identifiable, Equatable {
     /// A plan the model put to the person that has no card of its own: Claude Code's ExitPlanMode as its records
     /// have it, with the call, whose end says how it was answered.
     case proposal(ChatItem, plan: String, ChatToolCall)
+    /// A plan the model wrote as an item of its own, which asks nothing: Codex's in plan mode (see `ChatText.planID`).
+    case planned(ChatItem, ChatText)
     /// The end of a finished turn that said something: its words, to be copied whole, and when it ended.
     case footer(turn: String, words: String)
     /// What went wrong at the end of a turn: an error, a reply cut at its longest, a refusal. With the program's end,
@@ -30,7 +32,8 @@ enum ChatBlock: Identifiable, Equatable {
     var id: String {
         switch self {
         case .user(let item, _), .text(let item, _), .thinking(let item, _), .approval(let item, _), .question(let item, _),
-             .plan(let item, _), .notice(let item, _), .compaction(let item, _), .proposal(let item, _, _): item.id
+             .plan(let item, _), .notice(let item, _), .compaction(let item, _), .proposal(let item, _, _),
+             .planned(let item, _): item.id
         case .tools(let items): "tools:" + (items.first?.id ?? "")
         case .changes(let turn, _): "changes:" + turn
         case .footer(let turn, _): "footer:" + turn
@@ -96,7 +99,7 @@ enum ChatBlock: Identifiable, Equatable {
                 flush(); blocks.append(.user(item, message))
             case .assistant(let text):
                 guard text.streaming || !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                flush(); blocks.append(.text(item, text))
+                flush(); blocks.append(ChatText.isPlan(item.id) ? .planned(item, text) : .text(item, text))
             case .thinking(let thinking):
                 guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
                 flush(); blocks.append(.thinking(item, thinking))
@@ -126,6 +129,14 @@ enum ChatBlock: Identifiable, Equatable {
         if turn.stop != nil, let words = ChatCopy.reply(turn) { blocks.append(.footer(turn: turn.id, words: words)) }
         problem(of: turn, after: &blocks)
     }
+}
+
+extension ChatText {
+    /// The id of words that are a plan the model put forward as an item of its own, rather than a reply: Codex's plan
+    /// items in plan mode. The column shows them as a plan.
+    static func planID(_ id: String) -> String { planPrefix + id }
+    static func isPlan(_ id: String) -> Bool { id.hasPrefix(planPrefix) }
+    private static let planPrefix = "plan-item:"
 }
 
 /// What the column's Copy buttons put on the pasteboard: Markdown, as the model wrote it and the person typed it.

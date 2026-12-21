@@ -16,8 +16,12 @@ struct KeepAwakeToggle: View {
     }
 }
 
-/// The bar under a chat whose program has ended. The terminal above it keeps what was printed.
+/// The bar under a chat whose program has ended. The terminal above it keeps what was printed. The Chat view has none:
+/// its conversation says how the program ended, with what to do (see ChatProblems.swift).
 struct ChatEndBar: View {
+    /// Whether the chat shows the bar.
+    static func shown(_ chat: OpenChat) -> Bool { chat.over && chat.conversation == nil }
+
     let state: PickerState
     let chat: OpenChat
 
@@ -28,14 +32,7 @@ struct ChatEndBar: View {
                 .foregroundStyle(.secondary).lineLimit(1)
                 .accessibilityLabel(chat.outcome)
             Spacer(minLength: 12)
-            if chat.conversation != nil {
-                // In the Chat view the next message starts the harness again on the same conversation.
-                Text("Send a message to go on.").foregroundStyle(.secondary).lineLimit(1)
-                Button("Close") { state.requestClose(chat) }
-                    .help("Close this chat. It stays saved and can be resumed later.")
-            } else {
-                endActions
-            }
+            endActions
         }
         .controlSize(.large)
     }
@@ -106,8 +103,8 @@ struct ChatDetail: View {
     }
     /// Whether the terminal side shows a bar for the person under the terminal.
     static func asks(_ state: PickerState, _ chat: OpenChat) -> Bool {
-        state.startWarnings[chat.id]?.isEmpty == false || (chat.running && chat.trouble != nil) || chat.stuck != nil || chat.over
-            || !state.notice.isEmpty
+        state.startWarnings[chat.id]?.isEmpty == false || (chat.running && chat.trouble != nil) || chat.stuck != nil
+            || ChatEndBar.shown(chat) || !state.notice.isEmpty
     }
 
     /// The terminal and the bars under it. The browser's pane does not reach under them.
@@ -132,11 +129,11 @@ struct ChatDetail: View {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests, elsewhere: elsewhere)
             }
-            if chat.over || !state.notice.isEmpty {
+            if ChatEndBar.shown(chat) || !state.notice.isEmpty {
                 Divider()
                 VStack(spacing: 10) {
                     Feedback(state: state)
-                    if chat.over { ChatEndBar(state: state, chat: chat) }
+                    if ChatEndBar.shown(chat) { ChatEndBar(state: state, chat: chat) }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }

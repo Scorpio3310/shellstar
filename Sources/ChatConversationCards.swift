@@ -635,6 +635,54 @@ struct ChatPlanLine: View {
     }
 }
 
+/// A plan the model wrote that asks nothing, as Codex writes one in plan mode: the plan card's look, with the plan as
+/// Markdown and Copy, and no answers. What comes of it is the person's next message.
+struct ChatPlannedCard: View {
+    let conversation: ChatSessionController
+    let id: String
+    let text: ChatText
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "list.bullet.clipboard").foregroundStyle(.secondary).accessibilityHidden(true)
+                Text("Plan").fontWeight(.semibold)
+                if text.streaming {
+                    Text("Writing…").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if !text.streaming {
+                    ChatCopyButton(text: text.text, label: "Copy Plan")
+                }
+            }
+            ScrollView {
+                ChatMarkdownView(text: text.text, streaming: text.streaming)
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: ChatPlanCard.tallest)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ChatColumn.line))
+            if !text.streaming {
+                Text("Ask \(Harness.named(conversation.harness).name) to start on it, or say what to change.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ChatColumn.well.opacity(0.5), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(ChatColumn.line))
+        .contextMenu {
+            Button("Copy Plan") { ChatCopy.put(text.text) }
+            Divider()
+            Button("Copy Conversation as Markdown") { ChatCopy.put(ChatCopy.conversation(conversation.turns)) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Plan")
+    }
+}
+
 /// A question the harness asks, with its choices as radio buttons or checkboxes, room for the person's own answer, and
 /// Skip and Answer.
 struct ChatQuestionCard: View {

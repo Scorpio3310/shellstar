@@ -84,6 +84,36 @@ enum ChatRevert {
         return expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : URL(fileURLWithPath: folder).appendingPathComponent(expanded)
     }
 
+    /// A file's path in the project, as the harness names it; one outside it whole.
+    static func relative(_ path: String, folder: String) -> String {
+        let full = url(path, folder: folder).standardizedFileURL.path, root = URL(fileURLWithPath: folder).standardizedFileURL.path
+        return full.hasPrefix(root + "/") ? String(full.dropFirst(root.count + 1)) : full
+    }
+
+    /// The message with a line after it that tells the harness of the files the person took its changes back from, so
+    /// that it reads them again before it goes on with them. Without files, the message as it is.
+    static func told(_ text: String, files: [String]) -> String {
+        guard !files.isEmpty else { return text }
+        let line = noteStart + list(files) + noteEnd
+        return text.isEmpty ? line : text + "\n\n" + line
+    }
+    /// Names one after another, the last after "and".
+    static func list(_ names: [String]) -> String {
+        names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+    }
+    static let noteStart = "(I reverted your changes to "
+    static let noteEnd = " in the Review sheet.)"
+
+    /// A message the person sent and the note `told` put after it, apart: the bubble shows the note quietly, and Edit
+    /// and Copy leave it out.
+    static func parted(_ text: String) -> (text: String, note: String?) {
+        let lines = text.components(separatedBy: "\n")
+        guard let last = lines.last, last.hasPrefix(noteStart), last.hasSuffix(noteEnd) else { return (text, nil) }
+        let files = String(last.dropFirst(noteStart.count).dropLast(noteEnd.count))
+        let rest = lines.dropLast().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (rest, "Reverted " + files + " in the Review sheet")
+    }
+
     /// Takes back the parts of a file, the last made first, all or none. A file the chat made goes to the Trash; one it
     /// deleted is written again from the lines it had. Returns the keys of what was taken back.
     @discardableResult
@@ -122,6 +152,8 @@ extension ChatSessionController {
         let keys = try ChatRevert.revert(hunks, of: file, folder: folder, whole: whole)
         reverted.formUnion(keys)
         if whole { reverted.insert(ChatRevert.whole(file.path)) }
+        let path = ChatRevert.relative(file.path, folder: folder)
+        if !untold.contains(path) { untold.append(path) }
     }
 }
 

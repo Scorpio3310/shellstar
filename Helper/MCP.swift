@@ -206,8 +206,8 @@ final class MCPServer: @unchecked Sendable {
             answer(Self.error(id, Code.params, "Invalid params: tools/call needs the name of a tool"))
             return
         }
-        guard let tool = BrowserTool.named(name) else {
-            answer(Self.error(id, Code.params, "Unknown tool: \(name)"))
+        guard let tool = BrowserTool.named(name) ?? BrowserTool.near(name) else {
+            answer(Self.error(id, Code.params, "Unknown tool: \(name). The browser's tools: " + BrowserTool.all.map(\.command.toolName).joined(separator: ", ")))
             return
         }
         let values: [JSONValue.Member]
@@ -219,10 +219,13 @@ final class MCPServer: @unchecked Sendable {
             return
         }
         let arguments: BrowserArguments
+        var said = BrowserTool.named(name) == nil ? ["\(name) is \(tool.command.toolName) here."] : []
         do {
             // A parameter of the command line alone, such as snapshot's amount, is not in the schema: one a model
             // sends anyway is left out, as it would cut the page short.
-            arguments = try tool.arguments(values.filter { tool.parameter($0.key)?.commandLine != true })
+            let read = try tool.read(values.filter { tool.parameter($0.key)?.commandLine != true })
+            arguments = read.arguments
+            said += read.said
         } catch {
             // A model corrects a call it can read about, so a wrong argument is the tool's error, not the protocol's.
             answer(Self.result(id, Self.content([Self.text(tool.explain(error))], isError: true)))
@@ -234,9 +237,9 @@ final class MCPServer: @unchecked Sendable {
             running[id] = flag
             return BrowserRequest(id: counter, command: tool.command, arguments: arguments, client: client ?? HelperInfo.name)
         }
-        let link = link
+        let link = link, heard = said
         Thread.detachNewThread { [self] in
-            let outcome = link.send(request, cancelled: { flag.raised })
+            let outcome = link.send(request, cancelled: { flag.raised }).map { $0.saying(heard) }
             lock.withLock { if running[id] === flag { running[id] = nil } }
             // A call the client cancelled gets no answer at all.
             if flag.raised { answer(nil); return }

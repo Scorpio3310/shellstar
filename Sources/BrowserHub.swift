@@ -873,6 +873,7 @@ struct BrowserDoing: Sendable, Equatable {
                 said.append("Read scope \(quoted(scope, 20)) as tab \(name): scope takes a ref, tab a tab.")
             }
         }
+        meant(&request, &said)
         if request.command == .wait, let ref = word(request.arguments.ref),
            word(request.arguments.text) != nil || word(request.arguments.url) != nil {
             request.arguments.ref = nil
@@ -880,6 +881,48 @@ struct BrowserDoing: Sendable, Equatable {
             said.append("Ignored ref \(quoted(ref, 20)): waited for \(alone) alone.")
         }
         return (request, said)
+    }
+    /// Values other tools and people have for the same thing, where they mean nothing else: a phone by its maker's name, a
+    /// tab to switch to. Each is said.
+    private nonisolated static func meant(_ request: inout BrowserRequest, _ said: inout [String]) {
+        func take(_ name: String, _ given: String, _ meaning: String) { said.append("Took \(name) \(quoted(given, 30)) as \(meaning).") }
+        switch request.command {
+        case .resize:
+            if let given = word(request.arguments.device), BrowserViewport.named(given) == nil {
+                if let size = BrowserViewport.measures(given) {
+                    request.arguments.device = nil
+                    (request.arguments.width, request.arguments.height) = size
+                    take("device", given, "a width and height")
+                } else if let device = BrowserViewport.near(given) {
+                    request.arguments.device = device
+                    take("device", given, device)
+                }
+            }
+        case .tabs:
+            guard let given = word(request.arguments.action) else {
+                // An address alone is a tab to open: the list takes none.
+                if word(request.arguments.url) != nil {
+                    request.arguments.action = "new"
+                    said.append("Took a url without an action as new.")
+                }
+                return
+            }
+            let action: String? = switch given.lowercased() {
+            case "open", "create", "add": "new"
+            case "switch", "activate", "focus": "select"
+            case "remove", "delete": "close"
+            default: nil
+            }
+            if let action {
+                request.arguments.action = action
+                take("action", given, action)
+            }
+        case .scroll:
+            guard let given = word(request.arguments.direction)?.lowercased() else { return }
+            if ["bottom", "end"].contains(given) { (request.arguments.direction, request.arguments.amount) = ("down", 20) }
+            if ["top", "start"].contains(given) { (request.arguments.direction, request.arguments.amount) = ("up", 20) }
+        default: break
+        }
     }
     /// Failures after which the page as it is now helps more than words.
     nonisolated static func showing(_ error: BrowserError) -> Bool {
@@ -982,6 +1025,11 @@ struct BrowserDoing: Sendable, Equatable {
         }
         guard let url = Self.address(raw, relativeTo: record?.page.url) else {
             throw Stop(.badRequest, "\"\(Self.clip(Self.line(raw), 80))\" is not an address the browser can open. Give one like http://localhost:5173 or https://example.com.")
+        }
+        // One word is a page of the project before it is a computer on the network.
+        if let current = record?.page.url, let path = Self.path(raw, on: current) {
+            let text = try await load(path, in: record ?? agentTab(chat), arguments, say)
+            return Outcome("Took \(Self.quoted(raw, 40)) as \(Self.display(path)).\n" + text, step: "Opened \(Self.clip(Self.display((record?.page.url) ?? path), 80))", record: record)
         }
         let fresh = groups[chat.id]?.order.isEmpty ?? true
         let tab = record ?? agentTab(chat)
@@ -1319,7 +1367,9 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let screens = Self.clamp(arguments.amount, standard: 1, 1 ... 20)
         let size = page.viewport
-        let along = (direction == "up" || direction == "down" ? size.height : size.width) * 0.85 * Double(screens)
+        // A hundred screens and more is no number of screens: other tools scroll by pixels.
+        let pixels = arguments.amount.flatMap { $0 >= 100 ? min($0, 100_000) : nil }
+        let along = pixels.map(Double.init) ?? (direction == "up" || direction == "down" ? size.height : size.width) * 0.85 * Double(screens)
         let delta: CGVector = switch direction {
         case "up": CGVector(dx: 0, dy: -along)
         case "down": CGVector(dx: 0, dy: along)
@@ -1329,7 +1379,7 @@ struct BrowserDoing: Sendable, Equatable {
         let before = await position(page)
         await page.scroll(by: delta, at: nil)
         let after = await position(page)
-        let amount = screens == 1 ? "1 screen" : "\(screens) screens"
+        let amount = pixels.map { "\($0) pixels (amount is in screens)" } ?? (screens == 1 ? "1 screen" : "\(screens) screens")
         var done = "Scrolled \(direction) \(amount)."
         if let before, let after {
             let vertical = direction == "up" || direction == "down"
@@ -2359,6 +2409,13 @@ extension BrowserHub {
         guard !host.isEmpty, host.rangeOfCharacter(from: .whitespaces) == nil else { return nil }
         guard let url = URL(string: (nearby(host) ? "http://" : "https://") + raw), url.host() != nil else { return nil }
         return url
+    }
+    /// A word alone, `settings`, as a page of the server on this Mac whose page is open. Nil for anything that has a dot,
+    /// a port or a path, for this Mac's own names, and while the page is another site's.
+    nonisolated static func path(_ text: String, on current: URL) -> URL? {
+        guard web(current), let host = current.host()?.lowercased(), host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".localhost"),
+              text.range(of: #"^[A-Za-z][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil, text.lowercased() != "localhost" else { return nil }
+        return URL(string: "/" + text, relativeTo: current)?.absoluteURL
     }
     /// A host that is likely a server on this Mac or the local network, which seldom has TLS.
     nonisolated static func nearby(_ host: String) -> Bool {

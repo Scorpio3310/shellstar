@@ -16,7 +16,8 @@ enum CLI {
         case mcp(socket: String?)
         /// A page a program in the chat opens as it would open a web browser.
         case browser(String, socket: String?)
-        case request(BrowserCommand, BrowserArguments, socket: String?, json: Bool)
+        /// `said`: how words were taken that are not this command's own, for the reply's first lines.
+        case request(BrowserCommand, BrowserArguments, socket: String?, json: Bool, said: [String] = [])
     }
 
     /// Words whose parameter takes what is left of the command line, spaces and all: `type hello world`.
@@ -27,7 +28,7 @@ enum CLI {
         var json = false, mcp = false, help = false, version = false
         var command: String?
         var positional: [String] = []
-        var options: [JSONValue.Member] = []
+        var options: [JSONValue.Member] = [], said: [String] = []
         var literal = false
         var index = 0
         func value(for name: String, inline: String?) throws(Usage) -> String {
@@ -65,9 +66,13 @@ enum CLI {
                 default: version = true
                 }
             default:
-                guard let tool = command.flatMap(BrowserTool.named) else {
+                guard let tool = command.flatMap(BrowserTool.near) else {
                     if command == nil { throw Usage(words: "--\(name) is not an option of shellstar-browser. Options of a command go after the command.") }
                     continue
+                }
+                if tool.parameter(name) == nil, let meant = tool.meant(name) {
+                    said.append("Took --\(name) as --\(meant.name).")
+                    name = meant.name
                 }
                 guard let parameter = tool.parameter(name) else {
                     let known = tool.parameters.map { "--" + $0.name }.joined(separator: ", ")
@@ -114,9 +119,10 @@ enum CLI {
             }
             return .help(tool.command)
         }
-        guard let tool = BrowserTool.named(command) else {
+        guard let tool = BrowserTool.near(command) else {
             throw Usage(words: "There is no command \"\(command)\".")
         }
+        if BrowserTool.named(command) == nil { said.insert("\(command) is \(tool.command.rawValue) here.", at: 0) }
         if help { return .help(tool.command) }
         // Words fill the positions the options left open, in the table's order.
         let open = positions(tool, positional).filter { name in !options.contains { $0.key == name } }
@@ -133,7 +139,7 @@ enum CLI {
             options.append(.init(key: name, value: .string(word)))
         }
         do {
-            return .request(tool.command, try tool.arguments(options), socket: socket, json: json)
+            return .request(tool.command, try tool.arguments(options), socket: socket, json: json, said: said)
         } catch {
             throw Usage(words: explain(error, tool), tool: tool)
         }
@@ -191,10 +197,10 @@ enum CLI {
             return Opener.run(address, link: link, environment: environment)
         case .mcp(let socket):
             MCPServer(link: BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)).run()
-        case .request(let command, let arguments, let socket, let json):
+        case .request(let command, let arguments, let socket, let json, let said):
             let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)
             let request = BrowserRequest(id: 1, command: command, arguments: arguments, client: HelperInfo.name)
-            return finish(link.send(request), json: json)
+            return finish(link.send(request).map { $0.saying(said) }, json: json)
         }
     }
 

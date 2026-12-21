@@ -42,6 +42,7 @@ extension Tests {
         try await answersText(temp)
         try await answersWidth(temp)
         try await answersParts(temp)
+        try await answersMeant(temp)
     }
 
     /// A ref names one element for as long as its tab lives.
@@ -206,6 +207,37 @@ extension Tests {
               "A picture of a long page is its top, and says how to see the rest: \(whole.text)")
         let view = await bench.send(.screenshot)
         check(view.text == "A picture of the visible part of the page (1280×800 pixels).", "One of what shows is as ever: \(view.text)")
+    }
+
+    /// Values that are not quite this browser's, where they mean one thing.
+    static func answersMeant(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/", title: "Home", "<h1>Home</h1><div style='height:3000px'>Tall</div>")
+        bench.server.put("/settings", title: "Settings", "<h1>Settings</h1>")
+        // Without a page there is nothing a word alone could be a page of: a computer on the network, which is asked about.
+        var reply = await bench.send(.open, BrowserArguments(url: "settings"))
+        check(!reply.ok && reply.error == .blocked, "With no page open, a word is a host as ever: \(reply.text)")
+        await bench.open("/")
+        reply = await bench.send(.open, BrowserArguments(url: "settings"))
+        let home = bench.server.url("/settings").absoluteString.dropFirst("http://".count)
+        check(reply.ok && reply.text.hasPrefix("Took \"settings\" as \(home).\nOpened \(home).") && bench.steps.last == "Opened \(home)",
+              "With one open, it is a page of its server, and the person is not asked about a site of that name: \(reply.text)")
+        let away = URL(string: "https://example.com/a")!, here = URL(string: "http://localhost:5173/a/b")!
+        check(BrowserHub.path("settings", on: here)?.absoluteString == "http://localhost:5173/settings" && BrowserHub.path("settings", on: away) == nil
+              && ["localhost", "example.com", "devbox:3000", "/a", "a b", ""].allSatisfy { BrowserHub.path($0, on: here) == nil }, "Only a word alone, on a page of this Mac's")
+
+        await bench.open("/")
+        reply = await bench.send(.scroll, BrowserArguments(amount: 500))
+        check(reply.text.hasPrefix("Scrolled down 500 pixels (amount is in screens). Now about 2"), "A hundred screens and more are pixels: \(reply.text)")
+        reply = await bench.send(.scroll, BrowserArguments(direction: "bottom"))
+        check(reply.text.hasPrefix("Scrolled down 20 screens. This is the bottom of the page."), "bottom goes to the end: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/settings").absoluteString, action: "open"))
+        check(reply.ok && reply.text.contains("Took action \"open\" as new.") && bench.hub.records(bench.chat.id).count == 2, "open is new for a tab: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(tab: "t1", action: "switch"))
+        check(reply.ok && reply.text.contains("Took action \"switch\" as select.") && reply.text.contains("Your tab is t1 now."), "And switch is select: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(tab: "t2", action: "explode"))
+        check(!reply.ok && reply.text.contains("action is list, new, select or close"), "Any other action is refused as ever: \(reply.text)")
     }
 
     /// A time in milliseconds, as other browser tools take it.

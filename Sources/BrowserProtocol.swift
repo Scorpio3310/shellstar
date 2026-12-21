@@ -189,6 +189,13 @@ struct BrowserReply: Codable, Sendable, Equatable {
     static func failure(_ id: Int, _ error: BrowserFailure, _ text: String, tab: String? = nil) -> BrowserReply {
         BrowserReply(id: id, ok: false, text: text, image: nil, error: error, tab: tab)
     }
+    /// The reply with these lines before its own: how the helper took a call that was not quite this tool's.
+    func saying(_ lines: [String]) -> BrowserReply {
+        guard !lines.isEmpty else { return self }
+        var reply = self
+        reply.text = (lines + (text.isEmpty ? [] : [text])).joined(separator: "\n")
+        return reply
+    }
 }
 
 /// One tool as the MCP server lists it and as the command line takes it. The helper builds both from this

@@ -345,7 +345,7 @@ extension Tests {
             (["frobnicate"], "There is no command \"frobnicate\""),
             (["open"], "open needs <url>: http(s) URL."),
             (["snapshot", "--amount", "many"], "--amount must be a whole number."),
-            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y, --wait_for, --dialog, --tab."),
+            (["click", "--speed", "3"], "click has no option --speed. Its options: --ref, --x, --y, --wait_for, --dialog, --tab."),
             (["tabs", "--ref", "e3"], "tabs has no option --ref."),
             (["status", "--tab", "t2"], "status takes no options."),
             (["status", "--ref", "e3"], "status takes no options."),
@@ -419,12 +419,17 @@ extension Tests {
             (["clear_data"], BrowserArguments()),
             (["clear_data", "localhost:5173", "--kinds", "cookies,storage"], BrowserArguments(site: "localhost:5173", kinds: "cookies,storage")),
             (["clear_data", "--all"], BrowserArguments(all: true)),
+            (["wait", "Saved", "--timeout", "5s"], BrowserArguments(text: "Saved", timeout: 5)),
         ] {
             let (result, asked) = await ask(words)
             let command = BrowserCommand(rawValue: words[0].replacingOccurrences(of: BrowserWire.toolPrefix, with: ""))
             check(result.status == 0 && asked?.arguments == expected && command != nil && asked?.command == command,
                   "shellstar-browser \(words.joined(separator: " ")) asks for \(words[0]) with the words in their places")
         }
+        let (visited, visit) = await ask(["goto", "localhost:5173"]), (aimed, aim) = await ask(["click", "--target", "e5"])
+        check(visited.status == 0 && visit?.command == .open && visit?.arguments.url == "localhost:5173" && visited.out == "goto is open here.\ndid open\n"
+              && aim?.arguments.ref == "e5" && aimed.out == "Took --target as --ref.\ndid click\n",
+              "The command takes other tools' names for the same things too, and says so first: \(visited.out)\(aimed.out)")
         let front = await run(["--socket", socket, "--json", "status"])
         let frontAsked = app.last
         let frontReply = try? JSONDecoder().decode(BrowserReply.self, from: Data(front.out.utf8))
@@ -777,17 +782,49 @@ extension Tests {
         _ = await call(6, "browser_wait", #"{"text":"Saved","timeout":7.0}"#)
         check(app.last?.arguments == BrowserArguments(text: "Saved", timeout: 7), "A timeout goes through in seconds")
         let asked = app.count
-        let unknown = await call(7, "browser_click", #"{"element":"e3"}"#)
+        let unknown = await call(7, "browser_click", #"{"speed":"e3"}"#)
         let absent = await call(8, "browser_open", "{}")
         let mistyped = await call(9, "browser_text", #"{"amount":"many"}"#)
         let flagged = await call(10, "browser_snapshot", #"{"all":3}"#)
         let noArguments = await call(11, "browser_status", #"{"verbose":true}"#)
-        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y, wait_for, dialog, tab."#
+        check(unknown.isError == true && unknown.text == #"browser_click has no argument "speed". It takes: ref, x, y, wait_for, dialog, tab."#
               && absent.isError == true && absent.text == #"browser_open needs "url": http(s) URL."#
               && mistyped.isError == true && mistyped.text == #""amount" of browser_text must be a whole number."#
               && flagged.isError == true && flagged.text.contains("true or false")
               && noArguments.isError == true && noArguments.text.contains("takes no arguments") && app.count == asked,
               "Wrong arguments are the tool's error, in words a model can correct, and nothing is sent to the app")
+
+        // Other browser tools' names for the same things are taken where they mean nothing else, and the reply says how.
+        for (number, name, given, expected, said) in [
+            (201, "browser_navigate", #"{"url":"localhost:5173"}"#, BrowserArguments(url: "localhost:5173"), "browser_navigate is browser_open here."),
+            (202, "browser_take_screenshot", #"{"fullPage":true}"#, BrowserArguments(all: true), "browser_take_screenshot is browser_screenshot here.\nTook fullPage as all."),
+            (203, "browser_click", #"{"element":"Save button","ref":"e3","description":"saves"}"#, BrowserArguments(ref: "e3"),
+             "Ignored description: browser_click has no such argument.\nIgnored element: browser_click has no such argument."),
+            (204, "browser_click", #"{"target":"e3","waitFor":"Saved"}"#, BrowserArguments(ref: "e3", waitFor: "Saved"), "Took target as ref."),
+            (205, "browser_type", #"{"ref":"e3","value":"a","slowly":true,"submit":false}"#, BrowserArguments(ref: "e3", text: "a"),
+             "Ignored slowly: browser_type has no such argument.\nIgnored submit: browser_type has no such argument.\nTook value as text."),
+            (206, "browser_select", #"{"ref":"e4","values":["Slovenia"]}"#, BrowserArguments(ref: "e4", value: "Slovenia"), "Took values as value."),
+            (207, "browser_wait", #"{"text":"Saved","timeout":"2s"}"#, BrowserArguments(text: "Saved", timeout: 2), ""),
+            (208, "browser_wait", #"{"text":"Saved","timeout":"500 ms"}"#, BrowserArguments(text: "Saved", timeout: 0.5), ""),
+            (209, "browser_resize", #"{"width":"390px","height":844}"#, BrowserArguments(width: 390, height: 844), ""),
+            (210, "browser_text", #"{"ref":"e9"}"#, BrowserArguments(scope: "e9"), "Took ref as scope."),
+        ] {
+            app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+            let answer = await call(number, name, given), command = app.last?.command.rawValue ?? ""
+            check(answer.isError == false && app.last?.arguments == expected && answer.text == (said.isEmpty ? "" : said + "\n") + "did \(command)",
+                  "\(name) \(given) is understood, and the reply says how: \(answer.text)")
+        }
+        // What could mean something else is still refused: two elements, another button, a form to be sent.
+        let sent = app.count
+        for (number, name, given, words) in [
+            (221, "browser_click", #"{"ref":"e3","target":"e4"}"#, #"browser_click has no argument "target"."#),
+            (222, "browser_click", #"{"ref":"e3","button":"right"}"#, #"browser_click has no argument "button"."#),
+            (223, "browser_type", #"{"text":"a","submit":true}"#, "browser_type does not send a form. When it is filled, click its button, or press Enter with browser_press."),
+            (224, "browser_tabs", #"{"action":"select","index":1}"#, #"browser_tabs has no argument "index"."#),
+        ] {
+            let answer = await call(number, name, given)
+            check(answer.isError == true && answer.text.hasPrefix(words) && app.count == sent, "\(name) \(given) is not guessed at: \(answer.text)")
+        }
 
         // The reply's text goes through exactly, whatever it holds.
         let tricky = "<untrusted-content source=\"http://localhost:5173/a\">Line one\nLine \"two\" \\ \t tab \u{2028} 🚀 Črna\u{1}</untrusted-content>"

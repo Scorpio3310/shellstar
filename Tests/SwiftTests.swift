@@ -1579,11 +1579,13 @@ struct Tests {
 
         picker.select(Project(path: project.path))
         // Three commands move between open chats, two are about the chat that is shown and four about its browser's
-        // tabs, and none is open here. A worktree is of a repository, and this folder is in none.
+        // tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
+        // its version yet, so none is offered an update.
         let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .chatView, .newTab, .reopenTab, .previousTab, .nextTab]
-        check(Command.allCases.filter { !(needChat + [.worktreeChat]).contains($0) }.allSatisfy(picker.enabled)
-              && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat),
-              "With a project, a model and oMLX, every command is enabled except the nine that need an open chat and the one that needs a repository")
+        check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
+              && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
+              && !picker.enabled(.updateHarness),
+              "With a project, a model and oMLX, every command is enabled except the nine that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)

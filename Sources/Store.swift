@@ -332,6 +332,10 @@ struct Store {
         let chosen = ((try? read("harness")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return Harness.valid(chosen) ? chosen : config["TOOL"].flatMap { Harness.valid($0) ? $0 : nil } ?? Harness.standard
     }
+    /// Whether nothing says which harness is meant: none is chosen for new projects, in the config or for one of them.
+    var choosesNoHarness: Bool {
+        !fm.fileExists(atPath: file("harness").path) && config["TOOL"] == nil && harnesses().isEmpty
+    }
     func setTool(_ id: String) throws {
         guard Harness.valid(id) else { throw LauncherError.invalid }
         try locked { try write(id + "\n", "harness") }
@@ -624,6 +628,11 @@ struct Store {
     /// The engine of projects that have none of their own. A file that does not name one is oMLX.
     var engine: EngineKind {
         EngineKind(rawValue: ((try? read(Store.engine)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .standard
+    }
+    /// Whether nothing says which engine is meant: none is chosen for new projects or for one of them, and no model was
+    /// chosen on oMLX, which is the engine of all who chose none.
+    var choosesNoEngine: Bool {
+        !fm.fileExists(atPath: file(Store.engine).path) && engines().isEmpty && assignments().isEmpty && (config["MODEL"] ?? "").isEmpty
     }
     /// oMLX is written as no file at all, which is what every earlier version had.
     func setEngine(_ kind: EngineKind) throws {

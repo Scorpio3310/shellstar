@@ -36,7 +36,7 @@ struct ModelBrowser: View {
             ScrollViewReader { proxy in
                 List(state.options, selection: selection) { model in
                     HStack(spacing: 10) {
-                        Image(systemName: state.chosen?.id == model.id ? "checkmark.circle.fill" : "cpu")
+                        Image(systemName: state.chosen?.id == model.id ? "checkmark.circle.fill" : "cube")
                             .accessibilityLabel("Current model").accessibilityHidden(state.chosen?.id != model.id)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.id).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
@@ -76,12 +76,12 @@ struct ModelBrowser: View {
                 .overlay {
                     if state.options.isEmpty {
                         ContentUnavailableView(state.modelSearch.isEmpty ? state.catalog.message : "No Matching Models",
-                                               systemImage: "cpu")
+                                               systemImage: "cube")
                     }
                 }
             }
             Divider()
-            TierIssue(text: state.catalog.issue).padding([.top, .horizontal], 16)
+            TierIssue(text: state.catalog.need).padding([.top, .horizontal], 16)
             if !state.notice.isEmpty { Feedback(state: state).padding(.top, 12) }
             HStack {
                 if state.loadable, let model = highlighted {

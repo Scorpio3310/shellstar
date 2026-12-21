@@ -69,6 +69,10 @@ struct KeptChat: Codable, Equatable, Sendable {
     var surface: ChatSurface? = nil
     /// What its composer in the Chat view held: the words not sent yet and the queued messages.
     var composer: KeptComposer? = nil
+    /// What the chat was called, by its harness or by its first message.
+    var title: String? = nil
+    /// The mode it was in in the Chat view, by the harness's id for it ("auto-edit", "acceptEdits").
+    var mode: String? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -83,6 +87,8 @@ struct KeptChat: Codable, Equatable, Sendable {
             && (session.map(KeptChat.named) ?? true)
             && (surface != .chat || ChatSurface.offered(harness) && session != nil)
             && (composer?.sound ?? true)
+            && (title.map { printable($0) && $0.count <= 300 } ?? true)
+            && (mode.map { printable($0) && $0.count <= 200 && !$0.hasPrefix("-") } ?? true)
     }
 }
 

@@ -389,13 +389,20 @@ struct ChatAttachmentHandling: ViewModifier {
             }
             .animation(.easeOut(duration: 0.12), value: dropping)
             // Over the text field too, whose editor would take a file as its path: words still go to the field.
-            .overlay { ChatDropCatcher(conversation: conversation, dropping: $dropping) }
+            .overlay { ChatDropCatcher(conversation: conversation, dropping: $dropping, paste: paste) }
             .onChange(of: vision, initial: true) { conversation.vision = vision }
             .onChange(of: focused.wrappedValue, initial: true) { paste.focused = focused.wrappedValue }
             .onReceive(NotificationCenter.default.publisher(for: ChatAttachments.focusing)) { note in
                 if (note.object as AnyObject?) === conversation { focused.wrappedValue = true }
             }
-            .onAppear { paste.start(conversation) }
+            // The detail area shows one chat at a time, and this view stays for the next chat shown: the paste follows
+            // the chat it shows now, and only while it is the shown one.
+            .onChange(of: ObjectIdentifier(conversation), initial: true) { paste.start(conversation) }
+            .onAppear {
+                let terminals = state.terminals
+                paste.shown = { [weak terminals] in terminals?.shown?.conversation === $0 }
+                paste.start(conversation)
+            }
             .onDisappear { paste.stop() }
     }
 }
@@ -406,12 +413,19 @@ struct ChatAttachmentHandling: ViewModifier {
 struct ChatDropCatcher: NSViewRepresentable {
     let conversation: ChatSessionController
     @Binding var dropping: Bool
+    /// The composer's paste, told which window the composer is in.
+    var paste: ChatPasteMonitor? = nil
 
     final class Catcher: NSView {
         var conversation: ChatSessionController?
         var dropping: (Bool) -> Void = { _ in }
+        weak var paste: ChatPasteMonitor?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            paste?.window = window
+        }
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
         override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
             let takes = conversation != nil && ChatAttachments.takes(sender.draggingPasteboard)
@@ -434,6 +448,8 @@ struct ChatDropCatcher: NSViewRepresentable {
     }
     func updateNSView(_ catcher: Catcher, context: Context) {
         catcher.conversation = conversation
+        catcher.paste = paste
+        paste?.window = catcher.window
         let dropping = $dropping
         catcher.dropping = { if dropping.wrappedValue != $0 { dropping.wrappedValue = $0 } }
     }
@@ -450,11 +466,19 @@ extension View {
 /// ever. The text field's own paste takes words only, so the key is looked at before it gets there.
 @MainActor final class ChatPasteMonitor {
     var focused = false
-    private weak var conversation: ChatSessionController?
+    /// The conversation of the chat the composer shows now.
+    private(set) weak var conversation: ChatSessionController?
+    /// The composer's window. A paste goes to the composer only from there, and only while it is the key window: not
+    /// from Settings or another window, whose own field has the keyboard then.
+    weak var window: NSWindow?
+    /// Whether a conversation is the shown chat's. The composer of one that is not shown takes no paste, whatever its
+    /// focus said last.
+    var shown: (ChatSessionController) -> Bool = { _ in true }
     private var monitor: Any?
     /// The pasteboard read, for the checks.
     var pasteboard: () -> NSPasteboard = { .general }
 
+    /// Pastes go to `conversation` from now on: the composer shows its chat.
     func start(_ conversation: ChatSessionController) {
         self.conversation = conversation
         guard monitor == nil else { return }
@@ -469,13 +493,19 @@ extension View {
 
     /// Whether the key is a paste this takes, which it then does.
     func takes(_ event: NSEvent) -> Bool {
-        guard focused, let conversation, ChatAttachments.pastes(event), event.window == nil || event.window?.isKeyWindow == true,
-              let paste = ChatAttachments.paste(from: pasteboard()) else { return false }
+        guard focused, let conversation, shown(conversation), ChatAttachments.pastes(event),
+              Self.meant(pressed: event.window, composer: window), let paste = ChatAttachments.paste(from: pasteboard()) else { return false }
         switch paste {
         case .files(let urls): Task { await conversation.attach(urls) }
         case .picture(let data): Task { await conversation.attach(picture: data) }
         }
         return true
+    }
+
+    /// Whether a key pressed in the window `pressed` is for a composer in `composer`: the same window, and the key one.
+    /// A composer that is in no window takes a key that came from none, as the checks send it.
+    static func meant(pressed: NSWindow?, composer: NSWindow?) -> Bool {
+        pressed === composer && composer?.isKeyWindow != false
     }
 }
 

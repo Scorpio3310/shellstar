@@ -125,6 +125,107 @@ extension Tests {
         check(geese == ["In the Chat view", "In the terminal"], "Goose's list has the Chat view's conversations, not a helper's or a job's: \(geese)")
     }
 
+    /// A file written whole is taken for one the call made only where that is known: the agent says so, or the file was
+    /// not there as the call began. One written over is marked so, for Review not to send it to the Trash.
+    static func acpOverwrites() async throws {
+        func diff(_ old: String?) -> AcpJSON {
+            var block: [String: AcpJSON] = ["type": .string("diff"), "path": .string("/p/a.txt"), "newText": .string("new\n")]
+            if let old { block["oldText"] = .string(old) }
+            return .array([.object(block)])
+        }
+        let said = Acp.diffs(diff(nil)), there = Acp.diffs(diff(nil)) { _ in true }
+        check(said.first?.created == true && said.first?.overwritten == false && there.first?.created == false && there.first?.overwritten == true,
+              "acp: a diff without old text is a new file, unless the file was there as the call began")
+        let empty = Acp.diffs(diff("")), absent = Acp.diffs(diff("")) { _ in false }
+        check(empty.first.map { !$0.created && !$0.overwritten && $0.added == 1 && $0.removed == 0 } == true && absent.first?.created == true,
+              "acp: empty old text is a file that was there and empty, unless it was not there")
+        let input = AcpJSON.parse(#"{"path":"/p/README.md","file_text":"Hello\n"}"#)
+        let unknown = AcpHarness.diffs(input: input, output: nil), new = AcpHarness.diffs(input: input, output: nil) { _ in false }
+        let over = AcpHarness.diffs(input: input, output: nil) { _ in true }
+        check(unknown.first.map { !$0.created && $0.overwritten } == true && new.first.map { $0.created && !$0.overwritten } == true
+              && over.first.map { !$0.created && $0.overwritten } == true,
+              "acp: Goose's and Oh My Pi's write is a new file only where the file was not there")
+        check(DiffModel.writing("a", path: "/p/a").created && !DiffModel.writing("a", path: "/p/a").overwritten
+              && DiffModel.writing("a", path: "/p/a", previous: "b").created == false,
+              "A harness that knows a file is new still says so")
+
+        // The engine looks at the files as it first hears of a call.
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-overwrite-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        scratch.append(temp)
+        let kept = temp.appendingPathComponent("README.md").path, made = temp.appendingPathComponent("new.md").path
+        try Data("Old\n".utf8).write(to: URL(fileURLWithPath: kept))
+        func update(_ id: String, _ status: String, _ fields: String) -> AcpScript.Step {
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call\#(status == "pending" ? "" : "_update")","toolCallId":"\#(id)","kind":"edit","title":"write","status":"\#(status)"\#(fields)}}}"#)
+        }
+        let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#), .agent(hello),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1"}}"#),
+            .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Go"}]}}"#),
+            update("w1", "pending", #","rawInput":{"path":"\#(kept)","file_text":"New\n"}"#),
+            update("w1", "completed", ""),
+            update("w2", "pending", #","rawInput":{"path":"\#(made)","file_text":"Made\n"}"#),
+            update("w2", "completed", ""),
+            update("w3", "pending", #","content":[{"type":"diff","path":"\#(kept)","newText":"Said new\n"}]"#),
+            update("w3", "completed", ""),
+            .agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#),
+        ])
+        let engine = AcpEngine(harness: "goose") { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: temp.path, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        let chat = await watch.wait { $0.turns.last?.stop != nil }
+        let diffs = chat.turns.flatMap(\.items).compactMap { item -> DiffModel? in if case .tool(let call) = item.content { call.diffs.first } else { nil } }
+        check(diffs.map(\.path) == [kept, made, kept] && diffs.map(\.created) == [false, true, false] && diffs.map(\.overwritten) == [true, false, true],
+              "acp: a file that was there is written over, one that was not is made, whatever the agent says: \(diffs.map { ($0.created, $0.overwritten) })")
+        await engine.stop()
+    }
+
+    /// The launcher's stand-in for an agent omlx-cli has no word for is made by the script, which takes it away as it
+    /// ends, also when the agent never started.
+    static func acpStandInFolder() throws {
+        let script = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)
+        var functions = ""
+        for name in ["acp_stand_in", "drop_stand_in", "cleanup", "embedded_tool", "embedded_chat"] {
+            guard let start = script.range(of: "\n\(name)() {"), let end = script[start.upperBound...].range(of: "\n}\n") else {
+                return check(false, "acp: the launcher has \(name)")
+            }
+            functions += String(script[start.lowerBound ..< end.upperBound])
+        }
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-standin-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        scratch.append(temp)
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = ["-c", functions + """
+
+            PIPED=1; ENGINE=omlx; OMLX_CLI=/bin/omlx-cli; LAUNCHER=(/bin/omlx-cli); PIPE_WORDS=(acp); ACP_STAND_IN=""
+            acp_stand_in hermes
+            made=$ACP_STAND_IN; [ -x "$made/hermes" ] && printf 'made|'
+            case ":$PATH:" in *":$made:"*) printf 'path|' ;; esac
+            drop_stand_in; [ -e "$made" ] || printf 'gone|'
+            PIPE_WORDS=(); acp_stand_in hermes; printf '%s|' "${ACP_STAND_IN:-none}"
+            """]
+        process.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": temp.path]
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        check(said == "made|path|gone|none|", "acp: the stand-in's folder is made, on the PATH, and taken away: \(said)")
+        let left = (try? fm.contentsOfDirectory(atPath: temp.path)) ?? []
+        check(left.isEmpty, "acp: no folder of the stand-in is left: \(left)")
+        func body(_ name: String) -> String {
+            guard let start = functions.range(of: "\n\(name)() {"), let end = functions[start.upperBound...].range(of: "\n}\n") else { return "" }
+            return String(functions[start.lowerBound ..< end.upperBound])
+        }
+        let chat = body("embedded_chat")
+        check(body("cleanup").contains("\n  drop_stand_in\n") && !body("embedded_tool").contains("acp_stand_in")
+              && (chat.range(of: "acp_stand_in \"$TOOL\"").map { $0.lowerBound < (chat.range(of: "embedded_tool \"$@\"")?.lowerBound ?? chat.startIndex) } ?? false),
+              "acp: the script makes the stand-in before the tool runs beside it, and its exit takes it away")
+    }
+
     /// The folder's instructions reach Goose's agent on pipes through its Top Of Mind extension, after the person's own.
     static func acpGooseInstructions() throws {
         let script = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)

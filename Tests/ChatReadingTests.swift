@@ -119,6 +119,9 @@ extension Tests {
         let kept = ChatBlock.Kept()
         _ = ChatBlock.placed(chat.turns, kept: kept)
         check(ChatBlock.placed(chat.turns, kept: kept) == ChatBlock.placed(chat.turns), "The room is the same with the blocks kept")
+        var gone = ChatBlock.ending(ChatBlock.placed(chat.turns), phase: .ended(error: "Claude Code stopped (exit code 1)"))
+        ChatRhythm.settle(&gone)
+        check(gone.count == room.count + 1 && gone.last?.above == 14, "The card of a program that went stands apart from what is over it: \(String(describing: gone.last?.above))")
         let last = ChatBlock.of(chat.turns).last
         check(ChatRhythm.live(after: last) == 14 && ChatRhythm.live(after: ChatBlock.of([ChatTurn(id: "x", items: [chat.item("a")!])]).last) == 0,
               "The line of what goes on is the next step under steps")

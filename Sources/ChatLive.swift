@@ -277,3 +277,53 @@ struct ChatAskedAgo: View {
         return minutes < 60 ? "asked \(minutes) min ago" : "asked \(minutes / 60) h ago"
     }
 }
+
+// MARK: Coming back
+
+/// What waits at the column's end for someone who is not there: a card that asks, or how the turn that ended meanwhile
+/// went. The button to the latest says it.
+enum ChatBelow: Equatable, Sendable {
+    /// Nothing they don't know of.
+    case plain
+    case waiting, done, stopped, failed
+
+    /// `seen`: the turn whose end the person has had in view, once it was over.
+    static func of(_ last: ChatTurn?, running: Bool, asks: Bool, broke: Bool = false, seen: String?) -> ChatBelow {
+        if asks { return .waiting }
+        if broke { return .failed }
+        guard let last, !running, last.id != seen else { return .plain }
+        return switch last.stop {
+        case nil: .plain
+        case .endTurn: .done
+        case .cancelled, .maxTokens: .stopped
+        case .refusal, .error: .failed
+        }
+    }
+
+    var words: String? {
+        switch self {
+        case .plain: nil
+        case .waiting: "Waiting for You"
+        case .done: "Done"
+        case .stopped: "Stopped"
+        case .failed: "Failed"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .plain: "arrow.down"
+        case .waiting: "bell.fill"
+        case .done: "checkmark.circle.fill"
+        case .stopped: "stop.circle"
+        case .failed: "xmark.octagon.fill"
+        }
+    }
+    var ink: Color {
+        switch self {
+        case .waiting: ChatInk.warning
+        case .failed: ChatInk.critical
+        case .done: ChatColumn.added
+        case .plain, .stopped: ChatInk.secondary
+        }
+    }
+}

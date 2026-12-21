@@ -332,6 +332,13 @@ enum ChatRhythm {
         }
     }
 
+    /// Gives the program's end, which comes after the turns' blocks (`ChatBlock.ending`), its room.
+    static func settle(_ placed: inout [ChatBlock.Placed]) {
+        guard placed.count > 1 else { return }
+        let last = placed.count - 1
+        if placed[last].above == 0 { placed[last].above = gap(part(placed[last - 1].block), part(placed[last].block)) }
+    }
+
     /// The room over the line of what the turn does now: right under the steps it is the next of them.
     static func live(after block: ChatBlock?) -> CGFloat { gap(block.map(part), .step) }
 

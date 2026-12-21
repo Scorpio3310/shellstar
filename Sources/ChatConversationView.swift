@@ -236,7 +236,9 @@ struct ChatConversationView: View {
     private func shown(without plan: String?) -> Shown {
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
             let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
-            return ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup)
+            var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup)
+            ChatRhythm.settle(&all)
+            return all
         }
         var shown = Shown(placed: [], lined: conversation.running && conversation.turnBegan != nil
                           && ![.waitingApproval, .waitingQuestion].contains(conversation.status))
@@ -323,26 +325,36 @@ struct ChatConversationView: View {
     }
 }
 
-/// The round button over the composer while the person has scrolled up from the column's end: back to the latest.
-/// Lifted off the page as the composer is (`ChatLift`).
+/// The button over the composer while the person is away from the column's end: back to the latest. When something there
+/// is for them, a card that waits or the end of a turn, it says so. Lifted off the page as the composer is (`ChatLift`).
 struct ChatLatestButton: View {
+    var below = ChatBelow.plain
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.chatType) private var type
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.down")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(ChatInk.secondary)
-                .frame(width: 30, height: 30)
-                .background(ChatLift.ground, in: Circle())
-                .overlay(Circle().strokeBorder(ChatLift.edge, lineWidth: scheme == .dark ? 0.5 : 1))
-                .contentShape(Circle())
+            HStack(spacing: 6) {
+                if let words = below.words {
+                    Image(systemName: below.symbol).imageScale(.small).foregroundStyle(below.ink)
+                    Text(words).foregroundStyle(.primary)
+                }
+                Image(systemName: "arrow.down").font(.system(size: below == .plain ? 13 : 11, weight: .semibold)).foregroundStyle(ChatInk.secondary)
+            }
+            .font(type.stepFont.weight(.medium)).lineLimit(1).fixedSize()
+            .padding(.horizontal, below == .plain ? 0 : 12)
+            .frame(minWidth: 30, minHeight: 30)
+            .background(ChatLift.ground, in: Capsule())
+            .overlay(Capsule().strokeBorder(ChatLift.edge, lineWidth: scheme == .dark ? 0.5 : 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.12), radius: scheme == .dark ? 12 : 8, y: scheme == .dark ? 4 : 2)
         .help("Jump to the latest")
         .accessibilityLabel(Self.words)
+        .accessibilityValue(below.words ?? "")
+        .animation(ChatMotion.snappy, value: below)
     }
 
     static let words = "Jump to the Latest"

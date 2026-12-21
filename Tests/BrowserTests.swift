@@ -14,6 +14,8 @@ extension Tests {
         try await browserAsking(root)
         try await browserHandBack(root)
         try await browserSiteQuestion(root)
+        try await browserDialogs(root)
+        try await browserFiles(root)
         try await browserNetwork(root)
         try await browserControl(root)
         try await browserHelper(root)

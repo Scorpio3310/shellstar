@@ -3264,6 +3264,12 @@ final class PickerState {
             if !held { browsers.answer(chat.id, takingOver: event.keyCode != BrowserPress.continueKey) }
             return true
         }
+        // A page's own dialog, over the front tab, shows when neither question does.
+        if focus == .window, screen == .projects, let chat = terminals.shown, browsers.shown.contains(chat.id),
+           let dialog = BrowserDialogOverlay.shown(browsers, chat.id), BrowserPress.allows(event.keyCode) != nil {
+            if !held { browsers.pressDialog(chat.id, dialog, event.keyCode) }
+            return true
+        }
         if event.keyCode == 53 {
             // git cannot be called back, so the sheet that waits for it stays.
             if held || (screen == .worktree && worktreeBusy) { return true }

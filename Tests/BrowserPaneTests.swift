@@ -69,8 +69,9 @@ extension Tests {
               && BrowserPane.emptyLine(Harness.named("goose")).hasPrefix("Goose cannot use the browser"),
               "Before any page the pane says how pages are opened, in words for the harness at hand")
         check(BrowserPane.words(BrowserError.navigation("Could not connect to the server")) == "Could not connect to the server."
-              && BrowserPane.words(BrowserError.timeout("open")) == nil && BrowserPane.words(CancellationError()) == nil,
-              "A failed navigation is said in the engine's words. A slow page goes on loading and says so itself")
+              && BrowserPane.words(BrowserError.timeout("The page did not open within 5 minutes.")) == "The page did not open within 5 minutes."
+              && BrowserPane.words(CancellationError()) == nil,
+              "A failed navigation, and one that never answered, is said in the engine's words")
         let symbols = BrowserCommand.allCases.map(BrowserStepRow.symbol)
         check(Set(symbols).count == symbols.count && symbols.allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil },
               "Every command has a symbol of its own in the step list")

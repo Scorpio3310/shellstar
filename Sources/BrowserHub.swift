@@ -91,6 +91,8 @@ struct BrowserDoing: Sendable, Equatable {
     /// The sites the agent or a page wants to open that the person has to allow first, per chat: at most one per
     /// tab, the oldest first.
     private(set) var questions: [UUID: [BrowserApproval]] = [:]
+    /// The pages' dialogs that wait for the person, per chat, the oldest first. See `BrowserDialog`.
+    var dialogs: [UUID: [BrowserDialog]] = [:]
     /// The scope chosen in each open question, by the question's id, until it is answered: Allow and Return allow with
     /// it. A question with none chosen allows only this time.
     var scopes: [UUID: BrowserApproval.Answer] = [:]
@@ -132,10 +134,21 @@ struct BrowserDoing: Sendable, Equatable {
     /// The port of the model server on this Mac that the harnesses talk to. Their own banners show its address
     /// (Claude Code's "API Base URL"), and it is no page to open beside the chat. Nil when it is not known.
     @ObservationIgnored var modelPort: () -> Int? = { nil }
+    /// The system's panels for files, and the person's downloads on their way.
+    @ObservationIgnored var panels = BrowserPanels()
+    @ObservationIgnored var downloads: [ObjectIdentifier: BrowserDownload] = [:]
+    /// What was saved, by chat, for the pane to say for a moment.
+    var savedNotes: [UUID: String] = [:]
 
     /// False in the checks: every project then gets a store that keeps nothing on disk.
     let persistent: Bool
-    init(persistent: Bool = true) {
+    #if TESTING
+    /// The checks leave nothing in the person's Library, those of the whole window neither.
+    static let keeps = false
+    #else
+    static let keeps = true
+    #endif
+    init(persistent: Bool = BrowserHub.keeps) {
         self.persistent = persistent
         backing = persistent ? WebKitStores() : MemoryStores()
     }
@@ -231,6 +244,8 @@ struct BrowserDoing: Sendable, Equatable {
         }
         wire()
     }
+    /// The person has read why the browser could not start.
+    func dismissProblem() { problem = nil }
     /// Stops the socket, closes every tab and tells new chats there is no browser.
     func stop() {
         control?.stop()
@@ -307,6 +322,7 @@ struct BrowserDoing: Sendable, Equatable {
         for lane in lanes.removeValue(forKey: chat) ?? [] { lane.task.cancel() }
         let records = groups[chat]?.order ?? []
         for record in records { conclude(record, .deny, .closed) }
+        for record in records { dismissDialogs(record) }
         for record in records { record.end() }
         groups[chat] = nil
         questions[chat] = nil
@@ -326,6 +342,7 @@ struct BrowserDoing: Sendable, Equatable {
         refusals[chat] = nil
         calls[chat] = nil
         tabProblems[chat] = nil
+        savedNotes[chat] = nil
         addressFocus[chat] = nil
         notes[chat] = nil
         concludeClear(chat, false)
@@ -427,6 +444,7 @@ struct BrowserDoing: Sendable, Equatable {
         let page = record.page
         guard let url = Self.address(address, relativeTo: page.url) else { return "Type an address such as localhost:5173 or example.com." }
         guard Self.openable(url) else { return "Only web pages and files can be opened here." }
+        tabProblems[record.chat] = nil
         record.personal += 1
         defer { record.personal = max(0, record.personal - 1) }
         do {
@@ -437,11 +455,33 @@ struct BrowserDoing: Sendable, Equatable {
         }
     }
 
+    /// The person's page in a tab whose address nobody typed, such as a link's. The pane says why when it does not open.
+    func go(_ record: Record, _ url: URL) async {
+        guard let why = await navigate(record, to: url.absoluteString) else { return }
+        unopened(record, url, why)
+    }
+    /// A line in the pane about a page that did not open.
+    func unopened(_ record: Record, _ url: URL, _ why: String) {
+        guard isOpen(record) else { return }
+        tabProblems[record.chat] = "\(Self.display(url)) did not open. " + (why.hasSuffix(".") ? why : why + ".")
+    }
+    /// Reload in a tab's menu: the person's own step, in that tab.
+    func reload(_ chat: UUID, _ name: String) {
+        guard let record = groups[chat]?.record(name), let url = record.page.url else { return }
+        tabProblems[chat] = nil
+        record.personal += 1
+        Task {
+            defer { record.personal = max(0, record.personal - 1) }
+            do { try await record.page.reload(timeout: .seconds(20)) } catch { unopened(record, url, Self.reason(error)) }
+        }
+    }
+
     /// The person's own step from the pane: an address they typed, Back, Forward or Reload, in the front tab. Like
     /// `navigate`, it opens without a question, and so does wherever the page sends them on the way, such as a sign-in.
     func steer(_ chat: OpenChat, _ step: @MainActor (BrowserTab) async throws -> Void) async throws {
         prune()
         let record = front(chat)
+        tabProblems[chat.id] = nil
         record.personal += 1
         defer { record.personal = max(0, record.personal - 1) }
         try await step(record.tab)
@@ -476,6 +516,7 @@ struct BrowserDoing: Sendable, Equatable {
                 for approval in open { if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .off) } }
             }
             for chat in clearQuestions.keys { concludeClear(chat, false) }
+            for record in groups.values.flatMap(\.order) { dismissDialogs(record) }
             for chat in paused { unpause(chat) }
             expanded.removeAll()
             // Switched on again, every chat asks again.
@@ -542,7 +583,7 @@ struct BrowserDoing: Sendable, Equatable {
     func admit(_ url: URL, _ record: Record) async -> Bool {
         let project = record.tab.project
         // The person drives: what they open is their choice.
-        if owner(of: record.chat) == .user || record.personal > 0 { return true }
+        if owner(of: record.chat) == .user || record.isPersonal { return true }
         let site = Self.site(url)
         if Self.web(url), record.visit == site { return true }
         switch verdict(url, project, in: record.chat) {
@@ -617,7 +658,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
     }
     @discardableResult
-    private func refuse(_ record: Record, _ url: URL, _ reason: Refusal.Reason) -> Refusal {
+    func refuse(_ record: Record, _ url: URL, _ reason: Refusal.Reason) -> Refusal {
         serial += 1
         let chat = record.chat
         let refusal = Refusal(serial: serial, url: url, site: Self.web(url) ? Self.site(url) : Self.display(url), reason: reason,
@@ -689,6 +730,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         // Acting in a tab makes it the agent's, as it makes a tab a person's own.
         if changing, let record, !opener, request.command != .tabs { claim(record) }
+        if let record, !opener { expectDialogs(record, request) }
         record?.acting += changing ? 1 : 0
         defer { record?.acting -= changing ? 1 : 0 }
         // What it does now, for the mark and the pointer. A program's own `open` is not the agent's doing.
@@ -764,7 +806,7 @@ struct BrowserDoing: Sendable, Equatable {
         if !status, let record, (groups[chat]?.order.count ?? 0) >= 2 { head.append("Tab \(record.name).") }
         head += news(chat)
         // What happened meanwhile elsewhere, such as a clear in another chat, comes last.
-        return (head + lines + (notes.removeValue(forKey: chat) ?? [])).joined(separator: "\n")
+        return (head + lines + dialogNews(chat) + (notes.removeValue(forKey: chat) ?? [])).joined(separator: "\n")
     }
     /// What a call is, to tell the same one sent again.
     nonisolated static func signature(_ request: BrowserRequest) -> String {
@@ -839,6 +881,8 @@ struct BrowserDoing: Sendable, Equatable {
         default: break
         }
         guard let tab = record, tab.page.url != nil else { throw Stop(.failed, say.noPage) }
+        // A page that shows a dialog answers nothing. What the app itself keeps can still be read.
+        if ![.console, .network].contains(request.command) { try meetDialog(tab, say) }
         switch request.command {
         case .back, .forward, .reload: return try await history(request.command, arguments, chat, tab, say)
         case .snapshot: return try await snapshot(arguments, chat, tab, say)
@@ -878,6 +922,10 @@ struct BrowserDoing: Sendable, Equatable {
         if let agent, let line = viewportLine(agent) { lines.append(line) }
         lines.append(shown.contains(chat.id) ? "The browser shows beside the chat." : "The browser is hidden: \(say.tool(.show)) shows it to the person.")
         let several = (group?.order.count ?? 0) >= 2
+        for dialog in dialogs[chat.id] ?? [] {
+            lines.append("The page\(several ? " in \(dialog.tab)" : "") shows the person a dialog and answers nothing until they have answered it:")
+            lines.append(BrowserPolicy.untrusted(dialog.line, source: dialog.site))
+        }
         for approval in questions[chat.id] ?? [] {
             lines.append("Waiting for the person to allow \(approval.site)" + (several ? " in \(approval.tab)." : "."))
         }
@@ -1766,6 +1814,7 @@ struct BrowserDoing: Sendable, Equatable {
             return (.timeout, "The page did not finish in time\(Self.aside(words)). It may still be loading: wait for what you expect with \(say.tool(.wait)), or take a snapshot to see where it is.")
         case .navigation(let words):
             return (.failed, "The page could not be loaded\(Self.aside(words)). Check the address; a dev server has to be running first.")
+        case .dialog(let words): return (.failed, words)
         case .script(let words):
             return (.failed, "The page did not answer as expected\(Self.aside(words)). It may be changing: take a new snapshot and try again.")
         case .unsupported(let words):
@@ -1775,6 +1824,9 @@ struct BrowserDoing: Sendable, Equatable {
     /// Why `open` did not get there, with the address.
     private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech, sight: String? = nil) -> Error {
         switch error as? BrowserError {
+        // Not the server's doing.
+        case .navigation(let words)? where words.contains("only the person can"):
+            return Stop(.failed, "Could not open \(display(url))\(aside(words)).")
         case .navigation(let words)?:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)). If it is the project's dev server, check that it runs (start it in the terminal) and that the port is right.")
         case .timeout? where sight != nil:
@@ -1785,10 +1837,10 @@ struct BrowserDoing: Sendable, Equatable {
         }
     }
     /// For the pane: why the person's address did not open.
-    private static func reason(_ error: Error) -> String {
+    static func reason(_ error: Error) -> String {
         switch error as? BrowserError {
         case .navigation(let words)?, .timeout(let words)?, .script(let words)?, .unsupported(let words)?,
-             .noElement(let words)?, .staleRef(let words)?:
+             .noElement(let words)?, .staleRef(let words)?, .dialog(let words)?:
             return words.isEmpty ? "The page could not be opened." : clip(line(words), 200)
         case nil: return clip(line(error.localizedDescription), 200)
         }
@@ -2019,7 +2071,10 @@ extension BrowserHub {
             case .person:
                 return own ? "The person did not allow \(site). Do not try it again; if you need it, ask the person in the chat."
                            : "The page tried to open \(site), and the person did not allow it. It stayed where it was."
-            case .unanswered, .superseded:
+            case .superseded:
+                return own ? "Another page took the place of \(site) before the person had answered the question about it, so it was not opened. If you still need it, open it again."
+                           : "The page tried to open \(site), and then another page, so nobody was asked about it any more. It stayed where it was."
+            case .unanswered:
                 return own ? "Nobody answered the question to allow \(site) within \(BrowserHub.span(patience)), so it was not opened. Ask the person in the chat to allow it, then try again."
                            : "The page tried to open \(site), but nobody allowed it in time. It stayed where it was."
             case .off: return "The browser was switched off in Shellstar's Settings before \(site) could open. Go on without the browser."
@@ -2260,7 +2315,9 @@ extension BrowserHub {
     }
     nonisolated static func clip(_ text: String, _ most: Int) -> String { text.count <= most ? text : String(text.prefix(max(1, most - 1))) + "…" }
     nonisolated static func aside(_ words: String) -> String {
-        let words = clip(line(words), 200)
+        var words = clip(line(words), 200)
+        // The sentence around it has a full stop of its own.
+        if words.hasSuffix(".") { words.removeLast() }
         return words.isEmpty ? "" : ": \(words)"
     }
     /// `2 minutes`, `1 second`, `0.5 seconds`.

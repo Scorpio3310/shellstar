@@ -368,14 +368,18 @@ struct BrowserPane: View {
                         .padding(.top, -BrowserTabStrip.bleed).padding(.bottom, 8 - BrowserTabStrip.bleed)
                 }
                 BrowserDevServerBar(state: state, chat: chat)
-                if let problem = problem ?? hub.tabProblems[chat.id] {
+                if let problem = problem ?? hub.tabProblems[chat.id] ?? hub.problem {
                     BrowserProblem(text: problem) {
+                        if self.problem == nil, hub.tabProblems[chat.id] == nil { hub.dismissProblem() }
                         self.problem = nil
                         hub.tabProblems[chat.id] = nil
                     }
                     .modifier(BrowserBannerPlace())
-                } else if let notice {
-                    BrowserNotice(text: notice) { self.notice = nil }
+                } else if let notice = notice ?? hub.savedNotes[chat.id] {
+                    BrowserNotice(text: notice) {
+                        self.notice = nil
+                        hub.savedNotes[chat.id] = nil
+                    }
                         .modifier(BrowserBannerPlace())
                 }
                 Group {
@@ -402,6 +406,7 @@ struct BrowserPane: View {
                             .allowsHitTesting(!parts.approval)
                             .accessibilityHidden(parts.approval)
                         BrowserSiteQuestion(hub: hub, chat: chat)
+                        BrowserDialogOverlay(hub: hub, chat: chat)
                         BrowserScrollHint(hub: hub, chat: chat)
                             .opacity(parts.approval ? 0 : 1)
                             .allowsHitTesting(!parts.approval)
@@ -497,9 +502,9 @@ struct BrowserPane: View {
     static func words(_ error: Error) -> String? {
         guard let error = error as? BrowserError else { return nil }
         switch error {
-        case .navigation(let words), .unsupported(let words), .script(let words):
+        case .navigation(let words), .unsupported(let words), .script(let words), .dialog(let words), .timeout(let words):
             return words.isEmpty ? "Something went wrong." : words.hasSuffix(".") ? words : words + "."
-        case .timeout, .noElement, .staleRef: return nil
+        case .noElement, .staleRef: return nil
         }
     }
 

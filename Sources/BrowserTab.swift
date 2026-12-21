@@ -9,6 +9,8 @@ enum BrowserError: Error, Equatable {
     case noElement(String)
     case staleRef(String)
     case unsupported(String)
+    /// The page shows a dialog, or opens one after another, and answers nothing meanwhile.
+    case dialog(String)
 }
 
 /// The agent's pointer over the page. The engine moves it before every click and keystroke, so that the
@@ -45,7 +47,7 @@ enum BrowserError: Error, Equatable {
 /// A line of the page's console, or an uncaught error.
 struct BrowserConsoleLine: Codable, Sendable, Equatable {
     /// `log`, `info`, `warn`, `error`, `exception` for an uncaught error or rejected promise, or `dialog` for
-    /// what the browser answered or refused on the page's behalf: alerts, confirms, prompts, file choosers, downloads.
+    /// what the page asked of the browser and what came of it: alerts, confirms, prompts, file choosers, downloads.
     var level: String
     var text: String
     var time: Date
@@ -396,6 +398,8 @@ private enum Keys {
     /// Why a main-frame navigation was refused while this one waited.
     var refusal: String?
     var download: String?
+    /// What it opened is saved as a file: the tab stays where it was, and nothing went wrong.
+    var settled = false
     let begun = ContinuousClock.now
     init(_ target: WKNavigation?) { self.target = target }
 }
@@ -404,6 +408,9 @@ private enum Keys {
 private struct Unchecked: @unchecked Sendable {
     let value: Any?
 }
+
+/// Whether a script came back.
+@MainActor private final class Answered { var done = false }
 
 /// The answer of one script call, given once: by WebKit, or by the clock when the page does not answer.
 @MainActor private final class Answer {
@@ -447,11 +454,36 @@ private struct Unchecked: @unchecked Sendable {
     var newTab: ((URL, Bool) -> Bool)?
     /// A window the page's script opened asked to close.
     var closing: (() -> Void)?
+    /// The page opened a dialog: whoever has the browser answers it, and the page waits until then. Nil: nobody is
+    /// there, so an alert is closed and a question is answered Cancel.
+    var asks: ((BrowserDialog) async -> BrowserDialog.Answer)?
+    /// The page is about to be left: what it still asks is over.
+    var leaves: (() -> Void)?
+    /// The page's file field was clicked: whose page it is, and whether it takes several files, and folders. The files
+    /// the person chose, or nil.
+    var chooses: ((String, Bool, Bool) async -> [URL]?)?
+    /// Whether a file the page offers may be saved for the person, and the download that came of it: false when nobody
+    /// takes it. True with it: the person chose it in the page's menu.
+    var offers: (() -> Bool)?
+    var saves: ((WKDownload, Bool) -> Bool)?
+    /// The site wants a user name and password: its name, whether they would go unencrypted, and whether the last ones
+    /// were wrong.
+    var signs: ((String, Bool, Bool) async -> BrowserDialog.Answer)?
+    /// Whether the agent is at work in the tab.
+    var agents: (() -> Bool)?
+    /// What the person signed in with, by site, while the tab stays on it. Only in memory.
+    private var passes: [String: URLCredential] = [:]
+    /// The sites the person did not sign in to, until the next page.
+    private var unsigned: Set<String> = []
+    private var signing = false
+    /// Whether the page that is about to load is the person's own step.
+    var persons: (() -> Bool)?
     /// The tab a page opened this one from. Such a tab may close itself.
     private(set) var openedByPage = false
     /// The history and scroll position, kept by `close` for Reopen Closed Tab.
     private(set) var kept: Any?
     /// The person pressed a key or a button in the page a moment ago.
+    var lastActed: ContinuousClock.Instant? { surface.lastPersonEvent }
     var personLately: Bool { surface.lastPersonEvent.map { ContinuousClock.now - $0 < .seconds(1) } ?? false }
     private(set) var url: URL?
     private(set) var title = ""
@@ -536,6 +568,8 @@ private struct Unchecked: @unchecked Sendable {
     private var keylessGeneration: Int?
     private var eventNumber = 0
     private var lastCrash: ContinuousClock.Instant?
+    /// The tab is ending the page's process itself.
+    private var ending = false
     private var acceptedCertificates: Set<String> = []
     /// The icons of the origins the tab has shown, as their pages gave them, the newest last.
     private var icons: [Icon] = []
@@ -548,6 +582,32 @@ private struct Unchecked: @unchecked Sendable {
     /// and stay out of its requests and its console.
     private var iconAddresses: Set<String> = []
     private var iconLoads: Set<UInt64> = []
+    private var dialogs = Dialogs()
+
+    /// What the page that is there now did with dialogs. A page can open one after another without end, and does nothing
+    /// else meanwhile, not even going to another page.
+    private struct Dialogs {
+        /// The page they are of, by `generation`.
+        var page = -1
+        var count = 0
+        /// How many came one right after another, up to the last.
+        var streak = 0
+        /// Those on their way to an answer.
+        var open = 0
+        var last: ContinuousClock.Instant?
+        /// The person wants no more of them, or the page is being left.
+        var silent = false, leaving = false
+    }
+    /// From this many in a row on, the page's dialogs are answered slower, so that one that never ends does not hold up
+    /// the app.
+    static let freeDialogs = 10
+    static let dialogPause = Duration.milliseconds(250)
+    /// The page opens one dialog after another.
+    var loopsDialogs: Bool {
+        dialogs.page == generation && dialogs.streak > Self.freeDialogs && dialogs.last.map { ContinuousClock.now - $0 < .seconds(2) } == true
+    }
+    /// The page's further dialogs are not shown, until another page is there.
+    func silence() { dialogs.silent = true }
 
     convenience init(chat: UUID, project: String, store: WKWebsiteDataStore, name: String = "t1") {
         let configuration = WKWebViewConfiguration()
@@ -636,30 +696,69 @@ private struct Unchecked: @unchecked Sendable {
         guard let scheme = url.scheme?.lowercased(), Self.mainSchemes.contains(scheme) else {
             throw BrowserError.navigation(Self.schemeWords(url))
         }
+        await leave()
         let navigation: WKNavigation?
         if url.isFileURL {
             let folder = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL
             let inside = url.standardizedFileURL.path.hasPrefix(folder.path + "/")
             navigation = webView.loadFileURL(url, allowingReadAccessTo: inside ? folder : url.deletingLastPathComponent())
         } else {
-            navigation = webView.load(URLRequest(url: url))
+            navigation = webView.load(URLRequest(url: url, timeoutInterval: Self.interval(persons?() == true ? Self.patience : .seconds(60))))
         }
         try await follow(navigation, timeout: timeout)
     }
     func back(timeout: Duration = .seconds(10)) async throws {
         try usable()
         guard webView.canGoBack else { throw BrowserError.navigation("There is no earlier page to go back to.") }
+        await leave()
         try await follow(webView.goBack(), timeout: timeout)
     }
     func forward(timeout: Duration = .seconds(10)) async throws {
         try usable()
         guard webView.canGoForward else { throw BrowserError.navigation("There is no later page to go forward to.") }
+        await leave()
         try await follow(webView.goForward(), timeout: timeout)
     }
     func reload(timeout: Duration = .seconds(20)) async throws {
         try usable()
         guard webView.url != nil else { throw BrowserError.navigation("There is no page to reload.") }
+        await leave()
         try await follow(webView.reload(), timeout: timeout)
+    }
+    /// Brings back a tab's page with its history, as `kept` or `webView.interactionState` had it.
+    func restore(_ state: Any, timeout: Duration = .seconds(20)) async throws {
+        try usable()
+        webView.interactionState = state
+        try await follow(nil, timeout: timeout)
+    }
+    /// Before another page loads: what the page still asks is answered Cancel. One that asks on and on would never let
+    /// the next page come, so its process ends. A page that shows no dialog is left alone, and this does not wait.
+    private func leave() async {
+        guard dialogs.page == generation, let last = dialogs.last, dialogs.open > 0 || ContinuousClock.now - last < .seconds(2) else { return }
+        dialogs.leaving = true
+        leaves?()
+        guard await !answers(within: .milliseconds(600)), !closed else { return }
+        endProcess()
+        await until(.seconds(1)) { !self.ending }
+        ending = false
+    }
+    /// Whether the page gets to run a script at all.
+    private func answers(within limit: Duration) async -> Bool {
+        let answered = Answered()
+        webView.callAsyncJavaScript("return 1", arguments: [:], in: nil, in: Self.engineWorld) { _ in
+            MainActor.assumeIsolated { answered.done = true }
+        }
+        await until(limit) { answered.done }
+        return answered.done
+    }
+    /// Ends the page's web process, which WebKit starts again for the next page. False where WebKit has no such thing.
+    @discardableResult
+    private func endProcess() -> Bool {
+        let selector = NSSelectorFromString("_killWebContentProcessAndResetState")
+        guard webView.responds(to: selector) else { return false }
+        ending = true
+        webView.perform(selector)
+        return true
     }
 
     /// Waits until the page has loaded and its network has been quiet for a moment, at most `timeout`.
@@ -689,13 +788,26 @@ private struct Unchecked: @unchecked Sendable {
                     }
                 }
             }
-            answer.timer = Task { @MainActor in
-                try? await Task.sleep(for: Self.scriptLimit)
-                guard !Task.isCancelled else { return }
+            answer.timer = Task { @MainActor [weak self] in
+                let clock = ContinuousClock(), begun = clock.now
+                while clock.now - begun < Self.scriptLimit {
+                    // Often at first: most scripts have answered by then, and this is over.
+                    try? await Task.sleep(for: .milliseconds(clock.now - begun < .seconds(1) ? 100 : 500))
+                    guard !Task.isCancelled else { return }
+                    guard let self, let words = self.dialogWords else { continue }
+                    return answer.give(.failure(BrowserError.dialog(words)))
+                }
                 answer.give(.failure(BrowserError.timeout("The page's script did not answer within \(Self.span(Self.scriptLimit)).")))
             }
         }
         return result.value
+    }
+
+    /// Why the page answers no script now, when a dialog of its is the reason.
+    private var dialogWords: String? {
+        if loopsDialogs { return "The page opens one dialog after another and does nothing else meanwhile. Open another page, or ask the person." }
+        guard dialogs.open > 0, dialogs.last.map({ ContinuousClock.now - $0 > .milliseconds(100) }) == true else { return nil }
+        return "The page shows the person a dialog and answers nothing until they have answered it. Wait a moment, then try again."
     }
 
     // MARK: Input
@@ -1031,6 +1143,8 @@ private struct Unchecked: @unchecked Sendable {
         closed = true
         kept = webView.interactionState
         webView.stopLoading()
+        // A page that asks on and on would go on doing so with nobody there.
+        if loopsDialogs { endProcess() }
         iconRead?.cancel()
         observations.removeAll()
         surface.navigationDelegate = nil
@@ -1047,6 +1161,15 @@ private struct Unchecked: @unchecked Sendable {
         opening = nil
         newTab = nil
         closing = nil
+        asks = nil
+        leaves = nil
+        persons = nil
+        chooses = nil
+        offers = nil
+        saves = nil
+        signs = nil
+        agents = nil
+        passes.removeAll()
         let scripts = webView.configuration.userContentController
         scripts.removeAllScriptMessageHandlers()
         scripts.removeAllUserScripts()
@@ -1088,7 +1211,7 @@ private struct Unchecked: @unchecked Sendable {
 
     private func quiet(at now: ContinuousClock.Instant) -> Bool {
         // A page waiting for the person's answer is as settled as it gets for now.
-        if deciding > 0 { return true }
+        if deciding > 0 || dialogWords != nil { return true }
         if webView.isLoading || now - lastActivity < Self.quiet { return false }
         return !requests.values.contains { now - $0 < Self.longRequest }
     }
@@ -1104,14 +1227,27 @@ private struct Unchecked: @unchecked Sendable {
         changed?()
     }
 
+    /// How long the person's own page may take to answer, such as the first page of a dev server that compiles while a
+    /// model has the Mac busy. The toolbar shows that it loads, and has Stop.
+    static let patience = Duration.seconds(300)
+    private static func interval(_ duration: Duration) -> TimeInterval { duration / .seconds(1) }
+
     private func follow(_ navigation: WKNavigation?, timeout: Duration) async throws {
+        // The person waits as long as they like: the page is not stopped at the limit an agent's command has. Once it
+        // has come, that limit is how long what it does still counts as theirs.
+        let limit = persons?() == true ? max(timeout, Self.patience) : timeout
+        var came = false
         let watch = Watch(navigation)
         watches.append(watch)
         defer { watches.removeAll { $0 === watch } }
         let clock = ContinuousClock()
-        var deadline = clock.now + timeout, last = clock.now
+        var deadline = clock.now + limit, last = clock.now
         while true {
             let now = clock.now
+            if watch.committed, !came {
+                came = true
+                deadline = min(deadline, now + timeout)
+            }
             if deciding > 0 { deadline += now - last }
             last = now
             if watch.finished { break }
@@ -1126,11 +1262,11 @@ private struct Unchecked: @unchecked Sendable {
             if now >= deadline {
                 if watch.committed { break }
                 webView.stopLoading()
-                throw BrowserError.timeout("The page did not open within \(Self.span(timeout)).")
+                throw BrowserError.timeout("The page did not open within \(BrowserHub.span(limit)).")
             }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        let left = deadline - clock.now
+        let left = min(deadline - clock.now, timeout)
         if left > .zero { await settle(timeout: left) }
     }
 
@@ -1266,10 +1402,11 @@ private struct Unchecked: @unchecked Sendable {
         if level == "error" || level == "exception" { errorCount += 1 }
     }
 
-    private static func words(of error: Error) -> String {
+    static func words(of error: Error) -> String {
         if let error = error as? BrowserError {
             switch error {
-            case .timeout(let words), .navigation(let words), .script(let words), .noElement(let words), .staleRef(let words), .unsupported(let words):
+            case .timeout(let words), .navigation(let words), .script(let words), .noElement(let words), .staleRef(let words), .unsupported(let words),
+                 .dialog(let words):
                 return words
             }
         }
@@ -1294,7 +1431,8 @@ private struct Unchecked: @unchecked Sendable {
     private static func schemeWords(_ url: URL) -> String {
         "This browser opens http, https and file pages only, not \(url.scheme.map { $0 + ":" } ?? "addresses without a scheme") (\(short(url)))."
     }
-    private static func loopback(_ host: String) -> Bool {
+    /// Whether a host is this Mac by its loopback address or a name for it.
+    nonisolated static func loopback(_ host: String) -> Bool {
         let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" { return true }
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
@@ -1331,7 +1469,9 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard !closed, let url = action.request.url else { return .cancel }
         if action.shouldPerformDownload {
-            refuseDownload(url.lastPathComponent, main: action.targetFrame?.isMainFrame ?? true)
+            let main = action.targetFrame?.isMainFrame ?? true
+            if ["http", "https", "blob", "data"].contains(url.scheme?.lowercased() ?? ""), takesDownload(main: main) { return .download }
+            refuseDownload(url.lastPathComponent, main: main)
             return .cancel
         }
         // The person's ⌘-click or middle-click on a link opens it in a new tab, which asks about the page itself. A
@@ -1373,19 +1513,36 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         if response.isForMainFrame { served = response.response is HTTPURLResponse }
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
         guard !response.canShowMIMEType || disposition.lowercased().hasPrefix("attachment") else { return .allow }
+        if takesDownload(main: response.isForMainFrame) { return .download }
         refuseDownload(response.response.suggestedFilename ?? response.response.url?.lastPathComponent ?? "a file", main: response.isForMainFrame)
         return .cancel
     }
 
+    /// Whether a file that comes in place of a page is the person's to save.
+    private func takesDownload(main: Bool) -> Bool {
+        guard offers?() == true else { return false }
+        if main { for watch in watches { watch.settled = true } }
+        return true
+    }
     private func refuseDownload(_ name: String, main: Bool) {
-        record("dialog", "Download of \(name) cancelled: this browser does not download files.")
-        if main { for watch in watches { watch.download = "\(name) is a download, and this browser does not download files." } }
+        let name = BrowserDownload.name(name)
+        record("dialog", "Download of \(name) cancelled: only the person can download a file here, with a click in the page.")
+        if main { for watch in watches { watch.download = "\(name) is a download, and only the person can download files here. Ask them to click it if you need it." } }
+    }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { take(download) }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { take(download) }
+    /// Download Linked File and Download Image in the page's menu. Private: without it they do nothing.
+    @objc(_webView:contextMenuDidCreateDownload:)
+    func webView(_ webView: WKWebView, menuCreated download: WKDownload) { take(download, chosen: true) }
+    private func take(_ download: WKDownload, chosen: Bool = false) {
+        if closed || saves?(download, chosen) != true { download.cancel { _ in } }
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         current = navigation
         navigationBegun = .now
         served = false
+        unsigned.removeAll()
         for watch in watches where watch.target == nil || (watch.superseded && watch.target !== navigation) {
             watch.target = navigation
             watch.superseded = false
@@ -1400,6 +1557,8 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         requests.removeAll()
         if let navigationBegun { traffic.leftBehind(before: navigationBegun, at: .now) }
         for watch in watches where watch.target === navigation { watch.committed = true }
+        // Signed in to one site at a time.
+        if !passes.isEmpty { passes = passes.filter { $0.key.hasPrefix(Self.place(webView.url) + " ") } }
         activity()
         // The icon is the new page's origin's, as far as the tab knows it, until the page has loaded and says.
         iconRead?.cancel()
@@ -1429,11 +1588,17 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         // WebKit itself interrupted, for a refusal or a download, was called off rather than failed.
         let calledOff = Self.cancelled(error) || (error as NSError).domain == "WebKitErrorDomain"
         traffic.navigationFailed(calledOff ? nil : Self.words(of: error), keepNewest: current != nil && current !== navigation, at: .now)
-        if current === navigation { current = nil }
+        if current === navigation {
+            current = nil
+            // Stopped while the site still asks who the person is.
+            if signing { leaves?() }
+        }
         var followed = false
         for watch in watches where watch.target === navigation {
             followed = true
-            if let words = watch.download ?? watch.refusal {
+            if watch.settled {
+                watch.finished = true
+            } else if let words = watch.download ?? watch.refusal {
                 watch.failure = .navigation(words)
             } else if Self.cancelled(error) {
                 // Another navigation took its place, or loading was stopped.
@@ -1457,6 +1622,11 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         current = nil
         requests.removeAll()
         traffic.abandon(at: .now)
+        if ending {
+            ending = false
+            refresh()
+            return
+        }
         for watch in watches where watch.failure == nil { watch.failure = .navigation("The page stopped working (its web process ended). Reload it to try again.") }
         // One reload brings a page back from a crash; a page that keeps crashing is left for the person to see.
         let now = ContinuousClock.now
@@ -1481,10 +1651,47 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             return (.useCredential, URLCredential(trust: trust))
         }
         if [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM].contains(space.authenticationMethod) {
-            record("dialog", "\(space.host) asked for a user name and password: cancelled.")
-            return (.cancelAuthenticationChallenge, nil)
+            return await signIn(challenge)
         }
         return (.performDefaultHandling, nil)
+    }
+    /// A site's question for a user name and password: the person's to answer, for the page they open and what it loads
+    /// from its own site. The agent's loads get no answer, not even one the person gave before. Without an answer the
+    /// site shows what it has for that, as in any browser.
+    private func signIn(_ challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let space = challenge.protectionSpace, site = space.port == 443 || space.port == 80 ? space.host : "\(space.host):\(space.port)"
+        let place = Self.place(space.protocol, space.host, space.port), key = "\(place) \(space.realm ?? "")"
+        // The page's own site: another one, asked for a picture, would have the person type a password for it here.
+        let own = !space.isProxy() && place == Self.place(webView.url)
+        func refused() -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            record("dialog", "\(site) asked for a user name and password: cancelled.")
+            return (.cancelAuthenticationChallenge, nil)
+        }
+        guard own, let signs else { return refused() }
+        let again = challenge.previousFailureCount > 0
+        if again { passes[key] = nil }
+        // One question for all that the page loads at once.
+        deciding += 1
+        defer { deciding -= 1 }
+        while signing { try? await Task.sleep(for: .milliseconds(30)) }
+        guard !closed, !unsigned.contains(key) else { return refused() }
+        if let pass = passes[key], agents?() == false { return (.useCredential, pass) }
+        signing = true
+        let answer = await signs(site, space.protocol?.lowercased() != "https" && !Self.loopback(space.host), again)
+        signing = false
+        guard !closed, case .signIn(let user, let password) = answer else {
+            unsigned.insert(key)
+            return refused()
+        }
+        let pass = URLCredential(user: user, password: password, persistence: .none)
+        passes[key] = pass
+        return (.useCredential, pass)
+    }
+    /// A server: `https://example.com:443`.
+    private static func place(_ scheme: String?, _ host: String, _ port: Int) -> String { "\(scheme?.lowercased() ?? "")://\(host.lowercased()):\(port)" }
+    private static func place(_ url: URL?) -> String {
+        guard let url, let host = url.host(percentEncoded: false) else { return "" }
+        return place(url.scheme, host, url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80))
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
@@ -1500,22 +1707,74 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
-        record("dialog", "alert \(Self.quoted(message)) answered OK")
+        _ = await ask(.alert, message, "", frame)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        record("dialog", "confirm \(Self.quoted(message)) answered OK")
-        return true
+        await ask(.confirm, message, "", frame) != .cancel
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo) async -> String? {
-        record("dialog", "prompt \(Self.quoted(prompt)) answered \(Self.quoted(defaultText ?? ""))")
-        return defaultText ?? ""
+        switch await ask(.prompt, prompt, defaultText ?? "", frame) {
+        case .text(let text): text
+        case .ok: defaultText ?? ""
+        case .cancel, .signIn: nil
+        }
+    }
+
+    /// The answer to a dialog of the page's: from whoever has the browser (`asks`). A page that is being left, or whose
+    /// dialogs the person wants no more of, gets Cancel.
+    private func ask(_ kind: BrowserDialog.Kind, _ message: String, _ standard: String, _ frame: WKFrameInfo) async -> BrowserDialog.Answer {
+        guard !closed else { return .cancel }
+        if dialogs.page != generation { dialogs = Dialogs(page: generation) }
+        dialogs.count += 1
+        // A person or an agent takes longer to make the page ask again than a page that asks in a loop.
+        dialogs.streak = dialogs.last.map { ContinuousClock.now - $0 < .milliseconds(100) } == true ? dialogs.streak + 1 : 1
+        let row = dialogs.streak, unseen = dialogs.silent || dialogs.leaving
+        let dialog = BrowserDialog(kind: kind, site: site(of: frame), message: String(message.prefix(BrowserDialog.longest)),
+                                   standard: String(standard.prefix(BrowserDialog.longest)), again: dialogs.count > 1)
+        dialogs.open += 1
+        dialogs.last = .now
+        activity()
+        let person = asks != nil
+        var answer = BrowserDialog.Answer.cancel
+        if !unseen, let asks { answer = await asks(dialog) }
+        let quick = dialogs.last.map { ContinuousClock.now - $0 < Self.dialogPause } == true
+        if quick, unseen || row > Self.freeDialogs { try? await Task.sleep(for: Self.dialogPause) }
+        // Another page may be there by now, with dialogs of its own.
+        if dialogs.page == generation { dialogs.open = max(0, dialogs.open - 1) }
+        dialogs.last = .now
+        activity()
+        guard !closed else { return .cancel }
+        if row <= Self.freeDialogs {
+            let said = switch (kind, answer) {
+            case (.alert, _): person && !unseen ? "closed" : "not shown"
+            case (_, .cancel): unseen ? "not shown, answered Cancel" : "answered Cancel"
+            // What the person wrote in a prompt is theirs: it is not written down.
+            default: "answered OK"
+            }
+            record("dialog", dialog.line + " " + said)
+        } else if row == Self.freeDialogs + 1 {
+            record("dialog", "More dialogs of this page are not listed here.")
+        }
+        return answer
+    }
+    /// Who a dialog is from, for its title: the site of the part of the page that opened it, or a file's name.
+    private func site(of frame: WKFrameInfo) -> String {
+        let origin = frame.securityOrigin
+        if !origin.host.isEmpty {
+            let host = origin.host.contains(":") && !origin.host.hasPrefix("[") ? "[\(origin.host)]" : origin.host
+            return origin.port > 0 ? "\(host):\(origin.port)" : host
+        }
+        if let page = webView.url, page.isFileURL { return page.lastPathComponent }
+        return "This page"
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
-        record("dialog", "File chooser cancelled: this browser does not upload files.")
+        if let files = await chooses?(site(of: frame), parameters.allowsMultipleSelection, parameters.allowsDirectories), !closed { return files }
+        record("dialog", agents?() == false ? "File chooser closed: no file was chosen."
+                                            : "File chooser cancelled: only the person can choose a file. Ask them to click it if you need one.")
         return nil
     }
 

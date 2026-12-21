@@ -676,6 +676,37 @@ extension Tests {
         await press(enter)
         let handle = await commandSoon { await sent().last == "send Ask @nobody" }
         check(handle, "An @ that matches no file shows no list, and Return sends: \(await sent())")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+
+        // A picture still being made ready goes with the message: Return waits for it (review of 21 December: Medium 5).
+        let count = await sent().count
+        let picture = ChatAttachment(path: folder + "/shot.png", kind: .image)
+        await typed("What is in this picture?")
+        ChatAdding.add(to: conversation) { try? await Task.sleep(for: .milliseconds(500)); conversation.add([picture]) }
+        await press(enter)
+        let early = await sent().count
+        check(early == count && conversation.draft == "What is in this picture?", "Return waits for a picture that is on its way: \(await sent())")
+        let went = await commandSoon { await sent().last == "send What is in this picture?" && conversation.attachments.isEmpty }
+        _ = await commandSoon { conversation.messages.count > count }
+        var carried: [ChatAttachment] = []
+        if case .user(let message)? = conversation.messages.last?.item.content { carried = message.attachments }
+        check(went && carried == [picture], "and the message goes with it, once: \(await sent()), \(carried.map(\.title))")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        // One that could not be added keeps the message in the composer, which says why.
+        await typed("And in this one?")
+        ChatAdding.add(to: conversation) { try? await Task.sleep(for: .milliseconds(300)); conversation.add([], refused: ["shot.png is not a picture."]) }
+        await press(enter)
+        _ = await commandSoon { !ChatAdding.busy(conversation) }
+        try? await Task.sleep(for: .milliseconds(150))
+        let kept = await sent().count == count + 1
+        check(kept && conversation.draft == "And in this one?" && conversation.attachmentNote != nil,
+              "Without the picture the message stays in the composer: \(await sent())")
+        conversation.attachmentNote = nil
+
+        await typed("Ask @nobody")
+        await press(enter)
         // While a turn runs nothing can be written again: Up brings back the last message's words.
         _ = await commandSoon { conversation.status == .working }
         await typed("")

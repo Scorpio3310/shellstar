@@ -322,6 +322,11 @@ struct ChatComposer: View {
     /// Sends the message, or queues it while a turn runs. A message that is a command of the menu's does what the
     /// command does, with the words after it: `/rename Cart fix`.
     private func enter() {
+        // A picture just pasted goes with it.
+        if ChatAdding.busy(conversation) {
+            Task { if await ChatAdding.done(conversation) { enter() } }
+            return
+        }
         if conversation.attachments.isEmpty, let typed = ChatSlashMenu.split(conversation.draft),
            let command = conversation.commands.first(where: { $0.named(typed.name) }) {
             perform(command, arguments: typed.arguments)
@@ -348,7 +353,34 @@ struct ChatComposer: View {
         panel.prompt = "Add"
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
-        Task { await conversation.attach(urls) }
+        ChatAdding.add(to: conversation) { await conversation.attach(urls) }
+    }
+}
+
+/// Files and pictures on their way into a composer. A picture takes a moment to be made ready, a screenshot of a large
+/// screen a quarter of a second, and Return in that moment waits for it: the message went without the picture.
+@MainActor enum ChatAdding {
+    /// How many are on their way, by conversation. The work holds its conversation, so none takes another's place.
+    private static var running: [ObjectIdentifier: Int] = [:]
+
+    /// Begins to add to the conversation's composer.
+    static func add(to conversation: ChatSessionController, _ work: @escaping @MainActor () async -> Void) {
+        let id = ObjectIdentifier(conversation)
+        running[id, default: 0] += 1
+        Task {
+            await work()
+            running[id] = running[id].flatMap { $0 > 1 ? $0 - 1 : nil }
+            withExtendedLifetime(conversation) {}
+        }
+    }
+    static func busy(_ conversation: ChatSessionController) -> Bool { running[ObjectIdentifier(conversation)] != nil }
+
+    /// Waits until everything on its way is there. Whether the message can go then: not when something could not be
+    /// added, which the composer says, nor when the person went on writing.
+    static func done(_ conversation: ChatSessionController) async -> Bool {
+        let draft = conversation.draft
+        while busy(conversation) { try? await Task.sleep(for: .milliseconds(20)) }
+        return conversation.attachmentNote == nil && conversation.draft == draft
     }
 }
 

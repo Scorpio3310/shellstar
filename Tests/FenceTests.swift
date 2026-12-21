@@ -338,6 +338,9 @@ extension Tests {
         for offline in [false, true] {
             var world = try await fenceWorld(root.appendingPathComponent(offline ? "held-offline" : "held"))
             world.plan.offline = offline
+            // The account's own home folder is shut as well, as it is for a chat: where macOS's service refuses another
+            // program's settings, `defaults` reads their file there.
+            world.plan.account = Fence.account
             let held = try await fenceTry(world, ways, fenced: true)
             let out = ways.map(\.0).filter { held.found[$0] != false }
             check(out.isEmpty, "Every one of \(ways.count) ways out is refused\(offline ? " with Block Internet" : ""). Got through: " + (out.isEmpty ? "none" : out.joined(separator: ", ")))

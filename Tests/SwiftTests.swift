@@ -5587,8 +5587,11 @@ extension Tests {
         let spawner = try open(spawning)
         check(await until { screen(spawner).contains("SPAWNING") } && !gone(number(spawning, "worker")) && number(spawning, "late") == nil,
               "A chat whose helper waits for the shell to go before it starts one more process")
+        let closedFrom = clock.now
         await terminals.closeAll()
-        check(number(spawning, "late") != nil && gone(number(spawning, "late")) && gone(number(spawning, "worker")) && terminals.chats.isEmpty,
+        let helped = number(spawning, "late")
+        check(helped != nil, "The helper started one more process while its chat was being closed, which took \(clock.now - closedFrom)")
+        check(gone(helped) && gone(number(spawning, "worker")) && terminals.chats.isEmpty,
               "What is started while a chat is closing is ended with it, also after the shell that named the chat's processes has gone")
 
         // A program that goes on printing while it is told to end, and takes no word for it. macOS holds a

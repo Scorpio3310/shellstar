@@ -142,7 +142,8 @@ enum HookWiring {
     static func opencode(plugin file: String, existing: String?) -> String? {
         var config: [OrderedJSON.Member] = []
         if let existing, !existing.allSatisfy(\.isWhitespace) {
-            guard case .object(let members)? = OrderedJSON.parse(existing) else { return nil }
+            // With comments and trailing commas too, as OpenCode reads it.
+            guard case .object(let members)? = OpenCodeRules.parse(existing) else { return nil }
             config = members
         }
         var plugins: [OrderedJSON] = []

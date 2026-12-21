@@ -255,6 +255,7 @@ struct ChatPanelView: View {
     let insert: (String) -> Void
     let close: () -> Void
 
+    /// At most: beside the browser, as wide as the composer it hangs over.
     static let width: CGFloat = 440
 
     var body: some View {
@@ -312,7 +313,7 @@ struct ChatPanelCard<Accessory: View, Content: View, Foot: View>: View {
                 .font(.callout)
                 .padding(.horizontal, 14).frame(height: 42)
         }
-        .frame(width: ChatPanelView.width)
+        .frame(maxWidth: ChatPanelView.width)
         .chatPopoverCard()
     }
 }
@@ -347,7 +348,7 @@ struct ChatPermissionsPanel: View {
     var body: some View {
         ChatPanelCard(symbol: "hand.raised", title: "Permissions") {
             if conversation.capabilities.modes {
-                ChatModeMenu(state: state, conversation: conversation)
+                ChatModeMenu(state: state, conversation: conversation, current: conversation.permissionMode)
                     .padding(.horizontal, 4)
                     .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
             }

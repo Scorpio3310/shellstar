@@ -766,6 +766,10 @@ struct Tests {
                 try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "harnessupdates" {
+                try renderHarnessUpdates(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "approval" {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -975,6 +979,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "attach" { try await chatAttachments(temp); return }
         // SHELLSTAR_TEST_ONLY=chatonce runs the checks of what a chat does once, with everything it was given, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatonce" { try await chatOnce(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "live" { try await harnessLive(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
@@ -1797,6 +1803,8 @@ struct Tests {
         try await chatAttachments(temp)
         chatSyntax()
         try await chatOnce(temp)
+        try await harnessUpdates(temp)
+        try await harnessLosses(temp)
         try await instructions(temp)
         try await security(temp)
         try harnessTables(temp)

@@ -3,7 +3,7 @@ import Synchronization
 
 // MARK: Where the chat's model and the person's own proxy are
 
-/// Where a chat's engine listens. What goes there is the local model's, which never goes through the chat's proxy.
+/// Where a chat's engine listens. What goes there is the model's, which never goes through the chat's proxy.
 struct NetEngine: Sendable, Equatable {
     var host: String
     var port: Int
@@ -14,7 +14,16 @@ struct NetEngine: Sendable, Equatable {
     func serves(_ address: String, _ port: Int) -> Bool {
         guard port == self.port else { return false }
         let asked = NetEngine.bare(address), mine = NetEngine.bare(host)
-        return asked == mine || (NetFlow.local(asked) && NetFlow.local(mine))
+        return asked == mine || (ChatNetwork.loopback(asked) && ChatNetwork.loopback(mine))
+    }
+    /// Why a chat with Block Internet can't have this engine: its server is not on this Mac, or is named in a way that
+    /// takes a look-up, which the block refuses as well. Nil when the chat can reach it.
+    /// `running`: the chat runs without it, and goes on as it is.
+    static func outside(_ engine: (any Engine)?, running: Bool = false) -> String? {
+        guard let place = engine.flatMap(of), !ChatNetwork.here(place.host) else { return nil }
+        return "Block Internet lets a chat reach only this Mac, and this chat's model is at \(place.host), "
+            + (running ? "so it was not switched on. Choose a model on this Mac first."
+                : "so the chat was not started. Turn Block Internet off for it, or choose a model on this Mac.")
     }
     /// A host without the brackets of an IPv6 address, in small letters.
     static func bare(_ host: String) -> String {
@@ -69,6 +78,26 @@ struct NetUpstream: Sendable, Equatable {
         let port = url.port ?? 1080
         guard (1 ... 65535).contains(port) else { return nil }
         return (NetEngine.bare(host), port)
+    }
+
+    /// A proxy that the person's shell files name for a chat's programs.
+    enum Theirs: Equatable {
+        /// The chat's proxy hands its connections on to it.
+        case chain(NetUpstream)
+        /// The chat's proxy can't: the chat keeps it, and goes around the chat's own. What it is, for the person to read.
+        case leave(String)
+    }
+    /// What can be done with a value of HTTPS_PROXY or one like it, and of NO_PROXY. Nil for an empty one.
+    static func theirs(_ value: String, bypass: String) -> Theirs? {
+        let text = value.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        if let (host, port) = address(text) {
+            return .chain(NetUpstream(host: host, port: port, bypass: bypass.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }))
+        }
+        let scheme = text.range(of: "://").map { text[..<$0.lowerBound].lowercased() } ?? "http"
+        if scheme.hasPrefix("socks") { return .leave("a SOCKS proxy") }
+        if scheme == "https" { return .leave("a proxy over HTTPS") }
+        return .leave(text.contains("@") ? "a proxy with a password" : "a proxy \(appName) can't use")
     }
 
     /// The person's proxy variables, as the app was started with them. When the app runs in a watched chat, they are
@@ -127,6 +156,8 @@ final class ChatNetwork: Sendable, Equatable {
         /// The chat's shell started, and the chat ended.
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
         var ended: @Sendable (ChatNetwork) -> Void = { _ in }
+        /// The chat's programs keep a proxy of the person's instead of this one, and what that is.
+        var apart: @Sendable (UUID, String) -> Void = { _, _ in }
     }
 
     /// The variables that send a program's connections to the proxy, as the programs read them.
@@ -138,11 +169,15 @@ final class ChatNetwork: Sendable, Equatable {
     /// The app's word to the launcher script, which puts the variables back just before the harness starts, after
     /// the person's shell files ran (see `network_proxy` in Shellstar.command).
     static let proxyVariable = "SHELLSTAR_NET_PROXY", bypassVariable = "SHELLSTAR_NET_NO_PROXY"
+    /// Where the script asks this proxy what to do with one of the person's own (see `Core.learn`).
+    static let upstreamPath = "/upstream"
     /// The app's words to the script, which no chat may take from the app's own environment.
     static let words: Set<String> = [proxyVariable, bypassVariable]
 
     let port: Int
     let setup: Setup
+    /// This run of the chat, which the history keeps apart from the chat's other runs in the same row.
+    let run = UUID()
     private let core: Core
 
     /// Starts listening at once, on a random port of 127.0.0.1.
@@ -150,9 +185,14 @@ final class ChatNetwork: Sendable, Equatable {
         let listener = try BenchProxy.listen()
         port = listener.port
         self.setup = setup
-        core = Core(listener: listener.fd, port: listener.port, setup: setup)
+        core = Core(listener: listener.fd, port: listener.port, setup: setup, run: run)
         let core = core
         Thread.detachNewThread { core.accepting() }
+        // A model elsewhere is reached around the proxy, and a connection seen there has only its address: the name is
+        // looked up once, so that the connection is known for the model's.
+        if let host = setup.engine.map({ NetEngine.bare($0.host) }), !Self.numeric(host), !Self.loopback(host) {
+            Thread.detachNewThread { core.remember(setup.resolve(host), for: host) }
+        }
     }
     deinit { core.stop() }
     static func == (a: ChatNetwork, b: ChatNetwork) -> Bool { a === b }
@@ -240,30 +280,49 @@ final class ChatNetwork: Sendable, Equatable {
             /// Address → the name it was looked up for, the newest at the end of `order`.
             var names: [String: String] = [:]
             var order: [String] = []
+            /// The person's own proxy, which connections go on through: as the app knows it, or as their shell files say.
+            var upstream: NetUpstream?
+            /// A program has used the proxy, or the launcher has said which one the person has: it is settled.
+            var settled = false
+            /// A pipe that wakes the thread that takes connections.
+            var wake: (Int32, Int32)?
         }
         static let most = 256
         static let rememberedNames = 4_096
         let listener: Int32
         let port: Int
         let setup: Setup
+        let run: UUID
         let state = Mutex(State())
 
-        init(listener: Int32, port: Int, setup: Setup) {
+        init(listener: Int32, port: Int, setup: Setup, run: UUID) {
             self.listener = listener
             self.port = port
             self.setup = setup
+            self.run = run
+            var ends: [Int32] = [-1, -1]
+            if pipe(&ends) == 0 {
+                for end in ends { Wire.prepare(end) }
+                state.withLock { $0.wake = (ends[0], ends[1]) }
+            }
+            state.withLock { $0.upstream = setup.upstream }
         }
 
         func stop() {
             state.withLock { state in
                 state.stopped = true
                 for socket in state.sockets { shutdown(socket, SHUT_RDWR) }
+                if let wake = state.wake { _ = write(wake.1, [1], 1) }
             }
         }
 
+        /// Takes connections until the chat ends. It sleeps until one comes or `stop` wakes it.
         func accepting() {
+            let wake = state.withLock { $0.wake }
             while !state.withLock({ $0.stopped }) {
-                guard Wire.wait(listener, Int16(POLLIN), 0.2) else { continue }
+                var polls = [pollfd(fd: listener, events: Int16(POLLIN), revents: 0), pollfd(fd: wake?.0 ?? -1, events: Int16(POLLIN), revents: 0)]
+                // Without the pipe it looks for the end itself.
+                guard poll(&polls, 2, wake == nil ? 200 : -1) > 0, polls[0].revents != 0 else { continue }
                 let client = accept(listener, nil, nil)
                 guard client >= 0 else { continue }
                 Wire.prepare(client)
@@ -285,6 +344,10 @@ final class ChatNetwork: Sendable, Equatable {
                 }
             }
             close(listener)
+            state.withLock { state in
+                if let wake = state.wake { close(wake.0); close(wake.1) }
+                state.wake = nil
+            }
         }
 
         /// A socket of a connection under way, which the chat's end shuts down. False once the chat has ended.
@@ -301,7 +364,7 @@ final class ChatNetwork: Sendable, Equatable {
         }
 
         /// What a name was looked up as, for the socket observer. Not this Mac's own addresses, which many names share.
-        private func remember(_ addresses: [String], for host: String) {
+        func remember(_ addresses: [String], for host: String) {
             guard !ChatNetwork.loopback(host), !addresses.contains(NetEngine.bare(host)) else { return }
             state.withLock { state in
                 for address in addresses where !ChatNetwork.loopback(address) {
@@ -318,6 +381,7 @@ final class ChatNetwork: Sendable, Equatable {
         static func answer(_ status: Int, _ text: String) -> [UInt8] {
             let body = Array((text + "\n").utf8)
             let reason = switch status {
+            case 200: "OK"
             case 400: "Bad Request"
             case 403: "Forbidden"
             case 502: "Bad Gateway"
@@ -403,15 +467,21 @@ final class ChatNetwork: Sendable, Equatable {
             }
             var buffer: [UInt8] = []
             guard case .found(let end) = Wire.head(client, &buffer, limit: 64 << 10, patience: 60) else { return }
-            guard let head = BenchProxy.Head.parse(buffer[..<end]), head.words.count == 3, head.words[2].hasPrefix("HTTP/1."),
-                  let target = Core.target(head) else {
+            let head = BenchProxy.Head.parse(buffer[..<end]).flatMap { $0.words.count == 3 && $0.words[2].hasPrefix("HTTP/1.") ? $0 : nil }
+            var early = Array(buffer[(end + 4)...])
+            if let head, head.words[0] == "POST", head.words[1] == ChatNetwork.upstreamPath {
+                let length = min(head.value("content-length").flatMap { Int($0) } ?? 0, 16 << 10)
+                while early.count < length, let more = Wire.receive(client, patience: 5) { early += more }
+                return learn(client, String(decoding: early.prefix(length), as: UTF8.self), chat: chat)
+            }
+            guard let head, let target = Core.target(head) else {
                 return refuse(client, 400, "The chat's proxy takes CONNECT, and plain HTTP requests in absolute form.")
             }
-            let early = Array(buffer[(end + 4)...])
-            var flow = NetFlow(id: NetworkWatch.newID(), chat: chat, started: started, host: target.host,
+            let upstream = state.withLock { $0.settled = true; return $0.upstream }
+            var flow = NetFlow(id: NetworkWatch.newID(), chat: chat, run: run, started: started, host: target.host,
                                address: ChatNetwork.joined(target.host, target.port), port: target.port, seenBy: .proxy, chain: origin.chain,
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
-            if setup.blocked(chat) && !ChatNetwork.loopback(target.host) && setup.engine?.serves(target.host, target.port) != true {
+            if setup.blocked(chat) && !ChatNetwork.here(target.host) {
                 refuse(client, 403, "Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable.")
                 flow.outcome = .blocked
                 flow.ended = Date()
@@ -420,7 +490,7 @@ final class ChatNetwork: Sendable, Equatable {
             }
 
             // The far end: the person's proxy, or the host itself.
-            let through = setup.upstream.flatMap { $0.bypasses(target.host) ? nil : $0 }
+            let through = upstream.flatMap { $0.bypasses(target.host) ? nil : $0 }
             let remote: Int32
             switch open(target, through: through) {
             case .connected(let fd, let address):
@@ -482,6 +552,28 @@ final class ChatNetwork: Sendable, Equatable {
             setup.report(flow)
         }
 
+        /// The launcher script, just before the harness starts, says which proxy the person's shell files name: its address
+        /// in the first line and what goes around it in the second. The answer is "use" when the chat's own proxy takes the
+        /// chat's connections, and hands them on to that one; "leave" when it can't, and the person's stays as it is. A chat
+        /// with Block Internet always uses its own, which refuses what leaves the Mac: another proxy would not.
+        private func learn(_ client: Int32, _ text: String, chat: UUID) {
+            let lines = text.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            var leave: String?
+            if !setup.blocked(chat), let theirs = NetUpstream.theirs(lines[0], bypass: lines.count > 1 ? lines[1] : "") {
+                state.withLock { state in
+                    // Once, and before any program of the chat has connected: no program sends the others elsewhere.
+                    guard !state.settled else { return }
+                    state.settled = true
+                    switch theirs {
+                    case .chain(let upstream): state.upstream = upstream
+                    case .leave(let what): leave = what
+                    }
+                }
+            }
+            if let leave { setup.apart(chat, leave) }
+            refuse(client, 200, leave == nil ? "use" : "leave")
+        }
+
         enum Opened {
             case connected(Int32, String)
             case failed(NetOutcome, String)
@@ -489,7 +581,8 @@ final class ChatNetwork: Sendable, Equatable {
         /// A connection to the host, or to the person's proxy, trying each address the name has.
         private func open(_ target: Target, through: NetUpstream?) -> Opened {
             let host = through?.host ?? target.host, port = through?.port ?? target.port
-            let addresses = ChatNetwork.numeric(host) ? [host] : setup.resolve(host)
+            // This Mac's own names go to its loopback address, whatever a look-up would say.
+            let addresses = ChatNetwork.numeric(host) ? [host] : ChatNetwork.loopback(host) ? ["127.0.0.1", "::1"] : setup.resolve(host)
             guard !addresses.isEmpty else {
                 return .failed(.refused, through == nil ? "No such host: \(host)." : "The proxy this Mac uses (\(host)) could not be found.")
             }
@@ -500,38 +593,71 @@ final class ChatNetwork: Sendable, Equatable {
             return .failed(.refused, "\(host) refused the connection, or did not answer.")
         }
 
-        /// Carries bytes both ways until both sides are done, and tells of the connection at most once a second.
+        /// One way of a connection: what was read at one end and the other has not taken yet.
+        private struct Way {
+            var bytes = [UInt8](repeating: 0, count: 65536)
+            var start = 0, end = 0
+            /// The end it reads from may still send.
+            var open = true
+            var holds: Bool { start < end }
+
+            /// Reads what is there. False when the connection is broken.
+            mutating func fill(from fd: Int32) -> Bool {
+                let count = bytes.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+                if count < 0 { return errno == EINTR || errno == EAGAIN }
+                (start, end) = (0, count)
+                if count == 0 { open = false }
+                return true
+            }
+            /// Hands on what the other end takes now, and says how much. Nil when the connection is broken.
+            mutating func empty(into fd: Int32) -> Int? {
+                let count = bytes.withUnsafeBytes { write(fd, $0.baseAddress! + start, end - start) }
+                if count < 0 { return errno == EINTR || errno == EAGAIN ? 0 : nil }
+                start += count
+                return count
+            }
+        }
+        /// Carries bytes both ways until both sides are done, and tells of the connection at most once a second. Neither way
+        /// waits for the other: an end that is busy sending, and takes nothing meanwhile, is still read from.
         private func relay(_ client: Int32, _ remote: Int32, _ flow: inout NetFlow) {
-            var clientOpen = true, remoteOpen = true
-            var buffer = [UInt8](repeating: 0, count: 65536)
+            for fd in [client, remote] { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
+            var out = Way(), back = Way()
             let clock = ContinuousClock()
-            var told = clock.now, changed = false
-            while clientOpen || remoteOpen {
-                var polls: [pollfd] = []
-                if clientOpen { polls.append(pollfd(fd: client, events: Int16(POLLIN), revents: 0)) }
-                if remoteOpen { polls.append(pollfd(fd: remote, events: Int16(POLLIN), revents: 0)) }
-                let ready = poll(&polls, nfds_t(polls.count), 1000)
-                if ready < 0 && errno != EINTR { break }
-                for item in polls where item.revents != 0 {
-                    let fromClient = item.fd == client
-                    let count = read(item.fd, &buffer, buffer.count)
-                    if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
-                    if count <= 0 {
-                        // That side has finished sending: the other is told, and may still answer.
-                        if fromClient { clientOpen = false; shutdown(remote, SHUT_WR) } else { remoteOpen = false; shutdown(client, SHUT_WR) }
-                        if count < 0 { clientOpen = false; remoteOpen = false }
-                        continue
-                    }
-                    guard Wire.send(fromClient ? remote : client, Array(buffer[0 ..< count]), within: 300) else {
-                        clientOpen = false; remoteOpen = false
-                        break
-                    }
-                    if fromClient { flow.sent += Int64(count) } else { flow.received += Int64(count) }
-                    changed = true
+            var told = clock.now, moved = told, changed = false
+            func events(_ reads: Way, _ writes: Way) -> Int16 {
+                (reads.open && !reads.holds ? Int16(POLLIN) : 0) | (writes.holds ? Int16(POLLOUT) : 0)
+            }
+            /// One end is ready: what the other way holds goes into it, and what it has is read and handed on.
+            func turn(_ fd: Int32, _ other: Int32, reads: inout Way, writes: inout Way, sent: inout Int64, received: inout Int64) -> Bool {
+                if writes.holds {
+                    guard let count = writes.empty(into: fd) else { return false }
+                    received += Int64(count)
                 }
-                if changed, clock.now - told >= .seconds(1) {
+                if reads.open, !reads.holds {
+                    guard reads.fill(from: fd) else { return false }
+                    // That side has finished sending: the other is told, and may still answer.
+                    if !reads.open { shutdown(other, SHUT_WR) }
+                    if reads.holds {
+                        guard let count = reads.empty(into: other) else { return false }
+                        sent += Int64(count)
+                    }
+                }
+                return true
+            }
+            while out.open || back.open || out.holds || back.holds {
+                let wants = (events(out, back), events(back, out)), before = flow.sent + flow.received
+                // An end nothing is wanted of is left out: poll would tell of its hanging up again and again.
+                var polls = [pollfd(fd: wants.0 == 0 ? -1 : client, events: wants.0, revents: 0),
+                             pollfd(fd: wants.1 == 0 ? -1 : remote, events: wants.1, revents: 0)]
+                if poll(&polls, 2, 1000) < 0 && errno != EINTR { break }
+                if polls[0].revents != 0 { guard turn(client, remote, reads: &out, writes: &back, sent: &flow.sent, received: &flow.received) else { break } }
+                if polls[1].revents != 0 { guard turn(remote, client, reads: &back, writes: &out, sent: &flow.received, received: &flow.sent) else { break } }
+                let now = clock.now
+                if flow.sent + flow.received != before { changed = true; moved = now }
+                if now - moved >= .seconds(300), out.holds || back.holds { break }
+                if changed, now - told >= .seconds(1) {
                     setup.report(flow)
-                    told = clock.now
+                    told = now
                     changed = false
                 }
             }
@@ -555,12 +681,19 @@ final class ChatNetwork: Sendable, Equatable {
         }
     }
 
-    /// This Mac's own address: `localhost`, or a loopback address by its number. Not a name that only starts like one.
+    /// This Mac's own address: `localhost` and names under it, a loopback address by its number, or `0.0.0.0`, which
+    /// servers print and a connection takes to this Mac. Not a name that only starts like one.
     static func loopback(_ host: String) -> Bool {
         let name = NetEngine.bare(host)
-        if name == "localhost" || name == "::1" { return true }
+        if name == "localhost" || name.hasSuffix(".localhost") || name == "::1" || name == "::" || name == "0.0.0.0" { return true }
         var address = in_addr()
         return inet_pton(AF_INET, name, &address) == 1 && UInt32(bigEndian: address.s_addr) >> 24 == 127
+    }
+    /// This Mac by its number or as `localhost`: loopback, or an address one of its own interfaces has now, which the
+    /// sandbox of Block Internet lets through as well.
+    static func here(_ host: String) -> Bool {
+        let name = NetEngine.bare(host)
+        return loopback(name) || numeric(name) && NetSockets.ownAddresses().contains(name)
     }
 
     /// An address by its number, which needs no looking up.

@@ -4,11 +4,13 @@ import SwiftUI
 // MARK: What a chat sends and gets over the network
 
 /// One connection a chat's programs made, or tried to make: the harness, a tool of it, a command the agent ran, or
-/// the chat's local model. Only where it went and how much: never what was in it.
+/// the way to the chat's model. Only where it went and how much: never what was in it.
 struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// Unique in this run of the app. The history gives its own.
     var id: Int64
     var chat: UUID
+    /// The run of the chat it belongs to: a chat may start again in its row (see `ChatNetwork.run`). Nil: its only one.
+    var run: UUID? = nil
     var started: Date
     /// Nil while it is open.
     var ended: Date? = nil
@@ -36,14 +38,18 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     var process: String { chain.last ?? "" }
     /// The host, or the address when there is none.
     var name: String { host ?? address }
-    /// Left the Mac: anything but the chat's own engine on this Mac and other local addresses.
-    var online: Bool { cause != .model && !NetFlow.local(host ?? address) }
+    /// Left the Mac: anything but this Mac's own addresses. The chat's model counts too when its server is elsewhere.
+    var online: Bool { !NetFlow.local(host ?? address) }
+    /// To the chat's model, on another computer.
+    var modelElsewhere: Bool { cause == .model && online }
+    /// Its cause as the chip says it.
+    var why: String { modelElsewhere ? NetCause.modelElsewhere : cause.label }
 
-    /// Loopback, as the proxy and the sandbox let through.
+    /// This Mac itself, with or without a port: loopback by its number or its name, one of the Mac's own addresses, or
+    /// its own name. Not a name that only starts like one: `127.example.com` is somewhere else.
     static func local(_ host: String) -> Bool {
-        if host == "::1" || host.hasPrefix("[::1]") { return true }
-        let bare = host.split(separator: ":").first.map(String.init) ?? host
-        return bare == "localhost" || bare.hasPrefix("127.")
+        let name = NetEngine.bare(NetworkHistory.hostOnly(host))
+        return ChatNetwork.here(name) || !name.isEmpty && name == NetSockets.ownName
     }
 }
 
@@ -57,7 +63,7 @@ enum NetSource: String, Sendable, Codable {
 
 /// Why a connection was made, as the history and the tab group it.
 enum NetCause: Sendable, Equatable, Hashable, Codable {
-    /// To the chat's engine: the local model.
+    /// To the chat's engine: the model.
     case model
     /// The harness's own: telemetry, an update check, a model list, a plugin install. The words say which, when known.
     case harness(String?)
@@ -92,6 +98,8 @@ enum NetCause: Sendable, Equatable, Hashable, Codable {
         case .unknown: "Unknown"
         }
     }
+    /// The chip's words for a model on another computer.
+    static let modelElsewhere = "Model · remote"
 }
 
 enum NetOutcome: Sendable, Equatable, Codable {
@@ -112,9 +120,11 @@ struct NetSummary: Sendable, Equatable {
     var received: Int64 = 0
     /// Attempts Block Internet stopped.
     var blocked = 0
-    /// To and from the local model, which never leaves the Mac.
+    /// To and from the chat's model.
     var modelSent: Int64 = 0
     var modelReceived: Int64 = 0
+    /// Where the model is, when it is not on this Mac: then it is among the hosts and the bytes above as well.
+    var modelHost: String? = nil
     /// Connections that went around the proxy.
     var direct = 0
 }
@@ -153,7 +163,11 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var tabs: Set<UUID> = []
     /// The chats that run without a proxy of their own, whose connections the app does not see: started while Watch
     /// Network Traffic was off, or when their proxy could not start.
-    var unwatched: Set<UUID> = []
+    var unwatched: Set<UUID> = [] {
+        didSet { for chat in oldValue.subtracting(unwatched) { reasons[chat] = nil } }
+    }
+    /// Why, for a chat whose reason is its own.
+    var reasons: [UUID: String] = [:]
     /// Starts the chat again with Block Internet and Quiet as given: either one changes how the chat's programs are
     /// started, so switching restarts the chat. Set by the window.
     @ObservationIgnored var restart: (@MainActor (UUID, _ blocked: Bool, _ quiet: Bool) -> Void)?
@@ -210,7 +224,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
             if flow.cause == .model {
                 result.modelSent += flow.sent
                 result.modelReceived += flow.received
-                continue
+                if flow.online { result.modelHost = NetworkHistory.hostOnly(flow.name) }
             }
             guard flow.online else { continue }
             hosts.insert(flow.name)

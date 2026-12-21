@@ -24,6 +24,8 @@ extension PickerState {
             networkRestarts[id] = NetworkRestart(switches: switches)
             return
         }
+        // It could not reach its model, so it goes on as it runs.
+        if blocked, let outside = NetEngine.outside(chat.engine ?? engine, running: true) { notice = outside; return }
         // In Chat mode the program starts again in the Chat view, on the same conversation, made with the new switches.
         if chat.conversation != nil {
             Task { await switchInChat(chat, switches) }
@@ -51,11 +53,17 @@ extension PickerState {
     /// stays in the Chat view. A chat that is to be kept off the internet starts again only once the sandbox is known
     /// to hold here.
     private func switchInChat(_ chat: OpenChat, _ switches: NetSwitches) async {
-        if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
+        if switches.blocked, let problem = await blockProblem(chat.engine ?? engine) { notice = problem; return }
         guard chat.conversation != nil, terminals.chats.contains(where: { $0 === chat }) else { return }
         network.set(chat.id, switches)
         networkRestarts[chat.id] = nil
         await chat.restartChat()
+    }
+    /// Why a chat can't run with Block Internet, in a sentence, and is not started: its model is not on this Mac, or the
+    /// sandbox does not hold here. Nil when it can.
+    func blockProblem(_ engine: any Engine) async -> String? {
+        if let outside = NetEngine.outside(engine) { return outside }
+        return await NetworkBlock.ready()
     }
     /// The switches asked for a running chat no longer wait for its next start.
     func unswitch(_ id: UUID?) {

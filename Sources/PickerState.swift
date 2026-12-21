@@ -2471,7 +2471,8 @@ final class PickerState {
                     let switched = replacing.flatMap { networkRestarts.removeValue(forKey: $0.id) }
                     let switches = switched?.switches ?? self.switches(replacing: replacing)
                     // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
-                    if switches.blocked, let problem = await NetworkBlock.ready() { notice = problem; return }
+                    // Nor does one start whose model it could then not reach.
+                    if switches.blocked, let problem = await blockProblem(runs) { notice = problem; return }
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,

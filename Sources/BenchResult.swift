@@ -25,6 +25,13 @@ struct BenchMac: Equatable, Sendable, Codable {
                         macOS: "\(version.majorVersion).\(version.minorVersion)" + (version.patchVersion > 0 ? ".\(version.patchVersion)" : ""),
                         power: power(), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
     }
+    /// Whether the Mac has a lid, which puts it to sleep when it is closed with no display attached.
+    static let lid: Bool = {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0) != nil
+    }()
     /// Whether the Mac runs on its adapter or its battery. A Mac without a battery runs on power.
     static func power() -> String? {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -184,6 +191,25 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
         return suite.tasks.filter { !left.contains($0) }.map(repeats(of:)).reduce(0, +) * harnesses.count * models.count
     }
     var done: Int { Set(counted.map(cell(of:))).count }
+
+    /// The version a run's harness had: its own, or in a result from before runs kept it the one the result began with.
+    func version(of run: BenchRun) -> String? { run.version ?? harnesses.first { $0.id == run.harness }?.version }
+    func engineVersion(of run: BenchRun) -> String? { run.engineVersion ?? setup.version }
+    /// The versions a harness's runs that count were made with, each with how many, in the order they came. More than
+    /// one where the harness changed between them.
+    func versions(of harness: String) -> [(version: String, runs: Int)] { Self.grouped(runs(of: harness).compactMap(version(of:))) }
+    var engineVersions: [(version: String, runs: Int)] { Self.grouped(counted.compactMap(engineVersion(of:))) }
+    private static func grouped(_ versions: [String]) -> [(version: String, runs: Int)] {
+        versions.reduce(into: []) { found, version in
+            if let index = found.firstIndex(where: { $0.version == version }) { found[index].runs += 1 } else { found.append((version, 1)) }
+        }
+    }
+    /// A harness's version as the exports say it: "1.10.0", or "1.10.0 and 1.11.0" where it changed.
+    func versionText(of harness: String) -> String? {
+        let ran = versions(of: harness).map(\.version)
+        return ran.isEmpty ? harnesses.first { $0.id == harness }?.version : BenchAdvisor.list(ran)
+    }
+    var engineVersionText: String? { engineVersions.isEmpty ? setup.version : BenchAdvisor.list(engineVersions.map(\.version)) }
 }
 
 // MARK: The store
@@ -228,6 +254,8 @@ struct BenchArchive: Sendable {
     static func valid(_ id: String) -> Bool {
         !id.isEmpty && id.count <= 80 && id.unicodeScalars.allSatisfy { ("a" ... "z").contains($0) || ("A" ... "Z").contains($0) || ("0" ... "9").contains($0) || $0 == "-" }
     }
+    /// How many results there are, those that do not read too.
+    var count: Int { ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".json") }.count }
     func load(_ id: String) -> BenchResult? {
         guard Self.valid(id), let data = try? Data(contentsOf: file(id)) else { return nil }
         return try? Self.decoder.decode(BenchResult.self, from: data)
@@ -787,9 +815,20 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
     var fewestRuns: Int { perTask.values.map(\.runs).min() ?? 0 }
     var mostRuns: Int { perTask.values.map(\.runs).max() ?? 0 }
     /// Seconds per task solved, counting the time of the runs that failed: success against speed in one figure, as a
-    /// person who tries again feels it. Nil when it solved nothing.
-    var perSolved: Double? { passed > 0 ? wall / Double(passed) : nil }
-    var tokensPerSolved: Double? { passed > 0 ? tokens.map { $0 / Double(passed) } : nil }
+    /// person who tries again feels it. Each task weighs the same, as in `rate`. Nil when it solved nothing.
+    var perSolved: Double? { passed > 0 ? once.map { $0.wall / $0.solved } ?? wall / Double(passed) : nil }
+    var tokensPerSolved: Double? {
+        guard passed > 0, let tokens else { return nil }
+        return once.map { $0.tokens / $0.solved } ?? tokens / Double(passed)
+    }
+    /// The seconds, tokens and tasks solved as if each task had run once, by the means of its runs. Only where some
+    /// tasks ran more often than others, as after Repeat the Close Calls, which repeats those that go either way.
+    var once: Once?
+    struct Once: Equatable, Sendable {
+        var wall = 0.0
+        var tokens = 0.0
+        var solved = 0.0
+    }
 
     /// A row per harness; for a result of several models, a row per model and harness, model by model. With a model
     /// given, that model's rows.
@@ -808,7 +847,8 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
             row.total = runs.count
             row.passed = runs.filter { $0.outcome == .passed }.count
             // A task on two models is two tasks.
-            row.perTask = BenchStats.tally(runs) { model == nil && result.matrix ? result.model(of: $0) + "|" + $0.task : $0.task }
+            func task(_ run: BenchRun) -> String { model == nil && result.matrix ? result.model(of: run) + "|" + run.task : run.task }
+            row.perTask = BenchStats.tally(runs, key: task)
             row.bounds = BenchStats.interval(row.perTask).map { Bounds(low: $0.low, high: $0.high) }
             row.medianPassed = BenchStats.median(runs.filter { $0.outcome == .passed }.map(\.wall))
             row.medianAll = BenchStats.median(runs.filter { $0.outcome != .timeout }.map(\.wall))
@@ -845,6 +885,14 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
             row.wall = runs.map(\.wall).reduce(0, +)
             let served = runs.compactMap(\.server)
             row.tokens = !runs.isEmpty && served.count == runs.count ? Double(served.map { $0.prompt + $0.completion }.reduce(0, +)) : nil
+            if row.fewestRuns < row.mostRuns {
+                row.once = runs.reduce(into: BenchSummary.Once()) { once, run in
+                    let share = 1 / Double(row.perTask[task(run)]?.runs ?? 1)
+                    once.wall += run.wall * share
+                    once.tokens += Double(run.server.map { $0.prompt + $0.completion } ?? 0) * share
+                    once.solved += run.outcome == .passed ? share : 0
+                }
+            }
             let measured = runs.filter { $0.regression != nil }, broke = measured.filter { ($0.regression ?? 0) > 0 }
             row.measured = measured.count
             row.regressions = broke.count
@@ -874,6 +922,8 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
 // MARK: Words
 
 enum BenchFormat {
+    /// What a program said, as a sentence among others.
+    static func sentence(_ words: String) -> String { words.last.map { ".!?…".contains($0) } ?? true ? words : words + "." }
     /// "3 min 10 s", "42 s", "1 h 05 min".
     static func duration(_ seconds: Double?) -> String {
         guard let seconds, seconds.isFinite, seconds >= 0 else { return "–" }
@@ -994,7 +1044,7 @@ enum BenchExport {
                       "limit", "model_peak_bytes", "harness_peak_bytes", "mac_peak_bytes", "pressure", "swap_growth_bytes", "thermal",
                       "contended", "files_changed", "lines_added", "lines_removed", "error",
                       "model", "target_passed", "target_total", "keep_passed", "keep_total", "regression", "test_runs", "ended_green",
-                      "done_while_red", "elided", "loops", "solved_at_s"].joined(separator: ",")]
+                      "done_while_red", "elided", "loops", "solved_at_s", "harness_version", "engine_version"].joined(separator: ",")]
         for run in result.runs {
             let target = run.verdict.group("target"), keep = run.verdict.group("keep")
             let cells: [Any?] = [run.task, run.harness, run.repeat, run.order, run.outcome.rawValue, run.score.map { String(format: "%.3f", $0) },
@@ -1007,7 +1057,7 @@ enum BenchExport {
                                  run.memory.swapGrowth, run.thermal, run.contended, run.diff?.files, run.diff?.added, run.diff?.removed, run.error,
                                  result.model(of: run), target?.tests, target?.total, keep?.tests, keep?.total, run.regression,
                                  run.testUse?.runs, run.testUse?.endedGreen, run.testUse?.doneWhileRed, run.elided, run.loops,
-                                 number(run.solvedAt)]
+                                 number(run.solvedAt), result.version(of: run), result.engineVersion(of: run)]
             lines.append(cells.map(field).joined(separator: ","))
         }
         lines.append("")
@@ -1021,7 +1071,7 @@ enum BenchExport {
                       "runs_tests_known", "ran_tests", "ended_green", "done_while_red", "harness_peak_bytes", "pass_k", "pass_all_k",
                       "pass_any_k", "pass_k_tasks", "tasks", "runs_per_task"].joined(separator: ","))
         for row in BenchSummary.make(result) {
-            let version = result.harnesses.first { $0.id == row.harness }?.version
+            let version = result.versionText(of: row.harness)
             let cells: [Any?] = [row.harness, version, row.passed, row.total, number(row.rate), number(row.interval?.low),
                                  number(row.interval?.high), number(row.medianPassed), number(row.medianAll), number(row.prompt),
                                  number(row.cached), number(row.completion), number(row.requests), number(row.invalid),
@@ -1047,10 +1097,10 @@ enum BenchExport {
             + (result.mac.power == "battery" ? ", on battery" : "") + (result.mac.lowPower ? ", Low Power Mode" : "") + "\n"
         if result.matrix {
             let each = (result.setup.models ?? []).map { $0.id + ($0.window.map { " (\(Catalog.size($0)) context)" } ?? "") }
-            text += "- Engine: \(result.setup.engine)" + (result.setup.version.map { " (\($0))" } ?? "")
+            text += "- Engine: \(result.setup.engine)" + (result.engineVersionText.map { " (\($0))" } ?? "")
                 + ", models " + BenchAdvisor.list(each) + ", each loaded in its turn\n"
         } else {
-            text += "- Engine: \(result.setup.engine)" + (result.setup.version.map { " (\($0))" } ?? "")
+            text += "- Engine: \(result.setup.engine)" + (result.engineVersionText.map { " (\($0))" } ?? "")
                 + ", model \(result.setup.model)" + (result.setup.window.map { ", \(Catalog.size($0)) context" } ?? "") + "\n"
         }
         text += "- Suite: \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "")
@@ -1062,7 +1112,7 @@ enum BenchExport {
         if result.state != .finished {
             text += "- State: \(result.state.rawValue), \(result.done) of \(result.planned) runs done, so the figures are partial\n"
         }
-        text += "- Harnesses: " + result.harnesses.map { $0.name + ($0.version.map { " \($0)" } ?? "") }.joined(separator: ", ") + "\n"
+        text += "- Harnesses: " + result.harnesses.map { $0.name + (result.versionText(of: $0.id).map { " \($0)" } ?? "") }.joined(separator: ", ") + "\n"
         text += disclosure(result, installed: installed)
         text += "- Date: \(result.started.formatted(.iso8601.year().month().day()))\n\n"
         if result.matrix {
@@ -1140,8 +1190,8 @@ enum BenchExport {
         let left = result.skipped.filter { result.suite.tasks.contains($0.task) }
         text += left.isEmpty ? ". " : "; \(left.count) of the suite's \(result.suite.tasks.count) tasks did not run, as this Mac lacks what they need. "
         text += "Suite \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "") + "; "
-            + result.harnesses.map { $0.name + ($0.version.map { " \($0)" } ?? "") }.joined(separator: ", ")
-            + "; \(result.setup.engine)" + (result.setup.version.map { " \($0)" } ?? "")
+            + result.harnesses.map { $0.name + (result.versionText(of: $0.id).map { " \($0)" } ?? "") }.joined(separator: ", ")
+            + "; \(result.setup.engine)" + (result.engineVersionText.map { " \($0)" } ?? "")
             + "; " + (result.matrix ? "models " : "model ") + BenchAdvisor.list(result.models) + "."
         return text
     }
@@ -1156,9 +1206,11 @@ struct BenchAdvice: Equatable, Sendable, Identifiable {
         case best, cost, models, pair, power, repeats, reliability, health, regressions, tests, crashes, overhead, tools, memory, limits, stale
         /// Runs on a hot Mac or on battery, whose times say less.
         case conditions
-        /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, what
-        /// broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
-        static let lead: [Kind] = [.best, .regressions, .tests, .overhead, .power, .crashes]
+        /// A harness or the engine that changed its version between the runs, so that its figures are of two.
+        case mixed
+        /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, a version
+        /// that changed on the way, what broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
+        static let lead: [Kind] = [.best, .mixed, .regressions, .tests, .overhead, .power, .crashes]
     }
     var kind: Kind
     /// The whole sentence, naming all it speaks of: for the export, and the card's tooltip.
@@ -1230,6 +1282,7 @@ enum BenchAdvisor {
             advice += models(result)
             if let pair = pair(result, each.flatMap(\.1)) { advice.append(pair) }
         }
+        advice += mixed(result)
         if let power = power(result) { advice.append(power) }
         advice += repeated(result, each)
         if let health = health(result) { advice.append(health) }
@@ -1723,13 +1776,25 @@ enum BenchAdvisor {
         }
     }
 
+    /// What changed its version between the runs of a result that was gone on with: its figures are of both.
+    private static func mixed(_ result: BenchResult) -> [BenchAdvice] {
+        func advice(_ name: String, _ ran: [(version: String, runs: Int)], _ whose: String) -> BenchAdvice? {
+            guard ran.count > 1 else { return nil }
+            let each = list(ran.map { "\($0.version) (\($0.runs) \($0.runs == 1 ? "run" : "runs"))" })
+            return BenchAdvice(kind: .mixed, text: "\(name) changed between the runs: \(each). \(whose) figures are of \(ran.count == 2 ? "both" : "all \(ran.count)") versions together. "
+                               + "Run it again to measure one.", line: "\(name) changed between the runs: \(each).")
+        }
+        return result.harnesses.compactMap { advice($0.name, result.versions(of: $0.id), "Its") }
+            + [advice(result.setup.engine, result.engineVersions, "The")].compactMap { $0 }
+    }
+
     private static func stale(_ result: BenchResult, installed: [String: String]) -> [BenchAdvice] {
         var advice: [BenchAdvice] = []
         for harness in result.harnesses {
-            guard let then = harness.version, let now = installed[harness.id], now != then else { continue }
+            guard let then = result.versions(of: harness.id).last?.version ?? harness.version, let now = installed[harness.id], now != then else { continue }
             advice.append(BenchAdvice(kind: .stale, text: "\(harness.name) changed since this result (\(then) → \(now)). Run it again to compare."))
         }
-        if let then = result.setup.version, let now = installed["engine"], now != then {
+        if let then = result.engineVersions.last?.version ?? result.setup.version, let now = installed["engine"], now != then {
             advice.append(BenchAdvice(kind: .stale, text: "\(result.setup.engine) changed since this result (\(then) → \(now))."))
         }
         // Each suite's own version, "suite:<id>"; "suite" alone is the version of whichever suite the caller means.

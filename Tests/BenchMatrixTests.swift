@@ -419,6 +419,15 @@ extension Tests {
         check(weighed.map { abs(($0.rate ?? 0) - (1 + 1.0 / 3) / 5) < 1e-12 && $0.passK == nil && $0.passKNote == "pass^3 needs every task run 3 times; 4 of 5 ran once"
                   && BenchFormat.scope($0) == "5 tasks, 1–3 runs each" } == true,
               "A close call run three times counts as one task, and pass^3 waits until every task has three runs")
+        // Two tasks: one solved in 100 s, and one that takes 1,000 s and was solved in one run of three.
+        repeated.runs = [("t1", 1, 100.0, true), ("t2", 1, 1000, true), ("t2", 2, 1000, false), ("t2", 3, 1000, false)].map { task, number, wall, passed in
+            benchRun(task, "claude", passed ? .passed : .failed, wall: wall, repeat: number,
+                     server: BenchUsage(requests: 1, prompt: Int(wall)))
+        }
+        let timed = BenchSummary.make(repeated).first { $0.harness == "claude" }
+        check(timed?.perSolved.map { abs($0 - 1100 / (1 + 1.0 / 3)) < 1e-9 } == true && timed?.wall == 3100
+              && timed?.tokensPerSolved.map { abs($0 - 1100 / (1 + 1.0 / 3)) < 1e-9 } == true,
+              "Its time and tokens per task solved weigh each task the same too: \(timed?.perSolved ?? 0) s, not 1,550")
     }
 
     // MARK: A result of schema 1

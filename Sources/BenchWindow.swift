@@ -53,6 +53,8 @@ final class BenchWindowModel {
     let archive: BenchArchive
     let suites: [BenchSuite]
     private(set) var history: [BenchResult] = []
+    /// How many results in the folder can't be read, as after going back to an older version of the app.
+    private(set) var unread = 0
     var selection = Selection.new
     /// The model, the first of a run on several.
     var model = ""
@@ -78,6 +80,8 @@ final class BenchWindowModel {
     @ObservationIgnored var exporter: @MainActor (_ text: String, _ name: String, _ type: UTType) -> Void = BenchWindowModel.savePanel
     /// Puts files in a folder the person chooses, by their paths in it, for Harbor's job folder. The checks replace it too.
     @ObservationIgnored var folderExporter: @MainActor (_ files: [String: Data], _ name: String) -> Void = BenchWindowModel.saveFolder
+    /// Whether this Mac has a lid. The checks replace it.
+    @ObservationIgnored var lid = BenchMac.lid
     /// The hashes of the suites in this app, once read: `sha256:<suite>` and `sha256:<suite>/<task>`.
     private(set) var hashes: [String: String] = [:]
 
@@ -86,12 +90,15 @@ final class BenchWindowModel {
         self.archive = archive
         self.suites = suites
         self.state = state
-        history = archive.all()
+        reload()
         suiteChoice = defaultChoice
         coordinator.saved = { [weak self] result in self?.saved(result) }
     }
 
-    func reload() { history = archive.all() }
+    func reload() {
+        history = archive.all()
+        unread = max(0, archive.count - history.count)
+    }
     private func saved(_ result: BenchResult) {
         if let index = history.firstIndex(where: { $0.id == result.id }) { history[index] = result } else { history.insert(result, at: 0) }
         state?.noteBenchmark(history)
@@ -295,7 +302,8 @@ final class BenchWindowModel {
             + (plan.repeats > 1 ? ", \(plan.repeats) times each" : "") + each + ": \(cells) runs, one at a time, after a warm-up of each" + each + ".")
         let folder = (BenchSandbox.root.path as NSString).abbreviatingWithTildeInPath
         parts.append("Each agent works with every permission, but inside a copy in \(folder), with no network beyond \(engine).")
-        parts.append("The Mac stays awake. \(estimate)" + (lineup.count > 1 ? ", the models' times added up." : "."))
+        parts.append("The Mac stays awake" + (lid ? ". If it sleeps with its lid closed, the benchmark waits until it wakes, and that time is not counted" : "")
+                     + ". \(estimate)" + (lineup.count > 1 ? ", the models' times added up." : "."))
         return parts.joined(separator: " ")
     }
     /// Where a run would have too few tasks to call a gap in success, the plain words for it. Empty otherwise. The test
@@ -360,6 +368,12 @@ final class BenchWindowModel {
         refresh()
         coordinator.resume(result, plan: plan)
         selection = .result(result.id)
+    }
+    /// The answer that a result goes on although a harness or the engine is another version now.
+    func goOn(_ change: BenchChange) {
+        refresh()
+        coordinator.resume(change.result, plan: change.plan, mixing: true)
+        selection = .result(change.result.id)
     }
     func runAgain(_ result: BenchResult) {
         let listed = result.models.filter { id in models.contains { $0.id == id } }
@@ -536,6 +550,14 @@ struct BenchmarkView: View {
         .navigationTitle(BenchWindow.title)
         .navigationSubtitle(model.shown.map { BenchFormat.models($0.models) } ?? "")
         .toolbar { toolbar }
+        .alert(model.coordinator.changed?.title ?? "", isPresented: Binding(get: { model.coordinator.changed != nil }, set: { if !$0 { model.coordinator.changed = nil } }),
+               presenting: model.coordinator.changed) { change in
+            Button("Run Again…") { model.runAgain(change.result) }.keyboardShortcut(.defaultAction)
+            if change.engine == nil { Button("Go On") { model.goOn(change) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { change in
+            Text(change.text)
+        }
         .sheet(isPresented: $model.confirming) { BenchStartSheet(model: model) }
         .sheet(item: $model.detail) { run in BenchRunDetail(run: run, result: model.shown, close: { model.detail = nil }) }
         .task { await model.look() }
@@ -604,6 +626,10 @@ struct BenchHistoryList: View {
             Section("History") {
                 if model.history.isEmpty {
                     Text("Results are listed here.").foregroundStyle(.secondary)
+                }
+                if model.unread > 0 {
+                    Text(model.unread == 1 ? "1 result can't be read." : "\(model.unread) results can't be read.").foregroundStyle(.secondary)
+                        .help("This version of Shellstar can't read them. They stay in " + (model.archive.folder.path as NSString).abbreviatingWithTildeInPath + ".")
                 }
                 ForEach(model.history) { result in
                     let changed = model.changed(result)
@@ -1668,6 +1694,7 @@ struct BenchAdviceCard: View {
         case .limits: "timer"
         case .stale: "arrow.triangle.2.circlepath"
         case .conditions: "thermometer.medium"
+        case .mixed: "arrow.triangle.branch"
         }
     }
 }
@@ -1748,9 +1775,12 @@ struct BenchRunDetail: View {
     }
     static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 
-    /// "js-ttl-cache · Pi · Run 2 · Qwen3-8B": the model where the result ran on several, the run where a task ran more than once.
-    private var headline: String {
+    /// "js-ttl-cache · Pi · Run 2 · Qwen3-8B": the model where the result ran on several, the run where a task ran more
+    /// than once, and the harness's version where its runs are of more than one.
+    private var headline: String { Self.headline(run, in: result) }
+    static func headline(_ run: BenchRun, in result: BenchResult?) -> String {
         var text = "\(run.task) · \(result?.name(of: run.harness) ?? run.harness)"
+        if let result, result.versions(of: run.harness).count > 1, let version = result.version(of: run) { text += " \(version)" }
         if (result?.repeats(of: run.task) ?? 1) > 1 { text += " · Run \(run.repeat)" }
         if let result, result.matrix { text += " · " + result.model(of: run) }
         return text

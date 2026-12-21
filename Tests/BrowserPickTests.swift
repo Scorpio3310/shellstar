@@ -229,11 +229,19 @@ extension Tests {
         check(await start(), "Pointing again")
 
         // Scrolling scrolls the page, and the browser stays the agent's.
-        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -120, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:))!
-        layer.scrollWheel(with: wheel)
+        func turn() {
+            layer.scrollWheel(with: CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -120, wheel2: 0, wheel3: 0).flatMap(NSEvent.init(cgEvent:))!)
+        }
+        turn()
         check(hub.owner(of: chat.id) == .agent && hub.picking == [chat.id] && (web as? BrowserWebView)?.personActed != nil,
               "Scrolling while pointing does not hand the browser to the person, and the page's own watch stays")
-        let scrolled = await pickUntil(.seconds(3)) { await page("return Math.round(scrollY)") > 0 }
+        // In a window nobody sees WebKit now and then drops a notch for good (the agent's own scroll allows for that, see
+        // `BrowserTab.scroll`). A wheel turns more than one: the next follows when the last did nothing.
+        var scrolled = false
+        for notch in 0 ..< 5 where !scrolled {
+            if notch > 0 { turn() }
+            scrolled = await pickUntil(.seconds(2)) { await page("return Math.round(scrollY)") > 0 }
+        }
         check(scrolled, "The page scrolls under the layer")
         _ = try await tab.evaluate("scrollTo(0, 0)", arguments: [:], in: .page)
         check(await pickUntil { await page("return Math.round(scrollY)") == 0 }, "And back, for the checks that follow")

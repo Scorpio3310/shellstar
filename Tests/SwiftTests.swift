@@ -346,9 +346,10 @@ struct Tests {
         /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
         /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
-        /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, and
-        /// =welcome only those of a first start and of a project with no model.
-        /// =projectcheck draws only those of that group.
+        /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, =projects
+        /// those of the window with its projects, its sheets and Settings, and =welcome only those of a first start and of a
+        /// project with no model.
+        /// =projectcheck draws only those of a project's own check after a turn.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
@@ -465,7 +466,14 @@ struct Tests {
             }
             return { undo.forEach { $0() } }
         }
-        /// `ready`: what the window has to say before it is drawn and closed, waited for 3 seconds at most.
+        /// Gives the main thread's tasks and layouts their turns: for a moment, and then on until what is meant is there. On
+        /// a busy Mac that can take longer than any moment; 5 seconds are the most.
+        func settle(_ moment: TimeInterval, _ done: () -> Bool) {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: moment))
+            let end = Date(timeIntervalSinceNow: 5)
+            while !done() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        }
+        /// `ready`: what the window has to say before it is drawn and closed, waited for as `settle` does.
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?, ready: () -> Bool = { true }) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
@@ -492,8 +500,13 @@ struct Tests {
                 window.displayIfNeeded()
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
             }
-            let end = Date(timeIntervalSinceNow: 3)
-            while !ready() && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            // A project's branch and the count of its changes, and its earlier chats, are read away from the main thread.
+            func looked() -> Bool {
+                if name.hasPrefix("Projects") { return state.chosen == nil || state.repository?.changes != nil }
+                if name.hasPrefix("Chats") { return children(view).compactMap { $0 as? NSTableView }.first?.numberOfRows == sample.count }
+                return true
+            }
+            settle(0) { looked() && ready() }
             window.displayIfNeeded()
             view.layoutSubtreeIfNeeded()
             let output = view.superview ?? view
@@ -643,12 +656,12 @@ struct Tests {
                 func visibleRows() -> Int? { children(output).compactMap { $0 as? NSOutlineView }.first?.numberOfRows }
                 let searchField = children(output).first { $0 is NSSearchField }
                 state.search = "coffee-store"
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                settle(0.1) { visibleRows() == 1 && window.title == "coffee-store" }
                 check(visibleRows() == 1 && state.selected?.name == "coffee-store" && window.title == "coffee-store",
                       "Native sidebar and window title follow project search · " + name)
                 check(children(output).first { $0 is NSSearchField } === searchField, "Sidebar search stays mounted · " + name)
                 state.search = ""
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                settle(0.1) { visibleRows() == 4 }
                 check(visibleRows() == 4, "Clearing search lists every project again · " + name)
                 state.path = state.projects[0].path
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
@@ -673,11 +686,7 @@ struct Tests {
                 func list(_ harnesses: [Harness]?) {
                     found.withLock { $0 = harnesses }
                     Task { await state.survey() }
-                    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
-                    // The survey is a task of its own, which the windows drawn before it can hold up a moment longer: its
-                    // answer is waited for.
-                    let deadline = Date(timeIntervalSinceNow: 2)
-                    while state.listed != harnesses && Date() < deadline { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+                    settle(0.15) { state.listed == harnesses }
                 }
                 let keptLeave = state.notificationLeave
                 state.projects = []
@@ -692,14 +701,14 @@ struct Tests {
                 let ownSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user, keys: ["ANTHROPIC_BASE_URL"], local: false)
                 overrides.set([ownSettings])
                 state.readClaudeSettings()
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.claudeOverrides == [ownSettings] }
                 state.notificationLeave = .allowed
                 check(state.requirements.map(\.kind) == [.server, .harness, .models, .settings] && !state.requirements[3].met,
                       "A first start whose Claude Code settings send chats elsewhere · " + suffix)
                 try render(PickerView(state: state), "Welcome-" + suffix + "-ClaudeSettings", LauncherLayout.standard, appearance)
                 overrides.set([])
                 state.readClaudeSettings()
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.claudeOverrides.isEmpty }
                 state.catalog = Catalog(state: .offline)
                 state.notificationLeave = .denied
                 list(Harness.known.map { item -> Harness in var item = item; item.installed = false; return item })
@@ -709,7 +718,7 @@ struct Tests {
                 // No engine at all, and Ollama alone while oMLX is the one chosen: where to get one, and the one that is there.
                 engineThere.set(false)
                 list(nil)
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+                settle(0.1) { state.absent }
                 check(state.absent && state.requirements[0].remedy == .download && !state.lacksOnlyOMLX, "A first start with no engine · " + suffix)
                 try render(PickerView(state: state), "Welcome-" + suffix + "-NoEngine", LauncherLayout.standard, appearance)
                 engineThere.set(true)
@@ -841,7 +850,7 @@ struct Tests {
             func read(_ version: String?) {
                 installed.set(version)
                 Task { await state.checkVersion(fresh: true) }
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.upgrade?.installed == version }
             }
             read("2.1.332")
             check(state.upgrade == Upgrade(harness: state.harness, installed: "2.1.332", newest: "2.1.346"), "A project with a newer harness · " + suffix)
@@ -852,7 +861,7 @@ struct Tests {
             func settings(_ found: [ClaudeOverride]) {
                 overrides.set(found)
                 state.readClaudeSettings()
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+                settle(0.15) { state.claudeOverrides == found }
             }
             let userSettings = ClaudeOverride(file: home + "/.claude/settings.json", place: .user,
                                               keys: ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"], local: false)
@@ -885,6 +894,7 @@ struct Tests {
             try store.saveEndpoint(nil)
             state.readEngines()
             state.settingsNavigation.show(.general)
+            if only == "projects" { continue }
             try renderOpenChats(state, suffix) { try render($0, $1, LauncherLayout.chat, appearance) }
             try renderStuck(state, suffix) { try render($0, $1, $2, appearance) }
             try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
@@ -5450,8 +5460,9 @@ extension Tests {
         await picker.settled()
         check(picker.chatPlace == .window && picker.can(.newChat) && !picker.can(.nextChat) && terminals.chats.isEmpty && terminals.quitQuestion == nil,
               "Before the first chat there is nothing to move between and nothing to ask about")
+        // Looked at as soon as it is there: its program is started 0.4 seconds later, however long the rest of the launch takes.
         picker.launch("new")
-        await picker.settled()
+        _ = await until { !terminals.chats.isEmpty }
         guard let chat = terminals.chats.first else { fatalError("FAILED: no chat opened") }
         check(terminals.chats.count == 1 && terminals.shown === chat && chat.phase == .starting && chat.folder == first.path && chat.model == large
               && chat.name == first.lastPathComponent && chat.subtitle == "New chat" && chat.status == "Starting" && commands.isEmpty && quits == 0 && rooms == 1
@@ -5472,8 +5483,9 @@ extension Tests {
               && chat.view.frame == NSRect(x: margin.left, y: margin.bottom, width: 900 - margin.left - margin.right, height: 600 - margin.top - margin.bottom)
               && container.registeredDraggedTypes.contains(.fileURL),
               "The program starts once the terminal has its place and size in the window, inside a small margin")
+        await picker.settled()
         let view = chat.view
-        check(await until { screen(chat).contains("READY") } && chat.title == "Fixing the build" && chat.subtitle == "Fixing the build",
+        check(await until { screen(chat).contains("READY") && chat.title == "Fixing the build" } && chat.subtitle == "Fixing the build",
               "What the program prints is in the terminal, and the title it sets names the chat")
         let started = number(first, "pid")
         check(started != nil && started == view.process.shellPid, "The shell gives its place to the script, so the script is the terminal's own process")
@@ -5534,12 +5546,13 @@ extension Tests {
 
         try #"echo "AGAIN:$2"; IFS= read -r line; exit 0"#.write(to: first.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
         picker.resume(in: chat)
-        await picker.settled()
+        _ = await until { chat.view !== view }
         // It keeps the name its program gave it until the program names it again (QA round 3, M5: it said "Continued chat").
         check(terminals.chats.count == 1 && terminals.chats[0] === chat && chat.view !== view && chat.phase == .starting && chat.mode == .continue
               && chat.subtitle == "Fixing the build" && chat.topic == "Fixing the build" && chat.title.isEmpty && view.superview == nil,
               "Resume starts the folder's last chat in the same row, with a fresh terminal, under its name: \(chat.subtitle)")
         check(holds == [true, false, true] && chat.wakeful && terminals.awake, "Run again in the same row, it keeps the Mac awake again")
+        await picker.settled()
         again.show(chat, view: chat.view, theme: terminals.theme)
         check(await until { screen(chat).contains("AGAIN:continue") } && chat.running && number(first, "pid") != started,
               "The resumed chat runs the script again with `continue`")
@@ -5597,8 +5610,11 @@ extension Tests {
         echo WRITTEN
         sleep 300
         """#)
+        // What it leaves ignores the hang-up from its first moment: macOS sends one to the group as the shell exits, which
+        // on a busy Mac can be before a subshell has had its turn to say so.
         let leaving = try project("Leaving", #"""
-        ( trap '' HUP; exec sleep 300 ) &
+        trap '' HUP
+        sleep 300 &
         echo $! > "$3/left"
         echo LEAVING
         exit 0
@@ -5629,11 +5645,14 @@ extension Tests {
         // has gone. The new one is in a session of its own, so neither the shell's group nor its session names it.
         let spawning = try project("Spawning", #"""
         ( trap '' HUP TERM
+          echo ready > "$3/ready"
           while kill -0 $$ 2>/dev/null; do sleep 0.05; done
           sleep 0.3
           /usr/bin/python3 -c 'import os,sys,time; os.setsid(); open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(300)' "$3/late" &
           exec sleep 300 ) &
         echo $! > "$3/worker"
+        # Not before it ignores the hang-up that the closing chat sends: on a busy Mac it has its first turn late.
+        while [ ! -s "$3/ready" ]; do sleep 0.05; done
         echo SPAWNING
         exec sleep 300
         """#)
@@ -6528,7 +6547,8 @@ extension Tests {
         echo BIG-DONE
         """#))
         let memoryBefore = resident(), bigStart = clock.now
-        check(await until(.seconds(120)) { screen(big).contains("BIG-DONE") }, "200 MB of output goes through the terminal")
+        // Its text is looked at once it is over: taking 10,000 lines out again and again would hold up what is still to come.
+        check(await until(.seconds(120)) { big.over && screen(big).contains("BIG-DONE") }, "200 MB of output goes through the terminal")
         check(await until { big.over }, "And the program that printed it ends")
         let grown = resident() - memoryBefore
         print("      (200 MB of output took \(clock.now - bigStart), memory grew by \(grown / 1_048_576) MB)")
@@ -6663,6 +6683,8 @@ extension Tests {
         try tool(bundle.appendingPathComponent("MacOS/Launcher"),
                  #"if [ "$1" = --snapshot ]; then printf 'status\tready\tOnline\nmodel\tQwen4\t1M · Loaded\t1\n'; fi"#)
         for name in ["open", "osascript"] { try tool(tools.appendingPathComponent(name), #"echo "$0 $*" >> "$HOME/windows""#) }
+        // How long the script means to wait is read from what it asks of `sleep`: on a busy Mac each turn takes longer.
+        try tool(tools.appendingPathComponent("sleep"), #"echo "$1" >> "$HOME/waits"; exec /bin/sleep "$1""#)
         try "MODEL=\"\"\nWINDOW_SIZE=\"\"\nANIMATE=0\nMOUSE=0\nMIN_SESSION=2\n".write(to: settings.appendingPathComponent("config"), atomically: true, encoding: .utf8)
         var genuine = ChatSetup()
         genuine.script = { genuineScript.path }
@@ -6678,9 +6700,9 @@ extension Tests {
             return chat
         }
         let acted = try pretend(.new)
-        check(await until { screen(acted).contains("╰") } && screen(acted).contains("Pretend Čaj") && screen(acted).contains("new chat")
-              && screen(acted).contains("Qwen4") && screen(acted).contains("Pretend chat") && acted.title == "✳ Pretend chat" && acted.running
-              && !acted.view.keyboardEnhancementFlags.isEmpty,
+        check(await until { screen(acted).contains("╰") && screen(acted).contains("Pretend chat") && acted.title == "✳ Pretend chat"
+                            && !acted.view.keyboardEnhancementFlags.isEmpty }
+              && screen(acted).contains("Pretend Čaj") && screen(acted).contains("new chat") && screen(acted).contains("Qwen4") && acted.running,
               "The script prints its card for the folder and the model, and starts the tool, which names the chat and asks for the keyboard protocol")
         let cast = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table())
         check(cast.count >= 2 && cast.contains { $0.pid == acted.view.process.shellPid }, "The script and the tool are both the chat's processes")
@@ -6697,7 +6719,7 @@ extension Tests {
               && screen(acted).contains("Pretend answer 1.") && !screen(acted).contains("session ended") && cast.allSatisfy { !ProcessTree.alive($0) },
               "/exit ends the script with the tool's status 0: the chat has ended, its text stays, and no menu of the script follows")
         _ = try pretend(.continue, in: acted)
-        check(await until { screen(acted).contains("╰") } && screen(acted).contains("Continuing the last pretend chat.") && screen(acted).contains("continuing the last chat"),
+        check(await until { screen(acted).contains("╰") && screen(acted).contains("Continuing the last pretend chat.") } && screen(acted).contains("continuing the last chat"),
               "Resume under it starts the script again with continue, and the tool gets --continue")
         acted.view.send(txt: "/fail\r")
         check(await until { acted.over } && acted.phase == .ended(3) && acted.outcome == "Claude Code stopped (exit code 3)",
@@ -6710,13 +6732,24 @@ extension Tests {
         check(await until { screen(acted).contains("╰") }, "The chat starts once more")
         acted.view.send(txt: "/hang\r")
         check(await until { screen(acted).contains("A pretend hang") }, "Its tool stops answering and ignores SIGHUP and SIGTERM")
-        let hung = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table()), holding = masters(), closing = ContinuousClock().now
+        // First the hang-up alone, which a closing terminal sends: the app, which kills what is left after 2 seconds, has no part in this.
+        let deaf = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table()), waits = throwaway.appendingPathComponent("waits")
+        let openings = throwaway.appendingPathComponent("windows"), hangup = ContinuousClock().now
+        try? fm.removeItem(at: waits)
+        kill(acted.view.process.shellPid, SIGHUP)
+        check(await until(.seconds(20)) { acted.over } && acted.phase == .ended(129) && deaf.count >= 2 && !deaf.contains(where: ProcessTree.alive),
+              "A hang-up ends the script, and the script ends the tool that hangs")
+        let secondsGiven = ((try? String(contentsOf: waits, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Double($0) }.reduce(0, +)
+        check(secondsGiven > 1.4 && secondsGiven < 2 && ContinuousClock().now - hangup > .seconds(0.9) && !fm.fileExists(atPath: openings.path),
+              "The script gives the tool its second and a half, for both of the app's signals, and then kills it, sooner than the app would have. Nothing was opened")
+        _ = try pretend(.new, in: acted)
+        check(await until { screen(acted).contains("╰") }, "The chat starts after that as well")
+        acted.view.send(txt: "/hang\r")
+        check(await until { screen(acted).contains("A pretend hang") }, "Its tool hangs again")
+        let hung = ProcessTree.members(of: acted.view.process.shellPid, in: ProcessTree.table()), holding = masters()
         terminals.close(acted)
-        check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys,
+        check(await until(.seconds(6)) { !hung.contains(where: ProcessTree.alive) } && hung.count >= 2 && holding > ptys && !fm.fileExists(atPath: openings.path),
               "Closing the chat ends the script and the tool that hangs")
-        let lasted = ContinuousClock().now - closing
-        check(lasted > .seconds(1.4) && lasted < .seconds(2) && !fm.fileExists(atPath: throwaway.appendingPathComponent("windows").path),
-              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened: \(lasted)")
 
         // MARK: Terminal as the place for chats
 

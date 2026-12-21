@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
+import CryptoKit
 
 // What the person sends with a message in the Chat view: pictures, other files and elements of the browser's page.
 // Pictures are made ready as they are added (`ChatAttachments.prepare`): a kind every model reads, no larger than a
@@ -79,6 +80,110 @@ extension ChatElement {
         guard line.hasSuffix("]") else { return line }
         return String(line.dropLast()) + " · picture " + (picture.contains(" ") ? "\"\(picture)\"" : picture) + "]"
     }
+
+    /// An element's line read back, as `BrowserPick.line` writes it: `[Browser: head · selector · page]`, and the path
+    /// of its picture at the end when the model could not see it. Nil for any other line. A pick always has its page,
+    /// so a line has two parts at least, and of two the second is the page.
+    static func read(_ line: String) -> (element: ChatElement, picture: String?)? {
+        guard line.hasPrefix("[Browser: "), line.hasSuffix("]"), !line.contains("\n") else { return nil }
+        var parts = String(line.dropFirst(10).dropLast()).components(separatedBy: " · ")
+        var picture: String?
+        if let last = parts.last, last.hasPrefix("picture /") || last.hasPrefix("picture \"/") {
+            var path = String(last.dropFirst(8))
+            if path.count > 2, path.hasPrefix("\""), path.hasSuffix("\"") { path = String(path.dropFirst().dropLast()) }
+            picture = path
+            parts.removeLast()
+        }
+        guard parts.count >= 2, let head = parts.first,
+              let role = head.range(of: #"^[a-z][a-z0-9-]{0,23}( "([^"\\]|\\.)*")?"#, options: .regularExpression) else { return nil }
+        let page = parts[parts.count - 1]
+        let selector = parts.count > 2 ? parts[1 ..< parts.count - 1].joined(separator: " · ") : nil
+        let ref = head.range(of: #" \[(t\d+:)?e\d+\]"#, options: .regularExpression).map { String(head[$0].dropFirst(2).dropLast()) }
+        let host = page.hasPrefix("/") ? (page as NSString).lastPathComponent : String(page.split(separator: "/").first ?? "")
+        let element = ChatElement(line: "[Browser: " + parts.joined(separator: " · ") + "]", label: String(head[role]), host: host,
+                                  ref: ref, selector: selector, page: page)
+        return (element, picture)
+    }
+}
+
+extension ChatUserMessage {
+    /// A message as a harness kept it: the words that `parts` made, the pictures that went beside them (their files) and
+    /// the files a harness keeps apart from the words. What `parts` added to the words comes back as what it stood for:
+    /// an element's line as its chip, the path of a picture the model could not see as that picture, and Claude Code's
+    /// @-mentions at the end as the files they name. The elements went first, so they take the first pictures when
+    /// there is one for each of them.
+    static func restored(_ text: String, pictures: [String] = [], files: [String] = []) -> ChatUserMessage {
+        var lines = text.components(separatedBy: "\n"), mentioned: [String] = [], unseen: [String] = []
+        if let last = lines.last, let paths = mentions(last) {
+            mentioned = paths
+            lines.removeLast()
+            if lines.last?.isEmpty == true { lines.removeLast() }
+        }
+        while let last = lines.last, last.hasPrefix("[Image: /"), last.hasSuffix("]") {
+            unseen.insert(String(last.dropFirst(8).dropLast()), at: 0)
+            lines.removeLast()
+        }
+        var elements: [(element: ChatElement, picture: String?)] = []
+        while let first = lines.first, let read = ChatElement.read(first) {
+            elements.append(read)
+            lines.removeFirst()
+        }
+        var pictures = pictures[...]
+        let seen = elements.filter { $0.picture == nil }.count, pictured = seen > 0 && pictures.count >= seen
+        var attachments: [ChatAttachment] = elements.map { read in
+            if let picture = read.picture { return ChatAttachment(path: picture, kind: .element, element: read.element, blind: true) }
+            return ChatAttachment(path: pictured ? pictures.removeFirst() : "", kind: .element, element: read.element)
+        }
+        var count = 0
+        func named(_ path: String) -> String? {
+            count += 1
+            return ChatAttachments.anonymous(path) ? "Image \(count)" : nil
+        }
+        attachments += pictures.map { ChatAttachment(path: $0, kind: .image, name: named($0)) }
+        attachments += unseen.map { ChatAttachment(path: $0, kind: .image, name: named($0), blind: true) }
+        attachments += (mentioned + files).map { ChatAttachment(path: $0, kind: .file) }
+        return ChatUserMessage(text: lines.joined(separator: "\n"), attachments: attachments)
+    }
+
+    /// A message as Codex keeps it: its text items, the words and then a file's path in each of the others (see
+    /// `CodexAppServerEngine.input`), and its pictures. A message of files alone begins with one.
+    static func restored(texts: [String], pictures: [String]) -> ChatUserMessage {
+        var words: [String] = [], files: [String] = []
+        for (index, text) in texts.enumerated() {
+            let path = text.hasPrefix("/") && !text.contains("\n")
+            if path, index > 0 || texts.count > 1 && texts.allSatisfy({ $0.hasPrefix("/") && !$0.contains("\n") }) {
+                files.append(text)
+            } else {
+                words.append(text)
+            }
+        }
+        return restored(words.joined(separator: "\n"), pictures: pictures, files: files)
+    }
+
+    /// The paths of a line of Claude Code's @-mentions alone, as `ClaudeStreamEngine.prompt` writes them: `@/a/b.txt
+    /// @"/c/d e.pdf"`. Nil for a line with anything else in it.
+    private static func mentions(_ line: String) -> [String]? {
+        var paths: [String] = [], rest = Substring(line)
+        while !rest.isEmpty {
+            guard rest.hasPrefix("@") else { return nil }
+            rest.removeFirst()
+            let path: Substring
+            if rest.hasPrefix("\"") {
+                guard let end = rest.dropFirst().firstIndex(of: "\"") else { return nil }
+                path = rest[rest.index(after: rest.startIndex) ..< end]
+                rest = rest[rest.index(after: end)...]
+            } else {
+                let end = rest.firstIndex(of: " ") ?? rest.endIndex
+                path = rest[..<end]
+                rest = rest[end...]
+            }
+            guard path.hasPrefix("/"), path.count > 1 else { return nil }
+            paths.append(String(path))
+            guard rest.isEmpty || rest.hasPrefix(" ") else { return nil }
+            rest = rest.drop { $0 == " " }
+        }
+        return paths.isEmpty ? nil : paths
+    }
 }
 
 /// A picture as the models take one.
@@ -125,7 +230,29 @@ enum ChatAttachments {
     static let kept: TimeInterval = 30 * 86_400
 
     /// Where pasted pictures, smaller copies and pictures of elements go, which only this user can enter.
-    @MainActor static var folder = Store().file("attachments")
+    @MainActor static var folder = home
+    /// The folder as the config folder has it, for what reads conversations away from the main actor.
+    static let home = Store().file("attachments")
+
+    /// Whether the file's name is one the app or a harness made up (a UUID, a hash), which says nothing to the person.
+    static func anonymous(_ path: String) -> Bool {
+        let stem = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        return UUID(uuidString: stem) != nil || (stem.count >= 32 && stem.allSatisfy(\.isHexDigit))
+    }
+
+    /// A picture from a conversation's records, kept in `folder` by what it holds, so that reading the conversation
+    /// again finds it there: a file only this user can read. Nil for bytes of a kind no model takes. A picture read
+    /// again counts as new, so that `sweep` keeps it while its conversation is shown.
+    static func keep(_ data: Data, in folder: URL) -> String? {
+        guard let kind = ChatPicture.kind(of: data), data.count <= mostOriginal, (try? BrowserHub.guarded(folder)) != nil else { return nil }
+        let name = SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let file = folder.appendingPathComponent(name + "." + (UTType(mimeType: kind)?.preferredFilenameExtension ?? "png"))
+        if FileManager.default.fileExists(atPath: file.path) {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+            return file.path
+        }
+        return FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) ? file.path : nil
+    }
 
     // MARK: Making them ready
 

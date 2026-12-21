@@ -675,7 +675,7 @@ actor ClaudeStreamEngine: ChatEngine {
             guard !echoed(user.uuid, text), user.parentToolUseID == nil, !user.local else { return }
             let id = user.uuid ?? "\(tag)-user-\(turns + 1)"
             open(id)
-            item(.user(id: id, ChatUserMessage(text: text)))
+            item(.user(id: id, ChatUserMessage.restored(text)))
             return
         }
         // Claude Code's own words in the conversation, a skill's instructions and a subagent's prompt are not shown.

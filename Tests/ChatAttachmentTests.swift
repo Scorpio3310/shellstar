@@ -230,6 +230,8 @@ extension Tests {
         try await attachmentEngines(root)
         try await attachmentRecorded(root)
         try await attachmentPointing(root)
+        try attachmentRestored(root)
+        try await attachmentDropping(root)
     }
 
     // MARK: As the harnesses took them
@@ -499,6 +501,111 @@ extension Tests {
               "The composer says so, by the model's name")
     }
 
+    // MARK: Read back
+
+    /// A conversation read again shows its messages' attachments as they were sent: Claude Code's pictures from the
+    /// transcript, which holds only their bytes, Codex's by their paths, and an element as its chip, for both.
+    static func attachmentRestored(_ root: URL) throws {
+        let line = #"[Browser: button "Sign In" [t1:e7] · #signin · localhost:5173/login]"#
+        let element = ChatElement(line: line, label: #"button "Sign In""#, host: "localhost:5173", ref: "t1:e7", selector: "#signin",
+                                  page: "localhost:5173/login")
+        check(ChatElement.read(line).map { $0.element == element && $0.picture == nil } == true,
+              "An element's line reads back as the element its chip shows")
+        let blindLine = ChatElement.line(line, picture: "/k/the element.png")
+        check(ChatElement.read(blindLine).map { $0.element == element && $0.picture == "/k/the element.png" } == true,
+              "With the picture's path a model that can't see got, as the element and its picture")
+        check(ChatElement.read(#"[Browser: link "Docs" · example.com/docs]"#).map { $0.element.host == "example.com" && $0.element.selector == nil } == true
+              && ChatElement.read("[Browser: but how?]") == nil && ChatElement.read("Look at [Browser: x]") == nil,
+              "Of two parts the second is the page; words that only look like a line stay words")
+
+        // What every engine sends comes back as it was.
+        let e = root.appendingPathComponent("restored-e.png").path, a = root.appendingPathComponent("small.png").path
+        let b = root.appendingPathComponent("big.png").path, notes = root.appendingPathComponent("notes.md").path
+        let sent = ChatUserMessage(text: "Make it blue\nand bigger", attachments: [
+            ChatAttachment(path: e, kind: .element, element: element), ChatAttachment(path: a, kind: .image),
+            ChatAttachment(path: b, kind: .image, blind: true), ChatAttachment(path: "/k/files/the notes.md", kind: .file),
+            ChatAttachment(path: notes, kind: .file)])
+        var words = "", pictures: [String] = [], files: [String] = []
+        for part in sent.parts {
+            switch part {
+            case .text(let text): words = text
+            case .image(let path): pictures.append(path)
+            case .file(let path): files.append(path)
+            }
+        }
+        let claude = ChatUserMessage.restored(ClaudeStreamEngine.prompt(words, mentioning: files), pictures: pictures)
+        check(claude == sent, "Claude Code's words and pictures read back as the message with its chips: \(claude)")
+        let input = CodexAppServerEngine.input(sent)
+        let codex = CodexAppServerEngine.message(CodexAppServer.UserMessage(id: "m", content: input, clientId: nil))
+        check(codex == sent, "So do Codex's items: \(codex)")
+        let only = ChatUserMessage(text: "", attachments: [ChatAttachment(path: notes, kind: .file), ChatAttachment(path: a, kind: .file)])
+        check(CodexAppServerEngine.message(CodexAppServer.UserMessage(id: "m", content: CodexAppServerEngine.input(only), clientId: nil)) == only,
+              "A Codex message of files alone is its files")
+        let typed = ChatUserMessage.restored("Email me @nik about it\n\n@notes.md")
+        check(typed.attachments.isEmpty && typed.text == "Email me @nik about it\n\n@notes.md", "Words with an @ in them stay words")
+        let blind = ChatUserMessage.restored(ChatElement.line(line, picture: e) + "\nLook")
+        check(blind.attachments == [ChatAttachment(path: e, kind: .element, element: element, blind: true)] && blind.text == "Look",
+              "An element whose picture went as its path is that element, marked as not shown")
+        let unpictured = ChatUserMessage.restored(line + "\nLook", pictures: [])
+        check(unpictured.attachments == [ChatAttachment(path: "", kind: .element, element: element)], "One without its picture is the chip alone")
+
+        // Claude Code's transcript holds the pictures' bytes.
+        let png = Drawn.data(Drawn.image(64, 48), .png)!
+        func record(_ object: [String: Any]) -> Substring {
+            Substring(String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self))
+        }
+        func image(_ data: Data) -> [String: Any] {
+            ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": data.base64EncodedString()]]
+        }
+        let lines = [
+            record(["type": "user", "uuid": "u-1", "promptSource": "sdk", "sessionId": "s-1", "message": ["role": "user", "content": [
+                ["type": "text", "text": line + "\nMake it blue\n\n@" + notes], image(png)]]]),
+            record(["type": "user", "uuid": "m-1", "isMeta": true, "message": ["role": "user", "content": [
+                ["type": "text", "text": "[Image: source: /private/tmp/claude-501/x/s-1/images/1.png]"]]]]),
+            record(["type": "assistant", "uuid": "a-1", "message": ["id": "msg_1", "role": "assistant", "model": "m",
+                                                                     "content": [["type": "text", "text": "Done."]]]]),
+            record(["type": "user", "uuid": "u-2", "promptSource": "sdk", "message": ["role": "user", "content": [image(png)]]]),
+        ]
+        let kept = root.appendingPathComponent("restored", isDirectory: true)
+        func users(_ events: [ChatEvent]) -> [ChatUserMessage] {
+            events.compactMap { if case .user(_, let message) = $0 { message } else { nil } }
+        }
+        let read = users(ClaudeHistory.events(lines, folder: root.path, pictures: kept))
+        let picture = read.first?.attachments.first?.path ?? ""
+        check(read.count == 2 && read[0].text == "Make it blue"
+              && read[0].attachments.map(\.kind) == [.element, .file] && read[0].attachments[0].element == element
+              && read[0].attachments[1].path == notes && FileManager.default.contents(atPath: picture) == png
+              && URL(fileURLWithPath: picture).deletingLastPathComponent().standardizedFileURL == kept.standardizedFileURL
+              && mode(picture) == 0o600 && mode(kept.path) == 0o700,
+              "A reopened Claude chat shows its element with its picture, kept from the transcript where only this user can read it, and its file")
+        check(read.count == 2 && read[1].attachments.map(\.path) == [picture] && read[1].attachments.first?.title == "Image 1",
+              "A message of a picture alone shows it, by a name of its own")
+        let again = users(ClaudeHistory.events(lines, folder: root.path, pictures: kept))
+        check(again.first?.attachments.first?.path == picture
+              && (try? FileManager.default.contentsOfDirectory(atPath: kept.path))?.count == 1,
+              "Read again, the same picture is the same file")
+        let none = users(ClaudeHistory.events(lines, folder: root.path))
+        check(none.first?.attachments.first?.path == "" && none.count == 2, "Without a place to keep them, the chips show without pictures")
+
+        // Codex keeps the paths, as the app-server says them; one pasted as its bytes, in a data URL.
+        let codexLines = [
+            record(["type": "session_meta", "payload": ["id": "t-1", "cwd": root.path]]),
+            record(["type": "event_msg", "payload": ["type": "turn_started", "turn_id": "turn-1"]]),
+            record(["type": "event_msg", "payload": ["type": "item_completed", "turn_id": "turn-1", "item": ["type": "UserMessage", "id": "i-1", "content": [
+                ["type": "text", "text": line + "\nMake it blue", "text_elements": [] as [Any]], ["type": "local_image", "path": e],
+                ["type": "local_image", "path": a], ["type": "text", "text": notes]]]]]),
+            record(["type": "event_msg", "payload": ["type": "task_complete", "turn_id": "turn-1"]]),
+            record(["type": "event_msg", "payload": ["type": "user_message", "message": "Older", "local_images": [a],
+                                                     "images": ["data:image/png;base64," + png.base64EncodedString()]]]),
+        ]
+        let rollout = users(CodexHistory.events(codexLines, pictures: kept))
+        check(rollout.count == 2 && rollout[0].text == "Make it blue"
+              && rollout[0].attachments == [ChatAttachment(path: e, kind: .element, element: element), ChatAttachment(path: a, kind: .image),
+                                            ChatAttachment(path: notes, kind: .file)],
+              "A reopened Codex chat shows the element as its chip, its picture and its file: \(rollout.first.map { "\($0)" } ?? "none")")
+        check(rollout.count == 2 && rollout[1].attachments.map(\.path) == [a, picture], "And an older Codex's pictures, by path and by bytes")
+    }
+
     // MARK: The composer
 
     static func attachmentComposer(_ root: URL) async throws {
@@ -587,6 +694,112 @@ extension Tests {
         _ = chat.leaveChat()
         conversation.attachments = []
         await conversation.stop()
+    }
+
+    /// A drop on the composer's text field, while it has the keyboard: its editor takes files, links and pictures as
+    /// words, and the composer's catcher in front of it takes them as attachments. Words dragged in still go to the text.
+    static func attachmentDropping(_ root: URL) async throws {
+        let state = PickerState(store: Store(root.appendingPathComponent("dropping")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert,
+                                engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) }) })
+        state.projects = [Project(path: root.path, time: 1_700_000_000)]
+        state.path = root.path
+        let chat = OpenChat.still(folder: root.path, model: "m", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        let engine = FakeChatEngine(harness: "claude")
+        let conversation = ChatSessionController(harness: "claude", folder: root.path, model: "m", permission: .ask) { _ in engine }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 220), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let composer = NSHostingView(rootView: ChatComposer(state: state, chat: chat, conversation: conversation))
+        composer.frame = NSRect(x: 0, y: 0, width: 640, height: 220)
+        window.contentView = composer
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        let end = Date().addingTimeInterval(2)
+        while !all(composer).contains(where: { $0 is NSTextField }), Date() < end {
+            composer.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard let field = all(composer).first(where: { ($0 as? NSTextField)?.isEditable == true }) else {
+            check(false, "The composer has a text field"); return
+        }
+        window.makeFirstResponder(field)
+        try? await Task.sleep(for: .milliseconds(50))
+        guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { check(false, "The field is being edited"); return }
+        check(editor.registeredDraggedTypes.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType")),
+              "The field's editor takes files itself, as their paths: so a drop must not reach it")
+
+        // Where a drop goes is AppKit's to say: the frontmost view under the pointer that takes one of its kinds.
+        let selector = NSSelectorFromString("_hitTest:dragTypes:")
+        guard let frame = window.contentView?.superview, NSView.instancesRespond(to: selector),
+              let method = class_getMethodImplementation(NSView.self, selector) else {
+            check(false, "AppKit no longer finds a drop's view as it did"); return
+        }
+        typealias Find = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSPoint>, NSSet) -> AnyObject?
+        let find = unsafeBitCast(method, to: Find.self)
+        let middle = editor.convert(NSPoint(x: editor.bounds.midX, y: editor.bounds.midY), to: nil)
+        func target(_ types: [String]) -> NSView? {
+            var point = frame.convert(middle, from: nil)
+            return find(frame, selector, &point, NSSet(array: types)) as? NSView
+        }
+        // As the Finder and a browser's page give them.
+        let finder = ["public.file-url", "NSFilenamesPboardType", "com.apple.finder.node", "public.utf8-plain-text", "NSStringPboardType"]
+        let picture = ["public.png", "Apple PNG pasteboard type", "public.url", "Apple URL pasteboard type", "public.utf8-plain-text"]
+        let words = ["public.utf8-plain-text", "NSStringPboardType", "public.rtf", "NeXT Rich Text Format v1.0 pasteboard type"]
+        let caught = target(finder)
+        check(caught is ChatDropCatcher.Catcher && target(picture) is ChatDropCatcher.Catcher,
+              "A file or a picture dropped on the text field goes to the composer's attachments, not into the text")
+        check(target(words) === editor, "Words dragged onto it go into the text")
+        check(composer.window?.contentView?.superview?.hitTest(frame.convert(middle, from: nil)) === editor, "A click still goes to the field")
+
+        // The drop itself.
+        let board = NSPasteboard(name: NSPasteboard.Name("shellstar-drop-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let small = root.appendingPathComponent("small.png")
+        board.clearContents()
+        board.writeObjects([small as NSURL])
+        guard let catcher = caught as? ChatDropCatcher.Catcher else { return }
+        let draft = conversation.draft
+        let drag = Drag(board, at: middle, in: window)
+        check(catcher.draggingEntered(drag) == .copy && catcher.performDragOperation(drag), "The composer takes the file")
+        check(await until { conversation.attachments.map(\.path) == [small.path] } && conversation.draft == draft,
+              "As an attachment, and the text stays as it was")
+        conversation.attachments = []
+        board.clearContents()
+        board.setData(Drawn.data(Drawn.image(30, 30), .png)!, forType: .png)
+        board.setString("https://example.com/cat.png", forType: .string)
+        check(catcher.performDragOperation(Drag(board, at: middle, in: window)), "A picture from a page is taken")
+        check(await until { conversation.attachments.first?.name == "Dropped Image" }, "As a picture of its own")
+        conversation.attachments = []
+        board.clearContents()
+        board.setString("words", forType: .string)
+        check(catcher.draggingEntered(Drag(board, at: middle, in: window)) == [], "Words are not the composer's to take")
+        await conversation.stop()
+    }
+
+    /// A drag as AppKit hands one to the view under it.
+    @MainActor final class Drag: NSObject, @preconcurrency NSDraggingInfo {
+        let draggingPasteboard: NSPasteboard
+        let draggingLocation: NSPoint
+        let draggingDestinationWindow: NSWindow?
+        init(_ pasteboard: NSPasteboard, at point: NSPoint, in window: NSWindow) {
+            draggingPasteboard = pasteboard
+            draggingLocation = point
+            draggingDestinationWindow = window
+        }
+        var draggingSourceOperationMask: NSDragOperation { .copy }
+        var draggedImageLocation: NSPoint { draggingLocation }
+        var draggedImage: NSImage? { nil }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
+                                    searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                                    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func resetSpringLoading() {}
     }
 
     // MARK: The engines

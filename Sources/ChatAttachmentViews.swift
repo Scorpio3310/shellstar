@@ -383,9 +383,8 @@ struct ChatAttachmentHandling: ViewModifier {
                 }
             }
             .animation(.easeOut(duration: 0.12), value: dropping)
-            .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
-                ChatAttachments.take(providers, into: conversation)
-            }
+            // Over the text field too, whose editor would take a file as its path: words still go to the field.
+            .overlay { ChatDropCatcher(conversation: conversation, dropping: $dropping) }
             .onChange(of: vision, initial: true) { conversation.vision = vision }
             .onChange(of: focused.wrappedValue, initial: true) { paste.focused = focused.wrappedValue }
             .onReceive(NotificationCenter.default.publisher(for: ChatAttachments.focusing)) { note in
@@ -393,6 +392,45 @@ struct ChatAttachmentHandling: ViewModifier {
             }
             .onAppear { paste.start(conversation) }
             .onDisappear { paste.stop() }
+    }
+}
+
+/// Takes what is dropped on the composer, in front of everything in it. The text field's editor takes files, links and
+/// pictures as words, and a drop goes to the frontmost view that takes its kinds: this one takes those kinds and not
+/// words, so a file goes with the message and words dragged from elsewhere into the text. Clicks go through it.
+struct ChatDropCatcher: NSViewRepresentable {
+    let conversation: ChatSessionController
+    @Binding var dropping: Bool
+
+    final class Catcher: NSView {
+        var conversation: ChatSessionController?
+        var dropping: (Bool) -> Void = { _ in }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            let takes = conversation != nil && ChatAttachments.takes(sender.draggingPasteboard)
+            dropping(takes)
+            return takes ? .copy : []
+        }
+        override func draggingExited(_ sender: NSDraggingInfo?) { dropping(false) }
+        override func draggingEnded(_ sender: NSDraggingInfo) { dropping(false) }
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            dropping(false)
+            guard let conversation else { return false }
+            return ChatAttachments.take(sender.draggingPasteboard, into: conversation)
+        }
+    }
+
+    func makeNSView(context: Context) -> Catcher {
+        let catcher = Catcher()
+        catcher.registerForDraggedTypes(ChatAttachments.dropped)
+        return catcher
+    }
+    func updateNSView(_ catcher: Catcher, context: Context) {
+        catcher.conversation = conversation
+        let dropping = $dropping
+        catcher.dropping = { if dropping.wrappedValue != $0 { dropping.wrappedValue = $0 } }
     }
 }
 
@@ -449,31 +487,57 @@ extension ChatAttachments {
         ChatVision(models.first { $0.id == model || (!$0.alias.isEmpty && $0.alias == model) }?.vision)
     }
 
-    /// A drop on the composer: files, and pictures that come without a file, as from a browser's page.
-    @MainActor static func take(_ providers: [NSItemProvider], into conversation: ChatSessionController) -> Bool {
-        let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        let pictures = providers.filter { !files.contains($0) && $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-        guard !files.isEmpty || !pictures.isEmpty else { return false }
+    /// The kinds of a drop the composer takes: files (by both their names, as the Finder gives them), files still to be
+    /// written (a screenshot's thumbnail, a picture from Photos), and pictures that come without a file, as from a
+    /// browser's page.
+    static let dropped: [NSPasteboard.PasteboardType] = {
+        let files = [NSPasteboard.PasteboardType.fileURL, NSPasteboard.PasteboardType("NSFilenamesPboardType")]
+        let promised = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        return files + promised + pictures
+    }()
+    static let pictures: [NSPasteboard.PasteboardType] = [.png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff,
+                                                          NSPasteboard.PasteboardType(UTType.heic.identifier),
+                                                          NSPasteboard.PasteboardType(UTType.webP.identifier)]
+
+    /// Whether a drop holds anything the composer takes.
+    @MainActor static func takes(_ pasteboard: NSPasteboard) -> Bool {
+        pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            || pasteboard.canReadObject(forClasses: [NSFilePromiseReceiver.self]) || pasteboard.availableType(from: pictures) != nil
+    }
+
+    /// A drop on the composer, added to its attachments: files, then files written for it, then a picture without one.
+    @MainActor static func take(_ pasteboard: NSPasteboard, into conversation: ChatSessionController) -> Bool {
+        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let promised = files.isEmpty ? pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver] ?? [] : []
+        let picture = files.isEmpty && promised.isEmpty ? pasteboard.availableType(from: pictures).flatMap { pasteboard.data(forType: $0) } : nil
+        guard !files.isEmpty || !promised.isEmpty || picture != nil else { return false }
         Task {
-            var urls: [URL] = []
-            for provider in files { if let url = await url(provider) { urls.append(url) } }
-            await conversation.attach(urls)
-            for provider in pictures {
-                if let data = await picture(provider) { await conversation.attach(picture: data, named: "Dropped Image") }
-            }
+            if !files.isEmpty { await conversation.attach(files) }
+            if !promised.isEmpty { await conversation.attach(await received(promised)) }
+            if let picture { await conversation.attach(picture: picture, named: "Dropped Image") }
         }
         return true
     }
 
-    @MainActor private static func url(_ provider: NSItemProvider) async -> URL? {
-        await withCheckedContinuation { (done: CheckedContinuation<URL?, Never>) in
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
+    /// Files another app writes for a drop, in a folder of their own among the attachments.
+    @MainActor private static func received(_ promises: [NSFilePromiseReceiver]) async -> [URL] {
+        let folder = ChatAttachments.folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        guard (try? BrowserHub.guarded(ChatAttachments.folder)) != nil, (try? BrowserHub.guarded(folder)) != nil else { return [] }
+        var urls: [URL] = []
+        for promise in promises {
+            for await url in written(promise, into: folder) { urls.append(url) }
         }
+        return urls
     }
 
-    @MainActor private static func picture(_ provider: NSItemProvider) async -> Data? {
-        await withCheckedContinuation { (done: CheckedContinuation<Data?, Never>) in
-            _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in done.resume(returning: data) }
+    @MainActor private static func written(_ promise: NSFilePromiseReceiver, into folder: URL) -> AsyncStream<URL> {
+        AsyncStream { stream in
+            var left = max(1, promise.fileNames.count)
+            promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: .main) { url, error in
+                if error == nil { stream.yield(url) }
+                left -= 1
+                if left == 0 { stream.finish() }
+            }
         }
     }
 }

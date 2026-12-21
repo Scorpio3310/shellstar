@@ -890,8 +890,8 @@ extension CodexAppServerEngine {
 
     /// A message the server says, as the person's.
     static func message(_ item: CodexAppServer.UserMessage) -> ChatUserMessage {
-        ChatUserMessage(text: item.text, attachments: item.content.compactMap { part in
-            if case .localImage(let path) = part { return ChatAttachment(path: path, kind: .image) }
+        ChatUserMessage.restored(texts: item.content.compactMap(\.text), pictures: item.content.compactMap { part in
+            if case .localImage(let path) = part { return path }
             return nil
         })
     }

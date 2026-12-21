@@ -167,7 +167,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.session = item.session
         // What it was called, and the mode it was in in the Chat view, which only some harnesses' records say.
         if let title = item.title { chat.name(topic: title) }
-        if let session = item.session, let mode = item.mode { chat.leftChatView = (session, ChatPermission(rawValue: mode)) }
+        if let session = item.session, let mode = item.mode { chat.leftChatView = (session, ChatPermission(rawValue: mode), [], []) }
         // The terminal would be blank otherwise, and a blank terminal looks like a fault.
         chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
                        + "  Nothing runs here until you continue it or start a new one.\u{1B}[0m\r\n")

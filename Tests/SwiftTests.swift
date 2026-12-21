@@ -2426,6 +2426,24 @@ struct Tests {
         check(sibling?.folder == root.path + "/depot-worktrees/depot-next" && sibling?.project == root.path + "/depot-worktrees/depot-next/docs"
               && (try? Git.plan(for: depot.path, branch: "side/quest")) == nil,
               "From the real worktree the next one goes beside it, and the branch that was just made is known to be there")
+        // Programs that a repository names for git to run. Nobody has said yet that the folder is to be trusted.
+        let hooks = depot.appendingPathComponent(".git/hooks"), ran = root.appendingPathComponent("hook-ran")
+        try fm.createDirectory(at: hooks, withIntermediateDirectories: true)
+        let hook = hooks.appendingPathComponent("post-checkout"), watcher = depot.appendingPathComponent(".git/watcher")
+        for file in [hook, watcher] {
+            try "#!/bin/sh\necho \"$0\" >> '\(ran.path)'\n".write(to: file, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        guard git(depot, "config", "core.fsmonitor", watcher.path),
+              git(depot, "worktree", "add", "-q", "-b", "plain", root.path + "/depot-worktrees/plain"), fm.fileExists(atPath: ran.path) else {
+            fatalError("FAILED: git runs the repository's post-checkout hook when it is asked plainly")
+        }
+        try fm.removeItem(at: ran)
+        let calm = await Git.addWorktree(try Git.plan(for: depot.path, branch: "calm"), tool: real, shell: shell, environment: quiet)
+        check(calm == nil && fm.fileExists(atPath: root.path + "/depot-worktrees/depot-calm/a.txt") && !fm.fileExists(atPath: ran.path),
+              "A new worktree runs none of the repository's hooks, nor its file watcher: \((try? String(contentsOf: ran, encoding: .utf8)) ?? "none")")
+        guard git(depot, "config", "--unset", "core.fsmonitor") else { fatalError("FAILED: git config") }
+        try fm.removeItem(at: hook)
         let twice = await Git.addWorktree(WorktreePlan(source: depot.path, folder: root.path + "/depot-worktrees/depot-again", project: "", branch: "trunk"),
                                           tool: real, shell: shell, environment: quiet)
         check(twice?.hasPrefix("git: fatal:") == true && !fm.fileExists(atPath: root.path + "/depot-worktrees/depot-again"),

@@ -681,6 +681,7 @@ extension Tests {
         check(!monitor.takes(key("v", [.command, .shift])) && !monitor.takes(key("c", .command)) && !monitor.takes(key("v", [])),
               "Only ⌘V is a paste")
         check(monitor.takes(key("v", .command)), "⌘V with a picture on the pasteboard is the attachments' paste")
+        check(ChatAdding.busy(conversation), "Until the picture is ready it is on its way, and Return waits for it")
         check(await until { conversation.attachments.count == 1 } && conversation.attachments.first?.name == "Pasted Image", "And it adds the picture")
         board.clearContents()
         board.setString("words", forType: .string)

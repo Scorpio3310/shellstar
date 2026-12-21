@@ -41,7 +41,7 @@ extension Tests {
             .pi(#"{"id":"once-req-2","type":"response","command":"get_available_thinking_levels","success":true,"data":{"levels":["off"]}}"#),
             .app(#"{"id":"once-req-3","type":"get_available_models"}"#),
             .pi(#"{"id":"once-req-3","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"shellstar","id":"demo","name":"Demo"}]}}"#),
-            .app(#"{"id":"once-req-4","type":"get_commands"}"#), .pi(#"{"id":"once-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[]}}"#),
+            .app(#"{"id":"once-req-4","type":"get_commands"}"#), .pi(#"{"id":"once-req-4","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"shellstar-mode","source":"extension"}]}}"#),
             .app(#"{"id":"once-req-5","message":"Go","type":"prompt"}"#),
             .pi(#"{"id":"once-req-5","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}"#),
             .pi(#"{"type":"agent_start"}"#),

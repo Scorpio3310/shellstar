@@ -41,6 +41,8 @@ final class ChatSessionController {
         /// A message the person sent, for a chat that has no name yet: it is called by its first line until the harness
         /// names it, as Claude Code, Codex, Pi, Qwen Code and Oh My Pi do not in the Chat view.
         case prompted(String)
+        /// The conversation was compacted, and what it took before is no more: the count waits for the harness's next.
+        case compacted
     }
 
     /// The harness, by the app's id for it.
@@ -211,8 +213,12 @@ final class ChatSessionController {
     var active: Bool { engine != nil }
     var pendingApproval: (id: String, approval: ChatApproval)? { transcript.pendingApproval }
     var pendingQuestion: (id: String, question: ChatQuestion)? { transcript.pendingQuestion }
-    /// The newest request's tokens.
-    var usage: ChatUsage? { transcript.usage ?? before }
+    /// The newest request's tokens. The window an earlier run or the records said stands while this run has said none.
+    var usage: ChatUsage? {
+        guard var usage = transcript.usage else { return before }
+        if usage.window == nil { usage.window = before?.window }
+        return usage
+    }
     /// The `/` menu's commands: the harness's, as its engine said them last, with the app's own panels and what only
     /// the terminal has (see `ChatCommand.menu`). Before a program has run, the ones a chat of the same harness in the
     /// same folder had, or what the app knows without one.
@@ -593,6 +599,10 @@ final class ChatSessionController {
             Self.remembered[harness + "\u{0}" + folder] = list
         case .title:
             if let named = transcript.title { heard(.title(named)) }
+        case .compaction(_, let compaction):
+            // The transcript has dropped the count from before it (see `ChatTranscript`); a size that came with it is
+            // reported as any other.
+            if compaction.done, !replaying, transcript.usage?.context == nil { heard(.compacted) }
         case .cleared(let id):
             // A new conversation in the same program: the turns from before go, and the chat follows its id.
             earlier = []

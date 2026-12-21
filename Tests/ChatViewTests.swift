@@ -715,8 +715,8 @@ extension Tests {
         let behind = at(1100, 600)
         check(follow(at(1250, 600), from: behind) == (true, true),
               "A change that comes while the column is still on its way back to its end is followed too")
-        check(follow(at(600, 2000), from: at(2400, 2000)) == (true, true),
-              "A column that turns out shorter than it guessed, which would leave it past its end with nothing in view, goes back to its end")
+        check(follow(at(600, 2000), from: at(2400, 2000)) == (true, true) && follow(at(600, 2000), pinned: false, from: at(2400, 2000)) == (true, true),
+              "A column that turns out shorter than it guessed, which would leave it past its end with nothing in view, goes back to its end, kept to it or not")
         // The turn's end in the QA: the last words settled a line longer than the lazy column thought, and the column
         // stopped a line short, which was near enough to count as its end.
         check(follow(at(1022, 600), from: at(1022, 580)) == (true, true) && follow(at(1022, 622), from: at(1022, 600)) == (true, false),
@@ -1059,12 +1059,44 @@ extension Tests {
         let reads = terminals.chatMode.history, writtenDown = terminals.chatMode.recorded
         terminals.chatMode.history = { harness, folder, session in ChatHistory.read(harness: harness, folder: folder, session: session, codex: codexHome) }
         terminals.chatMode.recorded = { ChatSurface.recorded(harness: $0, folder: $1, session: $2, codex: codexHome) }
+        // QA round 3, M10: a chat from last time, shown in a longer chat's place before its turns are read, has a column
+        // of its own that comes to its end: not the other's, scrolled to where that one was, with nothing in view.
+        let paragraphs: [ChatEvent] = (1...40).map { .text(id: "long-\($0)", "Paragraph \($0). " + String(repeating: "Words that fill the line. ", count: 12)) }
+        let (longChat, _, _) = chat("claude", permission: .ask, message: "Write a lot.", events: paragraphs + [.turnEnded(.endTurn, usage: nil)])
+        let host = LauncherWindow.make(root: window, size: Self.chatViewSize)
+        func column() -> NSScrollView? {
+            (host.contentView.map { [$0] } ?? []).flatMap(\.descendants).compactMap { $0 as? NSScrollView }
+                .filter { !($0.documentView is NSOutlineView) }.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+        }
+        func settle(_ seconds: Double) {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                host.contentView?.layoutSubtreeIfNeeded()
+                host.displayIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+        state.show(longChat)
+        settle(0.6)
+        let longColumn = column()
         terminals.restore([KeptChat(folder: folder, harness: "codex", model: large, session: restoredID, surface: .chat)])
         terminals.chatMode.history = reads
         terminals.chatMode.recorded = writtenDown
         if let restored = terminals.chats.last, let conversation = restored.conversation {
-            spin { conversation.loaded }
             state.show(restored)
+            spin { conversation.loaded }
+            settle(0.8)
+            if let shown = column(), let document = shown.documentView, longColumn != nil {
+                let visible = shown.documentVisibleRect, length = document.bounds.height
+                let atEnd = document.isFlipped ? visible.maxY >= length - 2 : visible.minY <= 2
+                check(shown !== longColumn && visible.intersects(document.bounds) && atEnd,
+                      "A chat from last time shown in another's place has a column of its own, at its end: \(visible) of \(length) · " + suffix)
+            } else {
+                check(false, "The Chat view has its column · " + suffix)
+            }
+            host.contentViewController = nil
+            host.close()
+            terminals.close(longChat)
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             check(conversation.turns.count == 7 && ChatPermissionMode.named(conversation.permission, harness: "codex").title == "Ask First",
                   "A Codex chat restored in the Chat view shows its turns and the mode it was in · " + suffix)

@@ -450,8 +450,15 @@ extension Tests {
         if case .tool(let bash) = turns[1].items.last?.content {
             check(bash.name == "Bash" && bash.status == .failed, "A call the person stopped did not finish")
         }
-        check(history.model == "demo-model" && history.usage?.context == 1060 && history.usage?.input == 30 && history.usage?.cachedInput == 1000,
-              "The newest reply's model and tokens come with it")
+        check(history.model == "demo-model" && history.usage?.context == nil && history.usage?.input == 30 && history.usage?.cachedInput == 1000,
+              "The newest reply's model and tokens come with it; what the context held before the compaction after it does not")
+        // Where Claude Code wrote down what the compact left, that is the context's count until the next reply.
+        let full: Substring = #"{"type":"assistant","uuid":"a-1","message":{"id":"m-1","role":"assistant","model":"demo-model","content":[{"type":"text","text":"Full."}],"usage":{"input_tokens":143000,"output_tokens":10}}}"#
+        let left = ClaudeHistory.events([full, #"{"type":"system","subtype":"compact_boundary","uuid":"c-1","compactMetadata":{"trigger":"manual","preTokens":143010,"postTokens":16000}}"#],
+                                        folder: "/p")
+        check(ChatHistory.of(left, harness: "claude", folder: "/p").usage?.context == 16_000
+              && ChatHistory.of(ClaudeHistory.events([full], folder: "/p"), harness: "claude", folder: "/p").usage?.context == 143_010,
+              "The size a compaction left, as Claude Code's transcript says it, is the count after it")
         check(history.permission == .ask && history.effort == "xhigh",
               "And the mode the person's newest message ran in, over Claude Code's own record of it, and the effort of the newest reply that was not a helper's")
         check(ClaudeHistory.settings([#"{"type":"mode","mode":"acceptEdits"}"#, #"{"type":"permission-mode","permissionMode":"bad word"}"#]).permission == .acceptEdits
@@ -563,8 +570,8 @@ extension Tests {
         }
         check(turns[1].items.last.map { if case .compaction = $0.content { true } else { false } } == true,
               "A compaction goes with the turn before it")
-        check(history.model == "codex-model" && history.usage == ChatUsage(input: 500, cachedInput: 1500, output: 100, context: 2100, window: 128_000),
-              "The newest request's tokens and the model come with it")
+        check(history.model == "codex-model" && history.usage == ChatUsage(input: 500, cachedInput: 1500, output: 100, context: nil, window: 128_000),
+              "The newest request's tokens and the model come with it; the context it counted is gone with the compaction after it")
 
         // Codex's list of threads says where the file is, wherever that is under its sessions folder.
         let elsewhere = home.appendingPathComponent("sessions/2026/12/01/rollout-2026-12-01T09-00-00-\(id).jsonl")
@@ -789,7 +796,7 @@ extension Tests {
         check(await until { conversation.loaded } && conversation.turns.map(\.id) == ["u-1", "u-2", "u-3"] && conversation.phase == .resting
               && conversation.status == .idle && log.starts.isEmpty && chat.dormant && SidebarMood.of(chat) == .dormant && notices().isEmpty,
               "Its turns show from the transcript, and nothing runs")
-        check(conversation.usage?.context == 1060 && conversation.changes.map(\.turn) == ["u-1"] && conversation.turnDiff.isEmpty
+        check(conversation.usage?.context == nil && conversation.changes.map(\.turn) == ["u-1"] && conversation.turnDiff.isEmpty
               && conversation.chatDiff.map(\.path) == [project + "/Sources/hello.swift"],
               "The line under it and the Changes pane have what the transcript says")
         try await conversation.send("Add a test")
@@ -1391,6 +1398,48 @@ extension Tests {
               && summary.draft.contains("> Done.") && summary.items.isEmpty,
               "Its composer holds what the first one came to, not sent: \(summary.draft)")
         check(chat.conversation === conversation && chat.running, "The first chat stays as it was")
+
+        // Compact Now where the harness does not say what the compaction left: the count from before it is gone, with the
+        // strip, until the next one (QA round 3, M9). The window stays.
+        await engine.say(.usage(ChatUsage(context: 147_000, window: 131_072)))
+        check(await until { state.contextPanel(chat).crowded && ChatContextStrip.shown(state.contextPanel(chat), putAway: nil) },
+              "The context is over full again: \(state.contextPanel(chat).percent ?? "-")")
+        check(chat.compactContext(), "Compact is asked for again")
+        check(await until { await engine.asked.filter { $0 == "send /compact" }.count == 2 }, "Claude Code is sent /compact")
+        await engine.say(.compaction(id: "c2", ChatCompaction(automatic: false, before: 147_000, done: true)), .turnEnded(.endTurn, usage: nil))
+        check(await until { !conversation.busy && !state.contextPanel(chat).crowded } && !ChatContextStrip.shown(state.contextPanel(chat), putAway: nil)
+              && conversation.usage?.context == nil && conversation.usage?.window == 131_072 && !chat.crowded
+              && !state.status(of: chat).contains { $0.kind == .context },
+              "After it no strip shows, and no count from before it: \(state.status(of: chat).map(\.text))")
+        await engine.say(.usage(ChatUsage(context: 16_000, window: 131_072)))
+        check(await until { state.status(of: chat).contains { $0.text == "16K of 128K" } } && state.contextPanel(chat).total == 16_000,
+              "The next count is what the status bar and the popover say")
+
+        // After a relaunch, a chat whose records end in a compaction: its count from before it is gone too, and with it the
+        // strip, which came back at 112% (QA round 3, M9).
+        let filled: [ChatEvent] = [.turnStarted(id: "t-1"), .user(id: "u-1", ChatUserMessage(text: "Fill it")), .text(id: "a-1", "Filled."),
+                                   .usage(ChatUsage(context: 147_000, window: 131_072)), .turnEnded(.endTurn, usage: nil)]
+        let compacted = filled + [.compaction(id: "c-1", ChatCompaction(automatic: false, before: 147_000, done: true))]
+        func restored(_ events: [ChatEvent], _ session: String) async -> OpenChat? {
+            let history = ChatHistory.of(events, harness: "claude", folder: project.path)
+            state.terminals.chatMode.history = { _, _, _ in history }
+            state.terminals.chatMode.recorded = { _, _, _ in true }
+            state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
+            guard let back = state.terminals.chats.last, let kept = back.conversation else { return nil }
+            guard await until(.seconds(5), { kept.loaded }) else { return nil }
+            state.markCrowded(back)
+            return back
+        }
+        if let full = await restored(filled, "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e51"),
+           let small = await restored(compacted, "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e52") {
+            check(ChatContextStrip.shown(state.contextPanel(full), putAway: nil) && full.crowded,
+                  "A restored chat whose records end over full has the strip")
+            check(!ChatContextStrip.shown(state.contextPanel(small), putAway: nil) && !small.crowded && small.conversation?.usage?.window == 131_072
+                  && !state.status(of: small).contains { $0.kind == .context },
+                  "One whose records end in a compaction has none: \(state.contextPanel(small).percent ?? "-")")
+        } else {
+            check(false, "Two chats from last time come back in the Chat view")
+        }
         let bare = OpenChat.still(folder: project.path, model: large, tool: "claude", phase: .running)
         state.terminals.add(bare)
         check(state.summaryRefusal(bare) == "Only a chat in the Chat view goes on from a summary.", "A chat in its terminal does not")

@@ -17,9 +17,11 @@ struct Chat: Identifiable, Equatable {
 
     /// Same units as a model's context window, so the two can be compared at a glance.
     var size: String { Chat.size(tokens) }
+    /// To the nearest K of 1,024 tokens, as the context's popover rounds its rows: 15,327 tokens are "15K", not "14K".
     static func size(_ tokens: Int) -> String {
-        if tokens >= 1048576 { return String(format: "%.1fM", Double(tokens) / 1048576) }
-        return tokens >= 1024 ? "\(tokens / 1024)K" : "\(tokens)"
+        let thousands = Int((Double(tokens) / 1024).rounded())
+        if thousands >= 1024 { return String(format: "%.1fM", Double(tokens) / 1048576) }
+        return tokens >= 1024 ? "\(thousands)K" : "\(tokens)"
     }
 }
 

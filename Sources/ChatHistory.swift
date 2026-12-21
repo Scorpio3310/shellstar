@@ -246,6 +246,8 @@ enum ClaudeHistory {
             let meta = record["compactMetadata"]
             events.append(.compaction(id: record["uuid"]?.string ?? "compaction-\(events.count)",
                                       ChatCompaction(automatic: meta?["trigger"]?.string == "auto", before: meta?["preTokens"]?.int, done: true)))
+            // What the compact left, where Claude Code wrote it down; else the count waits for the next reply's.
+            if let after = meta?["postTokens"]?.int, after > 0 { events.append(.usage(ChatUsage(context: after))) }
         }
 
         /// A tool call, shown as the stream shows it: the plan for TodoWrite and the task tools, a question for AskUserQuestion, else a call

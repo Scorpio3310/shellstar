@@ -6040,7 +6040,7 @@ extension Tests {
         }
         try add(reply(medium.lowercased(), usage: ["input_tokens": 230_000]))
         check(await observed { other.crowded } && other.subtitle == "Context almost full"
-              && picker.status(of: other).first { $0.kind == .context }.map { $0.pressure == .warning && $0.text == "224K of 256K" } == true,
+              && picker.status(of: other).first { $0.kind == .context }.map { $0.pressure == .warning && $0.text == "225K of 256K" } == true,
               "A conversation that takes most of the model's context window turns the figure in the bar into a warning, and the row says so")
         try add(reply("Some-Other-Model", ["perTurnEffort": "max"], usage: ["input_tokens": 49152]))
         check(await observed { picker.chatFacts[other.id]?.model == "Some-Other-Model" } && texts(other) == ["Some-Other-Model", "max", "48K tokens"],

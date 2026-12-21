@@ -66,10 +66,30 @@ enum Fence {
                         harnesses: [String: FenceHarness] = Fence.harnesses) -> [String]? {
         guard availability(harness, harnesses: harnesses).ok, !holdsHome(folder) else { return nil }
         let cache = (try? makeCache(for: folder, harness: harness, harnesses: harnesses)) ?? cacheFolder(for: folder)
+        let git = gitFencing(for: folder)
         let plan = FencePlan(project: folder, extra: extra, cache: cache.path, tag: "", harness: harness,
-                             common: Git.directory(for: folder).map { $0.path }, offline: offline, harnesses: harnesses)
+                             common: git.common, worktree: git.worktree, offline: offline, harnesses: harnesses)
         guard let profile = try? profile(plan) else { return nil }
         return [sandbox, "-p", profile]
+    }
+
+    /// How to guard the git folder of `folder`: the shared `.git` to guard whole, and the project's own git folder when
+    /// it sits under that shared one (a linked worktree or a submodule), whose data stays writable. Both nil when the
+    /// project's `.git` is a plain folder inside it — then `guarded` covers it. Reads only the small `.git` and
+    /// `commondir` files, starts no git.
+    static func gitFencing(for folder: String) -> (common: String?, worktree: String?) {
+        let proj = real(folder)
+        guard let data = Git.directory(for: proj)?.standardizedFileURL.path else { return (nil, nil) }
+        if real(data) == proj + "/.git" { return (nil, nil) }  // a plain repository; `guarded(proj)` holds it
+        // The project's git folder is outside it: a linked worktree's `.git/worktrees/<name>` or a submodule's
+        // `.git/modules/<path>`. `commondir` points at the shared `.git`; a self-contained submodule has none.
+        let commondir = URL(fileURLWithPath: data).appendingPathComponent("commondir")
+        let shared = (try? String(contentsOf: commondir, encoding: .utf8))?
+            .split(whereSeparator: \.isNewline).first.map {
+                real(URL(fileURLWithPath: String($0).trimmingCharacters(in: .whitespaces),
+                         relativeTo: URL(fileURLWithPath: data)).path)
+            }
+        return (shared ?? real(data), shared == nil ? nil : real(data))
     }
 
     // MARK: Whether a harness can be fenced
@@ -127,8 +147,8 @@ enum Fence {
     static var temporary: String {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         let size = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
-        guard size > 0, size <= buffer.count else { return "/private/tmp" }
-        return real(String(cString: buffer))
+        guard size > 1, size <= buffer.count else { return "/private/tmp" }
+        return real(String(decoding: buffer[..<(Int(size) - 1)].map { UInt8(bitPattern: $0) }, as: UTF8.self))
     }
 
     /// The real path, as the sandbox compares it: /tmp is /private/tmp, and a link is what it points at.
@@ -226,7 +246,7 @@ enum Fence {
                                 ".envrc", ".github"].map { try lit(p + "/" + $0) }
             let subs = try [".git/hooks", ".git/info", ".git/modules", ".git/worktrees", ".codex", ".opencode", ".omp",
                             ".qwen", ".agents", ".pi", ".vibe", ".goose", ".copilot", ".github/hooks", ".claude/hooks",
-                            ".claude/skills", ".vscode", ".husky"].map { try sub(p + "/" + $0) }
+                            ".claude/skills", ".vscode", ".husky", ".idea", ".zed", ".cursor", ".direnv"].map { try sub(p + "/" + $0) }
             return literals + subs + [rx("^" + (try pattern(p)) + "/\\.git/modules/.*/(hooks|config)(/|$)")]
         }
         func gitdir(_ c: String) throws -> [String] {
@@ -279,6 +299,15 @@ enum Fence {
                      + rx("^" + (try pattern(temp)) + "/(shellstar|com\\.apple|vscode)") + ")")
         lines.append("(allow file-write* " + (try own.map(sub).joined(separator: " ")) + ")")
         lines.append("(deny file-write* \(no) " + (try (guarded(proj) + (common.map { try gitdir($0) } ?? [])).joined(separator: " ")) + ")")
+        // A linked worktree's or submodule's own git folder sits under the shared one, which the line above shut whole.
+        // Open its data back (HEAD, index, objects, refs, logs), then shut its redirect files, hooks and config again,
+        // so the chat can commit but cannot point git elsewhere or plant a hook that runs outside the fence.
+        if let wt = plan.worktree.map(real), wt != proj + "/.git" {
+            lines.append("(allow file-write* \(try sub(wt)))")
+            lines.append("(deny file-write* \(no) "
+                         + (try ["config", "config.worktree", "commondir", "gitdir"].map { try lit(wt + "/" + $0) }
+                            + ["hooks", "info", "modules", "worktrees"].map { try sub(wt + "/" + $0) }).joined(separator: " ") + ")")
+        }
         lines.append("(deny file-read-data \(no) " + (try homes.map(sub).joined(separator: " ")) + ")")
         lines.append("(allow file-read-data " + (try (own + tools + shell).map(sub).joined(separator: " ")) + ")")
         if !above.isEmpty { lines.append("(allow file-read-data " + (try above.map(lit).joined(separator: " ")) + ")") }
@@ -422,16 +451,15 @@ enum Fence {
         guard pid > 1 else { return false }
         let noReport: UInt32 = 0x4000_0000, pathFilter: UInt32 = 0x4000_0000 | 1
         guard FenceCheck.check(pid, nil, noReport, nil) == 1 else { return false }  // sandboxed at all
-        let outside = (home as NSString).appendingPathComponent(".ssh/shellstar-fence-probe")
-        let key = (home as NSString).appendingPathComponent(".ssh")
-        let inside = (real(project) as NSString).appendingPathComponent(".shellstar-fence-probe")
-        func denied(_ op: String, _ path: String) -> Bool {
-            op.withCString { o in path.withCString { p in FenceCheck.check(pid, o, pathFilter, p) == 1 } }
+        // `sandbox_check` answers "denied" for a path that does not exist, whatever the rules, so ask only about paths
+        // that are always there: the home folder (the fence must refuse it) and the project (the fence must allow it).
+        let home = real(home), project = real(project)
+        guard home != project, folder(home), folder(project) else { return false }
+        func check(_ op: String, _ path: String) -> Int32 {
+            op.withCString { o in path.withCString { p in FenceCheck.check(pid, o, pathFilter, p) } }
         }
-        func allowed(_ op: String, _ path: String) -> Bool {
-            op.withCString { o in path.withCString { p in FenceCheck.check(pid, o, pathFilter, p) == 0 } }
-        }
-        return denied("file-write-data", outside) && denied("file-read-data", key) && allowed("file-write-data", inside)
+        return check("file-write-data", home) == 1 && check("file-read-data", home) == 1
+            && check("file-write-data", project) == 0 && check("file-read-data", project) == 0
     }
 
     // MARK: What the fence answers without asking
@@ -476,6 +504,32 @@ enum Fence {
 /// The lock the mode menu and the row show only while the fence is proven to hold for this very process.
 extension Fence {
     static let lockSymbol = "lock"
+}
+
+// MARK: What is kept, per project
+
+extension Fence {
+    /// One project's Keep to This Folder, stored in `project-fence.json` through `Store`, keyed by the repository as
+    /// the instructions are. A project with no entry is off; a file that cannot be read counts as on and asking
+    /// (`fallback`), so a fence that cannot be proved is never silently dropped.
+    struct Setting: Codable, Equatable, Sendable {
+        /// Kept to the folder.
+        var on: Bool
+        /// Edits and commands run without asking ("Keep to this folder, and don't ask"). Only ever true with `on`.
+        var unasked: Bool = false
+        /// Folders the person also allowed, beside the project.
+        var also: [String] = []
+
+        /// The safe reading of a project whose stored setting cannot be read: kept to its folder, still asking.
+        static let fallback = Setting(on: true, unasked: false)
+        /// The three choices the sheet offers, in order.
+        enum Choice: Equatable, Sendable { case off, keep, keepUnasked }
+        var choice: Choice { !on ? .off : unasked ? .keepUnasked : .keep }
+        init(on: Bool, unasked: Bool = false, also: [String] = []) { self.on = on; self.unasked = on && unasked; self.also = also }
+        init(_ choice: Choice, also: [String] = []) {
+            self.init(on: choice != .off, unasked: choice == .keepUnasked, also: also)
+        }
+    }
 }
 
 /// `sandbox_check`, the kernel's answer to whether a process may do a thing: 0 allowed, 1 denied. The filtered form is
@@ -574,8 +628,13 @@ struct FencePlan: Equatable, Sendable {
     var tag: String
     /// oMLX's name for the harness.
     var harness: String
-    /// A linked worktree's common `.git` folder, when the project is one: guarded as the project's own `.git` is.
+    /// A linked worktree's shared `.git` folder, when the project is one (its `.git` lives outside the project):
+    /// guarded as the project's own `.git` is. From `Fence.gitFencing(for:)`.
     var common: String? = nil
+    /// The project's own git folder when it sits under the shared one — a linked worktree's `.git/worktrees/<name>`
+    /// or a submodule's `.git/modules/<path>`. Its data (HEAD, index, objects, refs, logs) must stay writable for a
+    /// commit, while its redirect files (gitdir, commondir, config.worktree), hooks and config are refused.
+    var worktree: String? = nil
     /// The app's own sockets the chat may talk to: the hooks' and the browser's.
     var sockets: [String] = []
     /// Block Internet on too: one profile holds both, as sandboxes don't nest.

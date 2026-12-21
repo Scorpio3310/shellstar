@@ -52,12 +52,13 @@ enum ChatBlock: Identifiable, Equatable {
     /// asks the person, and words that are only white space are left out.
     static func of(_ turns: [ChatTurn]) -> [ChatBlock] { placed(turns).map(\.block) }
 
-    /// The blocks, each with its turn.
-    static func placed(_ turns: [ChatTurn]) -> [Placed] {
+    /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the files outside the project
+    /// and the harness's own (`ChatChanges.of(_:in:)`), and the parts the person took back (`reverted`).
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = []) -> [Placed] {
         var placed: [Placed] = []
         for turn in turns {
             var blocks: [ChatBlock] = []
-            of(turn, into: &blocks)
+            of(turn, folder: folder, reverted: reverted, into: &blocks)
             placed += blocks.map { Placed(block: $0, turn: turn.id) }
         }
         return placed
@@ -66,7 +67,7 @@ enum ChatBlock: Identifiable, Equatable {
     /// Claude Code's call that puts a plan to the person, whose input holds the plan.
     static let proposing = "ExitPlanMode"
 
-    private static func of(_ turn: ChatTurn, into blocks: inout [ChatBlock]) {
+    private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, into blocks: inout [ChatBlock]) {
         var group: [ChatItem] = []
         func flush() {
             if !group.isEmpty { blocks.append(.tools(group)) }
@@ -122,9 +123,11 @@ enum ChatBlock: Identifiable, Equatable {
             }
         }
         flush()
-        let files = ChatChanges.of(turn)
-        if turn.stop != nil, !files.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
-            blocks.append(.changes(turn: turn.id, files))
+        let files = folder.map { ChatChanges.of(turn, in: $0) } ?? ChatChanges.of(turn)
+        // A file taken back in Review is no longer what the turn changed; a card left with none goes.
+        let left = ChatRevert.remaining(files, reverted: reverted)
+        if turn.stop != nil, !left.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
+            blocks.append(.changes(turn: turn.id, left))
         }
         // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).
         if turn.stop != nil, let words = ChatCopy.reply(turn) ?? (turn.stop == .cancelled ? "" : nil) {
@@ -199,7 +202,7 @@ struct ChatFolds: Equatable, Sendable {
         }
         if let running = calls.last(where: { $0.1.status == .running && $0.1.kind == .execute && !$0.1.output.isEmpty }) { return running.0 }
         // A failure shows until a later call of its kind goes well, as a run of the tests after the fix does.
-        if let failed = calls.lastIndex(where: { $0.1.status == .failed && !$0.1.output.isEmpty }),
+        if let failed = calls.lastIndex(where: { $0.1.status == .failed && !$0.1.denied && !$0.1.output.isEmpty }),
            !calls[(failed + 1)...].contains(where: { $0.1.kind == calls[failed].1.kind && $0.1.status == .done }) {
             return calls[failed].0
         }
@@ -247,6 +250,8 @@ struct ChatToolSummary: Equatable, Sendable {
         case .done, .failed: break
         }
         let failed = call.status == .failed
+        // Refused is not broken: it says so quietly.
+        if failed, call.denied { return ChatToolSummary(text: "Denied", tone: .plain) }
         if call.kind == .edit, !call.diffs.isEmpty, !failed { return nil }
         if call.kind == .execute || call.kind == .other, let tests = tests(call.output) { return tests }
         if failed { return ChatToolSummary(text: "Failed", tone: .bad) }

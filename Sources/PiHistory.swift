@@ -19,6 +19,8 @@ struct PiReplay {
     private var turns = 0, messages = 0, texts = 0, compactions = 0
     /// The calls of the open turn by their ids: their tool and input, for the diffs of their results.
     private var calls: [String: (tool: String, input: PiJSON?)] = [:]
+    /// When the open turn's messages came, as Pi keeps it.
+    private var times = ChatRecordTimes()
 
     init(tag: String, folder: String, window: Int? = nil) {
         self.tag = tag
@@ -35,6 +37,7 @@ struct PiReplay {
         case "compactionSummary": compacted(before: message["tokensBefore"]?.int)
         default: break
         }
+        if turn != nil { times.saw(epoch: message["timestamp"]?.double) }
     }
 
     /// Pi made the conversation shorter here.
@@ -117,6 +120,7 @@ struct PiReplay {
 
     private mutating func close() {
         turn = nil
+        for said in times.said() { emit(said) }
         emit(.turnEnded(stop, usage: nil))
     }
 

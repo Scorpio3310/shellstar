@@ -25,6 +25,8 @@ extension AcpHistory {
             guard line.contains("\"message\""), let record = object(line), record["type"] as? String == "message",
                   let message = record["message"] as? [String: Any] else { continue }
             let content = message["content"]
+            // When it was: the record's moment, or the message's own in milliseconds.
+            defer { if let at = record["timestamp"] as? String { built.at(at) } else { built.at(epoch: message["timestamp"] as? Double) } }
             switch message["role"] as? String {
             case "user":
                 built.prompt(texts(content) ?? "")

@@ -62,6 +62,11 @@ final class ChatSessionController {
     private(set) var phase = Phase.resting
     /// The turns from before this run.
     private(set) var earlier: [ChatTurn] = []
+    /// The turns the column showed before the harness said them again as it went on (`ChatCapabilities.replays`): what
+    /// it says again may leave out some of what they had (see `carried`).
+    @ObservationIgnored private var shown: [ChatTurn] = []
+    /// The turns the chat showed before it went to its terminal, until the records are read (see `keep`).
+    @ObservationIgnored private var kept: [ChatTurn] = []
     /// The earlier turns were read from the harness's records: the column marks where they end ("Earlier, from the last
     /// session").
     private(set) var restored = false
@@ -259,30 +264,110 @@ final class ChatSessionController {
     /// The turns that changed files, oldest first, with what each changed.
     var changes: [ChatChanges] {
         turns.compactMap { turn in
-            let files = ChatChanges.of(turn)
+            let files = ChatChanges.of(turn, in: folder)
             return files.isEmpty ? nil : ChatChanges(turn: turn.id, files: files)
         }
     }
     /// What the newest turn changed: "This turn" in the Changes pane.
-    var turnDiff: [DiffModel] { turns.last.map(ChatChanges.of) ?? [] }
+    var turnDiff: [DiffModel] { turns.last.map { ChatChanges.of($0, in: folder) } ?? [] }
     /// What the whole chat changed, file by file: "Whole chat".
-    var chatDiff: [DiffModel] { ChatChanges.merged(turns.flatMap(ChatChanges.of)) }
+    var chatDiff: [DiffModel] { ChatChanges.merged(turns.flatMap { ChatChanges.of($0, in: folder) }) }
 
     // MARK: What the Chat view asks
 
     /// Shows the turns read from the harness's records, before any run. A run that has begun meanwhile has its own
     /// turns, which the records may hold too, and they are left as they are.
     func load(_ history: ChatHistory?) {
-        defer { loaded = true }
+        defer { loaded = true; kept = [] }
         unread = history == nil
-        guard runs == 0, let history else { return }
-        earlier = history.turns
-        restored = !history.turns.isEmpty
+        guard runs == 0 else { return }
+        guard let history else {
+            // Records the app does not read: the turns the chat showed before it went to its terminal, until the harness
+            // says them again.
+            if !kept.isEmpty { earlier = kept; restored = true }
+            return
+        }
+        earlier = carry(kept, into: history.turns)
+        restored = !earlier.isEmpty
         before = history.usage
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
         if let mode = history.permission { permission = mode }
         if let chosen = history.effort, !chosen.isEmpty { effort = chosen }
     }
+    /// What the column showed of the conversation before the chat went to its terminal, and when each part came. The
+    /// records, or the harness as it goes on, say the turns again, and may leave out some of it (see `carried`).
+    func keep(_ left: ChatLeft) {
+        kept = left.turns
+        seen.merge(left.seen) { mine, _ in mine }
+        took.merge(left.took) { mine, _ in mine }
+        thought.merge(left.thought) { mine, _ in mine }
+        meter.figures.merge(left.figures) { mine, _ in mine }
+    }
+
+    /// The turns `said` again with what the column had `before` (see `carried`), and the times of the turns before for
+    /// the ones in their place; else the times the records give.
+    private func carry(_ before: [ChatTurn], into said: [ChatTurn]) -> [ChatTurn] {
+        let (turns, places) = Self.carried(before, into: said)
+        for (old, new) in places where old != new {
+            if seen[new] == nil, let time = seen[old] { seen[new] = time }
+            if took[new] == nil, let time = took[old] { took[new] = time }
+        }
+        for (old, new) in places where old != new { meter.figures[new] = meter.figures[new] ?? meter.figures[old] }
+        for turn in turns {
+            guard let began = turn.began, seen[turn.id] == nil else { continue }
+            seen[turn.id] = began
+            if let ended = turn.ended, ended > began { took[turn.id] = ended.timeIntervalSince(began) }
+            let asked = turn.items.first { if $0.parent == nil, case .user = $0.content { true } else { false } }
+            if let asked, seen[asked.id] == nil { seen[asked.id] = began }
+        }
+        return turns
+    }
+
+    /// The turns `said` again, by the records or by the harness as it goes on, with what the column showed `before`
+    /// that they leave out: a reply the person stopped, which some harnesses do not keep (Codex, Oh My Pi and Copilot
+    /// CLI), and how a turn ended where it was stopped or failed. Turns are the same by the person's message that begins
+    /// them, in order. A turn shown before that is not said again stays out, and the ones said after the last shown,
+    /// as from the chat's terminal, are as they are. Returns the turns, and for each turn shown before, and the person's
+    /// message that begins it, the id of the one in its place.
+    static func carried(_ before: [ChatTurn], into said: [ChatTurn]) -> (turns: [ChatTurn], places: [String: String]) {
+        guard !before.isEmpty, !said.isEmpty else { return (said, [:]) }
+        func asking(_ turn: ChatTurn) -> ChatItem? {
+            turn.items.first { if $0.parent == nil, case .user = $0.content { true } else { false } }
+        }
+        func prompt(_ turn: ChatTurn) -> String? {
+            guard case .user(let message)? = asking(turn)?.content else { return nil }
+            return message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var turns = said, places: [String: String] = [:], next = 0
+        for old in before {
+            guard next < turns.count, let asked = prompt(old),
+                  let index = turns[next...].firstIndex(where: { prompt($0) == asked }) else { continue }
+            next = index + 1
+            places[old.id] = turns[index].id
+            var turn = turns[index]
+            if let stop = old.stop, stop != .endTurn, turn.stop == .endTurn { turn.stop = stop }
+            // The reply stopped part way, which the harness did not keep: the turn as it was shown, under its new id,
+            // unless its items' ids are taken by others.
+            if old.stop == .cancelled, ChatCopy.reply(old) != nil, ChatCopy.reply(turn) == nil {
+                let others = Set(turns.enumerated().lazy.filter { $0.offset != index }.flatMap(\.element.items).map(\.id))
+                if !old.items.contains(where: { others.contains($0.id) }) { turn.items = old.items }
+            }
+            if turn.began == nil { turn.began = old.began; turn.ended = old.ended }
+            if let before = asking(old)?.id, let now = asking(turn)?.id { places[before] = now }
+            turns[index] = turn
+        }
+        return (turns, places)
+    }
+
+    /// The harness has said the turns again as it went on: what the column showed before that they leave out is put
+    /// back (see `carried`).
+    private func replayed() {
+        defer { shown = [] }
+        guard !shown.isEmpty, !transcript.turns.isEmpty else { return }
+        let turns = carry(shown, into: transcript.turns)
+        if turns != transcript.turns { transcript.carry(turns) }
+    }
+
     /// The conversation has a new name, as the person gave it: the chat's row says it.
     func named(_ title: String) {
         transcript.apply(.title(title))
@@ -349,6 +434,11 @@ final class ChatSessionController {
                 // first turn may be under way before then, and is stopped and told of as any other.
                 self?.started(run)
                 self?.reviewHooks(made, run: run)
+                // The turns said again as it went on are heard out, and what they leave out of the ones shown is put back.
+                if let self, self.replaying, run == self.runs {
+                    await self.settled()
+                    self.replayed()
+                }
                 return true
             } catch {
                 self?.failed(error, run: run)
@@ -380,7 +470,10 @@ final class ChatSessionController {
         try unshared()
         // Codex says the past turns all at once as it starts. They are heard out before the message goes, and what it
         // says from then on is this run's own.
-        if replaying { await settled() }
+        if replaying {
+            await settled()
+            replayed()
+        }
         replaying = false
         return engine
     }
@@ -567,7 +660,10 @@ final class ChatSessionController {
         guard run == runs else { return }
         heardAt = ContinuousClock.now
         // Codex goes on with a conversation by saying its turns again: they replace the ones read from its records.
-        if replaying, case .turnStarted = event, !earlier.isEmpty { earlier = [] }
+        if replaying, case .turnStarted = event, !earlier.isEmpty {
+            shown = earlier
+            earlier = []
+        }
         transcript.apply(event)
         time(event)
         if !replaying {
@@ -753,7 +849,8 @@ final class ChatSessionController {
                 number += 1
             }
             taken.insert(id)
-            all.append(id == turn.id ? turn : ChatTurn(id: id, items: turn.items, stop: turn.stop, usage: turn.usage, diffs: turn.diffs))
+            all.append(id == turn.id ? turn : ChatTurn(id: id, items: turn.items, stop: turn.stop, usage: turn.usage, diffs: turn.diffs,
+                                                       began: turn.began, ended: turn.ended))
         }
         return all
     }
@@ -795,6 +892,38 @@ struct ChatChanges: Equatable, Sendable {
         var diffs: [DiffModel] = []
         for item in turn.items { if case .tool(let call) = item.content, call.status == .done { diffs += call.diffs } }
         return merged(diffs)
+    }
+    /// What a turn changed in the project: a file outside `folder`, or in the harness's own files, such as the plan
+    /// Claude Code writes in plan mode, is not the project's change. Without a folder, every file but the harness's.
+    static func of(_ turn: ChatTurn, in folder: String) -> [DiffModel] {
+        of(turn).filter { project($0.path, folder: folder) }
+    }
+    /// Where the harnesses keep their own files that their tools write: Claude Code's plans.
+    static let own = ["~/.claude/plans"]
+    /// Whether a changed file is the project's (see `of(_:in:)`).
+    static func project(_ path: String, folder: String) -> Bool {
+        let expanded = (path as NSString).expandingTildeInPath, absolute = expanded.hasPrefix("/")
+        let full = plain(absolute ? expanded : (folder.isEmpty ? "" : folder) + "/" + expanded)
+        if own.contains(where: { full.hasPrefix(plain(($0 as NSString).expandingTildeInPath) + "/") }) { return false }
+        guard !folder.isEmpty, absolute else { return true }
+        let root = plain(folder)
+        if root == "/" || full.hasPrefix(root + "/") { return true }
+        // A path through a link, or the folder's, is the project's where the links lead into it.
+        return ChatRevert.inside(URL(fileURLWithPath: full), folder: folder)
+    }
+    /// A path with its "." and ".." taken out, as written, without asking the disk; and without the "/private" that
+    /// /tmp and /var are links into.
+    private static func plain(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/") {
+            switch part {
+            case ".": continue
+            case "..": if !parts.isEmpty { parts.removeLast() }
+            default: parts.append(part)
+            }
+        }
+        if parts.first == "private", parts.count > 1, ["tmp", "var", "etc"].contains(parts[1]) { parts.removeFirst() }
+        return "/" + parts.joined(separator: "/")
     }
     /// Changes put together by file, a file's hunks one after another as they were made. A file that moved goes by
     /// its new name.

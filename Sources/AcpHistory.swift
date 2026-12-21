@@ -60,6 +60,13 @@ enum AcpHistory {
 
     // MARK: Events
 
+    /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong.
+    static func stopped(_ output: String) -> Bool {
+        let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 200 else { return false }
+        return text.firstMatch(of: /(?i)\b(cancell?ed|interrupted)\b/) != nil
+    }
+
     /// A conversation's events in the order its records say them. A prompt begins a turn, and what comes before the
     /// first one, the end of a piece that was cut, is left out. A turn ends as the next begins, cancelled when the
     /// records say it was stopped; a call that never got its result ends with it.
@@ -73,6 +80,8 @@ enum AcpHistory {
         private var stop = ChatTurn.Stop.endTurn
         /// The calls that have begun and not ended, by the harness's ids, in the order they began.
         private var calls: [String] = []
+        /// When the open turn's records were, where they say.
+        private var times = ChatRecordTimes()
 
         init(_ harness: String) { tag = "history-" + harness }
 
@@ -110,14 +119,26 @@ enum AcpHistory {
             calls.remove(at: index)
             let output = output.flatMap { $0.isEmpty ? nil : $0 }
             events.append(.toolFinished(id: "\(tag)-tool-\(id)", output: output, failed: failed))
+            // A call the person stopped, which the records keep as one that failed (Goose's "Tool call cancelled").
+            if failed, let output, AcpHistory.stopped(output) { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
         }
         /// The turn was stopped before it ended.
         mutating func stopped() { if open { stop = .cancelled } }
+        /// The turn ended in an error, with the harness's words for it where the records keep them.
+        mutating func failed(_ words: String?) {
+            guard open else { return }
+            let words = words?.trimmingCharacters(in: .whitespacesAndNewlines)
+            stop = .error(words?.isEmpty == false ? words : nil)
+        }
+        /// A record of the open turn, at the moment it gives: text, or a number since 1970.
+        mutating func at(_ text: String?) { if open { times.saw(text) } }
+        mutating func at(epoch number: Double?) { if open { times.saw(epoch: number) } }
 
         mutating func close() {
             guard open else { return }
             for id in calls { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
             calls = []
+            events += times.said()
             events.append(.turnEnded(stop, usage: nil))
             open = false
             stop = .endTurn

@@ -77,6 +77,35 @@ extension Tests {
         check(AcpHistory.copilotOutput("made\n<shellId: 0 completed with exit code 0>") == "made", "acp history: Copilot's line for the model")
         check(AcpHistory.title(name: "bash", ["command": "ls -la\nrm x"]) == "ls -la" && AcpHistory.title(name: "read", nil) == "read",
               "acp history: a call's title")
+
+        // When each turn was, where the records say: Goose's rows in seconds (QA round 4, N7).
+        let geese = AcpHistory.read(harness: "goose", session: "20261221_3", folder: historyFolder, places: places)?.turns ?? []
+        check(geese.first?.began == Date(timeIntervalSince1970: 1_797_820_792) && geese.first?.ended == Date(timeIntervalSince1970: 1_797_820_793)
+              && geese.last?.began == Date(timeIntervalSince1970: 1_797_820_795),
+              "acp history: Goose's turns have the times of their messages: \(geese.map { ($0.began, $0.ended) })")
+        // A Qwen Code turn whose request failed ends in its error, with the words Qwen kept, and its times.
+        let qwen = temp.appendingPathComponent("qwen-failed", isDirectory: true), id = "3fb09b38-2046-4d6e-95a3-d452d8a0ab4b"
+        let chats = qwen.appendingPathComponent("projects/-somewhere/chats", isDirectory: true)
+        try fm.createDirectory(at: chats, withIntermediateDirectories: true)
+        let lines: [[String: Any]] = [
+            ["type": "user", "timestamp": "2026-12-21T01:00:00.000Z", "message": ["parts": [["text": "Is the server up?"]]]],
+            ["type": "system", "subtype": "ui_telemetry", "timestamp": "2026-12-21T01:00:03.000Z", "systemPayload": [:]],
+            ["type": "system", "subtype": "turn_result", "timestamp": "2026-12-21T01:00:05.000Z",
+             "systemPayload": ["promptId": "p-1", "state": "error", "resultText": "502: connect ECONNREFUSED 127.0.0.1:8000", "endedAt": 1_797_814_806_000.0]],
+            ["type": "user", "timestamp": "2026-12-21T01:01:00.000Z", "message": ["parts": [["text": "Try again"]]]],
+            ["type": "assistant", "timestamp": "2026-12-21T01:01:02.000Z", "message": ["parts": [["text": "It is up now."]]]],
+        ]
+        let text = lines.map { String(decoding: try! JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]), as: UTF8.self) }.joined(separator: "\n")
+        try (text + "\n").write(to: chats.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
+        var failing = places
+        failing.qwen = qwen
+        let read = AcpHistory.read(harness: "qwen", session: id, folder: nil, places: failing)?.turns ?? []
+        let start = Histories.moment("2026-12-21T01:00:00.000Z")
+        check(read.map(\.stop) == [.error("502: connect ECONNREFUSED 127.0.0.1:8000"), .endTurn]
+              && read.first?.began == start && read.first?.ended == Date(timeIntervalSince1970: 1_797_814_806)
+              && read.last?.began == Histories.moment("2026-12-21T01:01:00.000Z") && read.last?.ended == Histories.moment("2026-12-21T01:01:02.000Z"),
+              "acp history: Qwen's failed turn keeps its error and both turns their times: \(read.map { ($0.stop, $0.began, $0.ended) })")
+        check(ChatBlock.of(read).contains { if case .problem = $0 { true } else { false } }, "acp history: the failed turn has its error card")
     }
 
     /// The lists the sidebar reads have the Chat view's own conversations too: Hermes Agent's gateway keeps them as

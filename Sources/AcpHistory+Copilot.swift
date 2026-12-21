@@ -12,6 +12,7 @@ extension AcpHistory {
         var built = Builder("copilot")
         for line in read.lines {
             guard let record = object(line), let type = record["type"] as? String, let data = record["data"] as? [String: Any] else { continue }
+            defer { built.at(record["timestamp"] as? String) }
             switch type {
             case "user.message":
                 guard var typed = data["content"] as? String else { continue }

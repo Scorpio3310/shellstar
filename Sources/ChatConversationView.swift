@@ -111,7 +111,8 @@ struct ChatConversationView: View {
         }
         // A short conversation starts at the top; a long one opens at its end, and stays there as it grows, as a card
         // comes and goes, as the window narrows and as the composer under it grows, unless the person has scrolled up to
-        // read. Scrolled back to the end, it keeps to it again. A new turn brings it back to the end.
+        // read: then a button takes it to the latest. Scrolled back to the end, it keeps to it again. A message the
+        // person sends brings it back to the end.
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollPosition($position)
         .onScrollPhaseChange { before, phase, context in
@@ -129,8 +130,13 @@ struct ChatConversationView: View {
             if next.scroll { follow() }
         }
         // The turns read from the records come after the column has appeared, all at once: once the lazy column has laid
-        // them out, it goes to its end again.
-        .onChange(of: conversation.turns.count) { before, _ in toEnd(settled: before == 0) }
+        // them out, it goes to its end again. A later turn follows the end only where the column keeps to it: one that
+        // begins by itself, as a queued message's at a turn's end, leaves the person where they read.
+        .onChange(of: conversation.turns.count) { before, _ in
+            if before == 0 { toEnd(settled: true) } else if pinned { follow() }
+        }
+        // A message the person sent, from the composer or with Send Now: to the end, wherever they had scrolled.
+        .onChange(of: conversation.sends) { toEnd() }
         // At a turn's end the last words settle, the line under them goes and the composer's button changes: the
         // column goes to its end again once that has been laid out.
         .onChange(of: conversation.status) { if pinned { toEnd(settled: true) } }
@@ -142,6 +148,17 @@ struct ChatConversationView: View {
         }
         .onAppear { toEnd(settled: true) }
         .scrollContentBackground(.hidden)
+        // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
+        .overlay(alignment: .bottom) {
+            ZStack {
+                if !pinned {
+                    ChatLatestButton { toEnd(settled: true) }
+                        .padding(.bottom, 10)
+                        .transition(ChatMotion.chip(reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
+                }
+            }
+            .animation(ChatMotion.snappy, value: pinned)
+        }
         // The conversation stops cleanly at the toolbar, as a document's does, instead of showing through its title.
         .scrollEdgeEffectStyle(.hard, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -247,6 +264,31 @@ struct ChatConversationView: View {
         .frame(maxWidth: .infinity).padding(.top, 120)
         .accessibilityElement(children: .combine)
     }
+}
+
+/// The round button over the composer while the person has scrolled up from the column's end: back to the latest.
+/// Lifted off the page as the composer is (`ChatLift`).
+struct ChatLatestButton: View {
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ChatInk.secondary)
+                .frame(width: 30, height: 30)
+                .background(ChatLift.ground, in: Circle())
+                .overlay(Circle().strokeBorder(ChatLift.edge, lineWidth: scheme == .dark ? 0.5 : 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.12), radius: scheme == .dark ? 12 : 8, y: scheme == .dark ? 4 : 2)
+        .help("Jump to the latest")
+        .accessibilityLabel(Self.words)
+    }
+
+    static let words = "Jump to the Latest"
 }
 
 /// Where the column is scrolled to, as far as keeping it at its end needs: how long it is with the room under it, how

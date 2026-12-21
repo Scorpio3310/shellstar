@@ -83,6 +83,30 @@ extension Tests {
         check(geese.first?.began == Date(timeIntervalSince1970: 1_797_820_792) && geese.first?.ended == Date(timeIntervalSince1970: 1_797_820_793)
               && geese.last?.began == Date(timeIntervalSince1970: 1_797_820_795),
               "acp history: Goose's turns have the times of their messages: \(geese.map { ($0.began, $0.ended) })")
+        // OpenCode's messages and Mistral Vibe's entries say theirs in milliseconds (QA round 5, R5).
+        func near(_ date: Date?, _ ms: Double) -> Bool { date.map { abs($0.timeIntervalSince1970 - ms / 1000) < 0.002 } ?? false }
+        let codes = AcpHistory.read(harness: "opencode", session: "ses_d6987b209ffeDUZzDde9y4uy3r", folder: historyFolder, places: places)?.turns ?? []
+        check(codes.count == 4 && near(codes.first?.began, 1_797_820_796_785) && near(codes.first?.ended, 1_797_820_797_182)
+              && near(codes.last?.began, 1_797_820_800_625) && near(codes.last?.ended, 1_797_820_801_019),
+              "acp history: OpenCode's turns have the times of their messages: \(codes.map { ($0.began, $0.ended) })")
+        let vibeSession = "7e6f1860-f0fe-d9f8-11ea-1822725548e6"
+        let vibe = temp.appendingPathComponent("vibe-times", isDirectory: true)
+        try fm.createDirectory(at: vibe.appendingPathComponent("unified"), withIntermediateDirectories: true)
+        try fm.copyItem(at: fixtures.appendingPathComponent("vibe/unified/" + vibeSession), to: vibe.appendingPathComponent("unified/" + vibeSession))
+        let chunks = vibe.appendingPathComponent("unified/\(vibeSession)/chunks", isDirectory: true)
+        for file in try fm.contentsOfDirectory(at: chunks, includingPropertiesForKeys: nil) {
+            let entries = (try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]]) ?? []
+            let timed = entries.enumerated().map { index, entry in
+                entry.merging(["createdAt": 1_797_820_800_000.0 + Double(index) * 1000, "updatedAt": 1_797_820_800_400.0 + Double(index) * 1000]) { $1 }
+            }
+            try JSONSerialization.data(withJSONObject: timed).write(to: file)
+        }
+        var timedPlaces = places
+        timedPlaces.vibe = vibe
+        let vibes = AcpHistory.read(harness: "vibe", session: vibeSession, folder: historyFolder, places: timedPlaces)?.turns ?? []
+        check(vibes.count == 4 && near(vibes.first?.began, 1_797_820_800_000) && near(vibes.first?.ended, 1_797_820_801_400)
+              && near(vibes.last?.began, 1_797_820_807_000) && near(vibes.last?.ended, 1_797_820_808_400),
+              "acp history: Mistral Vibe's turns have the times of their entries: \(vibes.map { ($0.began, $0.ended) })")
         // A Qwen Code turn whose request failed ends in its error, with the words Qwen kept, and its times.
         let qwen = temp.appendingPathComponent("qwen-failed", isDirectory: true), id = "3fb09b38-2046-4d6e-95a3-d452d8a0ab4b"
         let chats = qwen.appendingPathComponent("projects/-somewhere/chats", isDirectory: true)

@@ -167,7 +167,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.session = item.session
         // What it was called, and the mode it was in in the Chat view, which only some harnesses' records say.
         if let title = item.title { chat.name(topic: title) }
-        if let session = item.session, let mode = item.mode { chat.leftChatView = ChatLeft(session: session, permission: ChatPermission(rawValue: mode)) }
+        // And what its column showed that the harness's records may not keep (`KeptTurn`).
+        if let session = item.session, item.mode != nil || !(item.turns ?? []).isEmpty {
+            chat.leftChatView = ChatLeft(session: session, permission: item.mode.map(ChatPermission.init(rawValue:)),
+                                         marks: KeptTurn.turns(item.turns ?? []))
+        }
         // The terminal would be blank otherwise, and a blank terminal looks like a fault.
         chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
                        + "  Nothing runs here until you continue it or start a new one.\u{1B}[0m\r\n")
@@ -909,10 +913,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 /// What a conversation had in the Chat view as it moved to its terminal, for when it comes back: the mode it was in; the
 /// changes the person took back in its Review sheet, with the files the harness is still to be told of, which stay taken
 /// back; and the turns as the column showed them, with when each part came, which go in where the records or the
-/// harness say less of them (`ChatSessionController.carried`).
+/// harness say less of them (`ChatSessionController.carried`). A chat from the last time the app ran has its mode, and
+/// of its turns only what a quit keeps (`marks`, see `KeptTurn`).
 struct ChatLeft {
     var session: String
-    var permission: ChatPermission
+    var permission: ChatPermission?
+    var marks: [ChatTurn] = []
     var reverted: Set<String> = []
     var untold: [String] = []
     var turns: [ChatTurn] = []

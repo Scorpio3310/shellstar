@@ -779,7 +779,11 @@ actor AcpEngine: ChatEngine {
         }
         if status == .done || status == .failed {
             tools[id]?.done = true
-            emit(.toolFinished(id: id, output: text ?? Acp.output(update["rawOutput"]), failed: status == .failed))
+            let output = text ?? Acp.output(update["rawOutput"])
+            emit(.toolFinished(id: id, output: output, failed: status == .failed))
+            // A call the person stopped, said again as a session loads: the agent keeps it as one that failed, as its
+            // records do (Goose's "Tool call was interrupted before completing"), and it reads Stopped as it did live.
+            if loading, status == .failed, let output, AcpHistory.stopped(output) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
         }
     }
 

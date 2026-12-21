@@ -1829,8 +1829,17 @@ final class PickerState {
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
                      composer: $0.surface == .chat && $0.session != nil ? KeptComposer($0.conversation) : nil,
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
-                     mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil).mended
+                     mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
+                     turns: $0.surface == .chat && $0.session != nil ? Self.lasting($0) : nil).mended
         }.filter(\.sound)
+    }
+    /// What a quit keeps of a chat's turns in the Chat view (`KeptTurn`): from its conversation, else from what it was
+    /// left with, as a chat from last time that has not been opened. Nil for none.
+    static func lasting(_ chat: OpenChat) -> [KeptTurn]? {
+        let kept = chat.conversation?.lasting ?? chat.leftChatView.map { left in
+            KeptTurn.of(left.turns.isEmpty ? left.marks : left.turns, seen: left.seen, took: left.took)
+        } ?? []
+        return kept.isEmpty ? nil : kept
     }
     /// A chat begun in the Chat view in this run that has had no message and holds none: there is no conversation to
     /// go on with, and it would come back as an empty chat from last time. A chat in its terminal is kept all the same:

@@ -905,6 +905,11 @@ extension Tests {
         let testDiff = DiffModel(path: folder + "/src/lib/cart.test.ts", hunks: [DiffModel.Hunk(oldStart: 12, newStart: 12, lines: [
             .init(kind: .context, text: "describe('cart', () => {"),
             .init(kind: .added, text: "  it('takes WELCOME20 off the total', () => expect(total(withCode)).toBe(12.6));")])])
+        // A write outside the project, in the design system beside it: on the card and in Review, marked so.
+        let tokens = (folder as NSString).deletingLastPathComponent + "/design-system/tokens.css"
+        let tokenDiff = DiffModel(path: tokens, hunks: [DiffModel.Hunk(oldStart: 8, newStart: 8, lines: [
+            .init(kind: .context, text: ":root {"),
+            .init(kind: .added, text: "  --discount: #1f7a4d;")])])
         var asking = ChatApproval(tool: "agent-bash", kind: .execute, summary: "Run npm test -- cart", options: [.once, .session, .always, .deny])
         asking.detail = "Runs the cart's tests."
         let (agent, ask, _) = chat("claude", permission: .ask, turns: [
@@ -916,6 +921,9 @@ extension Tests {
                 .toolStarted(id: "edit-t", name: "Edit", kind: .edit, title: "src/lib/cart.test.ts"),
                 .toolUpdated(id: "edit-t", ChatToolUpdate(diffs: [testDiff])),
                 .toolFinished(id: "edit-t", output: "", failed: false),
+                .toolStarted(id: "edit-s", name: "Edit", kind: .edit, title: tokens),
+                .toolUpdated(id: "edit-s", ChatToolUpdate(diffs: [tokenDiff])),
+                .toolFinished(id: "edit-s", output: "", failed: false),
                 .text(id: "fixed", "The discount comes off before the shipping now, with a test for it."), ended]),
             ("Check it with the tests.", [
                 .toolStarted(id: "agent-1", name: "Task", kind: .other, title: "Run the cart tests and report"),
@@ -928,8 +936,9 @@ extension Tests {
         ask.turnBegan = Date().addingTimeInterval(-12)
         state.show(agent)
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        check(ask.asker(of: "agent-ask") == "Explore agent: Run the cart tests and report" && ask.standing.count == 2,
-              "A subagent's approval names it, and the strip counts the chat's files · " + suffix)
+        check(ask.asker(of: "agent-ask") == "Explore agent: Run the cart tests and report" && ask.standing.count == 3
+              && ChatReviewSheet.parted(ask.standing, folder: folder).outside.map(\.path) == [tokens],
+              "A subagent's approval names it, and Review has the chat's files, the one outside the project apart · " + suffix)
         try render(window, "ChatView-Approval-" + suffix, Self.chatViewSize)
         let review = AnyView(ChatReviewSheet(state: state, conversation: ask).frame(width: 760, height: 560))
         try render(review, "ChatPart-Review-" + suffix, CGSize(width: 760, height: 560))

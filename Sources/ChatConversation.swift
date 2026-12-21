@@ -52,8 +52,8 @@ enum ChatBlock: Identifiable, Equatable {
     /// asks the person, and words that are only white space are left out.
     static func of(_ turns: [ChatTurn]) -> [ChatBlock] { placed(turns).map(\.block) }
 
-    /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the files outside the project
-    /// and the harness's own (`ChatChanges.of(_:in:)`), and the parts the person took back (`reverted`).
+    /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
+    /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
     static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = []) -> [Placed] {
         var placed: [Placed] = []
         for turn in turns {
@@ -288,6 +288,17 @@ enum ChatToolWords {
     static func verb(_ call: ChatToolCall) -> String {
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
+        // Nor did one the person denied: it says what it would have done, as a card asks it.
+        if call.denied {
+            switch call.kind {
+            case .execute: return "Run"
+            case .edit: return change(call)
+            case .search: return "Search"
+            case .fetch: return searches.contains(call.name) ? "Search" : "Fetch"
+            case .other where delegates.contains(call.name): return "Delegate"
+            case .read, .other: break
+            }
+        }
         let done = call.status != .pending && call.status != .running
         switch call.kind {
         case .execute: return done ? "Ran" : "Running"
@@ -863,6 +874,7 @@ extension ChatSessionController {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
+        sends += 1
         // While its program starts, the message waits in the queue, where it shows and can be changed or taken out, and
         // goes once the program is ready: a message that left the composer and showed nowhere looked lost.
         if runningEngine == nil, editing == nil {

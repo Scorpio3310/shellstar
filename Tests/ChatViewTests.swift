@@ -115,9 +115,11 @@ extension Tests {
     static func chatView(_ root: URL) async throws {
         chatViewBlocks()
         chatViewWords()
-        chatViewProjectChanges()
+        try chatViewProjectChanges(root)
         chatViewRefusals()
         chatViewCarried()
+        chatViewCarriedCalls()
+        chatViewKeptTurns()
         chatViewAnswers()
         chatViewMarkdown()
         chatViewReports()
@@ -126,6 +128,7 @@ extension Tests {
         try await chatViewKeys(root)
         chatViewScroll()
         try await chatViewFollows(root)
+        try await chatViewStaysUp(root)
         chatViewDiffWidth()
         try await chatViewMove(root)
         try await chatConversation()
@@ -353,9 +356,10 @@ extension Tests {
               "A test runner's counts are coloured in the output")
     }
 
-    /// What a turn changed is the project's: Claude Code's plan file in plan mode, outside the project, is not, and a
-    /// file the person took back in Review leaves the turn's card too (QA round 4, N2 and N3).
-    static func chatViewProjectChanges() {
+    /// QA round 4, N2, and the second code review: Claude Code's plan, in its own folder, is no change of the project's;
+    /// a write outside the project stays on the turn's card and in Review, marked so, and is not put back from there.
+    /// The paths are compared as the disk has them: "..", links, and /private.
+    static func chatViewProjectChanges(_ root: URL) throws {
         let folder = CartScript().folder, plan = ("~/.claude/plans/quiet-otter.md" as NSString).expandingTildeInPath
         let inside = folder + "/src/lib/cart.ts", other = folder + "/src/lib/cart.test.ts"
         var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: folder, model: large, permission: .plan))
@@ -368,25 +372,66 @@ extension Tests {
         }
         chat.apply(.turnEnded(.endTurn, usage: nil))
         let turn = chat.turns[0]
-        check(ChatChanges.of(turn, in: folder).map(\.path) == [inside, other] && ChatChanges.of(turn).count == 4,
-              "Of what the turn wrote, the project's files count; Claude Code's plan and a file outside the project do not")
-        check(!ChatChanges.project(plan, folder: "") && !ChatChanges.project(plan, folder: NSHomeDirectory())
-              && ChatChanges.project("src/lib/cart.ts", folder: folder) && ChatChanges.project("/tmp/x.txt", folder: "")
-              && !ChatChanges.project(folder + "-old/a.ts", folder: folder) && ChatChanges.project(folder + "/a/../b.ts", folder: folder)
-              && !ChatChanges.project(folder + "/../elsewhere.ts", folder: folder)
-              && ChatChanges.project("/private/tmp/shop/a.ts", folder: "/tmp/shop") && ChatChanges.project("/tmp/shop/a.ts", folder: "/private/tmp/shop/"),
-              "The plans folder is never the project's, even for a chat in the home folder; a path in the project is, written either way")
+        check(ChatChanges.of(turn, in: folder).map(\.path) == [inside, other, "/etc/hosts"] && ChatChanges.of(turn).count == 4,
+              "Of what the turn wrote, Claude Code's plan is left out, and a file outside the project stays: \(ChatChanges.of(turn, in: folder).map(\.path))")
+        check(ChatChanges.own(plan, folder: "") && ChatChanges.own(plan, folder: NSHomeDirectory()) && ChatChanges.own("~/.claude/plans/a.md", folder: folder)
+              && !ChatChanges.own("~/.claude/plans/../../.zshrc", folder: folder) && !ChatChanges.own("~/.claude/settings.json", folder: folder)
+              && !ChatChanges.own(inside, folder: folder),
+              "The plans folder is the harness's own, even for a chat in the home folder; a path that goes out of it with .. is not")
+
+        // A project with a link out of it, and a link to it, on the disk.
+        let base = root.appendingPathComponent("outside-project"), shop = base.appendingPathComponent("shop").path
+        let elsewhere = base.appendingPathComponent("elsewhere").path, alias = base.appendingPathComponent("alias").path
+        let manager = FileManager.default
+        try? manager.removeItem(at: base)
+        try manager.createDirectory(atPath: shop + "/src", withIntermediateDirectories: true)
+        try manager.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)
+        try "a\n".write(toFile: shop + "/src/a.ts", atomically: true, encoding: .utf8)
+        try "b\n".write(toFile: elsewhere + "/b.ts", atomically: true, encoding: .utf8)
+        try manager.createSymbolicLink(atPath: shop + "/out", withDestinationPath: elsewhere)
+        try manager.createSymbolicLink(atPath: alias, withDestinationPath: shop)
+        check(!ChatChanges.outside("src/a.ts", folder: shop) && !ChatChanges.outside(shop + "/src/a.ts", folder: shop)
+              && !ChatChanges.outside(shop + "/src/new.ts", folder: shop) && !ChatChanges.outside(shop + "/gone/../src/a.ts", folder: shop),
+              "A file in the project, written relative or whole, there or not yet, is the project's")
+        check(ChatChanges.outside("../elsewhere/b.ts", folder: shop) && ChatChanges.outside(shop + "/../elsewhere/b.ts", folder: shop)
+              && ChatChanges.outside("src/../../elsewhere/new.ts", folder: shop) && ChatChanges.outside(shop + "-old/a.ts", folder: shop)
+              && ChatChanges.outside("/etc/hosts", folder: shop),
+              "A relative path that goes up out of the project with .., and one beside it, are outside it")
+        check(ChatChanges.outside(shop + "/out/b.ts", folder: shop) && ChatChanges.outside("out/new.ts", folder: shop)
+              && !ChatChanges.outside(alias + "/src/a.ts", folder: shop) && !ChatChanges.outside(shop + "/src/a.ts", folder: alias),
+              "A file through a link out of the project is outside it; one through a link to it, or with the folder named by one, is in it")
+        check(!ChatChanges.outside("/private/tmp/shop-unmade/a.ts", folder: "/tmp/shop-unmade")
+              && !ChatChanges.outside("/tmp/shop-unmade/a.ts", folder: "/private/tmp/shop-unmade/")
+              && (!shop.hasPrefix("/var/") || !ChatChanges.outside("/private" + shop + "/src/a.ts", folder: shop))
+              && !ChatChanges.outside("/etc/hosts", folder: ""),
+              "/tmp and /private/tmp are the same folder, for files there and not; without a folder nothing is outside")
+        check(!ChatRevert.inside(URL(fileURLWithPath: shop + "/out/b.ts"), folder: shop)
+              && ChatRevert.inside(URL(fileURLWithPath: alias + "/src/a.ts"), folder: shop)
+              && !ChatRevert.inside(URL(fileURLWithPath: shop + "/../elsewhere/b.ts"), folder: shop),
+              "Revert's own check of the folder agrees: what shows as outside is not written to")
+        let hosts = DiffModel.writing("one\ntwo\n", path: "/etc/hosts", previous: "one\n")
+        var refused = false
+        do { try ChatRevert.revert(hosts.hunks, of: hosts, folder: shop) } catch ChatRevert.Failure.outside(_) { refused = true } catch {}
+        check(refused, "Review does not put back a file outside the project")
+
         func card(_ reverted: Set<String>) -> [String]? {
             for block in ChatBlock.placed(chat.turns, folder: folder, reverted: reverted).map(\.block) {
                 if case .changes(_, let files) = block { return files.map(\.path) }
             }
             return nil
         }
-        check(card([]) == [inside, other], "The turn's card lists the project's files alone")
-        check(card([ChatRevert.whole(other)]) == [inside] && card([ChatRevert.whole(other), ChatRevert.whole(inside)]) == nil,
+        check(card([]) == [inside, other, "/etc/hosts"], "The turn's card lists the file outside the project with the rest: \(String(describing: card([])))")
+        check(card([ChatRevert.whole(other)]) == [inside, "/etc/hosts"]
+              && card([ChatRevert.whole(other), ChatRevert.whole(inside), ChatRevert.whole("/etc/hosts")]) == nil,
               "A file taken back in Review leaves the card, and a card left with none goes: \(String(describing: card([ChatRevert.whole(other)])))")
         let part = ChatRevert.keyed(ChatChanges.of(turn, in: folder)[0])[0].key
-        check(card([part]) == [other], "So does a file whose every part was taken back")
+        check(card([part]) == [other, "/etc/hosts"], "So does a file whose every part was taken back")
+        let files = ChatChanges.of(turn, in: folder), parted = ChatReviewSheet.parted(files, folder: folder)
+        check(parted.inside.map(\.path) == [inside, other] && parted.outside.map(\.path) == ["/etc/hosts"]
+              && ChatFileBadge.outside(files, folder: folder) == "1 outside the project"
+              && ChatFileBadge.outside(parted.outside, folder: folder) == "Outside the project"
+              && ChatFileBadge.outside(parted.inside, folder: folder) == nil,
+              "Review shows the file outside the project apart, and Revert All leaves it; the strip says how many are outside")
     }
 
     /// A call the person said no to reads Denied, and one whose question went unanswered because the turn was stopped
@@ -448,6 +493,15 @@ extension Tests {
         let calls = read.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
         check(calls.map(\.status) == [.cancelled, .failed] && AcpHistory.stopped("Execution cancelled") && !AcpHistory.stopped(String(repeating: "cancelled ", count: 40)),
               "A call the records keep as cancelled reads Stopped after a relaunch; one that went wrong still failed: \(calls.map(\.status))")
+
+        // QA round 5, R7: a denied call says what it would have done, not that it did.
+        var edit = ChatToolCall(name: "Edit", kind: .edit, title: "src/a.ts", status: .failed)
+        edit.denied = true
+        var fetch = ChatToolCall(name: "WebFetch", kind: .fetch, title: "https://example.com", status: .failed)
+        fetch.denied = true
+        check(denied.map(ChatToolWords.verb) == "Run" && ChatToolWords.verb(edit) == "Edit" && ChatToolWords.verb(fetch) == "Fetch"
+              && call("bash-4", chat).map(ChatToolWords.verb) == "Ran" && call("bash-2", chat).map(ChatToolWords.verb) == "Ran",
+              "A denied call reads Run, Edit or Fetch; one that ran, failed or was stopped, Ran")
     }
 
     /// The turns said again, by the records or the harness as it goes on, keep what the column showed of them that
@@ -483,6 +537,97 @@ extension Tests {
         // A turn shown that is said again under other words is not matched to another.
         let other = ChatSessionController.carried([shown[1]], into: [said[0]])
         check(other.turns == [said[0]] && other.places.isEmpty, "A turn is the same only by its message")
+    }
+
+    /// QA round 5, R3 and R4: said again by the records or the harness, a turn keeps what the column showed of its calls:
+    /// a call the person stopped or denied that comes back failed, as Goose's does, and the notes of how the person
+    /// answered each call's question, which no harness keeps. A call is the same by its id, else by its kind and title.
+    static func chatViewCarriedCalls() {
+        func asked(_ id: String, _ text: String) -> ChatItem { ChatItem(id: id, content: .user(ChatUserMessage(text: text))) }
+        func tool(_ id: String, _ title: String, _ status: ChatToolCall.Status, denied: Bool = false) -> ChatItem {
+            var call = ChatToolCall(name: "shell", kind: .execute, title: title, inputState: .whole, status: status)
+            call.denied = denied
+            return ChatItem(id: id, content: .tool(call))
+        }
+        func answered(_ id: String, _ tool: String, _ summary: String, _ option: ChatApproval.Option) -> ChatItem {
+            var approval = ChatApproval(tool: tool, kind: .execute, summary: summary, options: [.once, .deny])
+            approval.resolution = .chosen(option)
+            return ChatItem(id: id, content: .approval(approval))
+        }
+        let shown = [ChatTurn(id: "live-1", items: [
+            asked("live-user", "Run the slow ones"),
+            tool("live-sleep", "sleep 25", .cancelled), answered("ask-sleep", "live-sleep", "Run sleep 25", .once),
+            tool("call_touch", "touch second.txt", .done), answered("ask-touch", "call_touch", "Run touch second.txt", .once),
+            tool("call_test", "./test.sh", .failed, denied: true), answered("ask-test", "call_test", "Run ./test.sh", .deny),
+            ChatItem(id: "said", content: .assistant(ChatText(text: "Stopped there.", streaming: false)))], stop: .cancelled)]
+        // Goose's ids say the records' tag; the others keep the program's own.
+        let said = [ChatTurn(id: "again-1", items: [
+            asked("again-user", "Run the slow ones"),
+            tool("goose-tool-sleep", "sleep 25", .failed), tool("call_touch", "touch second.txt", .done), tool("call_test", "./test.sh", .failed),
+            ChatItem(id: "again-said", content: .assistant(ChatText(text: "Stopped there.", streaming: false)))], stop: .endTurn)]
+        let turn = ChatSessionController.carried(shown, into: said).turns[0]
+        func call(_ id: String) -> ChatToolCall? { turn.items.first { $0.id == id }.flatMap { if case .tool(let call) = $0.content { call } else { nil } } }
+        check(call("goose-tool-sleep")?.status == .cancelled && call("call_test").map { $0.status == .failed && $0.denied } == true
+              && call("call_touch")?.status == .done,
+              "A call shown stopped or denied that is said again as failed reads Stopped or Denied again: \(turn.items.map(\.id))")
+        check(turn.items.map(\.id) == ["again-user", "goose-tool-sleep", "ask-sleep", "call_touch", "ask-touch", "call_test", "ask-test", "again-said"],
+              "Each note of the person's answer is back under its call: \(turn.items.map(\.id))")
+        let tools = turn.items.compactMap { if case .approval(let approval) = $0.content { approval.tool } else { nil } }
+        check(tools == ["goose-tool-sleep", "call_touch", "call_test"] && turn.stop == .cancelled, "And names the call by its id as said again")
+        let twice = ChatSessionController.carried(shown, into: [turn]).turns[0]
+        check(twice == turn, "Carried twice, a turn is as after once")
+        // Notes the records already have, as Codex's for a declined call, are not said twice.
+        var codex = said[0]
+        codex.items.insert(answered("call_test-approval", "call_test", "Run ./test.sh", .deny), at: 4)
+        let notes = ChatSessionController.carried(shown, into: [codex]).turns[0].items.filter { if case .approval = $0.content { true } else { false } }
+        check(notes.map(\.id) == ["ask-sleep", "ask-touch", "call_test-approval"], "A call with a note of its own keeps that one: \(notes.map(\.id))")
+    }
+
+    /// QA round 5, R1 and R2: what a quit keeps of the column's turns that the records may not, and how it goes back over
+    /// what they say: a reply stopped part way after what the records have of its turn, an error, the times.
+    static func chatViewKeptTurns() {
+        let began = Date(timeIntervalSince1970: 1_797_800_000)
+        func asked(_ id: String, _ text: String) -> ChatItem { ChatItem(id: id, content: .user(ChatUserMessage(text: text))) }
+        func words(_ id: String, _ text: String) -> ChatItem { ChatItem(id: id, content: .assistant(ChatText(text: text, streaming: false))) }
+        var ran = ChatToolCall(name: "commandExecution", kind: .execute, title: "ls", inputState: .whole, status: .done)
+        ran.output = "a.txt"
+        let shown = [
+            ChatTurn(id: "t-1", items: [asked("u-1", "Say hello"), words("w-1", "Hello.")], stop: .endTurn),
+            ChatTurn(id: "t-2", items: [asked("u-2", "Write a long story"), ChatItem(id: "c-2", content: .tool(ran)), words("w-2", "word0 word1")],
+                     stop: .cancelled),
+            ChatTurn(id: "t-3", items: [asked("u-3", "Is the server up?")], stop: .error("502: ECONNREFUSED")),
+            ChatTurn(id: "t-4", items: [asked("u-4", String(repeating: "pasted ", count: 400))], stop: .cancelled),
+            ChatTurn(id: "t-5", items: [asked("u-5", "Go on")], stop: nil),
+        ]
+        let kept = KeptTurn.of(shown, seen: ["t-2": began], took: ["t-2": 10])
+        check(kept == [KeptTurn(prompt: "Write a long story", reply: "word0 word1", stop: "cancelled", began: began, ended: began.addingTimeInterval(10)),
+                       KeptTurn(prompt: "Is the server up?", stop: "error", error: "502: ECONNREFUSED")],
+              "A quit keeps the turns that ended other than whole, with the reply as far as it came, the error and the times; not one begun by a long paste: \(kept)")
+        let many = (0 ..< 9).map { ChatTurn(id: "s-\($0)", items: [asked("a-\($0)", "Try \($0)")], stop: .cancelled) }
+        check(KeptTurn.of(many).map(\.prompt) == (3 ..< 9).map { "Try \($0)" } && kept.allSatisfy(\.sound)
+              && !KeptTurn(prompt: "x", stop: "gone").sound && !KeptTurn(prompt: "", stop: "error").sound,
+              "The newest few are kept, and only what the app could have written is read back")
+
+        // Codex's records after a relaunch: the stopped turn has its command and no words; the failed one, no error.
+        let records = [
+            ChatTurn(id: "r-1", items: [asked("ru-1", "Say hello"), words("rw-1", "Hello.")], stop: .endTurn),
+            ChatTurn(id: "r-2", items: [asked("ru-2", "Write a long story"), ChatItem(id: "rc-2", content: .tool(ran))], stop: .cancelled),
+            ChatTurn(id: "r-3", items: [asked("ru-3", "Is the server up?")], stop: .endTurn),
+        ]
+        let (turns, places) = ChatSessionController.carried(KeptTurn.turns(kept), into: records)
+        check(turns.map(\.id) == ["r-1", "r-2", "r-3"] && turns[0] == records[0]
+              && turns[1].items.map(\.id) == ["ru-2", "rc-2", "kept-0-reply"] && ChatCopy.reply(turns[1]) == "word0 word1"
+              && turns[1].began == began && turns[1].ended == began.addingTimeInterval(10),
+              "The stopped reply goes back after what the records have of its turn, with its time: \(turns[1].items.map(\.id))")
+        check(turns[2].stop == .error("502: ECONNREFUSED") && ChatBlock.of([turns[2]]).contains { if case .problem = $0 { true } else { false } }
+              && places["kept-1"] == "r-3",
+              "The failed turn ends in its error again, and its card shows")
+        check(ChatSessionController.carried(KeptTurn.turns(kept), into: turns).turns == turns, "Put back twice, the turns are as after once")
+        // A turn the records ended without a stop, as a replay can leave it, takes the kept one.
+        var open = records[2]
+        open.stop = nil
+        check(ChatSessionController.carried(KeptTurn.turns(kept), into: [open]).turns[0].stop == .error("502: ECONNREFUSED"),
+              "A turn said with no stop takes the error kept")
     }
 
     static func chatViewAnswers() {
@@ -1004,6 +1149,116 @@ extension Tests {
         let panels = await settled()
         check(abs(panels.0) <= 2 && panels.1.contains("insets") && !panels.1.contains("insets 91.0"),
               "With the plan and the changes over the composer, the column's end is over them: \(panels.0) (\(panels.1))")
+    }
+
+    /// The second code review: a turn that began by itself, as a queued message's at a turn's end, pulled the column to
+    /// its end while the person read higher up. Scrolled up, the column stays, the button to the latest shows and takes
+    /// it there; a message the person sends brings it to the end, wherever they read.
+    static func chatViewStaysUp(_ root: URL) async throws {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("chat-view-stays-up")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = CartScript().folder
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "6f3e4d5c-7b8a-4d9e-8f0a-2b3c4d5e6f7a")
+        terminals.add(chat)
+        let fake = FakeChatEngine()
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(nil)
+        state.show(chat)
+
+        let host = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        host.frame = NSRect(x: 0, y: 0, width: 760, height: 520)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+            terminals.close(chat)
+        }
+        func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+        func column() -> NSScrollView? {
+            host.layoutSubtreeIfNeeded()
+            return scrolls(host).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
+        }
+        /// How far the column's end is under the bottom of what shows.
+        func gap() -> CGFloat {
+            guard let scroll = column(), let document = scroll.documentView else { return .infinity }
+            let clip = scroll.contentView.bounds, insets = scroll.contentView.contentInsets
+            let end = document.frame.height + insets.bottom
+            return end - (document.isFlipped ? clip.maxY : end - clip.minY)
+        }
+        /// The gap once it has stopped changing.
+        func settled() async -> CGFloat {
+            var last = gap()
+            for _ in 0 ..< 30 {
+                try? await Task.sleep(for: .milliseconds(50))
+                let now = gap()
+                if abs(now - last) < 0.5 { return now }
+                last = now
+            }
+            return last
+        }
+        /// Up to the column's top, as the person's wheel takes it.
+        func scrollUp() async {
+            guard let scroll = column(), let document = scroll.documentView else { return }
+            let insets = scroll.contentView.contentInsets, clip = scroll.contentView.bounds
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? -insets.top : document.frame.height - clip.height))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        /// The button to the latest, as VoiceOver finds it: SwiftUI builds its elements once something asks for them.
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func latest() -> Element? { elements(window).first { $0.text == ChatLatestButton.words } }
+        let story = (0 ..< 40).map { "word\($0)" }.joined(separator: " ")
+        for number in 1 ... 5 {
+            try await conversation.send("Message \(number)")
+            for _ in 0 ..< 4 { await fake.say(.textDelta(id: "reply-\(number)", story + "\n\n")) }
+            await fake.say(.turnEnded(.endTurn, usage: nil))
+            _ = await soon { conversation.status == .idle }
+        }
+        check(abs(await settled()) <= 2 && latest() == nil, "At the column's end, there is no button to the latest")
+
+        // A turn runs, with a message queued for its end; the person scrolls up to read.
+        try await conversation.send("Message 6")
+        await fake.say(.textDelta(id: "reply-6", story + "\n\n"))
+        conversation.draft = "Then run the tests"
+        conversation.queue()
+        _ = await settled()
+        await scrollUp()
+        let up = await settled()
+        check(up > 300, "Scrolled up, the column is far from its end: \(up)")
+        await fake.say(.textDelta(id: "reply-6", story + "\n\n"))
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        check(await soon { conversation.turns.count == 7 && conversation.queued.isEmpty }, "The queued message goes by itself at the turn's end")
+        await fake.say(.textDelta(id: "reply-7", story))
+        let stayed = await settled()
+        check(stayed > 300, "A turn that begins by itself leaves the person where they read: \(stayed) points from the end")
+        check(await soon { latest() != nil }, "Scrolled up, the button to the latest shows over the composer: \(String(describing: latest()?.frame))")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await soon { conversation.status == .idle }
+        check(await settled() > 300, "The turn's end leaves the column where it is too")
+
+        // The button takes it to the end, and goes.
+        check(latest()?.press() == true, "The button to the latest can be pressed")
+        check(abs(await settled()) <= 2, "The button to the latest takes the column to its end: \(gap())")
+        check(await soon { latest() == nil }, "At the end, the button goes")
+
+        // Scrolled up again, a message the person sends brings the column to its end.
+        await scrollUp()
+        check(await settled() > 300, "Scrolled up again")
+        conversation.draft = "One more thing"
+        try await conversation.submit()
+        for _ in 0 ..< 2 { await fake.say(.textDelta(id: "reply-8", story + "\n\n")) }
+        let sent = await settled()
+        check(abs(sent) <= 2 && conversation.sends == 1, "A message the person sends brings the column to its end: \(sent)")
     }
 
     // MARK: Keys

@@ -67,6 +67,10 @@ final class ChatSessionController {
     @ObservationIgnored private var shown: [ChatTurn] = []
     /// The turns the chat showed before it went to its terminal, until the records are read (see `keep`).
     @ObservationIgnored private var kept: [ChatTurn] = []
+    /// What the column showed of the turns that ended other than whole, kept across a quit (`KeptTurn`): a reply stopped
+    /// part way, an error, the times. Never shown alone, only put over the turns the records or the harness say, each
+    /// time they say them.
+    @ObservationIgnored private(set) var marks: [ChatTurn] = []
     /// The earlier turns were read from the harness's records: the column marks where they end ("Earlier, from the last
     /// session").
     private(set) var restored = false
@@ -99,6 +103,10 @@ final class ChatSessionController {
     var untold: [String] = []
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
+    /// A count of the messages the person sent themselves, from the composer or with Send Now: the column goes to its
+    /// end for each. A turn that begins by itself, as a queued message's at a turn's end, leaves the column where the
+    /// person reads, unless it keeps to its end.
+    var sends = 0
     /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
     /// for it in the queue (see `submit`).
     @ObservationIgnored var opening = false
@@ -287,7 +295,7 @@ final class ChatSessionController {
             if !kept.isEmpty { earlier = kept; restored = true }
             return
         }
-        earlier = carry(kept, into: history.turns)
+        earlier = carry(marks, into: carry(kept, into: history.turns))
         restored = !earlier.isEmpty
         before = history.usage
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
@@ -298,6 +306,7 @@ final class ChatSessionController {
     /// records, or the harness as it goes on, say the turns again, and may leave out some of it (see `carried`).
     func keep(_ left: ChatLeft) {
         kept = left.turns
+        marks = left.marks
         seen.merge(left.seen) { mine, _ in mine }
         took.merge(left.took) { mine, _ in mine }
         thought.merge(left.thought) { mine, _ in mine }
@@ -345,13 +354,27 @@ final class ChatSessionController {
             next = index + 1
             places[old.id] = turns[index].id
             var turn = turns[index]
-            if let stop = old.stop, stop != .endTurn, turn.stop == .endTurn { turn.stop = stop }
-            // The reply stopped part way, which the harness did not keep: the turn as it was shown, under its new id,
+            let others = Set(turns.enumerated().lazy.filter { $0.offset != index }.flatMap(\.element.items).map(\.id))
+            if let stop = old.stop, stop != .endTurn, turn.stop == nil || turn.stop == .endTurn { turn.stop = stop }
+            // The reply stopped part way, which the harness did not keep. Words alone, as a quit keeps them (`KeptTurn`),
+            // go after what the records say of the turn; a turn shown whole is put back as it was, under its new id,
             // unless its items' ids are taken by others.
             if old.stop == .cancelled, ChatCopy.reply(old) != nil, ChatCopy.reply(turn) == nil {
-                let others = Set(turns.enumerated().lazy.filter { $0.offset != index }.flatMap(\.element.items).map(\.id))
-                if !old.items.contains(where: { others.contains($0.id) }) { turn.items = old.items }
+                let words = old.items.filter { item in
+                    switch item.content {
+                    case .user, .assistant, .thinking: true
+                    default: false
+                    }
+                }
+                if words.count == old.items.count {
+                    let taken = others.union(turn.items.map(\.id))
+                    turn.items += words.filter { if case .user = $0.content { false } else { true } }
+                        .map { taken.contains($0.id) ? ChatItem(id: "kept-" + $0.id, content: $0.content, parent: $0.parent) : $0 }
+                } else if !old.items.contains(where: { others.contains($0.id) }) {
+                    turn.items = old.items
+                }
             }
+            carryCalls(from: old, into: &turn, others: others)
             if turn.began == nil { turn.began = old.began; turn.ended = old.ended }
             if let before = asking(old)?.id, let now = asking(turn)?.id { places[before] = now }
             turns[index] = turn
@@ -359,12 +382,49 @@ final class ChatSessionController {
         return (turns, places)
     }
 
+    /// What the column showed of a turn's calls that the records or the harness say otherwise or not at all: a call the
+    /// person stopped or denied, which comes back failed, as Goose's does; and the note of how the person answered a
+    /// call's question ("Allowed once", "Denied"), which no harness keeps. A call is the same one by its id, else the
+    /// next one of the same kind and title.
+    private static func carryCalls(from old: ChatTurn, into turn: inout ChatTurn, others: Set<String>) {
+        func calls(_ items: [ChatItem]) -> [(id: String, call: ChatToolCall)] {
+            items.compactMap { if case .tool(let call) = $0.content { ($0.id, call) } else { nil } }
+        }
+        let now = calls(turn.items)
+        var same: [String: String] = [:], used = Set<String>()
+        for (id, call) in calls(old.items) {
+            if now.contains(where: { $0.id == id }), !used.contains(id) {
+                same[id] = id
+            } else if let match = now.first(where: { !used.contains($0.id) && same[$0.id] == nil && $0.call.kind == call.kind && $0.call.title == call.title }) {
+                same[id] = match.id
+            } else { continue }
+            used.insert(same[id]!)
+        }
+        for (id, call) in calls(old.items) {
+            guard let place = same[id], call.status == .cancelled || call.denied,
+                  let index = turn.items.firstIndex(where: { $0.id == place }), case .tool(var told) = turn.items[index].content,
+                  told.status == .failed, !told.denied else { continue }
+            told.status = call.status
+            told.denied = call.denied
+            turn.items[index].content = .tool(told)
+        }
+        let taken = others.union(turn.items.map(\.id))
+        for item in old.items {
+            guard case .approval(var approval) = item.content, approval.resolution != nil, let tool = approval.tool, let place = same[tool],
+                  !turn.items.contains(where: { if case .approval(let there) = $0.content { there.tool == place } else { false } }),
+                  !taken.contains(item.id), let index = turn.items.firstIndex(where: { $0.id == place }) else { continue }
+            approval.tool = place
+            // After the call, and after what came of it, as the column placed it (`ChatBlock.placed`).
+            turn.items.insert(ChatItem(id: item.id, content: .approval(approval), parent: turn.items[index].parent), at: index + 1)
+        }
+    }
+
     /// The harness has said the turns again as it went on: what the column showed before that they leave out is put
     /// back (see `carried`).
     private func replayed() {
         defer { shown = [] }
-        guard !shown.isEmpty, !transcript.turns.isEmpty else { return }
-        let turns = carry(shown, into: transcript.turns)
+        guard !shown.isEmpty || !marks.isEmpty, !transcript.turns.isEmpty else { return }
+        let turns = carry(marks, into: carry(shown, into: transcript.turns))
         if turns != transcript.turns { transcript.carry(turns) }
     }
 
@@ -893,27 +953,50 @@ struct ChatChanges: Equatable, Sendable {
         for item in turn.items { if case .tool(let call) = item.content, call.status == .done { diffs += call.diffs } }
         return merged(diffs)
     }
-    /// What a turn changed in the project: a file outside `folder`, or in the harness's own files, such as the plan
-    /// Claude Code writes in plan mode, is not the project's change. Without a folder, every file but the harness's.
+    /// What a turn changed that the person reviews: all of it but the harness's own files, such as the plan Claude Code
+    /// writes in plan mode. A file outside the project stays, and says so (`outside`): a write there is the one to see.
     static func of(_ turn: ChatTurn, in folder: String) -> [DiffModel] {
-        of(turn).filter { project($0.path, folder: folder) }
+        of(turn).filter { !own($0.path, folder: folder) }
     }
     /// Where the harnesses keep their own files that their tools write: Claude Code's plans.
-    static let own = ["~/.claude/plans"]
-    /// Whether a changed file is the project's (see `of(_:in:)`).
-    static func project(_ path: String, folder: String) -> Bool {
-        let expanded = (path as NSString).expandingTildeInPath, absolute = expanded.hasPrefix("/")
-        let full = plain(absolute ? expanded : (folder.isEmpty ? "" : folder) + "/" + expanded)
-        if own.contains(where: { full.hasPrefix(plain(($0 as NSString).expandingTildeInPath) + "/") }) { return false }
-        guard !folder.isEmpty, absolute else { return true }
-        let root = plain(folder)
-        if root == "/" || full.hasPrefix(root + "/") { return true }
-        // A path through a link, or the folder's, is the project's where the links lead into it.
-        return ChatRevert.inside(URL(fileURLWithPath: full), folder: folder)
+    static let harnessFolders = ["~/.claude/plans"]
+    /// Whether a changed file is one of the harness's own (see `of(_:in:)`), by its path as written, its "." and ".."
+    /// taken out: a path that goes out of the folder again with ".." is not.
+    static func own(_ path: String, folder: String) -> Bool {
+        let full = plain(absolute(path, folder: folder))
+        return harnessFolders.contains { full.hasPrefix(plain(($0 as NSString).expandingTildeInPath) + "/") }
+    }
+    /// Whether a changed file is outside the chat's folder, where Review does not take changes back. Both are compared
+    /// as the disk has them: a relative path from the folder, "." and ".." taken out, links followed, and /tmp and
+    /// /private/tmp the same. Without a folder, nothing is.
+    static func outside(_ path: String, folder: String) -> Bool {
+        guard !folder.isEmpty else { return false }
+        return !within(resolved(absolute(path, folder: folder)), resolved(folder))
+    }
+    /// Whether `path` is `root` or in it, both as `resolved` gives them.
+    static func within(_ path: String, _ root: String) -> Bool {
+        root == "/" || path == root || path.hasPrefix(root + "/")
+    }
+    /// A path from the root: "~" expanded, and a relative one from the folder.
+    static func absolute(_ path: String, folder: String) -> String {
+        let expanded = (path as NSString).expandingTildeInPath
+        return expanded.hasPrefix("/") ? expanded : folder + "/" + expanded
+    }
+    /// A path as the disk has it: the links of the part of it that is there followed, as `realpath` does, and the rest,
+    /// a file not made yet or one deleted, added with its "." and ".." taken out; without the "/private" that /tmp and
+    /// /var are links into, which `realpath` puts in.
+    static func resolved(_ path: String) -> String {
+        let parts = path.split(separator: "/").map(String.init)
+        for count in stride(from: parts.count, through: 0, by: -1) {
+            guard let real = realpath("/" + parts.prefix(count).joined(separator: "/"), nil) else { continue }
+            defer { free(real) }
+            return plain(([String(cString: real)] + parts.dropFirst(count)).joined(separator: "/"))
+        }
+        return plain(path)
     }
     /// A path with its "." and ".." taken out, as written, without asking the disk; and without the "/private" that
     /// /tmp and /var are links into.
-    private static func plain(_ path: String) -> String {
+    static func plain(_ path: String) -> String {
         var parts: [Substring] = []
         for part in path.split(separator: "/") {
             switch part {

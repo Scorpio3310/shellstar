@@ -5,7 +5,7 @@ extension AcpHistory {
     /// OpenCode's conversation: its `message` rows (`OpenCodeStore.database`, OpenCode 1.19) and each message's `part`
     /// rows, oldest first. A person's message is its text parts, but those OpenCode made itself (`synthetic`); an
     /// assistant's has text, reasoning and "tool" parts, each a call with its state, input and output. A reply that was
-    /// stopped carries a `MessageAbortedError`.
+    /// stopped carries a `MessageAbortedError`. Each message says when it was made and finished (`time`, milliseconds).
     static func opencode(_ session: String, at url: URL) -> [ChatEvent]? {
         guard OpenCodeStore.names(session) else { return nil }
         return Usage.consult(url) { database -> [ChatEvent]? in
@@ -29,6 +29,9 @@ extension AcpHistory {
                 if info["role"] as? String == "user" { built.prompt(typed.joined(separator: "\n")) }
                 if let model = info["modelID"] as? String, !model.isEmpty { built.model = model }
                 if (info["error"] as? [String: Any])?["name"] as? String == "MessageAbortedError" { built.stopped() }
+                let time = info["time"] as? [String: Any]
+                built.at(epoch: time?["created"] as? Double)
+                built.at(epoch: time?["completed"] as? Double)
             }
             for (id, data, piece) in found {
                 if id != current {

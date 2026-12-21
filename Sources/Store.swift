@@ -80,6 +80,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     var title: String? = nil
     /// The mode it was in in the Chat view, by the harness's id for it ("auto-edit", "acceptEdits").
     var mode: String? = nil
+    /// What its column showed that the harness's records may not keep: a reply stopped part way, an error.
+    var turns: [KeptTurn]? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -96,6 +98,7 @@ struct KeptChat: Codable, Equatable, Sendable {
             && (composer?.sound ?? true)
             && (title.map { printableTitle($0) && $0.count <= 300 } ?? true)
             && (mode.map { printable($0) && $0.count <= 200 && !$0.hasPrefix("-") } ?? true)
+            && (turns.map { $0.count <= KeptTurn.most && $0.allSatisfy(\.sound) } ?? true)
     }
     /// The chat with what is wrong in its name and composer left out rather than the chat: a title the app could not
     /// have written loses the chat its conversation, its draft and its mode otherwise (code review 2).
@@ -106,6 +109,7 @@ struct KeptChat: Codable, Equatable, Sendable {
             chat.title = plain.isEmpty ? nil : plain
         }
         if chat.composer?.sound == false { chat.composer = nil }
+        if let turns = chat.turns, !(turns.count <= KeptTurn.most && turns.allSatisfy(\.sound)) { chat.turns = nil }
         return chat
     }
 }
@@ -496,6 +500,13 @@ struct Store {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             var list = Array(chats.prefix(Store.mostChats))
             var data = try encoder.encode(list)
+            // Over the size, the turns kept go first, then what the composers held, the largest first.
+            if data.count > Store.chatsWritten {
+                for index in list.indices where data.count > Store.chatsWritten && list[index].turns != nil {
+                    list[index].turns = nil
+                    data = try encoder.encode(list)
+                }
+            }
             if data.count > Store.chatsWritten {
                 let sizes = list.map { chat in chat.composer.flatMap { try? encoder.encode($0).count } ?? 0 }
                 for index in list.indices.sorted(by: { sizes[$0] > sizes[$1] }) where data.count > Store.chatsWritten && sizes[index] > 0 {

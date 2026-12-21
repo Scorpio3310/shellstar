@@ -344,6 +344,7 @@ extension Tests {
         try await acpHermes()
         try await acpCrossLoads()
         try await acpStopFallback()
+        try await acpLoadedStop()
         try await acpEnds()
         try await acpModelRelaunch()
         try await acpModeKept()
@@ -688,6 +689,34 @@ extension Tests {
         check(script.stops == 1 && watch.done, "acp: the program that went on was ended")
         check(chat.acpNotices.contains { $0.level == .warning && $0.text.contains("did not stop") }, "acp: with a notice")
         check(chat.turns.last?.stop == .cancelled, "acp: the turn was stopped")
+    }
+
+    /// QA round 5, R3: a call the person stopped, said again as the session loads after a move to the terminal and back,
+    /// comes as one that failed ("Tool call was interrupted before completing", as Goose keeps it). It reads Stopped, as
+    /// it did live; a call that went wrong still failed.
+    static func acpLoadedStop() async throws {
+        func update(_ body: String) -> AcpScript.Step {
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":"# + body + "}}")
+        }
+        let script = AcpScript([
+            .app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+            .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#),
+            .app(#"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"ses_1"}}"#),
+            update(#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Sleep a while"}}"#),
+            update(#"{"sessionUpdate":"tool_call","toolCallId":"call_sleep","title":"sleep 25","kind":"execute","status":"in_progress"}"#),
+            update(#"{"sessionUpdate":"tool_call_update","toolCallId":"call_sleep","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Tool call was interrupted before completing"}}]}"#),
+            update(#"{"sessionUpdate":"tool_call","toolCallId":"call_cat","title":"cat missing.txt","kind":"execute","status":"in_progress"}"#),
+            update(#"{"sessionUpdate":"tool_call_update","toolCallId":"call_cat","status":"failed","content":[{"type":"content","content":{"type":"text","text":"cat: missing.txt: No such file or directory"}}]}"#),
+            .agent(#"{"jsonrpc":"2.0","id":2,"result":{}}"#),
+        ])
+        let engine = AcpEngine(harness: "qwen", grace: .milliseconds(100)) { _, _ in script.connection }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: "ses_1"))
+        await watch.quiet()
+        let calls = watch.chat.turns.flatMap(\.items).compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { call } else { nil } }
+        check(script.mismatches.isEmpty && calls.map(\.status) == [.cancelled, .failed],
+              "acp: a stopped call said again as the session loads reads Stopped; one that went wrong, Failed: \(calls.map(\.status)) \(script.mismatches)")
+        await engine.stop()
     }
 
     /// A program that ends in an error says why; requests the app has no answer to are refused at once.

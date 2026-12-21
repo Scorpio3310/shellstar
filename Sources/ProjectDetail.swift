@@ -412,7 +412,8 @@ struct ProjectDetail: View {
             }
             ForEach(state.catalog.models) { model in
                 // The reason is in the item itself: macOS may draw a disabled item as if it could be chosen.
-                Text(model.menuTitle).tag(model.id).disabled(model.blocked)
+                ChatModelBadges.title(model.menuTitle, ModelProfile.of(model.id, in: state.catalog).badges, window: true)
+                    .tag(model.id).disabled(model.blocked)
             }
             Divider()
             Button("Browse Models…") { state.show(.models) }

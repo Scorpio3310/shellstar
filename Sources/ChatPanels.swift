@@ -586,6 +586,7 @@ struct ChatModelPanel: View {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark").opacity(model.id == conversation.model ? 1 : 0).frame(width: 14)
                         Text(model.id).font(.callout).lineLimit(1).truncationMode(.middle)
+                        ChatModelBadges(badges: ModelProfile.of(model.id, in: state.catalog).badges.filter { $0.symbol != nil })
                         Spacer(minLength: 8)
                         Text(ChatModelMenu.note(model, conversation)).font(.caption).foregroundStyle(.secondary)
                     }

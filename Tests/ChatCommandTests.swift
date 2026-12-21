@@ -31,6 +31,7 @@ extension Tests {
         chatCommandCapabilities()
         await chatComposerMenuKeys(root)
         try await chatQueue(root)
+        await chatModelBadges()
     }
 
     /// The line a command makes for the harness, with what follows its name, trimmed.
@@ -418,12 +419,21 @@ extension Tests {
             let end = Date().addingTimeInterval(5)
             while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
         }
+        // What the models can do, for the composer's badges: as oMLX says it of a model that thinks and calls tools and
+        // of one that sees. Put back as it was at the end.
+        let before = state.catalog.models
+        defer { state.catalog.models = before }
+        for index in state.catalog.models.indices {
+            state.catalog.models[index].traits = state.catalog.models[index].id == large
+                ? ModelTraits(vision: false, tools: true, thinking: true) : ModelTraits(vision: true, tools: true)
+        }
         let recorded = recordedClaudeCommands()
         let project = [ChatCommand(name: "hello", description: "Say hello to the project", argumentHint: "[name]", kind: .prompt, source: .project),
                        ChatCommand(name: "greet", description: "Greets the person in the project’s style", kind: .skill, source: .project)]
         func chat(_ harness: String, commands: [ChatCommand]) -> (OpenChat, ChatSessionController) {
             let engine = FakeChatEngine(harness: harness)
-            let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: "Find out why the total ignores WELCOME20")
+            let chat = OpenChat.still(folder: folder, model: large, tool: harness, mode: .resume, phase: .running, title: "Find out why the total ignores WELCOME20",
+                                      engine: state.engine)
             chat.note(session: harness == "codex" ? "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d" : "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
             terminals.add(chat)
             let conversation = ChatSessionController(harness: harness, folder: folder, model: large, permission: .acceptEdits,
@@ -502,6 +512,7 @@ extension Tests {
         try panel(ChatSkillsPanel(conversation: codexChat, insert: { _ in }, close: {}), "Slash-Skills", height: 300)
         try panel(ChatReviewPanel(state: state, conversation: codexChat, close: {}), "Slash-Review", height: 300)
         try panel(ChatStatusPanel(state: state, chat: codex, conversation: codexChat, close: {}), "Slash-Status", height: 420)
+        try panel(ChatModelPanel(state: state, conversation: codexChat, close: {}), "Slash-Model", height: 300)
         terminals.close(codex)
     }
 }

@@ -107,7 +107,7 @@ extension Tests {
               && !engine.has(.livePace) && !engine.has(.busy) && !engine.has(.history) && engine.has(.loadUnload) && engine.has(.start),
               "Ollama says nothing of the requests in flight or of its speed")
         let gone = OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/nowhere", folder: dir)
-        check(await gone.catalog(for: "claude").message == "Ollama offline", "An Ollama that is not running is offline, by name")
+        check(await gone.catalog(for: "claude").message == "Ollama is not running", "An Ollama that is not running is offline, by name")
 
         // MARK: The status bar without what Ollama does not say
         let items = StatusItem.line(launched: "qwen3:0.6b", facts: nil, catalog: found)

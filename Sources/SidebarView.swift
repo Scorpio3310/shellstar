@@ -137,7 +137,7 @@ struct SidebarList: View {
         let path = group.project.path, finished = state.finishedChats(in: path)
         if let item {
             Button("New Chat", systemImage: "plus") { newChat(in: item) }
-            Button("Change Model…", systemImage: "cpu") {
+            Button("Change Model…", systemImage: "cube") {
                 state.select(item)
                 state.show(.models)
             }
@@ -192,7 +192,7 @@ struct SidebarProjectRow: View {
                 if let newChat {
                     Button("New Chat in \(project.name)", systemImage: "plus", action: newChat)
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
-                        .help("New Chat in \(project.name) (⌘N)")
+                        .help("New Chat in \(project.name)")
                 }
                 if !group.chats.isEmpty {
                     // As Finder's disclosure triangle: Option-click folds or opens every project.

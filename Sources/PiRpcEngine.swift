@@ -81,6 +81,8 @@ actor PiRpcEngine: ChatEngine {
     /// The extension's mode, and the tools the person allowed for the rest of the chat, as the extension keeps them.
     private var mode = ChatPermission.ask.rawValue
     private var allowed: Set<String> = []
+    /// Pi has the extension loaded, as its commands say: without it nothing asks.
+    private var guarded = false
     private var effort: String?
     private var window: Int?
     private var images = false
@@ -88,6 +90,8 @@ actor PiRpcEngine: ChatEngine {
     private var engineModel = ""
     /// The turn that runs, and whether Pi's run in it has begun and not settled.
     private var turn: String?
+    /// The last turn the person stopped.
+    private var halted: String?
     private var running = false
     /// How the run's last reply ended, which says how the turn does.
     private var stopped: ChatTurn.Stop?
@@ -215,23 +219,72 @@ actor PiRpcEngine: ChatEngine {
         effort = state["thinkingLevel"]?.string
         let levels = (try? await request("get_available_thinking_levels"))?["levels"]?.array?.compactMap(\.string) ?? []
         let listed = (try? await request("get_available_models"))?["models"]?.array ?? []
-        let commands = PiRpc.commands((try? await request("get_commands"))?["commands"])
+        let known = (try? await request("get_commands"))?["commands"], commands = PiRpc.commands(known)
+        guarded = known?.array?.contains { $0["name"]?.string == PiChat.modeCommand } ?? false
         offer(levels: levels, models: listed, commands: commands)
         // Each program's extension begins in Ask First, and with nothing allowed for the rest of the chat.
         mode = ChatPermission.ask.rawValue
         allowed = []
         if extensionFile != nil {
             let wanted = PiChat.mode(start.permission)
-            if wanted != mode { try await applyMode(wanted) }
+            if guarded {
+                if wanted != mode { try await applyMode(wanted) }
+            } else if wanted == ChatPermission.bypass.rawValue {
+                mode = wanted
+            } else {
+                if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+                throw ChatEngineError.setup(PiChat.missing(wanted))
+            }
         }
+        let doubt = try await settle(on: start.model, running: model)
         if let wanted = start.effort, efforts.contains(wanted), wanted != effort {
             _ = try? await request("set_thinking_level", ["level": .string(wanted)])
             effort = wanted
         }
         if start.resume != nil, !quiet { try await replay() }
         if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
-        emit(.session(id: id, model: start.model, permission: extensionFile == nil ? start.permission : ChatPermission(rawValue: mode)))
+        emit(.session(id: id, model: doubt == nil ? start.model : nil, permission: extensionFile == nil ? start.permission : ChatPermission(rawValue: mode)))
         emit(.commands(commands))
+        if let doubt { emit(.notice(id: nil, doubt)) }
+    }
+
+    /// Puts Pi on the chat's model as it begins, where it says it runs another: as a conversation gone on with may keep
+    /// the one it had. When it can't be, the chat does not start, and nothing is sent (`AcpHarness.modelRefused`). Where
+    /// Pi says no model and doesn't list the chat's, it runs on, with the note returned.
+    private func settle(on chosen: String, running: PiJSON?) async throws -> ChatNote? {
+        if chosen.isEmpty || running.map({ Self.runs($0, chosen) }) == true { return nil }
+        let id = running?["id"]?.string
+        var why: String?
+        if let option = models.first(where: { $0.engineModel == chosen }) {
+            do {
+                try await choose(option)
+                return nil
+            } catch {
+                if ended { throw error }
+                why = Self.describe(error)
+            }
+        } else if id == nil {
+            return ChatNote(level: .info, text: AcpHarness.modelUnsaid(harness))
+        }
+        let shown = id.map { id in running?["provider"]?.string.map { [Recipe.provider, "omlx"].contains($0) ? id : $0 + "/" + id } ?? id }
+        throw ChatEngineError.setup(AcpHarness.modelRefused(harness, chosen: chosen, running: shown, why: why ?? "it doesn’t offer it"))
+    }
+    /// Whether what Pi says of its model is the chat's engine's `model`: under the provider its recipe registers, or oMLX's own.
+    private static func runs(_ said: PiJSON, _ model: String) -> Bool {
+        guard let id = said["id"]?.string, AcpHarness.same(id, model) else { return false }
+        return said["provider"]?.string.map { [Recipe.provider, "omlx"].contains($0) } ?? true
+    }
+    /// Chooses one of the models Pi has. Its answer is the model it then runs.
+    private func choose(_ option: ChatModelOption) async throws {
+        let parts = option.id.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { throw ChatEngineError.unsupported("change the model") }
+        let chosen = try await request("set_model", ["provider": .string(parts[0]), "modelId": .string(parts[1])])
+        if let id = chosen["id"]?.string, let model = option.engineModel, !Self.runs(chosen, model) {
+            throw ChatEngineError.refused("Pi didn’t change to \(model): it says it runs \(id).")
+        }
+        if let size = chosen["contextWindow"]?.int { window = size }
+        images = chosen["input"]?.array?.contains(.string("image")) ?? images
+        await refreshLevels()
     }
 
     /// The conversation's turns so far, as Pi has them, and how full the context is.
@@ -251,6 +304,8 @@ actor PiRpcEngine: ChatEngine {
         guard connection != nil, !ended, session != nil else { throw ChatEngineError.notRunning }
         var fields = try Self.prompt(message, folder: begun?.folder ?? "")
         let turn = self.turn ?? open()
+        // What an extension asks from now on may be about this message.
+        halted = nil
         messages += 1
         emit(.user(id: "\(tag)-\(messages)", message))
         // A message while Pi runs waits for the run to end: the composer holds messages until then, so it is rare.
@@ -267,6 +322,7 @@ actor PiRpcEngine: ChatEngine {
 
     func interrupt() async {
         guard connection != nil, !ended, let turn else { return }
+        halted = turn
         // Pi stops only once the extension's dialog has its answer.
         cancelDialogs()
         write(PiRpc.command(nextRequest(), "abort"))
@@ -322,14 +378,7 @@ actor PiRpcEngine: ChatEngine {
     func setModel(_ next: String) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
         if let option = models.first(where: { $0.engineModel == next }) {
-            if next != engineModel {
-                let parts = option.id.split(separator: "/", maxSplits: 1).map(String.init)
-                guard parts.count == 2 else { throw ChatEngineError.unsupported("change the model") }
-                let chosen = try await request("set_model", ["provider": .string(parts[0]), "modelId": .string(parts[1])])
-                if let size = chosen["contextWindow"]?.int { window = size }
-                images = chosen["input"]?.array?.contains(.string("image")) ?? images
-                await refreshLevels()
-            }
+            if next != engineModel { try await choose(option) }
             engineModel = next
         } else {
             try await relaunch(model: next)
@@ -349,7 +398,9 @@ actor PiRpcEngine: ChatEngine {
     func setMode(_ id: String) async throws { try await setPermission(ChatPermission(rawValue: id)) }
 
     /// The extension's mode, by its command: Pi runs an extension's command at once, also while a run goes on.
+    /// Without the extension the words would go to the model.
     private func applyMode(_ wanted: String) async throws {
+        guard guarded else { throw ChatEngineError.refused("Pi runs without Shellstar's extension, which its modes need.") }
         let answer = try await request("prompt", ["message": .string("/\(PiChat.modeCommand) \(wanted)")])
         guard answer["disposition"]?.string == "handled" else { throw ChatEngineError.refused("Pi did not take the chat's mode.") }
         mode = wanted
@@ -476,6 +527,8 @@ actor PiRpcEngine: ChatEngine {
         let old = connection
         reader?.cancel()
         connection = nil
+        // The end of the program before is not heard: one that ends from here on is the new one's, and says why.
+        generation += 1
         quiet = true
         defer { quiet = false }
         stopping = true
@@ -485,7 +538,16 @@ actor PiRpcEngine: ChatEngine {
         waiters = [:]
         tools = [:]
         blocks = [:]
-        try await open(start)
+        errors = []
+        do {
+            try await open(start)
+        } catch {
+            // The chat does not go on in a program that opened the conversation in part, or in a mode it was not to.
+            stopping = true
+            finish(error: Self.describe(error))
+            await connection?.stop()
+            throw error
+        }
         engineModel = next
         begun = start
     }
@@ -848,6 +910,11 @@ actor PiRpcEngine: ChatEngine {
     private func dialog(_ request: PiJSON) {
         guard let pi = request["id"]?.string, let method = request["method"]?.string else { return }
         let title = request["title"]?.string ?? ""
+        // One that was on its way as the person stopped the turn: nobody is asked, and Pi's stop waits for its answer.
+        if let turn, turn == halted, ["select", "confirm", "input", "editor"].contains(method) {
+            write(PiRpc.cancel(pi))
+            return
+        }
         switch method {
         case "select" where PiChat.approval(title) != nil:
             guard let asked = PiChat.approval(title) else { return }
@@ -952,7 +1019,6 @@ actor PiRpcEngine: ChatEngine {
     }
 
     private func exited(_ status: Int32) {
-        guard !quiet else { return }
         guard !stopping, status != 0 else { return finish(error: nil) }
         if !errors.isEmpty { emit(.notice(id: nil, ChatNote(level: .error, text: errors.joined(separator: "\n")))) }
         finish(error: ChatStop.ended(status, harness: "Pi"))

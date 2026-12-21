@@ -28,7 +28,8 @@ struct ChatFolderTrust: Equatable, Sendable {
     /// oMLX's name for the harness.
     var harness: String
     /// The folder the question is about, which a yes trusts with the folders in it: the chat's folder, or the top of its
-    /// git repository for a harness that trusts that one (Claude Code, Codex, OpenCode).
+    /// git repository for a harness that trusts that one (Claude Code, Codex, OpenCode). Never the person's home folder
+    /// for a chat in a folder of it, also where the home folder is kept in git: a yes would cover everything there.
     var folder: String
     /// What in the folder can run code as the harness starts, by its path from `folder`, or its whole path when it is
     /// above that: `.claude/settings.json`, `.mcp.json`.
@@ -51,8 +52,10 @@ struct ChatFolderTrust: Equatable, Sendable {
     }
     /// The files that can change what runs, under the card's text, where it is not cut short.
     var detail: String {
-        let files = found.isEmpty ? "" : "In this folder: \(ChatFolderTrust.list(found)). "
-        return files + "Trust it only if you know where it comes from."
+        let above = found.filter { $0.hasPrefix("/") || $0.hasPrefix("~") }, here = found.filter { !above.contains($0) }
+        return (here.isEmpty ? "" : "In this folder: \(ChatFolderTrust.list(here)). ")
+            + (above.isEmpty ? "" : "Above it, and used here too: \(ChatFolderTrust.list(above)). ")
+            + "Trust it only if you know where it comes from."
     }
     /// Why a message did not go while the card asks.
     var waiting: String { "\(name) starts here once you trust the folder." }
@@ -74,6 +77,8 @@ struct ChatFolderTrust: Equatable, Sendable {
         var copilot: URL
         /// Qwen Code's folder, `QWEN_HOME` or `~/.qwen`, with its `settings.json`.
         var qwen: URL
+        /// The person's home folder. What lies in it, and not in a folder of it, is the person's own.
+        var person = home
 
         @MainActor static var standard: Homes {
             func folder(_ name: String, else standard: String) -> URL {
@@ -93,9 +98,10 @@ struct ChatFolderTrust: Equatable, Sendable {
         func folders(_ harness: String) -> [String] {
             (defaults.dictionary(forKey: Self.key)?[harness] as? [String]) ?? []
         }
-        func covers(_ harness: String, _ places: [String]) -> Bool {
-            let kept = folders(harness)
-            return places.contains { place in kept.contains { ChatFolderTrust.within(place, $0) } }
+        /// Whether a yes covers the folder, by where it really is: a link the person trusted may point elsewhere by now.
+        func covers(_ harness: String, _ folder: String) -> Bool {
+            guard let real = ChatFolderTrust.spellings(folder).last else { return false }
+            return folders(harness).contains { ChatFolderTrust.within(real, $0) }
         }
         func keep(_ trust: ChatFolderTrust) {
             var all = defaults.dictionary(forKey: Self.key) ?? [:]
@@ -113,8 +119,10 @@ struct ChatFolderTrust: Equatable, Sendable {
         let places = spellings(folder)
         let top = Git.place(for: folder)?.top.path
         let tops = top.map(spellings) ?? []
-        let question = harness == "copilot" || harness == "omp" ? folder : top ?? folder
-        if record.covers(harness, places) { return nil }
+        let person = spellings(homes.person)
+        let whole = tops.contains { top in person.contains { within($0, top) } }
+        let question = harness == "copilot" || harness == "omp" || whole ? folder : top ?? folder
+        if record.covers(harness, folder) { return nil }
         switch harness {
         case "claude":
             if claudeTrusts(places, file: homes.claude) { return nil }
@@ -129,7 +137,7 @@ struct ChatFolderTrust: Equatable, Sendable {
         default:
             break
         }
-        let seen = found(harness, folder: folder, top: top, from: question)
+        let seen = found(harness, folder: folder, top: top, from: question, person: person)
         // A harness that never asks itself is asked about only for a folder that brings something to run.
         if !askOwn.contains(harness), seen.isEmpty { return nil }
         return ChatFolderTrust(harness: harness, folder: question, found: seen)
@@ -231,7 +239,11 @@ struct ChatFolderTrust: Equatable, Sendable {
     /// something of as it starts, or that let commands run without asking: settings with hooks, rules and modes, MCP
     /// servers, plugins and extensions, and skills, whose allowed tools run without asking while they are used. A
     /// harness's own folder whose other files the app does not know is named as a whole.
-    static func found(_ harness: String, folder: String, top: String?, from base: String) -> [String] {
+    ///
+    /// Outside a repository OpenCode goes on up to the top of the disk, and uses what it finds in any folder on the way
+    /// (its `project.ts` takes `/` for the project; so does `OpenCodeRules.files`): a downloaded folder's `opencode.json`
+    /// is used by a chat in a folder of it. The person's home folder is theirs, and is left out.
+    static func found(_ harness: String, folder: String, top: String?, from base: String, person: [String] = []) -> [String] {
         let names: [String] = switch harness {
         case "claude": [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", ".claude/skills"]
         case "codex": [".codex/config.toml", ".codex/rules"]
@@ -249,13 +261,15 @@ struct ChatFolderTrust: Equatable, Sendable {
         case "omp": ".omp"
         default: nil
         }
-        var places = [URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL]
-        if let top {
+        let own = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
+        var places = [own]
+        if let top = top ?? (harness == "opencode" ? "/" : nil) {
             let up = URL(fileURLWithPath: top, isDirectory: true).standardizedFileURL.path
-            while let last = places.last, last.path != up, last.path.hasPrefix(up + "/") {
-                places.append(last.deletingLastPathComponent())
+            while let last = places.last, last.path != up, within(last.path, up) {
+                places.append(last.deletingLastPathComponent().standardizedFileURL)
             }
         }
+        if top == nil { places.removeAll { person.contains($0.path) && $0 != own } }
         let start = URL(fileURLWithPath: base, isDirectory: true).standardizedFileURL.path
         var seen: [String] = []
         func shown(_ path: String) -> String { path.hasPrefix(start + "/") ? String(path.dropFirst(start.count + 1)) : shortened(path) }

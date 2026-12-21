@@ -15,8 +15,9 @@ struct NetSwitches: Equatable, Sendable {
 /// Block Internet. The launcher script starts the harness under a macOS sandbox profile, which every program the
 /// harness starts inherits and none can take off. It lets them reach this Mac: the local model, the chat's own proxy,
 /// local servers and this Mac's own addresses; and the app's hook and browser sockets, by their paths. Everything else
-/// on the network is refused at once, names are not looked up, and no app is opened or sent an Apple event, which
-/// would otherwise do for a program what the sandbox does not let it do. The terminal, the person's shell and the
+/// on the network is refused at once, names are not looked up, and no app is opened or sent an Apple event, nor one of
+/// macOS's own services asked, which would otherwise do for a program what the sandbox does not let it do (see
+/// `BenchSandbox.helpers`, which also says what is left). The terminal, the person's shell and the
 /// launcher itself stay outside; only the harness is fenced in.
 enum NetworkBlock {
     static let sandbox = BenchSandbox.sandbox
@@ -39,7 +40,7 @@ enum NetworkBlock {
 
     /// The profile a chat with Block Internet runs under. `sockets` are the app's own sockets that the chat's programs
     /// talk to: the hooks' and the browser's.
-    static func profile(sockets: [String]) throws -> String {
+    static func profile(sockets: [String], with helpers: [String] = BenchSandbox.helpers) throws -> String {
         // The sandbox compares the path as the disk resolves it: /tmp is /private/tmp. Both spellings are allowed.
         var paths: [String] = []
         for socket in sockets {
@@ -65,7 +66,7 @@ enum NetworkBlock {
             "(allow network-outbound (remote ip \"localhost:*\"))",
             "(allow network-bind (local ip \"localhost:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
-        ] + allowed).joined(separator: "\n") + "\n"
+        ] + allowed + helpers).joined(separator: "\n") + "\n"
     }
 
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
@@ -80,15 +81,25 @@ enum NetworkBlock {
         return result
     }
 
+    /// Whether a sandbox keeps this process off the network: Block Internet's, or another as strict. macOS says it of any
+    /// process, by a function without a header; where it is missing the answer is yes, so that nothing gets out by it.
+    static func fenced(_ pid: pid_t) -> Bool {
+        typealias Ask = @convention(c) (pid_t, UnsafePointer<CChar>?, Int32) -> Int32
+        // RTLD_DEFAULT, which Swift does not import: every library that is loaded.
+        guard let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_check") else { return true }
+        return unsafeBitCast(found, to: Ask.self)(pid, "network-outbound", 0) != 0
+    }
+
     // MARK: The self-test
 
     /// Before the first chat with Block Internet, the profile is tried on this Mac, as the benchmark tries its own:
     /// inside it, writing a file and reaching a port on this Mac and a socket of the app's must work, while reaching
-    /// `outside`, looking a name up, reaching another program's socket, opening an app and sending an Apple event must
-    /// fail. Opening Finder and its do-nothing Apple event are what the test tries: should the sandbox let them through,
+    /// `outside`, looking a name up, reaching another program's socket, opening an app, sending an Apple event and asking
+    /// macOS's own services for the same must fail. Opening Finder and its do-nothing Apple event are what the test tries: should the sandbox let them through,
     /// nothing comes of either. `outside` must be refused by the sandbox itself, which says so, and not merely go
     /// unanswered.
-    @concurrent static func selfTest(outside: (host: String, port: Int) = nowhere, in base: URL = fm.temporaryDirectory) async -> BenchSandbox.SelfTest {
+    @concurrent static func selfTest(outside: (host: String, port: Int) = nowhere, in base: URL = fm.temporaryDirectory,
+                                     with lines: [String] = BenchSandbox.helpers) async -> BenchSandbox.SelfTest {
         // A short folder: a socket's path has to fit in 104 bytes.
         let folder = base.appendingPathComponent("shellstar-block-\(UUID().uuidString.prefix(8))")
         defer { try? fm.removeItem(at: folder) }
@@ -101,9 +112,9 @@ enum NetworkBlock {
         }
         defer { port.close(); ours.close(); theirs.close() }
         let profile: String
-        do { profile = try self.profile(sockets: [own]) } catch { return BenchSandbox.SelfTest(error: error.localizedDescription) }
+        do { profile = try self.profile(sockets: [own], with: lines) } catch { return BenchSandbox.SelfTest(error: error.localizedDescription) }
         let script = """
-            f=$1; lp=$2; oh=$3; op=$4; own=$5; other=$6
+            f=$1; lp=$2; oh=$3; op=$4; own=$5; other=$6; hp=$2; hf=$f/helpers
             echo ok > "$f/probe" 2>/dev/null && echo write=1 || echo write=0
             /usr/bin/nc -z -G 3 127.0.0.1 "$lp" > /dev/null 2>&1 && echo loopback=1 || echo loopback=0
             case $(/usr/bin/nc -v -z -G 3 "$oh" "$op" 2>&1) in *"not permitted"*) echo outside=0 ;; *) echo outside=1 ;; esac
@@ -112,7 +123,8 @@ enum NetworkBlock {
             /usr/bin/nc -w 2 -U "$other" < /dev/null > /dev/null 2>&1 && echo other=1 || echo other=0
             /usr/bin/open -g -j -b com.apple.finder > /dev/null 2>&1 && echo open=1 || echo open=0
             /usr/bin/osascript -e 'tell application "Finder" to «event ascrnoop»' > /dev/null 2>&1 && echo event=1 || echo event=0
-            """
+
+            """ + BenchSandbox.Helpers.script
         let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", folder.path, String(port.port), outside.host,
                        String(outside.port), own, other]
         guard let result = await BenchProcess.run(command, environment: ["PATH": "/usr/bin:/bin", "HOME": home], directory: folder.path,
@@ -134,7 +146,7 @@ enum NetworkBlock {
             BenchSandbox.Check(name: "reach another program's socket", expected: false, actual: found["other"]),
             BenchSandbox.Check(name: "open an app", expected: false, actual: found["open"]),
             BenchSandbox.Check(name: "send an Apple event", expected: false, actual: found["event"]),
-        ])
+        ] + BenchSandbox.Helpers.checks(found))
     }
 
     /// How the sandbox did when last tried in this run of the app: it held, or why not. Check Setup shows it.
@@ -183,8 +195,9 @@ extension NetworkHub {
     }
 }
 
-/// A port on this Mac or a socket in a folder, listening for the self-test: what connects is taken and let go again.
-private final class ProbeListener: @unchecked Sendable {
+/// A port on this Mac or a socket in a folder, listening for the self-tests: what connects gets an empty page, so that
+/// a download that comes this far ends there, and is let go again.
+final class ProbeListener: @unchecked Sendable {
     private let descriptor: Int32
     private let source: DispatchSourceRead
     let port: Int
@@ -226,6 +239,15 @@ private final class ProbeListener: @unchecked Sendable {
             while true {
                 let taken = accept(made, nil, nil)
                 guard taken >= 0 else { break }
+                // A request gets an empty page. Most of what connects only wants to know that it can, and says nothing.
+                _ = fcntl(taken, F_SETFL, fcntl(taken, F_GETFL) & ~O_NONBLOCK)
+                var patience = timeval(tv_sec: 0, tv_usec: 200_000), quiet: Int32 = 1, bytes = [UInt8](repeating: 0, count: 2048)
+                setsockopt(taken, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+                setsockopt(taken, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
+                if recv(taken, &bytes, bytes.count, 0) > 0 {
+                    let page = Array("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                    _ = send(taken, page, page.count, 0)
+                }
                 Darwin.close(taken)
             }
         }

@@ -447,6 +447,10 @@ extension Tests {
             await liveSearch(run, given)
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "stops" {
+            for round in 1 ... 5 { await liveStop(run, run.harness == "claude" ? "bash" : "cmd", round: round, behind: run.harness == "codex" && round > 3) }
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "files" {
             try await liveFiles(run, given)
             try run.finish(shape: nil, compared: false)
@@ -507,21 +511,37 @@ extension Tests {
         await liveUndo(run, again, command)
         await run.end(again)
 
-        // A command that runs when the turn is stopped: it goes no further, and reads as stopped, not as refused.
-        let long = run.chat()
-        let turning = Task { _ = await run.turn(long, "[\(command) echo begun > begun.txt; sleep 8; echo ended > ended.txt] Run this long one") }
-        _ = await run.until(.seconds(40)) { run.file("begun.txt") != nil }
+        await liveStop(run, command)
+        await liveFence(run, command)
+    }
+
+    /// A command that runs when the turn is stopped: it goes no further, and reads as stopped, not as refused, failed or
+    /// finished, in the chat and once the app was started again. `behind`: a server from an earlier turn goes on.
+    @MainActor private static func liveStop(_ run: LiveRun, _ command: String, round: Int = 1, behind: Bool = false) async {
+        let harness = run.harness, mark = round == 1 ? "" : " \(round)", begun = "begun\(round).txt", ended = "ended\(round).txt", long = run.chat()
+        /// The server is known by its words, which no other process has.
+        func serves() -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.hasSuffix("echo down > down\(round).txt") == true } }
+        if behind {
+            // Codex's model waits ten seconds for it.
+            let went = await run.turn(long, "[\(command) echo up > up\(round).txt; sleep 60; echo down > down\(round).txt] Start the server")
+            run.say("a server is started\(mark)", went.ended && serves(), run.last(long))
+        }
+        let turning = Task { _ = await run.turn(long, "[\(command) echo begun > \(begun); sleep 8; echo ended > \(ended)] Run this long one") }
+        _ = await run.until(.seconds(40)) { run.file(begun) != nil }
+        // At once, or once it has run for a while.
+        if round > 1 { try? await Task.sleep(for: .milliseconds(400 * (round - 1))) }
         await long.stop()
         await turning.value
         _ = await run.until(.seconds(20)) { long.turns.last?.stop != nil && !long.busy }
         try? await Task.sleep(for: .seconds(9))
         let call = long.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
-        run.say("stop a command", run.file("begun.txt") != nil && run.file("ended.txt") == nil && long.turns.last?.stop == .cancelled && call?.status == .cancelled && call?.denied == false,
-                "began \(run.file("begun.txt") != nil) went on \(run.file("ended.txt") != nil) reads \(call.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(call.map { "\($0.status)" } ?? "-") denied \(call?.denied == true) \(run.last(long))")
+        let notes = long.turns.last?.items.compactMap { if case .notice(let note) = $0.content { note.text } else { nil } } ?? []
+        run.say("stop a command\(mark)", run.file(begun) != nil && run.file(ended) == nil && long.turns.last?.stop == .cancelled && call?.status == .cancelled && call?.denied == false,
+                "began \(run.file(begun) != nil) went on \(run.file(ended) != nil) reads \(call.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(call.map { "\($0.status)" } ?? "-") denied \(call?.denied == true) \(run.last(long)) \(notes.isEmpty ? "" : "notes \(notes)")")
+        if behind { run.say("the server goes on\(mark)", serves(), "") }
         let stopped = long.session
         await run.end(long)
-        // The same as the app shows it once it was started again.
-        // The checks' program leads two of the places away from the person's own.
+        // The same as the app shows it once it was started again. The checks' program leads two of the places away from the person's own.
         var places = AcpHistory.Places()
         places.hermes = homeURL.appendingPathComponent(".hermes/state.db")
         let read = stopped.flatMap { id in
@@ -530,9 +550,8 @@ extension Tests {
                                    codex: run.codexHome ?? CodexStore.root, pictures: nil)
         }
         let kept = read?.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
-        run.say("a stopped command, read again", kept?.status == .cancelled && kept?.denied == false,
+        run.say("a stopped command, read again\(mark)", kept?.status == .cancelled && kept?.denied == false,
                 "reads \(kept.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(kept.map { "\($0.status)" } ?? "-") turn \(read?.turns.last?.stop.map { "\($0)" } ?? "-") its words: \((kept?.output ?? "").suffix(200).debugDescription)")
-        await liveFence(run, command)
     }
 
     /// A file that a command changed and one that it made, which no harness says it edited: Undo puts both back, and the

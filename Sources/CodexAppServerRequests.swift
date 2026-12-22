@@ -135,7 +135,8 @@ extension CodexAppServer {
             var version: String
         }
         struct Capabilities: Encodable, Sendable {
-            /// Opts into the methods and members the protocol marks experimental. The Chat view uses none of them.
+            /// Opts into the methods and members the protocol marks experimental. The Chat view uses two of them, which end a
+            /// command that outlives a stopped turn (`thread/backgroundTerminals/list` and `/terminate`).
             var experimentalApi: Bool?
             /// Notifications the server is not to send on this connection, by their exact methods.
             var optOutNotificationMethods: [String]?

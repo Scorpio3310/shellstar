@@ -608,7 +608,9 @@ enum CodexHistory {
                 default: break
                 }
             case "task_complete", "turn_complete":
-                close(CodexAppServerEngine.cut(payload["error"]?["message"]?.string) ? .maxTokens : .endTurn)
+                // A turn that failed has its error here, and nowhere else in the records of 0.179.0.
+                let words = payload["error"]?["message"]?.string
+                close(CodexAppServerEngine.cut(words) ? .maxTokens : words.map { .error($0) } ?? .endTurn)
             case "turn_aborted":
                 close(payload["reason"]?.string == "interrupted" ? .cancelled : .error(payload["reason"]?.string))
             case "token_count":

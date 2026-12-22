@@ -1080,7 +1080,8 @@ extension Tests {
         check(half.last.map { if case .problem(_, .cut) = $0 { true } else { false } } == true && half.contains { if case .text(_, let text) = $0 { text.text == "The first half" } else { false } }
               && !half.contains { if case .notice = $0 { true } else { false } }, "Codex: a reply that was cut at its longest has the card for it, and no note: \(half)")
         await limited.stop()
-        for (error, stop) in [(#","error":{"message":"\#(sentence)","codex_error_info":"other"}"#, ChatTurn.Stop.maxTokens), ("", .endTurn)] {
+        for (error, stop) in [(#","error":{"message":"\#(sentence)","codex_error_info":"other"}"#, ChatTurn.Stop.maxTokens), ("", .endTurn),
+                              (#","error":{"message":"stream disconnected before completion","codex_error_info":"other"}"#, .error("stream disconnected before completion"))] {
             var past = ChatTranscript(session: ChatSession(harness: "codex", folder: codexProject, model: codexModel, permission: .auto))
             for event in CodexHistory.events([
                 #"{"timestamp":"2026-12-22T09:03:11.400Z","type":"event_msg","payload":{"type":"task_started","turn_id":"cut"}}"#,
@@ -1088,7 +1089,7 @@ extension Tests {
                 #"{"timestamp":"2026-12-22T09:03:11.536Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"cut","item":{"type":"AgentMessage","id":"half","content":[{"type":"Text","text":"The first half"}]}}}"#,
                 #"{"timestamp":"2026-12-22T09:03:11.545Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"cut","last_agent_message":null\#(error)}}"#,
             ].map { Substring($0) }) { past.apply(event) }
-            check(past.turns.last?.stop == stop, "Codex: and so after the app has been quit: \(String(describing: past.turns.last?.stop))")
+            check(past.turns.last?.stop == stop, "Codex: and so after the app has been quit, and one that failed reads as failed: \(String(describing: past.turns.last?.stop))")
         }
     }
 }

@@ -252,6 +252,10 @@ extension Tests {
         let editing = StuckFinding(kind: .editing, count: 3, name: "Edit", file: "color.json", subject: "c")
         let repeating = StuckFinding(kind: .repeating, count: 5, name: "Read", subject: "d")
         let writing = StuckFinding(kind: .writing, count: 9, name: "Qwen3.8-27B-oQ4e-mtp", tokens: 41_200, subject: "writing")
+        check(StuckWords.interrupt("claude", "Claude Code", terminal: true) == "Presses Escape in the chat, which stops Claude Code's turn. Claude Code goes on running."
+              && StuckWords.interrupt("codex", "Codex", terminal: true).hasSuffix("Codex goes on running. A command that has started goes on as a background terminal: /stop ends it, and your servers with it.")
+              && StuckWords.interrupt("codex", "Codex", terminal: false) == "Stops Codex's turn. Codex goes on running.",
+              "Interrupt says what it does, and what Codex leaves running in its own terminal")
         check(StuckWords.title(failing, harness: "Claude Code") == "Claude Code ran the same failing command 5 times"
               && StuckWords.detail(failing).code == "npm run test:contrast"
               && StuckWords.detail(failing).rest == " fails with the same error each time. The model may be going in circles."

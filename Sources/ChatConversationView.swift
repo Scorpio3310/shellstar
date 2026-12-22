@@ -436,7 +436,7 @@ struct ChatBlockView: View {
                     guard let step = line.step, let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) else { return }
                     state.git.go(step, state.gitChat(chat))
                 })
-            } else { ChatNoteView(note: note) }
+            } else { ChatNoteView(note: note, stop: note.running.map { id in { Task { await conversation.end(command: id) } } }) }
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):
@@ -893,6 +893,8 @@ struct ChatStepLine<Words: View>: View {
 /// Something the program or the app said about the chat.
 struct ChatNoteView: View {
     let note: ChatNote
+    /// Ends the command that the note is about.
+    var stop: (() -> Void)?
     @Environment(\.chatType) private var type
 
     var body: some View {
@@ -905,10 +907,11 @@ struct ChatNoteView: View {
                 .foregroundStyle(note.level == .error ? ChatInk.critical : note.level == .warning ? ChatInk.warning : ChatInk.secondary)
                 .frame(width: ChatStep.mark)
             Text(words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let stop { Button("Stop", action: stop).buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize() }
         }
         .font(type.stepFont).foregroundStyle(ChatInk.secondary)
         .padding(.vertical, 5)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: stop == nil ? .combine : .contain)
     }
 
     private var words: String {

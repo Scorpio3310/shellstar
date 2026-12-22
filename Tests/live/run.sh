@@ -17,7 +17,8 @@
 #   find each of them by the app's own readers: in the list, with its turns and title, and by the search inside the chats.
 #   SHELLSTAR_LIVE_NAME gives the folder another name. "files", for each, has files and pictures attached in the Chat view,
 #   in an open and in a kept chat, and looks for their words, their paths and the pictures in what reaches the model.
-#   All four need the app, in SHELLSTAR_LIVE_APP.
+#   All four need the app, in SHELLSTAR_LIVE_APP. "stops", for each, stops a running command five times, and with
+#   Codex a server from an earlier turn has to survive it.
 #
 # The last line says how it ended, and so does the exit status:
 #   0 green    every step went, and the harness speaks as it did when it was recorded
@@ -38,7 +39,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files") ;; *) fail "the third word is more, for claude and codex, shared, search, history or files" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops") ;; *) fail "the third word is more, for claude and codex, shared, search, history, files or stops" ;; esac
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
 [ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"
@@ -216,7 +217,7 @@ write('endpoint', { url, wires: [harness === 'claude' ? 'messages' : harness ===
 write('project-harnesses.json', { [project]: harness }); write('project-engines.json', { [project]: 'endpoint' }); write('project-models-endpoint.json', { [project]: 'demo-model' });
 write('network.json', { watch: false, keepHistory: false }); write('harness-updates', 'off\n'); write('app-updates', 'off\n');
 fs.writeFileSync(home + '/.zshrc', '# none\n');
-fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: { [project]: { hasTrustDialogAccepted: true } } }));
+fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: { [project]: { hasTrustDialogAccepted: true }, [project.normalize('NFC')]: { hasTrustDialogAccepted: true } } }));
 JS
   chmod 700 "$given"
   # Mistral Vibe's terminal offers an update before anything else, and Return would take it. Its variable for that is not heard.

@@ -135,6 +135,12 @@ extension Tests {
         check(list.models.map(\.id) == ["d", "e"] && list.models[0].vision == true && list.models[1].vision == nil,
               "A model that is still being fetched, or only speaks, is not one to chat with; one that sees is known to: \(list.models.map(\.id))")
 
+        // MARK: It goes in the middle of a reply
+        for said in ["server is shutting down", "terminated", "terminated: other side closed (UND_ERR_SOCKET)", "Connection error.: connect ECONNREFUSED 127.0.0.1:18701", "read ECONNRESET", "socket hang up", "Connection error."] {
+            check(TurnError.describe(said).map(TurnError.cause) == .connection, "A chat whose server went says that it did not answer, not to choose another model: \(said) → \(TurnError.describe(said) ?? "-")")
+        }
+        check(TurnError.describe("The tool was terminated by its owner").map(TurnError.cause) == .server, "Other words with \"terminated\" in them stay the server's")
+
         // MARK: LM Studio's own word on thinking
         let studio = try serverAnswers("lm-studio").first { $0.note == "nothing loaded" }?.answer ?? ""
         let traits = EndpointEngine.read(lmstudio: Data(studio.utf8), tool: "opencode").model("qwen3-0.6b")?.traits

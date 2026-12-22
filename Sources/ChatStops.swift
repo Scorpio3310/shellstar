@@ -200,7 +200,9 @@ enum TurnError {
         let line = TerminalText.plain(message.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", limit: limit)
         // What Claude Code writes when the request got no answer at all: the server is not running, or the connection
         // went while the Mac slept.
-        if line.lowercased().hasPrefix("connection error") || ["econnrefused", "connection refused", "model's server did not answer"].contains(where: all.contains) {
+        // One that goes in the middle of a reply: llama-server says so as it ends, and Node.js says "terminated" for it.
+        if line.lowercased().hasPrefix("connection error") || ["terminated", "socket hang up", "server is shutting down"].contains(line.lowercased())
+            || ["econnrefused", "econnreset", "other side closed", "connection refused", "model's server did not answer"].contains(where: all.contains) {
             return connection
         }
         if line.lowercased().hasPrefix("request timed out") { return timedOut }

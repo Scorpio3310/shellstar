@@ -164,6 +164,13 @@ extension Tests {
         }
         looks(second, "alone")
         check(OpenCodeStore.cut(recorded, at: second) == false, "acp history: and OpenCode 2's last reply was not cut")
+        let brief = temp.appendingPathComponent("cut-second.db")
+        try fm.copyItem(at: second, to: brief)
+        sqlite3_close(database(brief, ["UPDATE session_message SET data = json_set(data, '$.finish', 'length') WHERE session_id = '\(recorded)' AND seq = (SELECT max(seq) FROM session_message WHERE session_id = '\(recorded)' AND type = 'assistant')"]))
+        var briefPlaces = places
+        briefPlaces.opencode = brief
+        let briefly = AcpHistory.read(harness: "opencode", session: recorded, folder: historyFolder, places: briefPlaces)?.turns.map(\.stop)
+        check(OpenCodeStore.cut(recorded, at: brief) == true && briefly?.contains(.maxTokens) == true, "acp history: and one of its that was is known too: \(briefly ?? [])")
         // As a file that version 2 took over from version 1 may have both: a conversation in both is listed once, as version 2 has it.
         let brought = temp.appendingPathComponent("brought.db")
         try fm.copyItem(at: second, to: brought)

@@ -35,7 +35,7 @@ struct GitMergeTry: Equatable, Sendable {
         case clean(tree: String)
         case conflicts([GitPath])
         /// Files in the worktree that no commit has.
-        case uncommitted(Int)
+        case uncommitted([GitPath])
         /// The person's own changes in the repository's folder, to files the merge would write.
         case inTheWay([GitPath])
         /// A chat is working in the repository's folder.
@@ -56,6 +56,8 @@ struct GitMergeTry: Equatable, Sendable {
     var commits = 0
     var files = 0
     var finding: Finding
+    /// New files that look like secrets. They are in no commit, and stay in the worktree.
+    var left: [GitPath] = []
     /// What the merge does to the files of the repository's folder.
     var writes: [GitTreeChange] = []
 
@@ -120,7 +122,9 @@ extension GitWork {
         if await working(into.top) { tried.finding = .working; return tried }
         if let words = state.unfinished?.words { tried.finding = .obstacle(words); return tried }
         if let words = await unfinished(into)?.words { tried.finding = .obstacle(words); return tried }
-        if !state.changes.isEmpty { tried.finding = .uncommitted(state.changes.count); return tried }
+        let open = state.changes.filter { !$0.aside }
+        if !open.isEmpty { tried.finding = .uncommitted(open.map(\.path)); return tried }
+        tried.left = state.changes.map(\.path)
         if await has(base, tip, place) { tried.finding = .merged(squashed: false); return tried }
         guard await atLeast(2, 38) != false else { tried.finding = .obstacle(GitMergeTry.old); return tried }
 

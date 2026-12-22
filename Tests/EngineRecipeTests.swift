@@ -92,6 +92,9 @@ extension Tests {
         let second = try plan(["opencode", "--model", "qwen3-0.6b", "--", "--standalone", "--continue"])
         check(second.arguments == ["--standalone", "--continue"] && second.environment[BrowserWiring.opencodeVariable]?.contains(#""model":"shellstar/qwen3-0.6b""#) == true,
               "OpenCode 2's screen is not given -m, which it stops at: the configuration names the model")
+        let serving = try plan(["opencode", "--model", "qwen3-0.6b", "--", "serve", "--port", "41234"])
+        check(serving.arguments == ["serve", "--port", "41234"] && serving.environment == second.environment,
+              "Nor is the server that a benchmark run starts for OpenCode 2, which gets the same configuration")
         let told = try plan(["opencode", "--model", "qwen3-0.6b", "--", "run", "--format", "json", "-m", "shellstar/qwen3-0.6b", "Fix it"])
         check(told.arguments == ["run", "--format", "json", "-m", "shellstar/qwen3-0.6b", "Fix it"],
               "Words that name OpenCode's model already get no second one, which it would read as a list")

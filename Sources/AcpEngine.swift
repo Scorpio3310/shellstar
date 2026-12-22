@@ -276,7 +276,12 @@ actor AcpEngine: ChatEngine {
 
     /// Opens a session of its own, and answers with what the agent says of it.
     private func anew(_ cwd: AcpJSON, _ servers: AcpJSON) async throws -> AcpJSON {
-        let result = try await request("session/new", .object(["cwd": cwd, "mcpServers": servers]))
+        let result: AcpJSON
+        do {
+            result = try await request("session/new", .object(["cwd": cwd, "mcpServers": servers]))
+        } catch ChatEngineError.refused(let words) {
+            throw AcpHarness.serverLost(harness, version: agent.version, words).map(ChatEngineError.setup) ?? .refused(words)
+        }
         guard let id = result["sessionId"]?.string, KeptChat.named(id) else {
             throw ChatEngineError.unread(.shape)
         }

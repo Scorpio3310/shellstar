@@ -321,6 +321,13 @@ final class PickerState {
         // And beside one with sites blocked, none of those.
         network.walls = { [browsers] in browsers.shut = $0.compactMapValues { $0.sites.isEmpty ? nil : $0.sites } }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
+        network.serves = { [weak self] chat, run, began in
+            guard let self else { return }
+            // Only for a chat that is held: macOS's log is read by one program while there is one.
+            let kept = self.terminals.chats.first { $0.id == chat }?.fence?.on == true
+            guard began, LocalServices.Why(self.network.switches(of: chat), kept: kept) != nil else { return self.fenceLog.leave(services: run.uuidString) }
+            self.fenceLog.listen(services: run.uuidString) { [weak self] in self?.refusedService(chat, run: run, $0, program: $1) }
+        }
         terminals.chatMode = countingContext(chatModeHost())
         // The chats on one engine take turns (see ChatTurns.swift): on whichever engine a chat runs, but not with a model
         // that the engine only passes on to another computer.

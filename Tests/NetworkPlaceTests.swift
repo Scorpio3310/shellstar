@@ -269,8 +269,10 @@ extension Tests {
             let sockets = NetworkSockets(scanOnly: scanOnly, report: { reports.add($0) })
             let port = try BenchProxy.listen()
             close(port.fd)
-            let serve = "/usr/bin/perl -MIO::Socket::INET -e '$SIG{ALRM} = sub { exit 0 }; alarm 5; my $l = IO::Socket::INET->new(LocalAddr => \"127.0.0.1\", "
-                + "LocalPort => \(port.port), Listen => 9, ReuseAddr => 1) or die; my @kept; while (my $c = $l->accept) { push @kept, $c }' & "
+            // The server lives until its three visits have been told of, however slow the Mac is: of one that has ended nobody can
+            // say any more that it was visited.
+            let serve = "/usr/bin/perl -MIO::Socket::INET -e '$SIG{ALRM} = sub { exit 0 }; alarm 40; my $l = IO::Socket::INET->new(LocalAddr => \"127.0.0.1\", "
+                + "LocalPort => \(port.port), Listen => 9, ReuseAddr => 1) or die; my @kept; while (my $c = $l->accept) { push @kept, $c; last if @kept == 3 } alarm 4; sleep 9' & "
                 + "/bin/sleep 1; /usr/bin/curl -s --noproxy '*' -o /dev/null http://127.0.0.1:\(away.port)/; wait"
             async let run = netChat(serve, environment: ["PATH": "/usr/bin:/bin"], started: { network.begin(chat: chat, leader: $0); sockets.watch(network) })
             try await Task.sleep(for: .seconds(1))

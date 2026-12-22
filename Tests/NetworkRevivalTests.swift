@@ -736,13 +736,13 @@ extension Tests {
         let used = await BenchProcess.run([NetworkBlock.sandbox, "-p", local[NetworkBlock.profileVariable] ?? "", "/usr/bin/env"] + sets
                                               + ["/bin/sh", "-c", talk, "sh", site.path, home.path],
                                           environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
-        check(sets == ["TMPDIR=" + BenchSandbox.real(home.path) + "/shellstar-block/"] && used?.output == "project=1\ntemporary=1\nelsewhere=0\n",
+        check(sets == ["TMPDIR=" + BenchSandbox.real(home.path) + "/shellstar-block/", "JUPYTER_RUNTIME_DIR=" + BenchSandbox.real(home.path) + "/shellstar-block/jupyter"] && used?.output == "project=1\ntemporary=1\nelsewhere=0\n",
               "A blocked chat's own programs talk over sockets in the project and in a temporary folder of such chats, and nowhere else: \(sets) \(used?.output ?? "none")")
         let wide = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], folder: home.path, home: home.path, temporary: home.path)
         check(wide[NetworkBlock.profileVariable]?.contains("(subpath \"" + BenchSandbox.real(home.path) + "\")") == false,
               "A project that is the home folder opens none of the sockets that other programs have there")
         let shut = local[NetworkBlock.profileVariable] ?? ""
-        check(shut.contains("PGSQL") && shut.contains("mysql.sock") && !shut.contains("docker"), "A database's socket in /tmp is within reach, and Docker's is not")
+        check(shut.contains("PGSQL") && shut.contains("mysql.sock") && !shut.split(separator: "\n").contains { $0.hasPrefix("(allow") && $0.contains("docker") }, "A database's socket in /tmp is within reach, and Docker's is not")
 
         // OpenClaw's listens at a port.
         let settings = home.appendingPathComponent(".openclaw/openclaw.json")

@@ -109,6 +109,8 @@ actor AcpEngine: ChatEngine {
     private var tasksTold: [String: String] = [:]
     /// `session/load` is saying the session's turns again.
     private var loading = false
+    /// The chat has said why OpenCode can't search in it.
+    private var toldOfSearch = false
     /// The engine is starting its program again on the same session, after a model it was not started with, and what
     /// the program says of the turns before is not said again.
     private var quiet = false
@@ -756,6 +758,7 @@ actor AcpEngine: ChatEngine {
         case .errorLine(let text):
             if let note = ChatLaunch.note(text) {
                 if !quiet { emit(.notice(id: nil, note)) }
+                if note.text == OpenCodeSearch.missing { toldOfSearch = true }
                 return
             }
             // The launcher's word that it left out the folder's own words for the harness's terminal.
@@ -1070,6 +1073,10 @@ actor AcpEngine: ChatEngine {
             tools[id]?.done = true
             let output = text ?? Acp.output(update["rawOutput"])
             emit(.toolFinished(id: id, output: output, failed: status == .failed))
+            if status == .failed, harness == "opencode", !loading, !toldOfSearch, let output, OpenCodeSearch.failed(output) {
+                toldOfSearch = true
+                emit(.notice(id: nil, ChatNote(level: .info, text: OpenCodeSearch.failure)))
+            }
             // A call the person or the mode refused reads Denied, also said again as a session loads, where no question
             // came with it (Oh My Pi's "Tool call rejected by user"). One the person stopped, said again, comes as one
             // that failed, as the records keep it (Goose's "Tool call was interrupted before completing"), and reads

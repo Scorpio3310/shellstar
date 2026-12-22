@@ -107,7 +107,7 @@ extension Tests {
         check(word.hasSuffix("/cache/opencode/bin/ripgrep/15.1.0-aarch64-apple-darwin"), "OpenCode 1 is given the ripgrep that OpenCode 2 has unpacked: \(word)")
         check(OpenCodeSearch.word(version: "1.19.6", caches: none) == OpenCodeSearch.missing && OpenCodeSearch.missing.contains("brew install ripgrep") && printable(OpenCodeSearch.missing),
               "Where this Mac has none, the chat says so, and what to do")
-        check(OpenCodeSearch.word(version: "2.6.6", caches: none) == nil && OpenCodeSearch.word(version: "2.6.6", caches: caches) == nil, "OpenCode 2 brings its own along")
+        check(OpenCodeSearch.word(version: "2.6.6", caches: none) == nil && OpenCodeSearch.word(version: "2.6.6", caches: caches) == word, "OpenCode 2 takes one that is there too, and brings its own along where there is none")
         check(OpenCodeSearch.word(version: nil, caches: none) == nil && OpenCodeSearch.word(version: nil, caches: caches) == word, "Of a version that isn't known nothing is claimed")
 
         // The launch: only OpenCode's, and only for a chat that can't fetch it.

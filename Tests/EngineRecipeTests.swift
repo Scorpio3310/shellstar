@@ -385,7 +385,7 @@ extension Tests {
         check(claudeHooks?.arguments.last == "--settings=" + hookFiles.appendingPathComponent(HookWiring.claudeFile).path
               && codexHooks?.arguments.contains { $0.hasPrefix("hooks.Stop=") } == true
               && codexHooks?.arguments.contains("model_provider=\"shellstar\"") == true
-              && opencodeConfig.contains(hookFiles.appendingPathComponent(HookWiring.opencodeFile).lastPathComponent)
+              && opencodeConfig.contains(hookFiles.appendingPathComponent(HookWiring.opencodeFolder).lastPathComponent)
               && opencodeConfig.contains(#""shellstar-browser""#) && opencodeConfig.contains(#""npm":"@ai-sdk/openai-compatible""#)
               && piHooks?.arguments.filter { $0 == "-e" }.count == 2
               && piHooks?.arguments.contains(hookFiles.appendingPathComponent(HookWiring.piFile).path) == true

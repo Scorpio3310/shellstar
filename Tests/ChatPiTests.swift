@@ -210,6 +210,8 @@ private func piReplayed(_ name: String, permission: ChatPermission = .ask, temp:
         }
     }
     await watch.quiet()
+    let unknown = watch.events.compactMap { if case .unread(let name) = $0 { name.words } else { nil } }
+    if !unknown.isEmpty { throw ChatEngineError.refused("Pi's recording has messages the engine does not know: \(Set(unknown).sorted())") }
     return PiPlayed(script: script, watch: watch, engine: engine)
 }
 
@@ -984,7 +986,9 @@ extension Tests {
         chat = await watch.wait(.seconds(5)) { $0.pendingQuestion == nil }
         check(chat.openTurn?.piQuestions.first?.resolution == .cancelled, "pi: a dialog with a timeout is over when its time is")
         try await engine.setModel("other")
-        check(engine.capabilities.images && !engine.capabilities.effort && watch.chat.session.model == "other",
+        // The model is said in the engine's events, which the chat reads a moment later.
+        chat = await watch.wait(.seconds(5)) { $0.session.model == "other" }
+        check(engine.capabilities.images && !engine.capabilities.effort && chat.session.model == "other",
               "pi: a model Pi has is chosen without a new program, and says whether it sees pictures and thinks")
         await engine.interrupt()
         chat = await watch.wait(.seconds(5)) { $0.session.ended }

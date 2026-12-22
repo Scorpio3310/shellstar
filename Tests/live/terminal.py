@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Types into a harness's own terminal, for the live steps that begin there.
+
+    terminal.py <step>… -- <command>…
+
+A step is "text" to type, "wait:text" to wait for on the screen (again for each time it is asked for), "key:esc",
+"key:return", "key:ctrl-c", or "sleep:2". What the terminal showed is printed at the end. The program is ended then.
+"""
+import os, pty, re, select, signal, struct, sys, time, fcntl, termios
+
+cut = sys.argv.index("--")
+steps, command = sys.argv[1:cut], sys.argv[cut + 1:]
+KEYS = {"esc": b"\x1b", "return": b"\r", "ctrl-c": b"\x03"}
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm-256color"
+    os.execvp(command[0], command)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 130, 0, 0))
+raw, seen = b"", 0
+
+
+def read(seconds):
+    """Reads what comes for so long, and answers what a program asks its terminal."""
+    global raw
+    end = time.time() + seconds
+    while time.time() < end:
+        if not select.select([fd], [], [], 0.05)[0]:
+            continue
+        try:
+            piece = os.read(fd, 65536)
+        except OSError:
+            return False
+        if not piece:
+            return False
+        raw += piece
+        for asked, answer in ((b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[c", b"\x1b[?62;22c"), (b"\x1b]10;?", b"\x1b]10;rgb:0000/0000/0000\x1b\\"),
+                              (b"\x1b]11;?", b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\"), (b"\x1b[?u", b"\x1b[?0u")):
+            if asked in piece:
+                os.write(fd, answer)
+    return True
+
+
+def plain():
+    text = re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)", "", raw.decode("utf-8", "replace"))
+    text = re.sub(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]", " ", text)
+    return re.sub(r"[ \t]+", " ", re.sub(r"\x1b.", "", text))
+
+
+failed = False
+for step in steps:
+    kind, _, rest = step.partition(":")
+    if kind == "wait":
+        end = time.time() + 40
+        while plain().find(rest, seen) < 0 and time.time() < end:
+            if not read(0.2):
+                break
+        at = plain().find(rest, seen)
+        if at < 0:
+            print(f"never showed: {rest}")
+            failed = True
+            break
+        seen = at + len(rest)
+    elif kind == "sleep":
+        read(float(rest))
+    elif kind == "key":
+        os.write(fd, KEYS[rest])
+        read(0.4)
+    else:
+        os.write(fd, step.encode())
+        # A program takes keys that come all at once for a paste, and a Return right after them for a line of it.
+        read(0.8)
+read(1)
+try:
+    os.killpg(pid, signal.SIGHUP)
+    time.sleep(1)
+    os.killpg(pid, signal.SIGKILL)
+except OSError:
+    pass
+print(re.sub(r"\n\s*\n+", "\n", plain())[-3000:])
+sys.exit(1 if failed else 0)

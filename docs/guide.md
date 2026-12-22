@@ -325,7 +325,7 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 
 A harness that changes can change how it speaks, too:
 
-- The Chat view was checked with Claude Code 2.1.353, Codex 0.179.0, Pi 1.10.0, Copilot CLI 1.0.125, Qwen Code 0.30.1, Mistral Vibe 3.2.3, Oh My Pi 19.7, Goose 1.63.0, OpenCode 1.19.6 and Hermes Agent 1.0.4, and the terminal with OpenClaw 2026.12.12. A newer version usually works. The Harness row's tooltip and **Check Setup** say when yours is newer.
+- The Chat view was checked with Claude Code 2.1.353, Codex 0.179.0, Pi 1.10.0, Copilot CLI 1.0.129, Qwen Code 0.30.3, Mistral Vibe 3.2.4, Oh My Pi 19.7, Goose 1.63.0, OpenCode 1.19.6 and Hermes Agent 1.0.4, and the terminal with OpenClaw 2026.12.12. A newer version usually works. The Harness row's tooltip and **Check Setup** say when yours is newer.
 - When the Chat view can't follow a version, the chat says so on a card, with **Open in Terminal**, where the conversation goes on. That harness's new chats then begin in the terminal, and the line under **Harness** says so, until the harness or Shellstar is updated or you press **Try Chat Again** there.
 - **Copy Details** on that card copies the versions and the names of the messages that were not understood, never anything of the conversation, for a report.
 

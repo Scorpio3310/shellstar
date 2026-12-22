@@ -2524,9 +2524,7 @@ extension Tests {
                                           codex: base.appendingPathComponent("someone/.codex", isDirectory: true),
                                           copilot: base.appendingPathComponent("someone/.copilot", isDirectory: true),
                                           qwen: base.appendingPathComponent("someone/.qwen", isDirectory: true))
-        let suite = "shellstar-checks-folder-trust-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "A record of the check's own") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return check(false, "A record of the check's own") }
         let kept = ChatFolderTrust.Record(defaults: defaults)
         func needed(_ harness: String, _ folder: String) -> ChatFolderTrust? {
             ChatFolderTrust.needed(harness: harness, folder: folder, homes: homes, record: kept)
@@ -2720,9 +2718,7 @@ extension Tests {
                                           codex: given["SHELLSTAR_TRUST_CODEX"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere,
                                           copilot: given["SHELLSTAR_TRUST_COPILOT"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere,
                                           qwen: given["SHELLSTAR_TRUST_QWEN"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere)
-        let suite = "shellstar-trust-live-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { return say("record", false) }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return say("record", false) }
         let record = ChatFolderTrust.Record(defaults: defaults)
         let log = FolderTrustLog()
         let conversation = ChatSessionController(harness: harness, folder: project, model: model) { _ in

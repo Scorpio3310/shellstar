@@ -397,7 +397,8 @@ enum CopilotStore {
 /// Mistral Vibe's conversations: a folder each in `~/.vibe/logs/session/unified`, named by its id, with a `meta.json`
 /// that says its title, its times and the folder it works in and began in (vibe/app_server/_session_data_store.py,
 /// Mistral Vibe 3.2). `VIBE_HOME` moves `~/.vibe`; a folder named in its settings instead is not looked for. A folder
-/// without its `CURRENT` file was never saved, and a helper's is named `child-…`.
+/// without its `CURRENT` file was never saved, and a helper's is named `child-…`. One whose program ended right after its
+/// answer has no title there, and its first prompt in the `listing-summary.json` beside it.
 enum VibeStore {
     private static let cache = RecordCache<FoundChat>()
 
@@ -413,7 +414,8 @@ enum VibeStore {
         let sessions = names.filter { UUID(uuidString: $0) != nil }.compactMap { name -> (meta: URL, time: Date, size: Int)? in
             let folder = unified.appendingPathComponent(name, isDirectory: true), meta = folder.appendingPathComponent("meta.json")
             guard fm.fileExists(atPath: folder.appendingPathComponent("CURRENT").path), let stamp = Histories.stamp(meta) else { return nil }
-            return (meta, stamp.time, stamp.size)
+            let listing = Histories.stamp(folder.appendingPathComponent(listing))
+            return (meta, max(stamp.time, listing?.time ?? .distantPast), stamp.size + (listing?.size ?? 0))
         }.sorted { $0.time > $1.time }
         var chats: [Chat] = []
         for session in sessions.prefix(Histories.scanned) {
@@ -432,12 +434,17 @@ enum VibeStore {
         guard let fields = Histories.object(at: meta), (fields["session_id"] as? String).map({ $0 == id }) ?? true,
               UUID(uuidString: id) != nil, fields["archived_at"] as? String == nil else { return nil }
         let places = [(fields["environment"] as? [String: Any])?["working_directory"], fields["origin_directory"]].compactMap { $0 as? String }
-        guard !places.isEmpty, let title = Sessions.tidy(fields["title"]) ?? Sessions.tidy(fields["first_prompt_preview"]) else { return nil }
+        guard !places.isEmpty, let title = Sessions.tidy(fields["title"]) ?? Sessions.tidy(fields["first_prompt_preview"]) ?? preview(meta, id) else { return nil }
         let ended = Histories.moment(fields["end_time"] as? String) ?? Histories.moment(fields["start_time"] as? String)
         var chat = Chat(id: id, title: title, time: ended ?? time)
         chat.written = time
         chat.model = Histories.word(fields["model"] ?? (fields["config"] as? [String: Any])?["active_model"], limit: 120)
         return FoundChat(chat: chat, folder: places.joined(separator: "\n"))
+    }
+    static let listing = "listing-summary.json"
+    private static func preview(_ meta: URL, _ id: String) -> String? {
+        let entry = Histories.object(at: meta.deletingLastPathComponent().appendingPathComponent(listing))?["entry"] as? [String: Any]
+        return entry?["session_id"] as? String == id ? Sessions.tidy((entry?["session"] as? [String: Any])?["preview"]) : nil
     }
 }
 

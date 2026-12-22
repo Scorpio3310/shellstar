@@ -875,14 +875,15 @@ extension Tests {
         await index.settled()
         var failed = 0
         for one in made {
-            let listed = lists[one.folder] ?? [], session = one.session ?? listed.first { said(turns($0.id, one.folder), one.word).asked }?.id, row = listed.first { $0.id == session }
+            let list = lists[one.folder] ?? [], session = one.session ?? list.first { said(turns($0.id, one.folder), one.word).asked }?.id, row = list.first { $0.id == session }
             let (asked, answered) = said(session.flatMap { turns($0, one.folder) }, one.word)
             let hits = await index.find(one.word, in: [one.folder], most: 20)?.hits ?? [], hit = hits.first { $0.session == session }
             // A chat of one project is none of the other's.
             let astray = lists.filter { $0.key != one.folder }.values.contains { $0.contains { $0.id == session } }
             let there = views.first { $0.session == session }.map { ViewChatPresence.of($0, places: .init(claude: claude, acp: acp)) }
-            // The Chat view's own are listed by the app's record as well: some harnesses' lists leave them out.
-            let fine = session != nil && asked && answered && hit != nil && (row != nil || there == .there) && row?.title.isEmpty != true && there != .gone && !astray
+            // The lists of these two leave out the Chat view's own, which the app lists by its own record.
+            let listed = row?.title.isEmpty == false || row == nil && there == .there && ["claude", "codex"].contains(harness)
+            let fine = session != nil && asked && answered && hit != nil && listed && there != .gone && !astray
             if !fine { failed += 1 }
             print("LIVE \(harness) read again, \(one.kind), \(one.view) \(fine ? "ok" : "FAIL") in the list \(row != nil) title \(row?.title.debugDescription ?? "none")"
                   + " prompt \(asked) answer \(answered) found by the search \(hit != nil)" + (there.map { " the app's record: \($0)" } ?? "") + (astray ? " IN THE OTHER PROJECT'S LIST" : ""))

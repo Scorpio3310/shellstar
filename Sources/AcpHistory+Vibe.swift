@@ -65,17 +65,18 @@ extension AcpHistory {
     static func vibeJournal(_ folder: URL) -> [URL] {
         ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".jsonl") && $0.dropLast(6).allSatisfy(\.isNumber) }.sorted().map(folder.appendingPathComponent)
     }
-    /// Does to the entries what the records after `last` say was done to them (`ProjectionOp` in Vibe's `_storage.py`).
+    /// Does to the entries what the records after `last` say was done to them (`ProjectionOp` in Vibe's `_storage.py`). An
+    /// entry is there once, by its id, should the snapshot hold it already. A line that was cut off as Vibe ended says nothing.
     private static func journal(_ folder: URL, after last: Int, onto entries: inout [[String: Any]]) {
         for file in vibeJournal(folder) {
             for line in ChatHistory.lines(of: file)?.lines ?? [] {
                 guard let record = object(String(line)), let number = record["sequence"] as? Int, number > last, record["type"] as? String == "projection_delta",
                       let steps = (record["payload"] as? [String: Any])?["delta"] as? [[String: Any]] else { continue }
                 for step in steps {
-                    let entry = step["entry"] as? [String: Any], place = (step["id"] as? String).flatMap { id in entries.firstIndex { $0["id"] as? String == id } }
+                    let entry = step["entry"] as? [String: Any]
+                    let place = (step["id"] as? String ?? entry?["id"] as? String).flatMap { id in entries.lastIndex { $0["id"] as? String == id } }
                     switch step["op"] as? String {
-                    case "append_entry": if let entry { entries.append(entry) }
-                    case "replace_entry": if let entry, let place { entries[place] = entry }
+                    case "append_entry", "replace_entry": if let entry, let place { entries[place] = entry } else if let entry { entries.append(entry) }
                     case "remove_entry": if let place { entries.remove(at: place) }
                     case "set_history_entries": if let all = step["entries"] as? [[String: Any]] { entries = all }
                     default: break

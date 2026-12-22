@@ -60,14 +60,25 @@ extension Tests {
             #"{"sequence":6,"type":"projection_delta","payload":{"delta":[{"op":"replace_entry","id":"e","entry":{"id":"e","type":"effect","toolCallId":"c","detail":{"kind":"tool","toolName":"bash","input":{"command":"ls"}},"state":{"status":"completed","output":{"content":[{"type":"text","text":"a.txt"}]}}}},{"op":"remove_entry","id":"x"}]}}"#,
             #"{"sequence":7,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"a","type":"message","role":"assistant","outcome":{"type":"committed"},"content":[{"text":"Hello from the canned model.","type":"text"}],"createdAt":1797936785121,"updatedAt":1797936785121}}]}}"#,
         ]
-        for (last, words) in [(0, ["Please greet quinceopenchat", "a.txt", "Hello from the canned model."]), (7, [String]())] {
-            for (path, text) in [("CURRENT", #"{"session_id":"\#(early)","generation":"0000000000000000","snapshot_sequence":\#(last)}"#),
-                                 ("generations/0000000000000000/manifest.json", #"{"projection_state":{"chunks":[]}}"#),
-                                 ("journal/0000000000000001.jsonl", recordedLines[..<2].joined(separator: "\n") + "\n"), ("journal/0000000000000005.jsonl", recordedLines[2...].joined(separator: "\n") + "\n")] {
-                let file = stores.appendingPathComponent("unified/\(early)/" + path)
-                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data(text.utf8).write(to: file)
-            }
+        let whole = ["Please greet quinceopenchat", "a.txt", "Hello from the canned model."], entries = recordedLines[0].components(separatedBy: #""entry":"#)[1].components(separatedBy: #"},{"op":"set_envelope""#)[0]
+        let chunk = String(repeating: "ab", count: 32), end = Data(recordedLines[4].utf8)
+        func write(_ path: String, _ data: Data) throws {
+            let file = stores.appendingPathComponent("unified/\(early)/" + path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file)
+        }
+        // The number of the last record in the snapshot, what the snapshot holds, how much of the last line was written, and
+        // what is to be read: nothing in the snapshot; the last line cut off as the program was killed, once within a letter;
+        // a snapshot that holds the prompt already although its number says less; one that says the journal is all in it.
+        let accent = Data(#"{"sequence":7,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"a","content":[{"text":"caf\#u{E9}"#.utf8).dropLast()
+        for (what, last, held, tail, words) in [("only in the journal", 0, false, end, whole), ("a line cut off", 0, false, end.prefix(end.count / 2), Array(whole.prefix(2))),
+                                                ("a letter cut off", 0, false, Data(accent), Array(whole.prefix(2))), ("in both", 0, true, end, whole),
+                                                ("in the snapshot alone", 7, true, end, Array(whole.prefix(1)))] as [(String, Int, Bool, Data, [String])] {
+            try write("CURRENT", Data(#"{"session_id":"\#(early)","generation":"0000000000000000","snapshot_sequence":\#(last)}"#.utf8))
+            try write("generations/0000000000000000/manifest.json", Data(#"{"projection_state":{"chunks":[\#(held ? "\"\(chunk)\"" : "")]}}"#.utf8))
+            try write("chunks/\(chunk).json", Data("[\(entries)]".utf8))
+            try write("journal/0000000000000001.jsonl", Data((recordedLines[..<2].joined(separator: "\n") + "\n").utf8))
+            try write("journal/0000000000000005.jsonl", Data((recordedLines[2 ..< 4].joined(separator: "\n") + "\n").utf8) + tail)
             let said = (AcpHistory.read(harness: "vibe", session: early, places: cut)?.turns ?? []).flatMap(\.items).compactMap { item -> String? in
                 switch item.content {
                 case .user(let message): message.text
@@ -76,7 +87,14 @@ extension Tests {
                 default: nil
                 }
             }
-            check(said == words, "vibe: what came after the snapshot is read from the journal, and nothing twice: \(said)")
+            check(said == words, "vibe: a turn, \(what), is read once and as far as it goes: \(said)")
+        }
+        // Its record has no title yet: the list takes the prompt from the summary beside it, and no other conversation's.
+        try write("meta.json", Data(#"{"session_id":"\#(early)","title":null,"first_prompt_preview":null,"start_time":"2026-12-22T10:53:04.585000+00:00","end_time":"2026-12-22T10:53:05.030000+00:00","environment":{"working_directory":"/p/early"},"origin_directory":"/p/early"}"#.utf8))
+        check(VibeStore.list(for: "/p/early", in: stores).isEmpty, "vibe: a conversation in which nothing was asked is not in the list")
+        for (owner, titles) in [("0b97b053-01cc-f3f7-3639-93d9392014c3", [String]()), (early, ["Please greet quinceopenchat"])] {
+            try write("listing-summary.json", Data(#"{"summary_version":1,"entry":{"session_id":"\#(owner)","session":{"id":"\#(owner)","title":null,"preview":"Please greet quinceopenchat"}}}"#.utf8))
+            check(VibeStore.list(for: "/p/early", in: stores).map(\.title) == titles, "vibe: one without a title is listed under its prompt: \(titles)")
         }
         let sessions = [
             ("copilot", "5c64551e-270e-4b2d-b02b-597ce3b2c9a0"), ("qwen", "1fb09b38-2046-4d6e-95a3-d452d8a0ab4b"),

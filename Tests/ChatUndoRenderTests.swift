@@ -153,7 +153,7 @@ extension Tests {
     // MARK: Drawing
 
     /// Draws a view as large as it wants to be, at 2x, into build/undo.
-    @MainActor private static func undoPicture(_ view: AnyView, _ name: String, _ appearance: NSAppearance?) throws {
+    @MainActor static func undoPicture(_ view: AnyView, _ name: String, _ appearance: NSAppearance?, in place: String = "undo") throws {
         let ground = ChatColumn.tone(NSColor(white: 0.945, alpha: 1), NSColor(white: 0.075, alpha: 1))
         let window = UndoWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = appearance
@@ -177,7 +177,7 @@ extension Tests {
         else { throw UndoFault("no bitmap") }
         rep.size = size
         appearance?.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
-        let folder = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("build/undo")
+        let folder = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("build/" + place)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try rep.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(name + ".png"))
         window.contentView = nil

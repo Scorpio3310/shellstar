@@ -1063,6 +1063,7 @@ struct Tests {
         case "claudesettings": try await claudeSettings(temp); return
         case "watching": try await watching(temp); return
         case "terminal": try await terminal(temp); return
+        case "terminaluse": try await terminalUse(temp); return
         case let other?: fatalError("FAILED: SHELLSTAR_TEST_ONLY=\(other) names no group of checks")
         }
         check(Catalog.healthState(code:503, data:Data(#"{"status":"loading"}"#.utf8)).state == .loading, "503 is loading, not ready")
@@ -1681,14 +1682,14 @@ struct Tests {
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Three commands move between open chats, two are about the chat that is shown and four about its browser's
-        // tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
+        // Three commands move between open chats, two are about the chat that is shown, two go on finding in it and four
+        // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .chatView, .newTab, .reopenTab, .previousTab, .nextTab]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the nine that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the eleven that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1826,6 +1827,7 @@ struct Tests {
         try await updater(temp)
         try await engines(temp)
         try await terminal(temp)
+        try await terminalUse(temp)
         try await sidebarList(temp)
         try await statusBarChecks(temp)
         try await composerChecks(temp)
@@ -5412,8 +5414,9 @@ extension Tests {
               && TerminalNote.text(title: "", body: "") == "" && TerminalNote.text(title: "", body: String(repeating: "a", count: 500)).count == 160,
               "A notification's body is what it says, its title stands in for an empty body, and neither is longer than a line or two")
         check(TerminalNote.kitty(Array("i=1:p=body;Needs you\u{7}now\u{202E}".utf8)) == "Needs you now" && TerminalNote.kitty(Array("i=1;Title only".utf8)) == "Title only"
-              && TerminalNote.kitty(Array("i=1:d=1:a=focus;".utf8)).isEmpty && TerminalNote.kitty(Array("i=1:e=1:p=body;aGk=".utf8)).isEmpty
-              && TerminalNote.kitty(Array("i=1:p=close;gone".utf8)).isEmpty && TerminalNote.kitty(Array("no separator".utf8)).isEmpty,
+              && TerminalNote.kitty(Array("i=1:d=1:a=focus;".utf8)) == nil && TerminalNote.kitty(Array("i=1:e=1:p=body;aGk=".utf8)) == ""
+              && TerminalNote.kitty(Array("i=1:p=close;gone".utf8)) == nil && TerminalNote.kitty(Array("no separator".utf8)) == nil
+              && TerminalNote.kitty(Array("i=opentui-notifications:p=?;".utf8)) == nil,
               "Of a kitty notification the title and the body are text. Encoded parts and other parts are not shown")
         typealias Report = ChatActivity.Report
         check(ChatActivity.of([]) == nil && ChatActivity.of([Report(state: "idle")]) == .idle && ChatActivity.of([Report(state: "working")]) == .working
@@ -5654,6 +5657,8 @@ extension Tests {
         check(await until { screen(hard).contains("STUBBORN") && screen(free).contains("WRITTEN") && left.phase == .ended(0) }
               && terminals.chats.count == 3 && terminals.live.count == 2 && terminals.quitQuestion == "Quit and end 2 running chats?",
               "Three chats at once, two of them running, and quitting would ask about those two")
+        // On a busy Mac a process can still be on its way out, or to its file.
+        _ = await until { number(stubborn, "grandchild") != nil && number(leaving, "left") != nil && gone(number(leaving, "pid")) }
         let doomed = [number(stubborn, "pid"), number(stubborn, "grandchild"), number(detached, "pid"), number(detached, "detached"), number(leaving, "left")]
         check(doomed.allSatisfy { $0 != nil && !gone($0) } && gone(number(leaving, "pid")),
               "A shell that ignores SIGHUP and SIGTERM, its grandchild, a process in a session of its own and one left behind by an ended chat are all running")
@@ -5685,8 +5690,11 @@ extension Tests {
         let spawner = try open(spawning)
         check(await until { screen(spawner).contains("SPAWNING") } && !gone(number(spawning, "worker")) && number(spawning, "late") == nil,
               "A chat whose helper waits for the shell to go before it starts one more process")
+        let closedFrom = clock.now
         await terminals.closeAll()
-        check(number(spawning, "late") != nil && gone(number(spawning, "late")) && gone(number(spawning, "worker")) && terminals.chats.isEmpty,
+        let helped = number(spawning, "late")
+        check(helped != nil, "The helper started one more process while its chat was being closed, which took \(clock.now - closedFrom)")
+        check(gone(helped) && gone(number(spawning, "worker")) && terminals.chats.isEmpty,
               "What is started while a chat is closing is ended with it, also after the shell that named the chat's processes has gone")
 
         // A program that goes on printing while it is told to end, and takes no word for it. macOS holds a
@@ -6195,7 +6203,8 @@ extension Tests {
         check(terminals.shown == nil && picker.title(.close) == "Close Window" && picker.enabled(.changeModel) && picker.enabled(.nextChat),
               "With a project shown, the project's commands are back and Close closes the window")
         picker.perform(.previousChat)
-        check(terminals.shown === other, "From a project, Show Previous Chat shows the last chat")
+        check(terminals.shown === picker.chatsInOrder.last, "From a project, Show Previous Chat shows the last chat of the sidebar")
+        picker.show(other)
         var closed = 0
         picker.closeWindow = { closed += 1 }
         picker.perform(.close)
@@ -8247,7 +8256,7 @@ extension Tests {
         // Window › Next Chat Needing You (⌥⌘A): from the chat shown to each chat whose mark asks for the person, in the order
         // of Show Next Chat and round again, past one that runs quietly, one that ended well and one kept from the last run.
         state.show(quiet)
-        let open = terminals.chats, from = open.firstIndex { $0 === quiet } ?? 0
+        let open = state.chatsInOrder, from = open.firstIndex { $0 === quiet } ?? 0
         let needing = (1 ... open.count).map { open[(from + $0) % open.count] }.filter { SidebarMood.needsYou($0) }.map(\.id)
         var visited: [OpenChat.ID?] = []
         for _ in needing.indices {

@@ -307,13 +307,19 @@ struct ChatComposer: View {
     /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.
     /// The terminal's program takes a moment to start, and the line waits for it.
     static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
+        // The move would stop the reply that is being written. The command waits in the field.
+        if chat.replying, let conversation = chat.conversation {
+            conversation.draft = [line, conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            state.notice = "This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended."
+            return
+        }
         await state.move(chat, to: .terminal)
         let clock = ContinuousClock(), end = clock.now + .seconds(20)
-        while clock.now < end {
-            guard let shown = state.terminals.shown, shown.folder == chat.folder else { return }
-            if shown.surface == .terminal, shown.running {
+        // The chat keeps its row as it moves. The line is for this one, whichever the person looks at by then.
+        while clock.now < end, state.terminals.chats.contains(where: { $0 === chat }) {
+            if chat.surface == .terminal, chat.running {
                 try? await Task.sleep(for: .seconds(1.5))
-                if shown.insert(line) { state.terminals.focus() }
+                if chat.insert(line), state.terminals.shownID == chat.id { state.terminals.focus() }
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))

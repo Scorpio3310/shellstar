@@ -215,8 +215,9 @@ extension Tests {
         let stopped = await until { runs.count == runsBefore + 1 && hub.blocked.contains(late.id) && talk.phase == .running }, ended = await asked(runsBefore - 1)
         check(stopped && ended.last == "stop" && runs.last?.switches.blocked == true && hub.waiting.isEmpty, "Stop and Block ends the reply and starts the chat blocked at once: \(ended)")
         hub.change(late.id, blocked: false, quiet: false)
-        _ = await until { !hub.blocked.contains(late.id) && talk.phase == .running }
-        check(state.blockRequest == nil && hub.waiting.isEmpty, "Without a reply under way nothing asks, and nothing waits")
+        // On a busy Mac the start alone can take longer than ten seconds.
+        let begun = await networkWaitUntil(.seconds(60)) { !hub.blocked.contains(late.id) && talk.phase == .running }
+        check(begun && state.blockRequest == nil && hub.waiting.isEmpty, "Without a reply under way nothing asks, and nothing waits")
         send(talk, "Four")
         // Closed while it waits.
         _ = await until { talk.busy }

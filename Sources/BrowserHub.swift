@@ -2872,7 +2872,8 @@ extension BrowserHub {
             if height <= viewHeight + 1 { return "The whole page fits on the screen." }
             if y + viewHeight >= height - 2 { return "This is the bottom of the page." }
             if y <= 1 { return "This is the top of the page." }
-            return "Now about \(Int((y / (height - viewHeight) * 100).rounded()))% down the page."
+            let share = (y / (height - viewHeight) * 100).rounded()
+            return "Now about \(share.isFinite ? Int(min(max(share, 0), 100)) : 0)% down the page."
         }
     }
     /// How the replies name the tools: as MCP tools, or as the command line's words.

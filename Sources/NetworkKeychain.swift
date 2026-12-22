@@ -8,6 +8,10 @@ import Security
 /// reads, writes and deletes there alone. An item of that name anywhere else is not the app's: beside the app's own it is
 /// passed over, and where the app's own is missing it counts as another program's.
 ///
+/// While the screen is locked the login keychain often is too. Then nothing in it can be read or written, which says nothing about
+/// what is there (`NetworkVaultWord.locked`), and macOS would put a question on the screen for each try: so the app doesn't try, and
+/// a change is written over the old one and never in place of one deleted first, which was lost when the second half failed.
+///
 /// In the login keychain any program can take the item away and put another in its place. But macOS notes with each item which
 /// program wrote it last (`KeychainWriter`). One that another program wrote is never read, and macOS never asks the person
 /// whether the app may: what it says is not theirs.
@@ -22,15 +26,19 @@ struct NetworkKeychain: NetworkVault {
     }()
     private var login: any KeychainPlace { KeychainFile(path: home + "/Library/Keychains/login.keychain-db") }
 
+    var open: Bool { login.unlocked == true }
     func read() -> NetworkVaultWord {
         let login = login
+        guard let unlocked = login.unlocked else { return .refused }
+        guard unlocked else { return .locked }
         switch login.find(service, Self.item) {
         case .none: return login.elsewhere(service, Self.item) ? .replaced : .empty
         case .unknown: return .refused
         case .item(let item):
             let writer = login.writer(of: item)
             guard writer != .other else { return .replaced }
-            guard let data = login.data(of: item) else { return .refused }
+            // macOS asks the person only about an item of which nobody knows whether the app wrote it.
+            guard let data = login.data(of: item, asking: writer == .unknown) else { return login.unlocked == false ? .locked : .refused }
             // Nor one that was changed while it was read.
             guard login.writer(of: item) == writer else { return .replaced }
             // Where nobody can say who wrote it, it may close, and opens nothing.
@@ -39,9 +47,13 @@ struct NetworkKeychain: NetworkVault {
     }
     func write(_ data: Data?) -> Bool {
         let login = login
+        guard login.unlocked == true else { return false }
         switch login.find(service, Self.item) {
         case .unknown: return false
-        case .item(let item): guard login.writer(of: item) != .other, login.delete(item) else { return false }
+        case .item(let item):
+            guard login.writer(of: item) != .other else { return false }
+            guard let data else { return login.delete(item) }
+            return login.change(item, to: data) && login.writer(of: item) != .other
         case .none: break
         }
         guard let data else { return true }
@@ -94,11 +106,15 @@ enum KeychainWriter: Equatable, Sendable {
 /// One keychain, and nothing of any other. macOS has the calls for it only among those it calls outdated, and no newer ones: they are
 /// asked by way of this protocol, so that they are named as that in one place.
 protocol KeychainPlace {
+    /// Whether what is in it can be read and written now. Nil when there is no such keychain.
+    var unlocked: Bool? { get }
     func find(_ service: String, _ account: String) -> KeychainFind
     /// Whether another keychain of the person's list has an item of that name. The list is as this program first saw it.
     func elsewhere(_ service: String, _ account: String) -> Bool
     func writer(of item: CFTypeRef) -> KeychainWriter
-    func data(of item: CFTypeRef) -> Data?
+    /// `asking`: macOS may ask the person for it.
+    func data(of item: CFTypeRef, asking: Bool) -> Data?
+    func change(_ item: CFTypeRef, to data: Data) -> Bool
     func delete(_ item: CFTypeRef) -> Bool
     func add(_ data: Data, _ service: String, _ account: String, label: String) -> Bool
 }
@@ -114,6 +130,23 @@ struct KeychainFile: KeychainPlace {
         var opened: SecKeychain?, status = SecKeychainStatus()
         guard SecKeychainOpen(path, &opened) == errSecSuccess, let opened, SecKeychainGetStatus(opened, &status) == errSecSuccess else { return nil }
         return opened
+    }
+    @available(macOS, deprecated: 10.10) var unlocked: Bool? {
+        var status = SecKeychainStatus()
+        guard let keychain, SecKeychainGetStatus(keychain, &status) == errSecSuccess else { return nil }
+        return status & SecKeychainStatus(kSecUnlockStateStatus) != 0
+    }
+    /// Does it without any question of macOS's: it may have been locked since the look at it. That is a switch of the whole program's,
+    /// back again a moment later.
+    private static let turn = NSLock()
+    @available(macOS, deprecated: 10.10) private func quietly<T>(_ work: () -> T) -> T {
+        Self.turn.lock()
+        defer { Self.turn.unlock() }
+        var asked: DarwinBoolean = true
+        SecKeychainGetUserInteractionAllowed(&asked)
+        SecKeychainSetUserInteractionAllowed(false)
+        defer { SecKeychainSetUserInteractionAllowed(asked.boolValue) }
+        return work()
     }
     @available(macOS, deprecated: 10.10) private func place(of item: SecKeychainItem) -> String? {
         var keychain: SecKeychain?, length = UInt32(PATH_MAX), text = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
@@ -149,16 +182,20 @@ struct KeychainFile: KeychainPlace {
         }
         return .unknown
     }
-    @available(macOS, deprecated: 10.10) func data(of item: CFTypeRef) -> Data? {
+    @available(macOS, deprecated: 10.10) func data(of item: CFTypeRef, asking: Bool) -> Data? {
         var length: UInt32 = 0, bytes: UnsafeMutableRawPointer?
-        guard SecKeychainItemCopyContent(item as! SecKeychainItem, nil, nil, &length, &bytes) == errSecSuccess, let bytes else { return nil }
+        let read = { SecKeychainItemCopyContent(item as! SecKeychainItem, nil, nil, &length, &bytes) }
+        guard (asking ? read() : quietly(read)) == errSecSuccess, let bytes else { return nil }
         defer { SecKeychainItemFreeContent(nil, bytes) }
         return Data(bytes: bytes, count: Int(length))
     }
-    @available(macOS, deprecated: 10.10) func delete(_ item: CFTypeRef) -> Bool { SecKeychainItemDelete(item as! SecKeychainItem) == errSecSuccess }
+    @available(macOS, deprecated: 10.10) func change(_ item: CFTypeRef, to data: Data) -> Bool {
+        quietly { data.withUnsafeBytes { SecKeychainItemModifyAttributesAndData(item as! SecKeychainItem, nil, UInt32(data.count), $0.baseAddress) } } == errSecSuccess
+    }
+    @available(macOS, deprecated: 10.10) func delete(_ item: CFTypeRef) -> Bool { quietly { SecKeychainItemDelete(item as! SecKeychainItem) } == errSecSuccess }
     @available(macOS, deprecated: 10.10) func add(_ data: Data, _ service: String, _ account: String, label: String) -> Bool {
         guard let keychain else { return false }
-        return SecItemAdd([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecAttrLabel as String: label,
-                           kSecValueData as String: data, kSecUseKeychain as String: keychain] as CFDictionary, nil) == errSecSuccess
+        return quietly { SecItemAdd([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account, kSecAttrLabel as String: label,
+                           kSecValueData as String: data, kSecUseKeychain as String: keychain] as CFDictionary, nil) } == errSecSuccess
     }
 }

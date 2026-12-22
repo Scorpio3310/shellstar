@@ -16,17 +16,19 @@ extension Tests {
 
     /// A vault in memory, which counts how often it is asked.
     final class NetworkVaultStandIn: NetworkVault {
-        struct State { var word: NetworkVaultWord, reads = 0, writes = 0, takes = true, wait: Duration = .zero }
+        struct State { var word: NetworkVaultWord, reads = 0, writes = 0, takes = true, wait: Duration = .zero, locked = false }
         let state: Mutex<State>
         init(_ word: NetworkVaultWord = .empty, wait: Duration = .zero) { state = Mutex(State(word: word, wait: wait)) }
         func read() -> NetworkVaultWord {
             let wait = state.withLock { $0.reads += 1; return $0.wait }
             if wait > .zero { Thread.sleep(forTimeInterval: Double(wait.components.seconds) + Double(wait.components.attoseconds) / 1e18) }
-            return state.withLock { $0.word }
+            return state.withLock { $0.locked ? .locked : $0.word }
         }
+        var open: Bool { state.withLock { !$0.locked } }
         func write(_ data: Data?) -> Bool {
             state.withLock { state in
                 state.writes += 1
+                if state.locked { return false }
                 if state.takes { state.word = data.map(NetworkVaultWord.holds) ?? .empty }
                 return state.takes
             }

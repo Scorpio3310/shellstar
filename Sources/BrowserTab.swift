@@ -1402,7 +1402,7 @@ private struct Unchecked: @unchecked Sendable {
         }
         let zoom = self.zoom
         let whole = CGSize(width: page.bounds.width / zoom, height: page.bounds.height / zoom)
-        let width = max(1, min(Int(whole.width.rounded()), 4096)), height = max(1, min(Int(whole.height.rounded()), Self.tallest))
+        let width = max(1, Int(min(whole.width.rounded(), 4096))), height = max(1, Int(min(whole.height.rounded(), CGFloat(Self.tallest))))
         let data = Self.png(width: width, height: height) {
             NSColor.white.setFill()
             NSRect(x: 0, y: 0, width: width, height: height).fill()

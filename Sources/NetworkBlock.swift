@@ -145,7 +145,7 @@ enum NetworkBlock {
         }
         let homes = Set(homes).sorted()
         return ["(deny file-write* " + (try homes.flatMap { try quoted($0 + "/Library/Keychains", "subpath") }.joined(separator: " ")) + ")",
-                "(deny file-write-unlink " + (try homes.flatMap { try quoted($0 + "/Library", "literal") }.joined(separator: " ")) + ")"]
+                "(deny file-write-unlink " + (try homes.flatMap { try quoted($0 + "/Library", "literal") + quoted($0, "literal") }.joined(separator: " ")) + ")"]
     }
 
     /// The command and the variables for a program that the app runs for such a chat, such as its project's check.

@@ -289,8 +289,8 @@ extension Tests {
     /// and by way of the chat's proxy. Beside it a page on this Mac, which is reached. In an open chat all of it is.
     /// Only with LIVE_ONLY=ports LIVE_WATCH=true.
     private func ports(_ view: String) async {
-        // Codex keeps the commands of an open chat off the network itself.
-        for blocked in harness == "codex" ? [true] : [false, true] {
+        // Codex keeps the commands of an open chat off the network itself, and Hermes Agent's gateway of one would stay for the next.
+        for blocked in ["codex", "hermes"].contains(harness) ? [true] : [false, true] {
             guard let names = try? Tests.NameStandIn(5335) else { say(view, "ports", false, "port 5335 is taken"); continue }
             defer { names.stop() }
             guard let chat = view == "chat" ? await begin(blocked: blocked) : await terminal(blocked: blocked) else { say(view, "ports", false, "it did not start: \(state.notice)"); continue }

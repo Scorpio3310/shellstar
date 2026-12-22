@@ -331,7 +331,7 @@ final class ChatNetwork: Sendable, Equatable {
 
     // MARK: Serving
 
-    private final class Core: Sendable {
+    final class Core: Sendable {
         struct State {
             var chat: UUID?
             var leader: ProcessEntry?
@@ -673,6 +673,8 @@ final class ChatNetwork: Sendable, Equatable {
             /// CONNECT: a tunnel. Otherwise the request's head as it goes on, and its first line's path.
             var tunnel: Bool
         }
+        /// How long a request says it is, as far as the proxy reads one: any program of the chat can write anything there.
+        static func length(_ head: BenchProxy.Head) -> Int { min(max(head.value("content-length").flatMap { Int($0) } ?? 0, 0), 16 << 10) }
         static func target(_ head: BenchProxy.Head) -> Target? {
             let method = head.words[0].uppercased(), uri = head.words[1]
             if method == "CONNECT" {
@@ -745,7 +747,7 @@ final class ChatNetwork: Sendable, Equatable {
             let head = BenchProxy.Head.parse(buffer[..<end]).flatMap { $0.words.count == 3 && $0.words[2].hasPrefix("HTTP/1.") ? $0 : nil }
             var early = Array(buffer[(end + 4)...])
             if let head, head.words[0] == "POST", head.words[1] == ChatNetwork.upstreamPath {
-                let length = min(head.value("content-length").flatMap { Int($0) } ?? 0, 16 << 10)
+                let length = Core.length(head)
                 while early.count < length, let more = Wire.receive(client, patience: 5) { early += more }
                 return learn(client, String(decoding: early.prefix(length), as: UTF8.self), chat: chat)
             }

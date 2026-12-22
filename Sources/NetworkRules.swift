@@ -186,7 +186,7 @@ enum NetHello: Equatable {
             line_ = stop + 1
             if field.isEmpty { done = true; break }
             // A field that goes on in the next line, or has a space before its colon, is read in different ways.
-            guard let colon = field.firstIndex(of: 0x3A), let start = field.first, start != 0x20, start != 0x09, field[colon - 1] != 0x20, field[colon - 1] != 0x09 else { return .broken }
+            guard let colon = field.firstIndex(of: 0x3A), colon > field.startIndex, let start = field.first, start != 0x20, start != 0x09, field[colon - 1] != 0x20, field[colon - 1] != 0x09 else { return .broken }
             if String(decoding: field[..<colon], as: UTF8.self).lowercased() == "host" { names.insert(authority(String(decoding: field[(colon + 1)...], as: UTF8.self))) }
         }
         guard done else { return .more }

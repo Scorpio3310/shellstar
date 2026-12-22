@@ -363,6 +363,7 @@ struct Tests {
         /// project with no model.
         /// =projectcheck draws only those of a project's own check after a turn.
         /// =gitwork draws only those of that group.
+        /// =loosechats draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
@@ -827,6 +828,10 @@ struct Tests {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "loosechats" {
+                try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
                 let compact = size == LauncherLayout.minimum
                 try render(PickerView(state: state), "Projects-" + suffix + (compact ? "-Small" : ""), size, appearance)
@@ -926,6 +931,7 @@ struct Tests {
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
 
             try firstStart()
         }
@@ -1011,6 +1017,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
@@ -1874,6 +1882,7 @@ struct Tests {
         try await projectCheck(temp)
         try await gitWork(temp)
         try await gitSheets(temp)
+        try await looseChats(temp)
     }
 
     // MARK: Which version a harness is, and its update

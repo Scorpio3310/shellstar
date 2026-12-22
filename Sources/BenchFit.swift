@@ -174,6 +174,8 @@ extension BenchResult {
     func patience(of model: String) -> Double { bySpeed ? facts(of: model).patience ?? 1 : settings.patience }
     /// Whether a harness's tasks on a model were not run, and whether any were not.
     func leftOut(_ harness: String, on model: String) -> Bool { coldStart(of: harness, model: model)?.leftOut == true }
+    /// Whether what stopped the result says this already, as it does where nothing ran at all: once is enough.
+    func says(_ item: BenchAdvice) -> Bool { state != .finished && problem?.contains(item.line ?? item.text) == true }
     var leftOut: Bool { harnesses.contains { harness in models.contains { leftOut(harness.id, on: $0) } } }
 
     /// "Patience 2× for this Mac's speed", "Patience 1× to 4× by each model's speed", or "Patience 2×" where the person chose it.

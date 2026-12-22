@@ -14,6 +14,8 @@ KEYS = {"esc": b"\x1b", "return": b"\r", "ctrl-c": b"\x03"}
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-256color"
+    # Keep to This Folder is told of the chat's own terminal, whose name nobody knew before now.
+    command = [word.replace("TTY=/dev/ttys000", "TTY=" + os.ttyname(0)) if word.startswith("TTY=") else word for word in command]
     os.execvp(command[0], command)
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 130, 0, 0))
 raw, seen = b"", 0

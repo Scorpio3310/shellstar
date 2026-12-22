@@ -75,8 +75,16 @@ install() {
     vibe) uv tool install "mistral-vibe$([ "$version" = newest ] || echo "==$version")" ;;
     omp) only_newest; curl -fsSL https://omp.sh/install | sh ;;
     goose) only_newest; curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash ;;
-    hermes) only_newest; curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh |
-      bash -s -- --skip-setup --skip-browser --skip-computer-use --no-gateway-service ;;
+    hermes)
+      if [ "$version" = newest ]; then
+        curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh |
+          bash -s -- --skip-setup --skip-browser --skip-computer-use --no-gateway-service
+      else
+        # An older one from its tag, which Homebrew builds its own from.
+        git clone -q --depth 1 --branch "v$version" https://github.com/NousResearch/hermes-agent.git "$work/tools/hermes" &&
+          uv venv -q --python 3.14 "$work/tools/venv" && uv pip install --python "$work/tools/venv/bin/python" -e "$work/tools/hermes[acp]" &&
+          mkdir -p "$work/tools/bin" && ln -s "$work"/tools/venv/bin/hermes* "$work/tools/bin/"
+      fi ;;
   esac
 }
 if [ "$version" != installed ]; then

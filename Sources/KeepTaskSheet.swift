@@ -112,6 +112,8 @@ final class KeepTaskEditor: Identifiable {
         }
     }
     private func said(_ step: OwnTrial.Step, _ stop: CheckStop) { if self.stop === stop { phase = .trying(step) } }
+    /// From a refusal to the form. What was filled in is still there.
+    func back() { if case .refused = phase { phase = .asking } }
     func stopTrying() { stop?.set(.person) }
     /// The sheet closes: nothing of it runs on, and nothing is kept.
     func close() {
@@ -149,7 +151,7 @@ struct KeepTaskSheet: View {
             if editor.phase == .asking {
                 asking
             } else {
-                OwnTrialView(phase: editor.phase, stop: { editor.stopTrying() }, openBenchmark: openBenchmark, close: close)
+                OwnTrialView(phase: editor.phase, stop: { editor.stopTrying() }, openBenchmark: openBenchmark, close: close, back: { editor.back() })
                     .padding(.horizontal, 18).padding(.vertical, 16)
             }
         }
@@ -272,6 +274,8 @@ struct OwnTrialView: View {
     var stop: @MainActor () -> Void = {}
     var openBenchmark: @MainActor () -> Void = {}
     var close: @MainActor () -> Void = {}
+    /// To the form again, as it was filled in.
+    var back: (@MainActor () -> Void)?
 
     private enum Mark { case done, working, waiting, failed }
 
@@ -297,7 +301,10 @@ struct OwnTrialView: View {
                 if let output = why.output, !output.isEmpty {
                     ChatOutputView(output: output, tail: true).frame(maxHeight: 160).padding(.leading, 22)
                 }
-                buttons { Button("Close", action: close).keyboardShortcut(.cancelAction) }
+                buttons {
+                    if let back { Button("Back", action: back).help("To what you filled in") }
+                    Button("Close", action: close).keyboardShortcut(.cancelAction)
+                }
             }
         }
     }

@@ -689,7 +689,7 @@ extension Tests {
         chat.changed = []
         chat.named = "coffee-store"
         chat.check = { GitCheck(command: "npm test", result: .passed) }
-        chat.runCheck = { _ in }
+        chat.runCheck = { _ in nil }
         chat.send = { _ in }
         let own = [row(file("src/lib/codes.ts", 6, 2)), row(file("src/lib/cart.ts", 2, 1), note: "You changed this after the chat"), row(file("src/components/CartSummary.tsx", 9, kind: .created))]
         let others = [row(file("README.md", 3, 1)), row(file(".env.local", 1), note: "Looks like a secret")]

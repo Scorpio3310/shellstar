@@ -509,6 +509,12 @@ struct ChatToolSummary: Equatable, Sendable {
         func count(_ word: String) -> Int? {
             counts(of: word, in: tail).last.flatMap { Int(tail[$0].prefix(while: \.isNumber)) }
         }
+        // Node's own runner says it the other way round: "ℹ fail 2", and "# fail 2" where nobody looks on.
+        var node: [Substring: Int] = [:]
+        for line in tail.split(separator: "\n") { if let found = line.wholeMatch(of: /\s*[ℹ#] (pass|fail) ([0-9]{1,9})\s*/) { node[found.1] = Int(found.2) } }
+        if let failed = node["fail"], let passed = node["pass"], failed + passed > 0 {
+            return failed > 0 ? ChatToolSummary(text: "\(failed) failed", tone: .bad) : ChatToolSummary(text: "\(passed) passed", tone: .good)
+        }
         if let failed = count("failed"), failed > 0 { return ChatToolSummary(text: "\(failed) failed", tone: .bad) }
         if let passed = count("passed"), passed > 0 { return ChatToolSummary(text: "\(passed) passed", tone: .good) }
         return nil

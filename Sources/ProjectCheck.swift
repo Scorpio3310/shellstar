@@ -304,6 +304,8 @@ struct CheckRun: Equatable, Sendable {
         case unfenced(String)
         /// The shell or the folder: why, in a sentence.
         case broken(String)
+        /// A worktree has not got the packages that git leaves out, and its project has: the folder's name.
+        case lacking(String)
         /// It starts a sandbox of its own, and macOS starts none inside the one the chat's programs are in.
         case nested
     }
@@ -364,6 +366,7 @@ struct CheckRun: Equatable, Sendable {
         case .unstarted(.unfenced): "Can't be kept to this folder"
         case .unstarted(.broken): "Could not start"
         case .unstarted(.nested): "Its own sandbox can't start here"
+        case .unstarted(.lacking(let folder)): "\(folder) isn't here"
         case .stopped(.message): "Stopped: you sent a message"
         case .stopped: "Stopped"
         }
@@ -371,9 +374,10 @@ struct CheckRun: Equatable, Sendable {
     /// More about it, for the line's help: why it did not run, or which tests changed.
     var detail: String? {
         switch state {
-        case .unstarted(.untrusted): "Nothing runs in a folder before you trust it."
+        case .unstarted(.untrusted): "Nothing runs in a folder before you trust it. A chat here asks as it starts."
         case .unstarted(.unfenced(let why)), .unstarted(.broken(let why)): why
         case .unstarted(.nested): "The command starts a sandbox of its own, and macOS starts none inside the one this chat’s programs run in. For a Swift package, add --disable-sandbox."
+        case .unstarted(.lacking(let folder)): "Not checked: git leaves \(folder) out, so this worktree has none."
         case .passed where contradicted: "The command ended well, but it printed “\(failures ?? "")”."
         default: nil
         }
@@ -694,7 +698,22 @@ struct CheckRunner: Sendable {
         run.state = Self.state(ending, reached: reached, output: text, stop: stop.asked, held: !held.isEmpty)
         // What the start-up files said, when nothing else did, is no output of the command's.
         if reached { run.output = text }
+        if let folder = Self.lacks(run, in: path) { run.state = .unstarted(.lacking(folder)) }
         return run
+    }
+
+    /// The packages that a run in a worktree failed for want of: the folder that its project has and it has not. It says
+    /// nothing of the code. Nil for every other run.
+    static func lacks(_ run: CheckRun, in folder: String) -> String? {
+        switch run.state {
+        case .missing: break
+        // Only where the output speaks of something that is not there. A project whose tests need no packages fails for itself.
+        case .failed where run.output.firstMatch(of: /(?i)cannot find (?:module|package)|not found|no module named|no such module|(?:could not|cannot|can't) resolve/) != nil: break
+        default: return nil
+        }
+        let project = ProjectInstructions.owner(folder)
+        guard project != folder else { return nil }
+        return (ProjectNeeds.names + ProjectNeeds.placed).first { ProjectNeeds.kind(project + "/" + $0) == .folder && ProjectNeeds.kind(folder + "/" + $0) == .nothing }
     }
 
     /// The shell's arguments. The command is handed over as a parameter, so that nothing around it can change what it

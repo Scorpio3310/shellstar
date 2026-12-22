@@ -31,9 +31,11 @@ extension Tests {
         try await checkShells(root)
         try await checkTrees(root)
         try await checkFences(root)
+        try await checkExcuses(root)
         try await checkLanes(root)
         try await checkChats(root)
         try await checkConversation(root)
+        try await checkRestart(root)
         try await checkWindow(root)
         try await checkSheetEditor(root)
     }
@@ -298,6 +300,9 @@ extension Tests {
     }
 
     private static func checkWords() {
+        let node = CheckRun(ProjectCheck(command: "node --test"), state: .failed(1), output: "✖ adds (1.2ms)\nℹ tests 5\nℹ suites 0\nℹ pass 3\nℹ fail 2\nℹ cancelled 0")
+        check(node.words == "2 failed" && CheckRun(node.check, state: .passed, output: "# tests 3\n# pass 3\n# fail 0").words == "3 passed" && CheckRun(node.check, state: .passed, output: "ℹ pass 0\nℹ fail 0").words == "Passed",
+              "Node's own runner counts the other way round: \(node.words)")
         func words(_ state: CheckRun.State, _ output: String = "") -> String { CheckRun(test, state: state, output: output).words }
         let vitest = " Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 12 passed (13)\n   Duration  1.2s"
         let jest = "Test Suites: 2 passed, 2 total\nTests:       13 passed, 13 total\nSnapshots:   3 passed, 3 total"
@@ -617,6 +622,38 @@ extension Tests {
         }
     }
 
+    /// What fails for the place that the command runs in, and not for the code.
+    private static func checkExcuses(_ root: URL) async throws {
+        let other = try folder(root, "excuses/other"), runner = runner(root)
+        let nested = "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true", held = CheckFence.inside(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny file-write* (subpath \"\(root.path)/excuses/shut\"))"])
+        var run = await runner.run(ProjectCheck(command: nested), folder: other.path)
+        check(run.state == .passed, "A command with a sandbox of its own works where nothing holds it: \(run)")
+        run = await runner.run(ProjectCheck(command: nested), folder: other.path, fence: held)
+        check(run.state == .unstarted(.nested) && CheckMessage.text(run) == nil, "Held, it is no failure of the code: \(run)")
+
+        // A worktree without the packages that git leaves out.
+        let shop = try folder(root, "excuses/repository", ["a": "x", ".gitignore": "node_modules/\n", "node_modules/x/index.js": "x"]), tree = root.appendingPathComponent("excuses/tree")
+        for words in [["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "x"], ["worktree", "add", "-q", "-b", "side", tree.path]] {
+            let made = await BenchProcess.run(["/usr/bin/git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", "-c", "commit.gpgsign=false"] + words,
+                                              environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"], directory: shop.path)
+            check(made?.ending.status == 0, "git \(words[0]): \(made?.errors ?? "")")
+        }
+        let lost = ProjectCheck(command: "echo \"Error: Cannot find module 'x'\"; exit 1")
+        run = await runner.run(lost, folder: tree.path)
+        check(run.state == .unstarted(.lacking("node_modules")) && run.words == "node_modules isn't here" && CheckMessage.text(run) == nil && run.detail?.hasPrefix("Not checked") == true, "It is told, and not sent back: \(run)")
+        run = await runner.run(ProjectCheck(command: "nowhere-to-be-found"), folder: tree.path)
+        check(run.state == .unstarted(.lacking("node_modules")), "Also where a program of theirs is not found: \(run)")
+        run = await runner.run(ProjectCheck(command: "echo '1 failed'; exit 1"), folder: tree.path)
+        check(run.state == .failed(1), "A failure that speaks of nothing missing is one: \(run)")
+        run = await runner.run(lost, folder: shop.path)
+        check(run.state == .failed(1), "And in the project itself it is the code's: \(run)")
+        // Brought along, as a task's worktree has it.
+        let brought = await ProjectNeeds.bring("node_modules", to: tree.path), again = await ProjectNeeds.bring("node_modules", to: tree.path), nowhere = await ProjectNeeds.bring("node_modules", to: shop.path)
+        check(brought == nil && there(tree.appendingPathComponent("node_modules/x/index.js")) && again != nil && nowhere != nil, "Take It Along: \(brought ?? "") \(again ?? "nil")")
+        run = await runner.run(lost, folder: tree.path)
+        check(run.state == .failed(1), "As in a worktree that has them: \(run)")
+    }
+
     private static func checkLanes(_ root: URL) async throws {
         let place = try folder(root, "lanes"), other = try folder(root, "lanes-other"), link = root.appendingPathComponent("lanes-link")
         try? fm.removeItem(at: link)
@@ -729,7 +766,7 @@ extension Tests {
         chat.draft = "Wait"
         let before = await sent().count
         let held = try await ends { try write("a.ts", "3\n"); try write("check.sh", "echo '1 failed'; exit 1\n") }
-        check(await until(.seconds(120)) { !ends().isEmpty } && checker.loop.end == .typing && checker.banner == nil && ends() == [.checked(.done, reason: nil, nil)] && checker.runs[held]?.failed == true, "It stays, and the end is told as ever: \(ends())")
+        check(await until(.seconds(120)) { !ends().isEmpty } && checker.loop.end == .typing && checker.banner == nil && ends() == [.checked(.done, reason: nil, ChatCall(headline: "sh check.sh failed", stopped: true))] && checker.runs[held]?.failed == true, "It stays, and the end is told as ever: \(ends())")
         let after = await sent().count
         check(after == before, "Nothing was sent")
         // Undone: what the check said is about files that are there no more.
@@ -825,6 +862,31 @@ extension Tests {
         checker.close()
     }
 
+    /// A harness that says the whole conversation again when its program starts again.
+    private static func checkRestart(_ root: URL) async throws {
+        let place = try folder(root, "restart"), runner = runner(root)
+        // Pi starts again, as when Block Internet is switched, and says the conversation under ids of its own: what stands under
+        // a turn stays there, the check and what the person committed.
+        let pi = FakeChatEngine(harness: "pi"), said = SayingAgainEngine(harness: "pi", turns: [
+            .turnStarted(id: "p-1"), .user(id: "p-2", ChatUserMessage(text: "Fix it")), .text(id: "p-3", "Done."), .turnEnded(.endTurn, usage: nil)])
+        let starts = CheckStarts([pi, said]), other = ChatSessionController(harness: "pi", folder: place.path, model: "m") { _ in starts.next() }
+        let own = ChatChecker(port: .init(check: { ProjectCheck(command: "echo '4 passed'") }, folder: { place.path }, trusted: { true }, fence: { .open }, busy: { [unowned other] in other.busy },
+                                          held: { nil }, send: { _, _ in false }, interrupt: {}), runner: runner)
+        other.checker = own
+        try await other.send("Fix it")
+        _ = await until(.seconds(120)) { other.busy }
+        await pi.say(.turnDiff(DiffModel.parse("--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n")))
+        await pi.say(.turnEnded(.endTurn, usage: nil))
+        let live = other.turns.last?.id ?? ""
+        check(await until(.seconds(120)) { own.runs[live]?.state == .passed }, "Checked: \(own.runs)")
+        other.note(.merged("main"))
+        await other.restart()
+        check(await until(.seconds(120)) { other.turns.last?.id == "p-1" && own.runs["p-1"] != nil }, "Its line is under the turn as it is called now: \(other.turns.map(\.id)) \(own.runs.keys.sorted())")
+        check(own.newest == "p-1" && own.runs.count == 1 && other.turns.last?.items.contains { if case .notice(let note) = $0.content { note.git == .merged("main") } else { false } } == true, "And so is what was merged")
+        await other.end()
+        own.close()
+    }
+
     /// The window: where a project's check is kept, its sheet, Run Check, and what holds a chat's check.
     private static func checkWindow(_ root: URL) async throws {
         let base = try folder(root, "window"), project = try folder(root, "window/shop", ["check.sh": "echo '3 passed'\n", "package.json": "{}"])
@@ -889,18 +951,28 @@ extension Tests {
         func says(_ state: CheckRun.State, _ output: String = "", _ tests: [String] = []) -> GitCheck.Result? { GitCheck(CheckRun(saved, state: state, output: output, tests: tests), stale: false)?.result }
         check(says(.passed) == .passed && says(.passed, "", ["a.test.ts"]) == .weakened && says(.passed, "Tests: 3 failed, 10 passed") == nil && says(.failed(1)) == .failed && says(.late) == nil && says(.running) == nil,
               "A pass on changed tests says so, and what gave no answer says nothing")
-        // After a merge: the sheet of the folder it went into, trying it.
-        state.gitChat(chat).runCheck?(project.path)
-        check(state.screen == .check && state.checkEditor?.path == project.path && state.checkEditor?.trying == true, "Run Check after a merge opens the project's sheet at work")
-        _ = await until(.seconds(120)) { state.checkEditor?.trying == false }
-        state.show(.projects)
-        state.closeCheck()
+        // After a merge: in the folder it went into, and the merge's own sheet has the answer. No sheet of settings opens. This
+        // project's trust is asked for first, as nobody has given it here.
+        let asked = ChatFolderTrust(harness: "claude", folder: project.path, found: [".mcp.json"]), kept = Shared<[String]>([])
+        state.terminals.chatMode.trust = ChatFolderGate(ask: { _, _ in kept.get().isEmpty ? asked : nil }, keep: { trust in kept.update { $0.append(trust.folder) } })
+        let merged = state.gitChat(chat).runCheck?(project.path) ?? nil
+        check(merged?.asking == asked && merged?.trying == false && state.screen != .check && state.checkEditor == nil, "Run Check after a merge asks for the trust that a chat would ask for")
+        merged?.trustAndTry()
+        check(await until(.seconds(120)) { merged?.trying == false } && merged?.asking == nil && kept.get() == [project.path] && merged?.result?.words == "3 passed", "And says what came of it: \(String(describing: merged?.result))")
+        state.terminals.chatMode.trust = nil
 
         // What holds the chat holds its check.
         check(state.fenceOfCheck(chat) == .open, "Nothing holds this one")
         state.network.set(chat.id, NetSwitches(blocked: true))
-        let blocked = state.fenceOfCheck(chat), alone = try NetworkBlock.profile(sockets: [])
-        check(blocked == .inside([NetworkBlock.sandbox, "-p", alone]), "Block Internet holds the check too")
+        // As the chat itself, made by the same hand: with the ports of other chats' harnesses and this Mac's own services shut. Its
+        // own harness's port too, as a check is no harness.
+        let others = HarnessPort.others.withLock { set in let was = set; set = [50_123]; return was }
+        defer { HarnessPort.others.withLock { $0 = others } }
+        guard case .inside(let around, _) = state.fenceOfCheck(chat), around.count == 3 else { return check(false, "Block Internet holds the check too") }
+        let alone = around[2], own = try NetworkBlock.environment(tool: chat.tool, switches: state.network.switches(of: chat.id), sockets: [], folder: chat.folder)[NetworkBlock.profileVariable] ?? ""
+        func lines(_ profile: String, _ start: String) -> Set<Substring> { Set(profile.split(separator: "\n").filter { $0.hasPrefix(start) }) }
+        check(around[0] == NetworkBlock.sandbox && lines(own, "(deny").isSubset(of: lines(alone, "(deny")) && lines(alone, "(allow").isSubset(of: lines(own, "(allow")) && alone.contains("50123") && own.contains("50123"),
+              "Block Internet holds the check as it holds the chat, port for port: \(lines(own, "(deny").subtracting(lines(alone, "(deny"))) \(lines(alone, "(allow").subtracting(lines(own, "(allow")))")
         state.network.set(chat.id, NetSwitches())
         let run = FenceRun(project: project.path, also: [], harness: "claude")
         chat.fence = ChatFence(run, leader: { nil })
@@ -914,6 +986,31 @@ extension Tests {
             check(done.state == .failed(9) && there(project.appendingPathComponent("inside")) && !there(out), "It writes in the project and nowhere else: \(done)")
         } else { check(false, "Kept, the check runs inside the fence: \(state.fenceOfCheck(chat))") }
 
+        // A round that ended badly out of sight, and a check that the person runs again.
+        let elsewhere = OpenChat.still(folder: project.path, model: model, phase: .ended(0))
+        state.terminals.add(elsewhere)
+        state.setFence(project.path, Fence.Setting(.off))
+        try store.assign(project.path, check: ProjectCheck(command: "sh check.sh", tries: 3))
+        try "echo '1 failed'; exit 1".write(to: project.appendingPathComponent("check.sh"), atomically: true, encoding: .utf8)
+        chat.chatMode.trust = ChatFolderGate(ask: { _, _ in nil }, keep: { _ in })
+        try await conversation.send("Mend it")
+        _ = await until(.seconds(120)) { conversation.busy }
+        await engine.say(.turnDiff(diff))
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until(.seconds(120)) { conversation.busy && checker.banner?.action == .stop }, "It failed, and went back")
+        state.terminals.show(elsewhere)
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until(.seconds(120)) { chat.trouble != nil } && chat.attention && chat.call?.headline == "Stopped: the chat changed nothing" && checker.loop.end == .unchanged,
+              "Nobody looked, and the chat's row says why it stopped: \(String(describing: chat.trouble)) \(chat.attention)")
+        state.terminals.show(chat)
+        try "echo '3 passed'".write(to: project.appendingPathComponent("check.sh"), atomically: true, encoding: .utf8)
+        state.runCheck(chat)
+        check(await until(.seconds(120)) { !checker.running } && checker.runs.values.contains { $0.state == .passed } && chat.trouble == nil && checker.banner == nil, "Run by hand it passed, and the row's red words are gone")
+        state.terminals.close(elsewhere)
+        try store.assign(project.path, check: saved)
+        state.setFence(project.path, Fence.Setting(.keep))
+        let before = checker.runs.count
+
         // Removed: the row says Off, and nothing runs any more, by hand neither.
         state.showCheck(project.path)
         check(state.checkEditor?.kept == true && state.checkEditor?.command == saved.command, "The sheet has what is saved, and says that the project is kept")
@@ -924,7 +1021,7 @@ extension Tests {
         await engine.say(.turnDiff(diff))
         await engine.say(.turnEnded(.endTurn, usage: nil))
         _ = await until(.seconds(120)) { !conversation.busy }
-        check(checker.runs.count == 1 && !checker.running, "No turn is checked after that")
+        check(checker.runs.count == before && !checker.running, "No turn is checked after that")
         let gone = conversation.checker
         state.terminals.close(chat)
         check(gone?.ready == false, "A closed chat runs none")
@@ -998,6 +1095,23 @@ extension Tests {
         check(await until(.seconds(120)) { one.checker.resting } && one.checker.runs["c"] == nil && !there(one.folder.appendingPathComponent("early")), "No check of a turn that another message has followed")
         one.checker.turnEnded(.init(id: "d", stop: .endTurn)) { [] }
         check(await until(.seconds(120)) { one.checker.runs["d"]?.state == .passed }, "But after the next one")
+
+        // The harness says the turns again under other ids, as Pi does when it starts again.
+        one = try chat(tries: 3)
+        one.checker.personSent()
+        one.answer("exit 1")
+        check(await until(.seconds(120)) { one.messages.count == 1 }, "Sent")
+        one.checker.renamed(["t1": "p1", "u1": "v1"])
+        check(one.checker.runs["t1"] == nil && one.checker.runs["p1"]?.failed == true && one.checker.newest == "p1" && one.checker.banner?.action == .stop && !one.checker.opens("p1"), "The line goes with its turn")
+        try? fm.removeItem(at: one.folder.appendingPathComponent("here"))
+        one.answer("touch here; while [ ! -e go ]; do sleep 0.05; done; exit 0")
+        check(await until(.seconds(120)) { there(one.folder.appendingPathComponent("here")) }, "It runs")
+        one.checker.renamed(["p1": "q1", "t2": "q2"])
+        try "".write(to: one.folder.appendingPathComponent("go"), atomically: true, encoding: .utf8)
+        check(await one.rest() && one.checker.runs["q2"]?.state == .passed && one.checker.runs.count == 2 && one.pictures == ["t1", "q2"], "Also of a check that was at work: \(one.checker.runs.keys.sorted()) \(one.pictures)")
+        // By hand nothing is added to the turn: what has changed since may be the person's.
+        one.checker.run(on: "q2")
+        check(await one.rest() && one.pictures == ["t1", "q2"], "Run Again takes no picture: \(one.pictures)")
 
         // Switched off, taken away, made up by hand.
         for none in [ProjectCheck(command: "touch ran", on: false), nil, ProjectCheck(command: "touch ran", minutes: 3)] as [ProjectCheck?] {
@@ -1096,7 +1210,31 @@ extension Tests {
         one.checker.personSent()
         one.held = .typing
         one.answer("exit 1")
-        check(await one.rest() && one.messages.isEmpty && one.checker.opens("t1") && one.settled == [nil], "Nothing goes past a person who is writing")
+        check(await one.rest() && one.messages.isEmpty && one.checker.opens("t1") && one.settled == [.typing] && one.checker.banner == nil, "Nothing goes past a person who is writing")
+        check(one.checker.call(.typing) == ChatCall(headline: "sh check.sh failed", stopped: true) && one.checker.call(.stopped) == nil, "And who isn't looking is not told that it is done")
+
+        // The model answers a failure and changes nothing: the round is over, and says so.
+        one = try chat(tries: 3)
+        one.checker.personSent()
+        one.answer("echo one; exit 1")
+        check(await until(.seconds(120)) { one.messages.count == 1 }, "Sent")
+        check(one.checker.turnEnded(.init(id: "idle", stop: .endTurn)) { [] }, "Its end waits until it is known what it changed")
+        check(await until(.seconds(120)) { one.checker.resting } && one.settled == [.unchanged] && one.messages.count == 1 && one.checker.runs["idle"] == nil, "Nothing: no check, and no more tries: \(one.settled)")
+        check(one.checker.banner == .init(title: "Stopped: the chat changed nothing", text: "The last failure stands. Tell the chat what you know about it.", warning: true, action: .sendBack)
+              && one.checker.call(.unchanged) == ChatCall(headline: "Stopped: the chat changed nothing", stopped: true), "The banner says why: \(String(describing: one.checker.banner))")
+        check(!one.checker.sends && one.checker.acts("t1"), "The banner has Send Failure Back, and the line does not say it again")
+        one.checker.putAway()
+        check(one.checker.sends, "Without the banner the line has it")
+        one.checker.sendBack()
+        check(await until(.seconds(120)) { one.messages.count == 2 } && one.checker.banner?.text == "Try 1 of 3", "And Send Failure Back goes on")
+        // Without a round there is nothing to say of such a turn, also where an older one failed.
+        one = try chat(tries: 0)
+        one.checker.personSent()
+        one.answer("exit 1")
+        check(await one.rest() && one.run?.failed == true, "It failed")
+        one.checker.personSent()
+        one.checker.turnEnded(.init(id: "idle", stop: .endTurn)) { [] }
+        check(await until(.seconds(120)) { one.checker.resting } && one.checker.banner == nil && one.settled.isEmpty, "A question after a failure ends as any turn: \(one.settled)")
 
         // Stop: the check's, the banner's while the model works, the turn's own.
         one = try chat(tries: 3)
@@ -1104,7 +1242,7 @@ extension Tests {
         one.answer(waits)
         check(await reached(one), "It runs")
         one.checker.stopRun()
-        check(await one.rest() && one.run?.state == .stopped(.person) && one.messages.isEmpty && one.settled == [nil], "Stopped by the person")
+        check(await one.rest() && one.run?.state == .stopped(.person) && one.messages.isEmpty && one.settled == [.stopped] && one.checker.call(.stopped) == nil, "Stopped by the person")
         for (name, stop, end) in [("the banner's", { $0.checker.stopLoop(); _ = $0.answer("echo x; exit 1", stop: .cancelled) }, CheckLoop.End.stopped),
                                   ("the turn's", { _ = $0.answer("echo x; exit 1", stop: .cancelled) }, .stopped),
                                   ("an error", { _ = $0.answer("echo x; exit 1", stop: .error("x")) }, .turnFailed),
@@ -1116,7 +1254,7 @@ extension Tests {
             one.answer("echo one; exit 1")
             check(await until(.seconds(120)) { one.messages.count == 1 } && one.checker.loop.going, "Sent")
             stop(one)
-            check(await one.rest() && one.messages.count == 1 && one.checker.loop.end == end && !one.checker.loop.going && one.checker.banner == nil && one.interrupts == (name == "the banner's" ? 1 : 0),
+            check(await one.rest() && one.messages.count == 1 && one.checker.loop.end == end && !one.checker.loop.going && (one.checker.banner != nil) == (end == .unchanged) && one.interrupts == (name == "the banner's" ? 1 : 0),
                   "The loop ends with \(name): \(String(describing: one.checker.loop.end))")
         }
         // The banner's, while the check runs.
@@ -1133,7 +1271,7 @@ extension Tests {
         one = try chat(tries: 3, limit: .milliseconds(300))
         one.checker.personSent()
         one.answer("while :; do sleep 0.1; done")
-        check(await one.rest() && one.run?.state == .late && one.messages.isEmpty && one.settled == [nil], "Out of time: \(String(describing: one.run))")
+        check(await one.rest() && one.run?.state == .late && one.messages.isEmpty && one.settled == [.late] && one.checker.call(.late) == ChatCall(headline: "sh check.sh gave no answer", stopped: true), "Out of time: \(String(describing: one.run))")
         one = try chat(tries: 3, command: "no-such-program-here")
         one.checker.personSent()
         one.answer()
@@ -1194,6 +1332,19 @@ extension Tests {
         trusted = false
         sheet.tryNow()
         check(await until(.seconds(120)) { !sheet.trying } && sheet.result?.state == .unstarted(.untrusted) && !there(marker), "Try Now runs nothing in a folder that is not trusted")
+        // Where a chat would ask, Try Now asks. Not Now runs nothing, and Trust and Try runs it.
+        let question = ChatFolderTrust(harness: "claude", folder: place.path, found: [".mcp.json"]), kept = Shared<[ChatFolderTrust]>([])
+        sheet = CheckEditor(path: place.path, saved: ProjectCheck(command: "touch asked"), port: .init(trusted: { !kept.get().isEmpty }, fence: { .open }, runner: runner(root),
+                                                                                                       question: { question }, trust: { trust in kept.update { $0.append(trust) } }))
+        sheet.tryNow()
+        check(sheet.asking == question && !sheet.trying && sheet.result == nil && kept.get().isEmpty, "It asks first")
+        sheet.putOff()
+        check(sheet.asking == nil && !sheet.trying && !there(place.appendingPathComponent("asked")) && kept.get().isEmpty, "Not Now")
+        sheet.trustAndTry()
+        check(!sheet.trying && kept.get().isEmpty, "A yes to nothing is none")
+        sheet.tryNow()
+        sheet.trustAndTry()
+        check(await until(.seconds(120)) { !sheet.trying } && sheet.result?.state == .passed && there(place.appendingPathComponent("asked")) && kept.get() == [question], "Trust and Try")
         trusted = true
         sheet = editor(ProjectCheck(command: "touch ran", on: false, minutes: 15, tries: 5), fence: .unproved("x"))
         check(sheet.minutes == 15 && sheet.sends && sheet.tries == 5 && sheet.check == ProjectCheck(command: "touch ran", minutes: 15, tries: 5), "It opens with what is saved")
@@ -1210,3 +1361,9 @@ extension Tests {
 @MainActor private final class CheckLine { var facts: [ChatTurns.Fact] = [] }
 /// The program of a conversation: each start after a loss has one of its own.
 @MainActor private final class CheckEngines { var now = FakeChatEngine() }
+/// The programs of a conversation, one for each start.
+@MainActor private final class CheckStarts {
+    private var list: [any ChatEngine]
+    init(_ list: [any ChatEngine]) { self.list = list }
+    func next() -> any ChatEngine { list.count > 1 ? list.removeFirst() : list[0] }
+}

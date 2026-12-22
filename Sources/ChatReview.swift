@@ -340,7 +340,7 @@ struct ChatChangesStrip: View {
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
         .chatStripCard()
         .accessibilityElement(children: .combine)
-        .sheet(isPresented: $reviewing) {
+        .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
             ChatReviewSheet(state: state, conversation: conversation)
         }
     }
@@ -420,6 +420,9 @@ struct ChatReviewSheet: View {
                 Spacer()
                 if inside.count > 1 {
                     Button("Revert All…") { asking = .all }
+                }
+                if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
+                    GitCommitButton(desk: state.git, chat: state.gitChat(chat), leave: { dismiss() })
                 }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }

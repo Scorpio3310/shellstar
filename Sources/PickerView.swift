@@ -96,6 +96,7 @@ struct PickerView: View {
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
+        .gitDesk(state.git)
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
         // Shown again, by the person or by `SidebarRoom`, the sidebar is the person's to hide.
         .onChange(of: state.columns) { _, columns in if columns != .detailOnly { sidebarGaveWay = false } }

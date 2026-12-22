@@ -145,6 +145,8 @@ final class ChatSessionController {
     /// end for each. A turn that begins by itself, as a queued message's at a turn's end, leaves the column where the
     /// person reads, unless it keeps to its end.
     var sends = 0
+    /// How many of those were a message that waited already, sent on with Send Anyway: no words of the person's own.
+    @ObservationIgnored var passes = 0
     /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
     /// for it in the queue (see `submit`).
     @ObservationIgnored var opening = false
@@ -715,9 +717,9 @@ final class ChatSessionController {
         return nil
     }
     /// Sends a failure back, as any message goes: while another chat has the engine it stands in the queue. Only to the
-    /// program that runs: a check starts no harness.
-    func sendCheck(_ text: String) async -> Bool {
-        guard phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
+    /// program that runs, as a check starts no harness, unless the person `asked`.
+    func sendCheck(_ text: String, asked: Bool) async -> Bool {
+        guard asked || phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
         do { try await send(text) } catch { return false }
         return true
     }

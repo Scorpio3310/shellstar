@@ -622,7 +622,7 @@ extension Tests {
     @MainActor private final class Chat {
         var check: ProjectCheck?
         var trusted = true, busy = false, fence = CheckFence.open, held: CheckLoop.Hold?, sends = true
-        var messages: [String] = [], interrupts = 0, settled: [CheckLoop.End?] = [], pictures: [String] = []
+        var messages: [String] = [], hands = 0, interrupts = 0, settled: [CheckLoop.End?] = [], pictures: [String] = []
         let folder: URL
         private(set) var checker: ChatChecker!
         private var turn = 0
@@ -631,7 +631,7 @@ extension Tests {
             self.check = check
             checker = ChatChecker(port: .init(check: { [unowned self] in self.check }, folder: { folder.path }, trusted: { [unowned self] in trusted },
                                               fence: { [unowned self] in fence }, busy: { [unowned self] in busy }, held: { [unowned self] in held },
-                                              send: { [unowned self] in messages.append($0); return sends }, interrupt: { [unowned self] in interrupts += 1 },
+                                              send: { [unowned self] text, asked in messages.append(text); hands += asked ? 1 : 0; return sends }, interrupt: { [unowned self] in interrupts += 1 },
                                               after: { [unowned self] in pictures.append($0) }, settled: { [unowned self] in settled.append($0) }), runner: runner)
         }
         var last: String { "t\(turn)" }
@@ -649,17 +649,18 @@ extension Tests {
     /// A conversation with a program that plays its part, real pictures of the folder, and a check wired as the app wires it
     /// (`PickerState.checker(for:_:)`). What a turn changes, a command of the harness's changed: the harness says nothing of it.
     private static func checkConversation(_ root: URL) async throws {
-        let place = try folder(root, "conversation/project", ["a.ts": "1\n", "check.sh": "exit 0\n"]), fake = FakeChatEngine()
+        let place = try folder(root, "conversation/project", ["a.ts": "1\n", "check.sh": "exit 0\n"]), engines = CheckEngines()
+        var fake: FakeChatEngine { engines.now }
         var limits = UndoLimits()
         limits.message = .seconds(120); limits.later = .seconds(120)
         let base = root.appendingPathComponent("conversation"), keeper = UndoKeeper(base.appendingPathComponent("Undo"), limits: limits, tools: UndoFuzz.tools(base))
-        let chat = ChatSessionController(harness: "claude", folder: place.path, model: "m", permission: .ask, copies: keeper) { _ in fake }
+        let chat = ChatSessionController(harness: "claude", folder: place.path, model: "m", permission: .ask, copies: keeper) { _ in engines.now }
         var told: [ChatSessionController.Update] = [], project = ProjectCheck(command: "sh check.sh", tries: 3)
         chat.heard = { told.append($0) }
         let runner = runner(root)
         chat.checking = { [unowned chat] in
             ChatChecker(port: .init(check: { project }, folder: { place.path }, trusted: { true }, fence: { .open }, busy: { [unowned chat] in chat.busy },
-                                    held: { [unowned chat] in chat.holdsCheck(stuck: false) }, send: { [unowned chat] in await chat.sendCheck($0) },
+                                    held: { [unowned chat] in chat.holdsCheck(stuck: false) }, send: { [unowned chat] in await chat.sendCheck($0, asked: $1) },
                                     interrupt: { [unowned chat] in Task { await chat.stop() } }, after: { [unowned chat] in _ = await chat.undo.extend($0) },
                                     settled: { [unowned chat] in chat.checkSettled($0) }), runner: runner)
         }
@@ -687,7 +688,9 @@ extension Tests {
         check(await until(.seconds(120)) { chat.turns.count == 2 } && ends().isEmpty, "What a command changed is checked, the failure went back by itself, and nobody was told that the turn ended: \(told)")
         check(checker.banner?.text == "Try 1 of 3" && checker.runs[first]?.failed == true && ChatDockNotice.allCases.contains(.check), "The banner counts: \(String(describing: checker.banner))")
         check(chat.undo.turns[first]?.files.map(\.shown).contains("coverage.txt") == true, "What the check wrote belongs to the turn: \(chat.undo.turns[first]?.files.map(\.shown) ?? [])")
-        let message = chat.turns.last?.items.lazy.compactMap { if case .user(let message) = $0.content { message.text } else { nil } }.first ?? ""
+        func opened() -> String { chat.turns.last?.items.lazy.compactMap { if case .user(let message) = $0.content { message.text } else { nil } }.first ?? "" }
+        _ = await until(.seconds(120)) { !opened().isEmpty }
+        let message = opened()
         check(CheckMessage.isOne(message) && checker.tries(of: message).map { $0 == (1, 3) } == true, "Its message is known for the app's: \(message.prefix(60))")
         _ = try await ends { try write("check.sh", "echo '2 passed'\n") }
         check(await until(.seconds(120)) { !ends().isEmpty } && ends() == [.checked(.done, reason: nil, checker.call(.doubtful))] && checker.call(.doubtful) != nil, "The end is told once, in the loop's words: \(ends())")
@@ -776,6 +779,25 @@ extension Tests {
         check(await until(.seconds(120)) { !checker.running } && !checker.loop.going && checker.banner == nil, "The round ends with the program")
         let started = await fake.starts.count, went = await sent().count
         check(started == starts && went == all, "And nothing starts it again")
+        let sentByItself = await chat.sendCheck("x", asked: false)
+        check(!sentByItself && chat.runningEngine == nil, "No message of the app's does by itself")
+        // Or in the middle of a try, whose turn never ends.
+        project.command = "sh check.sh"
+        try write("check.sh", "echo '3 failed'; exit 1\n")
+        engines.now = FakeChatEngine()
+        told = []
+        try await chat.send("Back again")
+        check(!told.contains { if case .checked = $0 { true } else { false } }, "The end of the turn that was lost is not told later: \(told)")
+        let tried = try await ends { try write("a.ts", "9\n") }
+        check(await until(.seconds(120)) { chat.busy && checker.banner?.action == .stop } && checker.runs[tried]?.failed == true, "A failure is being worked on: \(String(describing: checker.banner))")
+        await fake.say(.ended(error: "gone"))
+        check(await until(.seconds(120)) { chat.runningEngine == nil } && !checker.loop.going && checker.banner == nil && checker.resting, "Then the round is over too")
+        // The person presses Send Failure Back: that is a message of theirs, and starts the program.
+        engines.now = FakeChatEngine()
+        checker.sendBack()
+        check(await until(.seconds(120)) { chat.busy && chat.runningEngine != nil }, "Pressed, it starts the program again")
+        chat.leave()
+        check(await until(.seconds(120)) { checker.resting } && !checker.ready && checker.banner == nil, "A chat that is left has no check any more")
         await chat.end()
         checker.close()
     }
@@ -915,7 +937,7 @@ extension Tests {
 
         // Send Failure Back, by hand.
         one.checker.sendBack()
-        check(await until { one.messages.count == 1 } && CheckMessage.isOne(one.messages[0]) && one.checker.tries(of: one.messages[0]) == nil && one.checker.banner == nil, "One message, and no loop: \(one.messages)")
+        check(await until { one.messages.count == 1 } && CheckMessage.isOne(one.messages[0]) && one.hands == 1 && one.checker.tries(of: one.messages[0]) == nil && one.checker.banner == nil, "One message, and no loop: \(one.messages)")
         check(!one.answer("echo other; exit 1"), "The end of the turn is told as ever")
         check(await one.rest() && one.run?.failed == true && one.messages.count == 1, "The next failure waits for the person")
         try "exit 0".write(to: one.folder.appendingPathComponent("check.sh"), atomically: true, encoding: .utf8)
@@ -944,6 +966,15 @@ extension Tests {
         check(await until(.seconds(120)) { one.checker.resting } && one.checker.seen?.state == .passed, "Run by hand, it has seen them")
         one.checker.undone()
         check(one.checker.resting && one.checker.seen == nil, "And not what an undo left")
+        // The person writes before it is known what the turn changed: the next turn's end sees to it.
+        files.set(nil)
+        try "touch early".write(to: one.folder.appendingPathComponent("check.sh"), atomically: true, encoding: .utf8)
+        one.checker.turnEnded(.init(id: "c", stop: .endTurn)) { await known() }
+        one.checker.personSent()
+        files.set(["a.ts"])
+        check(await until(.seconds(120)) { one.checker.resting } && one.checker.runs["c"] == nil && !there(one.folder.appendingPathComponent("early")), "No check of a turn that another message has followed")
+        one.checker.turnEnded(.init(id: "d", stop: .endTurn)) { [] }
+        check(await until(.seconds(120)) { one.checker.runs["d"]?.state == .passed }, "But after the next one")
 
         // Switched off, taken away, made up by hand.
         for none in [ProjectCheck(command: "touch ran", on: false), nil, ProjectCheck(command: "touch ran", minutes: 3)] as [ProjectCheck?] {
@@ -975,6 +1006,7 @@ extension Tests {
         one.checker.personSent()
         check(one.answer("echo a.ts is wrong; exit 1"), "The end of the turn waits to be told")
         check(await until(.seconds(120)) { one.messages.count == 1 } && one.settled.isEmpty && !one.checker.opens("t1") && !one.checker.acts("t1"), "It went back by itself, and nobody was told yet")
+        check(one.hands == 0, "Nobody asked for it")
         check(!one.checker.resting && !one.checker.running, "A failure that is worked on is not the end")
         check(one.checker.banner == .init(title: "Fixing until sh check.sh passes", text: "Try 1 of 3", action: .stop), "The banner: \(String(describing: one.checker.banner))")
         check(one.checker.tries(of: one.messages[0]).map { $0 == (1, 3) } == true && one.messages[0].contains("a.ts is wrong"), "Try 1 of 3")
@@ -1153,3 +1185,5 @@ extension Tests {
 }
 /// The chats of a line, as a check sets them.
 @MainActor private final class CheckLine { var facts: [ChatTurns.Fact] = [] }
+/// The program of a conversation: each start after a loss has one of its own.
+@MainActor private final class CheckEngines { var now = FakeChatEngine() }

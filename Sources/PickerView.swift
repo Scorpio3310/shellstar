@@ -6,8 +6,6 @@ struct PickerView: View {
     /// What the bar over a chat has room for: where the detail area is in the window, and what `HeaderRoom` found.
     @State private var detail = CGRect(x: SidebarRoom.sidebar.ideal, y: 0, width: SidebarRoom.toolbar, height: 0)
     @State private var found = HeaderRoom.Found()
-    /// The chat whose changes Review shows, asked for in the menu under its name.
-    @State private var reviewed: OpenChat.ID?
     @Environment(\.appearsActive) private var active
     /// The sidebar was hidden to make room for the chat beside its pane, and comes back by itself. See `SidebarRoom`.
     @State private var sidebarGaveWay = false
@@ -27,6 +25,7 @@ struct PickerView: View {
                 state.show(chat, focus: [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type))
                 return
             }
+            if let task = state.later.list.waiting.first(where: { SidebarRow.tag(later: $0.id) == tag }) { return state.show(task) }
             // A search finds a project by its chats too, so the project is looked up among all of them.
             guard let item = state.projects.first(where: { $0.path == tag }) else { return }
             // The list moves its own selection with the arrow keys while it has the keyboard, and they go on through it. A
@@ -58,6 +57,7 @@ struct PickerView: View {
             // An open chat brings its own terminal. Nothing here makes one or keeps one.
             Group {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
+                else if let task = state.laterTask { LaterTaskPage(state: state, id: task.id).id(task.id) }
                 else { ProjectDetail(state: state) }
             }
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -85,7 +85,7 @@ struct PickerView: View {
                     if let chat = state.terminals.shown {
                         let hub = networkHub ?? state.network
                         HeaderToolbar(state: state, chat: chat,
-                                      room: HeaderRoom.room(detail: detail, found), again: found.again, capsule: engineCapsule, networkOpen: hub.tabs.contains(chat.id), blocked: hub.blocked.contains(chat.id)) { reviewed = chat.id }
+                                      room: HeaderRoom.room(detail: detail, found), again: found.again, capsule: engineCapsule, networkOpen: hub.tabs.contains(chat.id), blocked: hub.blocked.contains(chat.id)) { state.reviewed = chat.id }
                     } else if engineCapsule {
                         // Over a project, in the middle while the engine is not ready: what is wrong, with Start or Reload.
                         ToolbarItem(placement: .status) { EngineCapsule(state: state) }
@@ -103,16 +103,25 @@ struct PickerView: View {
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
         // Commit… in it opens its own sheet once this one has gone.
-        .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewed = nil } }), onDismiss: { state.git.dismissed() }) {
+        .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { state.reviewed = nil } }), onDismiss: { state.git.dismissed() }) {
             if let reviewing { ChatReviewSheet(state: state, conversation: reviewing) }
         }
-        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck() }) {
+        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck(); state.laterBack() }) {
             if let editor = state.checkEditor {
                 CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent,
                            remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })
             }
         }
+        .sheet(item: Binding(get: { state.keeping }, set: { if $0 == nil { state.closeKeeping() } })) { editor in
+            KeepTaskSheet(editor: editor, close: { state.closeKeeping() }, openBenchmark: {
+                state.closeKeeping()
+                state.ownDesk.open()
+            })
+        }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
+        .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, actions: state.laterActions(), fixes: PickerState.laterFixes) }
+        // Asked for by a task that needs it. The list comes back after it.
+        .sheet(isPresented: $state.fencing, onDismiss: { state.show(.later) }) { FenceSheet(state: state) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
         .modifier(BlockConfirmation(state: state))
@@ -132,7 +141,7 @@ struct PickerView: View {
     }
 
     /// The conversation that Review shows. Nil once its chat is closed or in the terminal.
-    private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == reviewed }?.conversation }
+    private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == state.reviewed }?.conversation }
     /// What a look at the branch and the changes follows: which chat is shown, its replies, the window in use, and a commit.
     private var placeKey: String {
         guard let chat = state.terminals.shown else { return "" }

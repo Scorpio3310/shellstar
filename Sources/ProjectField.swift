@@ -66,7 +66,7 @@ struct ProjectFieldFoot: View {
             if let mode { ChatModeMenu(state: state, conversation: conversation, current: mode, short: room != .whole).layoutPriority(1) }
             if let branch { ProjectBranchMenu(state: state, branch: branch).layoutPriority(1) }
             Spacer(minLength: 8)
-            ChatSendButton(sending: conversation.sending, name: chat.harness.name, short: true, action: send).layoutPriority(1)
+            ChatSendButton(sending: conversation.sending, name: chat.harness.name, short: true, later: state.canRunLater(chat) ? { state.runLater(chat) } : nil, action: send).layoutPriority(1)
         }
         .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }

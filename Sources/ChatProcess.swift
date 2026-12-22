@@ -153,6 +153,7 @@ struct ChatLaunch: Equatable, Sendable {
     /// `engine` is the chat's: what goes to it is the local model's, and passes around the chat's proxy.
     /// `switches`: Block Internet and Quiet. A chat that is to be blocked and cannot be is not started.
     /// `fence`: Keep to This Folder. A launch that does not say it starts nothing in a project whose chats are to be kept.
+    /// `terminal`: the chat is shown in its terminal, not in the Chat view.
     /// The words for the harness of a chat that moved from the Chat view to its terminal, one a line: its mode and
     /// effort there (see `ChatSurface.terminalWords`). The launcher script puts them after its own.
     static let moveWordsVariable = "SHELLSTAR_MOVE_WORDS"
@@ -172,7 +173,7 @@ struct ChatLaunch: Equatable, Sendable {
 
     static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
                      engine: (any Engine)? = nil, switches: NetSwitches = NetSwitches(), words: [String] = [],
-                     first: String? = nil, fence: Fence.Word = .unsaid, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                     first: String? = nil, fence: Fence.Word = .unsaid, terminal: Bool = false, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         if fence == .unsaid, setup.kept(path) { throw Fence.Refused(errorDescription: "This chat was to be kept to its folder, and its start did not say so. Nothing was started.") }
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
@@ -185,15 +186,17 @@ struct ChatLaunch: Equatable, Sendable {
         let browsing = setup.browser(), hooking = setup.hooks()
         // Before the instructions, which tell the model of it, and the hooks, whose settings for Claude Code turn its own
         // sandbox off.
-        // The fence's words are of this start alone: `moveWords`, which the chat's next start has again, stay as they were
-        // given. Codex's sandbox must never be off in a chat that is not kept.
+        // The fence's words, and those of the person's trust in the folder, are of this start alone: `moveWords`, which the
+        // chat's next start has again, stay as they were given. Codex's sandbox must never be off in a chat that is not kept.
         var said = words, kept = false
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
             ask.offline = switches.blocked
             values[Fence.Ask.variable] = ask.words
-            said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil)
+            said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil, terminal: terminal)
             kept = true
+        } else if tool == "codex" {
+            said += CodexTrust.words(words, folder: path, kept: false, terminal: terminal) ?? []
         }
         guard said.allSatisfy(printable) else { throw LauncherError.invalid }
         if !said.isEmpty { values[moveWordsVariable] = said.joined(separator: "\n") }

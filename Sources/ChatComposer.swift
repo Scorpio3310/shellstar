@@ -200,7 +200,7 @@ struct ChatComposer: View {
                                  running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
                                  // A command does what it does at once, also while a turn runs.
                                  sending: conversation.sending.map { commands ? .send : $0 },
-                                 attach: attach, send: enter)
+                                 later: state.canRunLater(chat), attach: attach, send: enter, runLater: { state.runLater(chat) })
                     .equatable()
             }
         }
@@ -475,13 +475,16 @@ struct ChatComposerFoot: View, @MainActor Equatable {
     let mode: ChatPermissionMode?
     let running: Bool
     let sending: ChatComposerSend?
+    /// It is a new chat's first message, which can go on the list Run Later instead.
+    var later = false
     let attach: () -> Void
     let send: () -> Void
+    var runLater: () -> Void = {}
     @State private var width: CGFloat?
 
     static func == (one: ChatComposerFoot, other: ChatComposerFoot) -> Bool {
         one.state === other.state && one.chat === other.chat && one.conversation === other.conversation
-            && one.mode == other.mode && one.running == other.running && one.sending == other.sending
+            && one.mode == other.mode && one.running == other.running && one.sending == other.sending && one.later == other.later
     }
 
     /// How much of its words the foot has room for. Beside the browser the column can be 360 points wide: the mode gives
@@ -529,7 +532,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
                 // the turn they are for.
                 if running { ChatStopButton(quiet: sending != nil) { chat.interrupt() } }
                 if sending != nil || !running {
-                    ChatSendButton(sending: sending, name: chat.harness.name, short: room == .least, action: send)
+                    ChatSendButton(sending: sending, name: chat.harness.name, short: room == .least, later: later ? runLater : nil, action: send)
                 }
             }
             .layoutPriority(1)
@@ -576,30 +579,49 @@ struct ChatSendButton: View {
     let name: String
     /// Without the word, in a narrow column.
     var short = false
+    /// Puts the message on the list Run Later. Nil where that is not offered: in a chat that has begun.
+    var later: (() -> Void)?
     let action: () -> Void
     @State private var over = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                if !short, let word = sending?.word {
-                    Text(word).font(.system(size: ChatMenuLabel.size))
-                        .foregroundStyle(over ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatInk.secondary))
-                        .lineLimit(1).fixedSize()
-                }
-                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(sending != nil ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
-                    .frame(width: 26, height: 26)
-                    .background(sending != nil ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ChatColumn.well), in: Circle())
-                    .brightness(over && sending != nil ? -0.06 : 0)
+        Group {
+            if let later, sending != nil {
+                // A click sends. Held, or with the other button, it has the list too.
+                Menu { Self.choices(send: action, later: later) } label: { face } primaryAction: { action() }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .contextMenu { Self.choices(send: action, later: later) }
+            } else {
+                Button(action: action) { face }.buttonStyle(.plain)
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .onHover { over = $0 }
         .disabled(sending == nil)
-        .help((sending ?? .send).help(name))
+        .help((sending ?? .send).help(name) + (later == nil || sending == nil ? "" : ". Hold it for Run Later (⌥⌘Return)"))
         .accessibilityLabel(sending?.word ?? "Send")
+        .accessibilityActions { if let later, sending != nil { Button("Run Later", action: later) } }
+    }
+    @ViewBuilder static func choices(send: @escaping () -> Void, later: @escaping () -> Void) -> some View {
+        Button("Send", action: send)
+        Button(action: later) {
+            Text("Run Later")
+            Text("Runs tonight, or when you start the list")
+        }
+    }
+    private var face: some View {
+        HStack(spacing: 7) {
+            if !short, let word = sending?.word {
+                Text(word).font(.system(size: ChatMenuLabel.size))
+                    .foregroundStyle(over ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatInk.secondary))
+                    .lineLimit(1).fixedSize()
+            }
+            Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                .foregroundStyle(sending != nil ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+                .frame(width: 26, height: 26)
+                .background(sending != nil ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ChatColumn.well), in: Circle())
+                .brightness(over && sending != nil ? -0.06 : 0)
+        }
+        .contentShape(Rectangle())
     }
 }
 

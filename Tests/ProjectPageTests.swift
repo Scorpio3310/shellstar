@@ -476,11 +476,18 @@ extension Tests {
               "and the chat starts with it, word for word, and with its files as their paths: \(mac.first ?? "-")")
         check(state.terminals.shown?.surface == .terminal && state.terminals.shown.map { SidebarWords.title($0) } == "--Fix \"the\" total" && mac.engines.isEmpty,
               "in its terminal, under its first line")
+        // Block Internet switched in the first seconds, or Resume, begins a chat anew in which nothing was said yet.
+        func anew(_ chat: OpenChat?) async -> Bool {
+            guard let chat, case .nobody = await state.whose(chat) else { return false }
+            return true
+        }
+        check(await !anew(state.terminals.shown), "A chat that began with a message is never taken for one in which nothing was said, though its harness has no record of it yet")
         mac.open("shop")
         check(mac.words.isEmpty && state.draft?.conversation?.attachments.isEmpty == true, "What was written there is gone from the page")
         state.begin(state.draft!)
         await state.settled()
         check(await soon { state.terminals.chats.count == 2 && mac.first?.isEmpty == true }, "With nothing written the terminal opens as before")
+        check(await anew(state.terminals.shown), "and that chat may begin anew")
         // What can't be a word of the start stays.
         mac.open("shop")
         mac.words = String(repeating: "long ", count: 30_000)

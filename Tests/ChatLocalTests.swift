@@ -30,11 +30,10 @@ extension Tests {
               && ChatTurnPhase.of(doing: "Writing", engine: EngineTurnActivity(reading: reading), waiting: nil) == .writing
               && ChatTurnPhase.of(doing: "Waiting for you", engine: EngineTurnActivity(reading: reading), waiting: 9) == .other("Waiting for you"),
               "The phase: what streams first, then what the engine says, then a model asked 2 seconds ago without an answer reads its prompt")
-        check(ChatTurnPhase.reading(reading).words == "Reading your message… 40%" && ChatTurnPhase.reading(reading).share == 0.4
+        check(ChatTurnPhase.reading(reading).words == "Reading your message…" && ChatTurnPhase.reading(reading).share == 0.4
               && ChatTurnPhase.reading(reading).detail == "12,400 of 31,000 tokens read · 18,600 from the cache"
               && ChatTurnPhase.reading(nil).words == "Reading your message…" && ChatTurnPhase.loading(left: 65).words == "Loading model · about 1:05 left"
-              && ChatTurnPhase.loading(left: nil).words == "Loading model" && ChatTurnPhase.queued(3).words == "Waiting for the engine · 2 ahead"
-              && ChatTurnPhase.thinking.writes && !ChatTurnPhase.reading(nil).writes,
+              && ChatTurnPhase.loading(left: nil).words == "Loading model" && ChatTurnPhase.queued(3).words == "Waiting for the engine · 2 ahead",
               "Each phase in words, with how far the prompt is read and what the cache held")
         check(ChatPhaseLine.help(.reading(nil), waited: 25).contains("normal") && !ChatPhaseLine.help(.reading(nil), waited: 5).contains("normal"),
               "After 20 seconds of reading, the line says that a long agent prompt takes that long on a local model")

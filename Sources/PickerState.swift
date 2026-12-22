@@ -192,7 +192,7 @@ final class PickerState {
     let store: Store
     private let handoff: @MainActor ([String]) async throws -> Void
     private let chatSource: @Sendable (String) -> [Chat]
-    private let fetch: @Sendable (any Engine, String) async -> Catalog
+    let fetch: @Sendable (any Engine, String) async -> Catalog
     private let services: Services
     /// The engine of each kind, as the settings folder describes it. The checks hand in engines of their own.
     private let engines: @Sendable (EngineKind, Store) -> any Engine
@@ -272,6 +272,15 @@ final class PickerState {
         network.blocks = { [browsers] in browsers.offline = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         terminals.chatMode = countingContext(chatModeHost())
+        // The chats on one engine take turns (see ChatTurns.swift): on whichever engine a chat runs, but not with a model
+        // that the engine only passes on to another computer.
+        terminals.engine = { [weak self] chat in
+            guard let self, chat.mode != .update else { return nil }
+            let engine = chat.engine ?? self.engine
+            return self.modelHost(self.modelNames(chat), on: engine) == nil ? engine : nil
+        }
+        terminals.turns.on = { [weak self] in self?.takesTurns($0.kind) ?? true }
+        terminals.turns.ask = { [activity = services.activity] in await ChatTurns.Said(active: activity($0), places: $0.places()) }
     }
     var projects: [Project] = [] {
         // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
@@ -336,6 +345,11 @@ final class PickerState {
     private(set) var notifications = true
     /// Settings › Chats › Notice Stuck Chats.
     private(set) var noticesStuck = true
+    /// The engines whose chats don't take turns: Settings › Engine › Chats Take Turns, switched off.
+    private(set) var turnless: Set<EngineKind> = []
+    func takesTurns(_ engine: EngineKind) -> Bool { !turnless.contains(engine) }
+    /// Whether the switch is there for the engine that new projects run on: chats on another computer never wait.
+    var offersTurns: Bool { defaultEngine != .endpoint || endpoint?.loopback != false }
     /// What macOS lets the app do with notifications, as the app last read it. Unknown where there are none to
     /// give, as in the checks.
     enum NotificationLeave: Equatable { case unknown, notAsked, allowed, denied }
@@ -495,6 +509,8 @@ final class PickerState {
     /// The folder whose earlier chats the list holds, once they have been read. A list read again for the same folder
     /// keeps it meanwhile.
     private var chatsRead = ""
+    /// Whether the selected folder's earlier chats are still being read: until then an empty list says nothing about it.
+    var readingChats: Bool { !path.isEmpty && chatsRead != path }
     private var loading: Task<Void, Never>?
     /// Continue's look for the newest chat of a folder, for a harness whose own way to continue is not run.
     private var seeking: Task<Void, Never>?
@@ -884,6 +900,7 @@ final class PickerState {
         newChats = store.newChats
         notifications = store.notifications
         terminals.setNotifies(notifications)
+        turnless = store.turnless
         noticesStuck = store.noticesStuck
         noticeStuck(noticesStuck)
         if fontSaves == 0 {
@@ -1390,6 +1407,18 @@ final class PickerState {
             }
         }
     }
+    /// Settings › Engine › Chats Take Turns, for one engine. Off, what waits goes at once.
+    func setTakesTurns(_ engine: EngineKind, _ on: Bool) {
+        let previous = turnless
+        if on { turnless.remove(engine) } else { turnless.insert(engine) }
+        guard turnless != previous else { return }
+        terminals.turns.look()
+        let next = turnless
+        enqueue { [self] in
+            do { try await save { try $0.setTurnless(next) }; turnless = next; settingsNotice = "" }
+            catch { turnless = previous; settingsNotice = explain(error, "Could not save your preference.") }
+        }
+    }
     private func noticeStuck(_ on: Bool) {
         terminals.setNoticesStuck(on)
         HookWiring.setSteps(on)
@@ -1442,6 +1471,7 @@ final class PickerState {
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()
         setDefaultEngine(.standard)
+        for engine in EngineKind.allCases { setTakesTurns(engine, true) }
         // As at the first start: a Mac with Ollama alone is back on Ollama.
         Task { await settled(); await goByWhatIsThere() }
         setUpdateChecks(true)

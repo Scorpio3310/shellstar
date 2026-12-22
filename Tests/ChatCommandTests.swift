@@ -606,13 +606,36 @@ extension Tests {
             Model(id: id, alias: "", loaded: false, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, remote: remote)
         }
         state.catalog = Catalog(state: .ready, models: [model(large), model("minimax-m3:cloud", remote: "ollama.com")])
-        let open = ChatModelMenu.models(state, chat, conversation).map(\.id)
+        let open = ChatModelMenu.models(state, chat).map(\.id)
         state.network.set(chat.id, NetSwitches(blocked: true))
-        let fenced = ChatModelMenu.models(state, chat, conversation).map(\.id)
+        let fenced = ChatModelMenu.models(state, chat).map(\.id)
         state.network.set(chat.id, NetSwitches())
         check(open == [large, "minimax-m3:cloud"] && fenced == [large],
               "With Block Internet on, the chat is offered this Mac's models only: \(open), \(fenced)")
+        // Most harnesses are started with the chat's model alone and list that one: the menu has the engine's others too, which
+        // the harness then starts again on. A list of another engine's models is not the chat's.
+        let alone = FakeChatEngine(models: [ChatModelOption(id: "shellstar/" + large, name: large, engineModel: large)])
+        let ready = ChatSessionController(harness: "goose", folder: folder, model: large, session: nil) { _ in alone }
+        let goose = OpenChat.still(folder: folder, model: large, tool: "goose", mode: .new, phase: .running, activity: .idle, engine: engine)
+        goose.enterChat(ready, resting: true)
+        _ = try? await ready.ready()
+        let choices = ChatModelMenu.models(state, goose).map(\.id)
+        let elsewhere = OpenChat.still(folder: folder, model: large, tool: "goose", mode: .new, phase: .running, activity: .idle,
+                                       engine: FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .offline) }))
+        check(ready.models.map(\.engineModel) == [large] && choices == [large, "minimax-m3:cloud"] && ChatModelMenu.models(state, elsewhere).isEmpty
+              && ChatModelMenu.none(state, elsewhere).hasPrefix("Choose ") && ChatModelMenu.none(state, goose).hasSuffix("lists no models"),
+              "The model menu has the engine's models, not only the one the harness was started with, and none of another engine's: \(choices)")
         state.catalog = Catalog(state: .timeout)
+
+        // An agent may have a model by its alias, also in a chat whose engine is not the one the window lists.
+        let aliasing = PickerState(store: Store(root.appendingPathComponent("aliases")), handoff: { _ in }, chats: { _ in [] }, fetch: { asked, _ in
+            guard asked.kind == .omlx else { return Catalog(state: .ready) }
+            return Catalog(state: .ready, models: [Model(id: "canned-two", alias: "second-model", loaded: false, loading: false, favorite: false, limit: nil,
+                                                         reason: "", blocked: false, estimated: false, remote: nil)])
+        }, services: inert, engines: { _, _ in FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .ready) }) })
+        let names = await aliasing.aliases(on: FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }), for: "copilot")
+        let own = await aliasing.aliases(on: aliasing.engine, for: "copilot")
+        check(names == ["second-model": "canned-two"] && own.isEmpty, "The aliases are the chat's own engine's: \(names) \(own)")
 
         // / lists the commands; the arrows go through them, round from the first to the last, and Tab takes the name.
         let rows = ChatSlashMenu(commands: conversation.commands, query: "").rows.map(\.command.name)
@@ -655,10 +678,9 @@ extension Tests {
         window.sendEvent(key("\r", 36))
         conversation.draft = "And then this"
         let returned = await commandSoon { conversation.draft == "/hello\n\nAnd then this" }
-        check(returned && state.notice == "The conversation is open in another chat.",
-              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(state.notice)")
+        check(returned && conversation.refusal == "The conversation is open in another chat." && state.notice.isEmpty && ChatDetail.asks(state, chat),
+              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(conversation.refusal ?? "-")")
         conversation.writers = writers
-        state.notice = ""
         await typed("/comp")
         await press(enter)
         let waiting = await sent().count == 1

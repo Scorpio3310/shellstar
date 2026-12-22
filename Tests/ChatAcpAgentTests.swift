@@ -18,8 +18,8 @@ final class MadeProgram: Sendable {
         self.answer = answer
     }
 
-    /// An ACP agent that answers `initialize`, says `session` as it opens one, and `other` for the rest, true for a
-    /// request it has answered. One it hasn't is answered with nothing in it, but for a prompt, which waits.
+    /// An ACP agent that answers `initialize`, says `session` as it opens one, and `other` for the rest and for a
+    /// session it loads, true for a request it has answered. One it hasn't is answered with nothing in it, but for a prompt, which waits.
     static func acp(_ session: String, version: Int = 1, _ other: @escaping @Sendable (MadeProgram, String, AcpJSON) -> Bool = { _, _, _ in false }) -> MadeProgram {
         MadeProgram { program, line in
             guard let said = AcpJSON.parse(line) else { return }
@@ -27,7 +27,8 @@ final class MadeProgram: Sendable {
             case "initialize"?:
                 program.reply(said, #"{"protocolVersion":\#(version),"agentCapabilities":{"loadSession":true}}"#)
             case "session/new"?: program.reply(said, #"{"sessionId":"ses_1",\#(session)}"#)
-            case "session/load"?: program.reply(said, "{\(session)}")
+            case "session/load"?:
+                if !other(program, "session/load", said) { program.reply(said, "{\(session)}") }
             case let method:
                 if other(program, method ?? "", said) { return }
                 if method != nil, method != "session/prompt", said["id"] != nil { program.reply(said, "{}") }
@@ -222,12 +223,16 @@ extension Tests {
 
         // oMLX's recipe for Copilot CLI registers a model by its alias, where it has one.
         let aliased = MadeProgram.acp(asks("copilot") + "," + madeModels("omlx/fast", ["omlx/fast", "omlx/other"]))
-        let copilot = AcpEngine(harness: "copilot", aliases: { ["fast": "demo-model"] }) { _, _ in aliased.agent }
+        let asked = Mutex(0)
+        let copilot = AcpEngine(harness: "copilot", aliases: { asked.withLock { $0 += 1 }; return ["fast": "demo-model"] }) { _, _ in aliased.agent }
         let copilotWatch = AcpWatch(copilot)
         let copilotFailure = await madeFailure { try await copilot.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) }
         await copilotWatch.quiet()
         check(copilotFailure == nil && copilotWatch.models == ["demo-model"] && set(aliased).isEmpty,
               "acp: a model the agent has by its alias is the chat's: \(copilotFailure.map { "\($0)" } ?? "-") \(copilotWatch.models) \(set(aliased))")
+        let plain = await begin("opencode", MadeProgram.acp(asks("opencode") + "," + madeModels("shellstar/demo-model", ["shellstar/demo-model"])))
+        check(asked.withLock { $0 } == 1 && plain.failure == nil, "acp: the engine's aliases are asked for once, where the names differ")
+        await plain.engine.stop()
         await copilot.stop()
 
         // An agent that says no model at all runs on, and says so once.
@@ -458,6 +463,166 @@ extension Tests {
         check(over.turns.last?.stop == .cancelled && stopped.stops == 0 && !stoppedWatch.done && over.acpNotices.isEmpty,
               "acp: Stop ends such a turn and leaves the program: \(over.turns.map(\.stop)) \(stopped.stops) \(over.acpNotices.map(\.text))")
         await stoppedEngine.stop()
+    }
+
+    /// Qwen Code says twice that a task in the background is over, as a piece of the reply that follows, and in a session
+    /// read again as the person's message: the chat has it once, as a notice, and works from the moment Qwen Code goes on
+    /// (Tests/Fixtures/acp/qwen-background.jsonl).
+    static func acpBackgroundTasks() async throws {
+        let recorded = try AcpScript.programs("qwen-background").map { $0.compactMap { step -> String? in if case .agent(let line) = step { line } else { nil } } }
+        guard recorded.count == 2 else { return check(false, "acp: the recording of a task in the background has two parts") }
+        let live = recorded[0], again = recorded[1]
+        let words = "Background shell \"A canned call\" completed."
+        func texts(_ turn: ChatTurn?) -> [String] { (turn?.items ?? []).compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } } }
+        func users(_ chat: ChatTranscript) -> [String] { chat.turns.flatMap(\.items).compactMap { if case .user(let said) = $0.content { said.text } else { nil } } }
+        let program = MadeProgram.acp(AcpScript.asking("qwen")) { program, method, said in
+            guard method == "session/prompt" else { return false }
+            program.words("It runs on.")
+            program.reply(said, #"{"stopReason":"end_turn"}"#)
+            return true
+        }
+        let engine = AcpEngine(harness: "qwen", lull: .milliseconds(200)) { _, _ in program.agent }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.turns.last?.stop != nil }
+        let ends = live.firstIndex { $0.contains("background_notification_response") } ?? 0
+        for line in live[..<ends] { program.say(line) }
+        try await Task.sleep(for: .milliseconds(700))
+        let reads = watch.chat
+        check(reads.acpNotices.map(\.text) == [words] && reads.turns.count == 2 && reads.turns.last?.stop == nil && reads.session.status == .working,
+              "acp: once a task is over the chat says so once, and works while the model reads: \(reads.acpNotices.map(\.text)) \(reads.turns.count) \(reads.session.status)")
+        for line in live[ends...] { program.say(line) }
+        let over = await watch.wait { $0.turns.last?.stop != nil }
+        check(over.turns.count == 2 && texts(over.turns.last) == ["Hello from the canned model."] && texts(over.turns.first) == ["It runs on."]
+              && over.acpNotices.map(\.text) == [words] && over.session.status == .idle,
+              "acp: what Qwen Code says after it is a turn of its own, without the notice in it: \(over.turns.map(texts)) \(over.session.status)")
+        await engine.stop()
+
+        let loaded = MadeProgram.acp(AcpScript.asking("qwen")) { program, method, _ in
+            if method == "session/load" { for line in again { program.say(line) } }
+            return false
+        }
+        let reopened = AcpEngine(harness: "qwen") { _, _ in loaded.agent }
+        let reopening = AcpWatch(reopened)
+        try await reopened.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: "ses_1"))
+        await reopening.quiet()
+        let chat = reopening.chat
+        check(users(chat) == ["[bg sleep 8 && echo finished] Run it"] && chat.acpNotices.map(\.text) == [words] && chat.turns.count == 2
+              && texts(chat.turns.last) == ["Hello from the canned model."],
+              "acp: a session read again has it as a notice too, not as the person's words: \(users(chat)) \(chat.acpNotices.map(\.text)) \(chat.turns.map(texts))")
+        await reopened.stop()
+    }
+
+    /// A conversation whose last model the agent can't start now, as each says it (recorded in the VM), says how to go on.
+    static func acpEarlierModel() async throws {
+        for (harness, data, why) in [
+            ("goose", #""Failed to get provider while loading ACP session: Configuration value not found: ANTHROPIC_API_KEY""#, "Configuration value not found: ANTHROPIC_API_KEY"),
+            ("omp", #"{"details":"Could not restore model anthropic/claude-canned"}"#, "Could not restore model anthropic/claude-canned"),
+        ] {
+            let program = MadeProgram.acp(AcpScript.asking(harness)) { program, method, said in
+                guard method == "session/load" else { return false }
+                program.say(#"{"jsonrpc":"2.0","id":\#(said["id"]?.text ?? "0"),"error":{"code":-32603,"message":"Internal error","data":\#(data)}}"#)
+                return true
+            }
+            let engine = AcpEngine(harness: harness) { _, _ in program.agent }
+            let failure = await madeFailure { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: "ses_1")) }
+            let problem: ChatSetupProblem? = if case .setup(let problem)? = failure { problem } else { nil }
+            check(problem?.title == "\(Harness.named(harness).name) can’t open this conversation" && problem?.words.hasSuffix(why + ".") == true
+                  && problem?.advice.contains("terminal") == true,
+                  "acp: \(harness): a conversation on a model it can't start says how to go on: \(failure.map { "\($0)" } ?? "-")")
+            await engine.stop()
+        }
+        check(AcpHarness.earlierRefused("goose", "Session not found") == nil, "acp: another error keeps its words")
+    }
+
+    /// The model changes before the first message also where the agent keeps no session until something is said in it, as
+    /// Mistral Vibe ("Session not found", seen in the VM): there is nothing to go on with, and the chat has a new one.
+    static func acpEmptySession() async throws {
+        let programs = Mutex<[MadeProgram]>([])
+        @Sendable func program(_ model: String, session: String) -> MadeProgram {
+            MadeProgram { program, line in
+                guard let said = AcpJSON.parse(line), let method = said["method"]?.string else { return }
+                switch method {
+                case "initialize": program.reply(said, #"{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}"#)
+                case "session/new": program.reply(said, #"{"sessionId":"\#(session)",\#(AcpScript.asking("vibe", model: model))}"#)
+                case "session/load":
+                    program.say(#"{"jsonrpc":"2.0","id":\#(said["id"]?.text ?? "0"),"error":{"code":-32602,"message":"Session not found: ses_1"}}"#)
+                case "session/prompt": program.words("Hello."); program.reply(said, #"{"stopReason":"end_turn"}"#)
+                default: if said["id"] != nil { program.reply(said, "{}") }
+                }
+            }
+        }
+        let engine = AcpEngine(harness: "vibe") { start, _ in
+            programs.withLock { made in
+                made.append(program(start.model, session: "ses_\(made.count + 1)"))
+                return made[made.count - 1].agent
+            }
+        }
+        let watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        let early = await madeFailure { try await engine.setModel("demo-two") }
+        await watch.quiet()
+        check(early == nil && watch.chat.session.id == "ses_2" && watch.chat.session.model == "demo-two",
+              "acp: a model changed before the first message starts a new session where the agent kept none: \(early.map { "\($0)" } ?? "-") \(watch.chat.session.id ?? "-")")
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.turns.last?.stop != nil }
+        let late = await madeFailure { try await engine.setModel("demo-model") }
+        check(late == .refused("Session not found: ses_1") && programs.withLock { $0.count } == 3 && watch.chat.session.id == "ses_2",
+              "acp: once something is said, a session that is gone is said to be gone, not begun anew: \(late.map { "\($0)" } ?? "-")")
+        await engine.stop()
+    }
+
+    /// Of Qwen Code's two answers that are remembered, the card's is this project, and the one for every project is in its
+    /// menu, whichever comes first. The request is Qwen Code's of the VM, 21 December 2026.
+    static func acpNarrowest() async throws {
+        let project = #"{"optionId":"proceed_always_project","name":"Always Allow in project: sleep *","kind":"allow_always"}"#
+        let user = #"{"optionId":"proceed_always_user","name":"Always Allow for user: sleep *","kind":"allow_always"}"#
+        for (order, options) in [("as recorded", [project, user]), ("the other way round", [user, project])] {
+            let program = MadeProgram.acp(AcpScript.asking("qwen")) { program, method, _ in
+                guard method == "session/prompt" else { return false }
+                program.say(#"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"ses_1","options":[\#(options.joined(separator: ",")),{"optionId":"proceed_once","name":"Allow","kind":"allow_once"},{"optionId":"cancel","name":"Reject","kind":"reject_once"}],"toolCall":{"toolCallId":"call_1","status":"pending","title":"sleep 8","kind":"execute","rawInput":{"command":"sleep 8"}}}}"#)
+                return true
+            }
+            let engine = AcpEngine(harness: "qwen") { _, _ in program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            let asked = await watch.wait { $0.pendingApproval != nil }
+            guard let approval = asked.pendingApproval?.approval else { check(false, "acp: Qwen Code asks"); continue }
+            let answers = ChatApprovalWords.answers(approval, harness: "qwen")
+            check(answers.buttons.map(\.title) == ["Always Allow in This Project: sleep *", "Allow Once"] && answers.remembered?.id == "proceed_always_project"
+                  && answers.more.map(\.title) == ["Always Allow in All Projects: sleep *"],
+                  "acp: Qwen Code's card offers this project, with every project in its menu, \(order): \(answers.buttons.map(\.title)) \(answers.more.map(\.title))")
+            await engine.stop()
+        }
+    }
+
+    /// The models a conversation of Oh My Pi's ran on are named for its recipe, from its own records: a change of the
+    /// model, and each reply's (as Oh My Pi 19.7.0 wrote them in the VM).
+    static func acpEarlierModels() throws {
+        let root = fm.temporaryDirectory.appendingPathComponent("shellstar-omp-" + UUID().uuidString, isDirectory: true)
+        scratch.append(root)
+        let session = "01a29ab3-b1bf-7790-9b09-547ee60e4933", place = root.appendingPathComponent(PiStore.omp.folderName("/p"), isDirectory: true)
+        try fm.createDirectory(at: place, withIntermediateDirectories: true)
+        try Data(#"""
+            {"type":"session","version":3,"id":"01a29ab3-b1bf-7790-9b09-547ee60e4933","timestamp":"2026-12-21T22:23:17.439Z","cwd":"/p"}
+            {"type":"model_change","id":"fa556a5a","parentId":null,"timestamp":"2026-12-21T22:23:17.572Z","model":"shellstar/demo-model","resolvedModelIsFallback":false}
+            {"type":"message","id":"e1cadb75","message":{"role":"user","content":[{"type":"text","text":"Which "model" are you?"}]}}
+            {"type":"message","id":"6013827f","message":{"role":"assistant","content":[],"provider":"shellstar","model":"demo-model"}}
+            {"type":"model_change","id":"fa556a5b","model":"anthropic/claude-canned"}
+            {"type":"message","id":"6013828f","message":{"role":"assistant","content":[],"provider":"anthropic","model":"claude-canned"}}
+            {"type":"message","id":"6013829f","message":{"role":"assistant","content":[],"provider":"shellstar","model":"demo-two"}}
+            """#.utf8).write(to: place.appendingPathComponent("2026-12-21T22-23-17-439Z_" + session + ".jsonl"))
+        var places = AcpHistory.Places()
+        places.omp = root
+        func named(_ harness: String, _ session: String?, folder: String = "/p") throws -> [String: String] {
+            try AcpHarness.environment(harness, existing: [:], folder: folder, session: session, places: places)
+        }
+        let given = [Recipe.ompEarlierVariable: #"["demo-model","demo-two"]"#]
+        let here = try named("omp", session), moved = try named("omp", session, folder: "/elsewhere")
+        check(here == given && moved == given, "acp: the engine's models an earlier conversation ran on: \(here) \(moved)")
+        let none = [try named("omp", nil), try named("omp", "01a29ab3-b1bf-7790-9b09-547ee60e4934"), try named("goose", session)]
+        check(none.allSatisfy(\.isEmpty), "acp: none for a new conversation, one that isn't there, and another harness")
     }
 
     /// What the agent asked and no longer waits for leaves the chat: Hermes Agent gives up on an approval after five

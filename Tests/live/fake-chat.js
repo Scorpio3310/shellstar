@@ -30,7 +30,9 @@ function scene(body) {
     const m = messages[i];
     if (m.role === 'tool') { if (!last) last = textOf(m.content); results++; continue; }
     if (m.role === 'user') {
-      const t = textOf(m.content);
+      // Qwen Code puts its reminders into the person's message, as parts of their own before the words.
+      const parts = Array.isArray(m.content) ? m.content.filter((p) => !/^\s*<system-reminder>/.test((p && p.text) || '')) : [];
+      const t = textOf(parts.length ? parts : m.content);
       // Harness-made user messages (reminders, environment) are passed over unless they carry a keyword.
       if (!/\[(cmd|write|edit|ask|todo|think|slow)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
       prompt = t; break;
@@ -134,6 +136,10 @@ function plan(body) {
       const editor = find(list, EDITOR);
       if (read && results === 0 && t) return [{ kind: 'call', name: read.name, call, arguments: JSON.stringify(args(read, { file })) }];
       if (results >= (read && t ? 2 : 1)) return done('The edit said');
+      // Oh My Pi's edit takes one text in a form of its own.
+      if (t && (t.description || '').includes('@@:open')) {
+        return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify({ input: '@@:open ' + file + '\n@@:find\ncanned line\n@@:rep\nedited line\n' }) }];
+      }
       if (t && t.name.toLowerCase().includes('patch')) {
         const patch = '*** Begin Patch\n*** Update File: ' + file + '\n@@\n-canned line\n+edited line\n*** End Patch\n';
         return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { file, enumPick: ['replace', 'patch'], fill: EDIT_FILL, over: { input: patch, patch, patch_text: patch, patchtext: patch, diff: patch } })) }];

@@ -54,6 +54,8 @@ struct BrowserConsoleLine: Codable, Sendable, Equatable {
     /// For the page's own word that an element could not use a resource: its URL. The line a failed request
     /// gives takes the place of such a line, since it says more.
     var resource: String? = nil
+    /// The page it is of, by the tab's `generation`. Nil: the page that shows.
+    var page: Int? = nil
 }
 
 /// The web view of a tab. It tells the person's own clicks and keys from the engine's, so that the person taking
@@ -498,6 +500,8 @@ private struct Unchecked: @unchecked Sendable {
     private(set) var loading = false
     /// Raised by every main-frame commit. Refs from an older snapshot are stale.
     private(set) var generation = 0
+    /// The highest ref the pages of this tab have given: the next page counts on from it (`PageScripts.evaluator`).
+    var refs = 0
     /// Every error and exception the page has reported, so that a reply can say how many are new.
     private(set) var errorCount = 0
     /// Console lines let go since `takeConsole` because more than the limit came in.
@@ -1025,9 +1029,13 @@ private struct Unchecked: @unchecked Sendable {
         return data
     }
 
+    /// The tallest picture of a whole page, in pixels: about 3,300 tokens for a model that sees, at a laptop's width. A
+    /// table of 500 rows whole would be six times that.
+    static let tallest = 2000
+
     /// The whole page. A snapshot paints only what is in view, so WebKit draws the page as one PDF page,
     /// at the viewport's size for `vh` and with the scroll left alone, and that is made into pixels.
-    /// A page beyond 4,096 by 16,384 CSS pixels is pictured from its top left as far as that.
+    /// A page beyond 4,096 by `tallest` CSS pixels is pictured from its top left as far as that.
     private func pagePicture() async throws -> Data {
         let document: Data
         do { document = try await webView.pdf(configuration: WKPDFConfiguration()) } catch {
@@ -1038,7 +1046,7 @@ private struct Unchecked: @unchecked Sendable {
         }
         let zoom = self.zoom
         let whole = CGSize(width: page.bounds.width / zoom, height: page.bounds.height / zoom)
-        let width = max(1, min(Int(whole.width.rounded()), 4096)), height = max(1, min(Int(whole.height.rounded()), 16384))
+        let width = max(1, min(Int(whole.width.rounded()), 4096)), height = max(1, min(Int(whole.height.rounded()), Self.tallest))
         let data = Self.png(width: width, height: height) {
             NSColor.white.setFill()
             NSRect(x: 0, y: 0, width: width, height: height).fill()
@@ -1188,7 +1196,7 @@ private struct Unchecked: @unchecked Sendable {
         refused.append(url)
         if refused.count > Self.remembered { refused.removeFirst(refused.count - Self.remembered) }
         if let said = lines.lastIndex(where: { $0.resource == url }) {
-            lines[said] = BrowserConsoleLine(level: level, text: Self.clipped(text), time: lines[said].time)
+            lines[said] = BrowserConsoleLine(level: level, text: Self.clipped(text), time: lines[said].time, page: lines[said].page)
             if level != "error" && level != "exception" { errorCount -= 1 }
         } else {
             record(level, text)
@@ -1473,7 +1481,7 @@ private struct Unchecked: @unchecked Sendable {
         text.count > lineLimit ? String(text.prefix(lineLimit - 1)) + "…" : text
     }
     private func record(_ level: String, _ text: String, resource: String? = nil) {
-        lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource))
+        lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource, page: generation))
         if lines.count > Self.consoleLimit {
             droppedLines += lines.count - Self.consoleLimit
             lines.removeFirst(lines.count - Self.consoleLimit)

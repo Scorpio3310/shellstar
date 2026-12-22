@@ -5,7 +5,8 @@ import AppKit
 // open, what each tool call's line says, and what the composer and the cards send. Nothing here draws, so the checks
 // read it as it is.
 
-/// One thing in the reading column. The model's tool calls that come one after another make one group.
+/// One thing in the reading column. The model's tool calls that come one after another make one group, each with what the
+/// model thought before it and how the person answered it (see `ChatSteps`).
 enum ChatBlock: Identifiable, Equatable {
     case user(ChatItem, ChatUserMessage)
     case text(ChatItem, ChatText)
@@ -16,7 +17,7 @@ enum ChatBlock: Identifiable, Equatable {
     case plan(ChatItem, [ChatTodo])
     case notice(ChatItem, ChatNote)
     case compaction(ChatItem, ChatCompaction)
-    /// What a finished turn changed, file by file, when the harness says it as a whole or it was more than one file.
+    /// What a finished turn changed, file by file.
     case changes(turn: String, [DiffModel])
     /// A plan the model put to the person that has no card of its own: Claude Code's ExitPlanMode as its records
     /// have it, with the call, whose end says how it was answered.
@@ -28,6 +29,8 @@ enum ChatBlock: Identifiable, Equatable {
     /// What went wrong at the end of a turn: an error, a reply cut at its longest, a refusal. With the program's end,
     /// the turn is `ChatProblemCard.program` (see `ending`).
     case problem(turn: String, ChatProblem)
+    /// The line that the work of a turn folds into, once the person has moved on (see `ChatWork`).
+    case work(turn: String, ChatWork)
 
     var id: String {
         switch self {
@@ -38,6 +41,7 @@ enum ChatBlock: Identifiable, Equatable {
         case .changes(let turn, _): "changes:" + turn
         case .footer(let turn, _): "footer:" + turn
         case .problem(let turn, _): "problem:" + turn
+        case .work(let turn, _): ChatWork.id(turn)
         }
     }
 
@@ -45,6 +49,10 @@ enum ChatBlock: Identifiable, Equatable {
     struct Placed: Identifiable, Equatable {
         var block: ChatBlock
         var turn: String
+        /// The room over it (see `ChatRhythm`).
+        var above: CGFloat = 0
+        /// The turn's time is said over its answer already, by the line of its work.
+        var headed = false
         var id: String { block.id }
     }
 
@@ -55,26 +63,53 @@ enum ChatBlock: Identifiable, Equatable {
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
     /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
-    /// is not as it was is gone through again.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil) -> [Placed] {
+    /// is not as it was is gone through again. `work` says how the work of a turn that is over shows.
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil,
+                       work: (String) -> ChatWork.Shown = { _ in .whole }) -> [Placed] {
         kept?.match(folder, reverted, turns)
         var placed: [Placed] = []
+        /// A turn's first block stands from the end of the turn before it.
+        func add(_ own: [Placed]) {
+            let first = placed.count, before = placed.last.map { ChatRhythm.part($0.block) }
+            placed += own
+            if placed.count > first { placed[first].above = ChatRhythm.gap(before, ChatRhythm.part(placed[first].block)) }
+        }
         for turn in turns {
             // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
-            if let known = kept?.turns[turn.id], known.turn == turn { placed += known.placed; continue }
+            if let known = kept?.turns[turn.id], known.turn == turn { add(known.shown(work(turn.id))); continue }
             var blocks: [ChatBlock] = []
             of(turn, folder: folder, reverted: reverted, into: &blocks)
-            let own = blocks.map { Placed(block: $0, turn: turn.id) }
+            let own = ChatRhythm.placed(blocks, turn: turn.id)
             kept?.made += 1
-            // The turn that runs is another one at every word.
-            if !turn.open || turn.id != turns.last?.id { kept?.turns[turn.id] = (turn, own) }
-            placed += own
+            // The turn that runs is another one at every word, and its work stays as it is.
+            if turn.open, turn.id == turns.last?.id { add(own); continue }
+            let made = Kept.Made(turn: turn, placed: own)
+            kept?.turns[turn.id] = made
+            add(made.shown(work(turn.id)))
         }
         return placed
     }
     /// The blocks of a conversation's finished turns, as `placed` last made them.
     final class Kept {
-        fileprivate var turns: [String: (turn: ChatTurn, placed: [Placed])] = [:]
+        /// A turn's blocks, and the same with its work folded, made when that is first asked for.
+        fileprivate final class Made {
+            let turn: ChatTurn
+            let placed: [Placed]
+            private lazy var work = ChatWork.folded(placed)
+
+            init(turn: ChatTurn, placed: [Placed]) {
+                self.turn = turn
+                self.placed = placed
+            }
+            func shown(_ shown: ChatWork.Shown) -> [Placed] {
+                switch shown {
+                case .whole: placed
+                case .folded: work?.folded ?? placed
+                case .opened: work?.opened ?? placed
+                }
+            }
+        }
+        fileprivate var turns: [String: Made] = [:]
         private var folder: String?, reverted: Set<String> = []
         /// How many times a turn was gone through, for the checks.
         fileprivate(set) var made = 0
@@ -96,17 +131,41 @@ enum ChatBlock: Identifiable, Equatable {
     static let proposing = "ExitPlanMode"
 
     private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, into blocks: inout [ChatBlock]) {
-        var group: [ChatItem] = []
-        func flush() {
+        // What is thought between two calls goes with the next one, once there is one; the calls stay one group.
+        var group: [ChatItem] = [], thoughts: [ChatItem] = [], stepped = false
+        func close() {
             if !group.isEmpty { blocks.append(.tools(group)) }
             group = []
+        }
+        func flush() {
+            close()
+            for item in thoughts { if case .thinking(let thinking) = item.content { blocks.append(.thinking(item, thinking)) } }
+            thoughts = []
+            stepped = false
         }
         // A plan's call that has its card is shown by the card alone.
         let carded = Set(turn.items.compactMap { item -> String? in
             guard case .approval(let approval) = item.content, approval.plan != nil else { return nil }
             return approval.tool
         })
+        // An answered approval is a word on its call's line, and goes with it. A subagent's goes with the agent.
+        let calls = Set(turn.items.lazy.filter { $0.parent == nil && $0.isTool }.map(\.id))
+        var answers: [String: [ChatItem]] = [:], told: Set<String> = [], inner: [String: [ChatItem]] = [:]
+        // What an agent did goes with its call, whose line says its newest step and how many there were.
+        for item in turn.items where item.isTool { if let agent = item.parent, calls.contains(agent) { inner[agent, default: []].append(item) } }
         for item in turn.items {
+            guard case .approval(let approval) = item.content, !approval.pending, approval.plan == nil,
+                  let call = item.parent ?? approval.tool, calls.contains(call), !carded.contains(call) else { continue }
+            answers[call, default: []].append(item)
+            told.insert(item.id)
+        }
+        // A call whose card shows all of it has no line while it waits: the card says it.
+        for item in turn.items where item.parent == nil {
+            guard case .approval(let approval) = item.content, approval.pending, approval.plan == nil, let tool = approval.tool, calls.contains(tool),
+                  case .tool(let call)? = turn.items.last(where: { $0.id == tool })?.content, ChatApprovalWords.shows(call, of: approval) else { continue }
+            told.insert(tool)
+        }
+        for item in turn.items where !told.contains(item.id) {
             if item.parent != nil {
                 // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
                 switch item.content {
@@ -121,7 +180,13 @@ enum ChatBlock: Identifiable, Equatable {
                 if call.name == proposing, let plan = (call.arguments?["plan"] as? String), !plan.isEmpty {
                     flush(); blocks.append(.proposal(item, plan: plan, call)); continue
                 }
-                group.append(item); continue
+                group += thoughts
+                thoughts = []
+                stepped = true
+                group.append(item)
+                group += inner[item.id] ?? []
+                group += answers[item.id] ?? []
+                continue
             }
             switch item.content {
             case .user(let message):
@@ -131,9 +196,9 @@ enum ChatBlock: Identifiable, Equatable {
                 flush(); blocks.append(ChatText.isPlan(item.id) ? .planned(item, text) : .text(item, text))
             case .thinking(let thinking):
                 guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
-                flush(); blocks.append(.thinking(item, thinking))
+                if stepped { thoughts.append(item) } else { flush(); blocks.append(.thinking(item, thinking)) }
             case .approval(let approval):
-                // An approval comes after the call it is about, which then waits in its group.
+                // One that waits comes after the call it is about, or was about no call the column has.
                 flush(); blocks.append(.approval(item, approval))
             case .question(let question):
                 flush(); blocks.append(.question(item, question))
@@ -141,7 +206,7 @@ enum ChatBlock: Identifiable, Equatable {
                 guard !todos.isEmpty else { continue }
                 // A plan that changes is shown once, where it is now.
                 blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
-                flush(); blocks.append(.plan(item, todos))
+                close(); blocks.append(.plan(item, todos))
             case .notice(let note):
                 flush(); blocks.append(.notice(item, note))
             case .compaction(let compaction):
@@ -154,7 +219,7 @@ enum ChatBlock: Identifiable, Equatable {
         let files = folder.map { ChatChanges.of(turn, in: $0) } ?? ChatChanges.of(turn)
         // A file taken back in Review is no longer what the turn changed; a card left with none goes.
         let left = ChatRevert.remaining(files, reverted: reverted)
-        if turn.stop != nil, !left.isEmpty, !turn.diffs.isEmpty || files.count > 1 {
+        if turn.stop != nil, !left.isEmpty {
             blocks.append(.changes(turn: turn.id, left))
         }
         // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).
@@ -163,6 +228,56 @@ enum ChatBlock: Identifiable, Equatable {
         }
         problem(of: turn, after: &blocks)
     }
+}
+
+/// The steps of a group (`ChatBlock.tools`): each call with what goes with it.
+enum ChatSteps {
+    struct Step: Identifiable, Equatable {
+        var item: ChatItem
+        var call: ChatToolCall
+        /// What the model thought since the step before it.
+        var thoughts: [ChatItem] = []
+        /// The calls of the subagent it started.
+        var inner: [ChatToolCall] = []
+        /// How the person answered it when it asked, and what a subagent it started asked.
+        var answers: [Answer] = []
+        var id: String { item.id }
+    }
+    struct Answer: Equatable {
+        var id: String
+        var approval: ChatApproval
+        /// A subagent's, for a call inside it.
+        var inner = false
+    }
+
+    static func of(_ group: [ChatItem]) -> [Step] {
+        var steps: [Step] = [], thoughts: [ChatItem] = []
+        for item in group {
+            switch item.content {
+            case .thinking: thoughts.append(item)
+            case .tool(let call) where item.parent == nil || steps.isEmpty:
+                steps.append(Step(item: item, call: call, thoughts: thoughts))
+                thoughts = []
+            case .tool(let call): steps[steps.count - 1].inner.append(call)
+            case .approval(let approval) where !steps.isEmpty:
+                steps[steps.count - 1].answers.append(Answer(id: item.id, approval: approval, inner: item.parent != nil))
+            default: break
+            }
+        }
+        return steps
+    }
+
+    /// A thought shorter than this, between two steps, has no line of its own: it is in the step after it, opened.
+    static let brief: TimeInterval = 5
+    /// Whether a thought is that short. One that comes in or was opened is not hidden, nor one whose time nobody knows, nor
+    /// a summary, which is written to be read.
+    static func tucks(_ thinking: ChatThinking, seconds: TimeInterval?, opened: Bool) -> Bool {
+        !thinking.streaming && !opened && !ChatFolds.opensThinking(thinking) && (seconds.map { $0 < brief } ?? false)
+    }
+}
+
+private extension ChatItem {
+    var isTool: Bool { if case .tool = content { true } else { false } }
 }
 
 extension ChatText {
@@ -211,49 +326,116 @@ enum ChatCopy {
     }
 }
 
-/// What is open in the reading column. A group of tool calls has one call open at most: the one the person looks at,
-/// else the one that matters by itself (one that runs, else one that failed, else an edit). Thinking starts closed,
-/// a summary of reasoning open, and a turn's list of changes without its diffs.
+/// How far a block stands from the one before it. What belongs together is close: the steps of the work are a list, and
+/// what is said stands apart from them; a message of the person's begins the next part, with the most room over it.
+enum ChatRhythm {
+    enum Part { case person, words, step, card, foot }
+
+    static func part(_ block: ChatBlock) -> Part {
+        switch block {
+        case .user: .person
+        case .text: .words
+        case .thinking, .tools, .proposal, .notice, .work: .step
+        case .approval(_, let approval): approval.pending ? .card : .step
+        case .question(_, let question): question.pending ? .card : .step
+        case .plan, .planned, .changes, .problem, .compaction: .card
+        case .footer: .foot
+        }
+    }
+
+    static func gap(_ before: Part?, _ after: Part) -> CGFloat {
+        switch (before, after) {
+        case (nil, _), (.step, .step): 0
+        case (.foot, .person): 18
+        case (_, .person): 28
+        case (.person, _): 14
+        case (_, .foot): 6
+        case (.words, .words), (.card, .card): 10
+        default: 12
+        }
+    }
+
+    /// Gives the program's end, which comes after the turns' blocks (`ChatBlock.ending`), its room.
+    static func settle(_ placed: inout [ChatBlock.Placed]) {
+        guard placed.count > 1 else { return }
+        let last = placed.count - 1
+        if placed[last].above == 0 { placed[last].above = gap(part(placed[last - 1].block), part(placed[last].block)) }
+    }
+
+    /// The room over the line of what the turn does now: right under the steps it is the next of them.
+    static func live(after block: ChatBlock?) -> CGFloat { gap(block.map(part), .step) }
+
+    /// The turn's blocks, each with its room. A plan of steps is passed over, as it may be the one that shows over the
+    /// composer instead (`ChatSessionController.pinnedPlan`): the steps around it are one list then.
+    static func placed(_ blocks: [ChatBlock], turn: String) -> [ChatBlock.Placed] {
+        var before: Part?
+        return blocks.map { block in
+            let part = part(block), above = gap(before, part)
+            if case .plan = block {} else { before = part }
+            return ChatBlock.Placed(block: block, turn: turn, above: above)
+        }
+    }
+}
+
+/// What is open in the reading column. Every tool call is a line; one that failed opens by itself, and so does a command
+/// that runs long and prints. The person opens and closes any of them. Thinking starts closed, a summary of reasoning open, and a turn's list of changes without its
+/// diffs. Nothing closes by itself while the person may be looking at it.
 struct ChatFolds: Equatable, Sendable {
-    /// The tool call the person opened.
-    private(set) var looked: String?
-    /// Calls the person closed, which would open by themselves.
-    private(set) var shut: Set<String> = []
+    /// The calls the person opened or closed.
+    private(set) var chosen: [String: Bool] = [:]
     /// Blocks the person opened or closed against how they start.
     private(set) var flipped: Set<String> = []
+    /// The turns that ran while the column showed: what opened by itself in them stays open until the person has moved on
+    /// (`settle`).
+    private(set) var watched: Set<String> = []
 
-    /// The call that opens by itself in a group, while nobody has chosen.
-    static func standard(_ group: [ChatItem], shut: Set<String> = []) -> String? {
-        let calls = group.compactMap { item -> (String, ChatToolCall)? in
-            guard case .tool(let call) = item.content, !shut.contains(item.id) else { return nil }
-            return (item.id, call)
+    /// The calls that are open while nobody has chosen. In a turn before the person's eyes (`live`) every failure is, as
+    /// it was when it came, and every command that ran long and prints (`long`, see `ChatStepClock`). Afterwards only the
+    /// failure that still stands: a later call of its kind that went well, as a run of the tests after the fix, put the
+    /// others right.
+    static func standard(_ group: [ChatItem], live: Bool = false, long: Set<String> = []) -> Set<String> {
+        guard live else { return failure(group).map { [$0] } ?? [] }
+        return Set(group.compactMap { item in
+            guard item.parent == nil, case .tool(let call) = item.content, broke(call) || long.contains(item.id) && !call.denied, !call.output.isEmpty else { return nil }
+            return item.id
+        })
+    }
+    /// The last failure among the calls that no later call of its kind put right.
+    static func failure(_ group: [ChatItem]) -> String? { failures(group).first { !$0.output.isEmpty }?.id }
+    /// The failures that no later call of their kind put right, the last first.
+    static func failures(_ group: [ChatItem]) -> [(id: String, output: String)] {
+        var right: [ChatToolCall.Kind] = [], failures: [(id: String, output: String)] = []
+        for item in group.reversed() where item.parent == nil {
+            guard case .tool(let call) = item.content else { continue }
+            if call.status == .done { right.append(call.kind) }
+            if broke(call), !right.contains(call.kind) { failures.append((item.id, call.output)) }
         }
-        if let running = calls.last(where: { $0.1.status == .running && $0.1.kind == .execute && !$0.1.output.isEmpty }) { return running.0 }
-        // A failure shows until a later call of its kind goes well, as a run of the tests after the fix does.
-        if let failed = calls.lastIndex(where: { $0.1.status == .failed && !$0.1.denied && !$0.1.output.isEmpty }),
-           !calls[(failed + 1)...].contains(where: { $0.1.kind == calls[failed].1.kind && $0.1.status == .done }) {
-            return calls[failed].0
-        }
-        // An edit of one file shows its short diff; one of several, as Codex makes them, says its counts and opens when asked.
-        if let edit = calls.last(where: { $0.1.kind == .edit && $0.1.diffs.count == 1 && $0.1.status != .failed }) { return edit.0 }
-        return nil
+        return failures
+    }
+    /// It failed, and not because it was refused.
+    private static func broke(_ call: ChatToolCall) -> Bool { call.status == .failed && !call.denied }
+
+    func opens(_ id: String, in group: [ChatItem], live: Bool = false, long: Set<String> = []) -> Bool {
+        chosen[id] ?? Self.standard(group, live: live, long: long).contains(id)
+    }
+    /// Opens the call, or closes it. The others stay as they are.
+    mutating func toggle(_ id: String, in group: [ChatItem], live: Bool = false, long: Set<String> = []) {
+        chosen[id] = !opens(id, in: group, live: live, long: long)
     }
 
-    func opens(_ id: String, in group: [ChatItem]) -> Bool {
-        if let looked, group.contains(where: { $0.id == looked }) { return looked == id }
-        return Self.standard(group, shut: shut) == id
-    }
+    /// Has the work of a turn open under its line.
+    mutating func unfold(_ turn: String) { if !flipped.contains(ChatWork.id(turn)) { flipped.insert(ChatWork.id(turn)) } }
 
-    /// Opens the call, which closes the one open beside it, or closes it. A group the person closed something in opens
-    /// nothing by itself again.
-    mutating func toggle(_ id: String, in group: [ChatItem]) {
-        if opens(id, in: group) {
-            if looked == id { looked = nil }
-            shut.formUnion(group.map(\.id))
-        } else {
-            looked = id
-            shut.remove(id)
-        }
+    /// A turn runs before the person's eyes.
+    mutating func watch(_ turn: String) { if !watched.contains(turn) { watched.insert(turn) } }
+    /// The person's newest message, where the last turn has one.
+    static func newest(_ turns: [ChatTurn]) -> String? {
+        turns.last?.items.last { if case .user = $0.content { $0.parent == nil } else { false } }?.id
+    }
+    /// The person has moved on: they sent a message, or opened the chat again. The turn that runs (`open`) stays as it is.
+    mutating func settle(but open: String?) {
+        let left = watched.filter { $0 == open }
+        if left != watched { watched = left }
     }
 
     func shows(_ id: String, standard: Bool) -> Bool { flipped.contains(id) != standard }
@@ -312,6 +494,19 @@ struct ChatToolSummary: Equatable, Sendable {
 
 /// The words of a tool call's line.
 enum ChatToolWords {
+    /// The second line of a call that started a subagent: its newest step while it works, and what it came back with, by
+    /// its first words, once it is done. Nil for any other call.
+    static func under(_ step: ChatSteps.Step, folder: String) -> String? {
+        guard prose(step.call) || !step.inner.isEmpty else { return nil }
+        switch step.call.status {
+        case .pending, .running:
+            return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
+        case .done, .failed, .cancelled:
+            let first = step.call.output.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
+            return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
+        }
+    }
+
     /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.
     static func verb(_ call: ChatToolCall) -> String {
         // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
@@ -447,6 +642,11 @@ enum ChatToolWords {
         }
         if arguments["dangerouslyDisableSandbox"] as? Bool == true { said.append("Runs outside \(ChatApprovalWords.name(harness))’s sandbox.") }
         if arguments["run_in_background"] as? Bool == true { said.append("Keeps running in the background.") }
+        // An edit's diff has one place, and none of what a file holds that is written whole.
+        if call?.kind == .edit, arguments["replace_all"] as? Bool == true { said.append("Changes every place that has the old text.") }
+        if let diffs = call?.diffs, diffs.contains(where: \.overwritten) || call?.name == "Write" && diffs.contains(where: { !$0.created && $0.removed == 0 }) {
+            said.append("Writes the whole file, over what it holds now.")
+        }
         return said.isEmpty ? nil : said.joined(separator: " ")
     }
 }
@@ -469,7 +669,7 @@ enum ChatApprovalWords {
     }
 
     /// Whether the app knows how the harness keeps an answer that is remembered: Claude Code's, Codex's and Pi's.
-    private static func own(_ harness: String) -> Bool { ["claude", "codex", "pi"].contains(harness) }
+    static func own(_ harness: String) -> Bool { ["claude", "codex", "pi"].contains(harness) }
 
     /// What an answer that is remembered lets through, in a title's words: "This Command", "All Commands".
     static func what(_ option: ChatApproval.Option, harness: String, kind: ChatToolCall.Kind) -> String {
@@ -560,6 +760,46 @@ enum ChatApprovalWords {
         return word == "Edit" ? approval.summary : word + approval.summary.dropFirst(4)
     }
 
+    /// The files' changes that a card asks about, where it can show them whole. Nil for a file that is not text, for a
+    /// change nobody told the lines of, and for more lines than a card takes.
+    static func change(_ call: ChatToolCall?, of approval: ChatApproval) -> [DiffModel]? {
+        guard approval.kind == .edit, let call, call.kind == .edit, !call.diffs.isEmpty,
+              call.diffs.allSatisfy({ !$0.binary && !$0.hunks.isEmpty }),
+              call.diffs.reduce(0, { $0 + $1.hunks.reduce(0) { $0 + $1.lines.count } }) <= most else { return nil }
+        return call.diffs
+    }
+    /// What a card says that asks for a change it can't show whole. `beside`: the call has its line over the card.
+    static func elsewhere(_ approval: ChatApproval, call: ChatToolCall?, beside: Bool) -> String? {
+        guard approval.kind == .edit, let call, change(call, of: approval) == nil else { return nil }
+        return "This card can’t show the whole change." + (beside && ChatToolWords.opens(call) ? " Open its line above to read it." : "")
+    }
+    /// The most lines of a change that a card shows.
+    static let most = 5_000
+    /// What the input of a command's call may have for the card to show all of it: the command itself, what
+    /// `ChatToolWords.circumstances` and `purpose` say, and how long it may take.
+    private static let said: Set<String> = ["command", "description", "cwd", "dangerouslyDisableSandbox", "run_in_background", "timeout"]
+    /// Whether the card shows all of the call it asks about: then the call has no line beside it.
+    static func shows(_ call: ChatToolCall, of approval: ChatApproval) -> Bool {
+        if approval.kind == .execute, call.kind == .execute, ChatToolWords.command(call) != nil, let input = call.arguments {
+            return said.isSuperset(of: input.keys)
+        }
+        return change(call, of: approval) != nil
+    }
+
+    /// What an answered approval leaves on its call's line. Allowed once is what the line says by having run; an answer
+    /// that goes on being given is said, in short, as nothing else in the column tells of it.
+    static func mark(_ approval: ChatApproval, harness: String) -> String? {
+        switch approval.resolution {
+        case .chosen(.session): own(harness) ? "allowed for this chat" : "always allowed"
+        case .chosen(.always): "always allowed"
+        default: nil
+        }
+    }
+    /// The answer whole, for the line's help: "Allowed commands like this in this project", or the harness's own words.
+    static func answered(_ approval: ChatApproval, harness: String) -> String {
+        approval.taken?.label ?? resolved(approval, harness: harness)
+    }
+
     static func headline(_ approval: ChatApproval) -> String {
         switch approval.kind {
         case .execute: "Run this command?"
@@ -571,13 +811,15 @@ enum ChatApprovalWords {
         }
     }
 
-    /// The buttons at the right end of the card, the one that allows least last: it is the default. Two at most: of
-    /// remembering for this chat and for good, Claude Code's card offers the rule it would keep and Codex's this chat,
-    /// as each does in its terminal. The other goes in the card's menu (`more`).
+    /// The buttons at the right end of the card, the one that allows least last: it is the default. Two at most: of two
+    /// answers that are remembered, the narrower stands out and the wider goes in the card's menu (`more`), so that one
+    /// press never allows something in every project: Qwen Code's is this project, and Codex's, Mistral Vibe's and Hermes
+    /// Agent's this chat. Claude Code's wider one is for this project alone, and is the one that lasts.
     static func allowing(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
-        let all = approval.options.filter { $0 != .deny }
-        guard all.contains(.session), all.contains(.always) else { return all.reversed() }
-        return all.filter { $0 != (harness == "codex" ? .always : .session) }.reversed()
+        // The widest first, whichever the agent names first: Qwen Code names Allow Once after the ones it remembers.
+        let all = [ChatApproval.Option.always, .session, .once].filter(approval.options.contains)
+        guard all.contains(.session), all.contains(.always) else { return all }
+        return all.filter { $0 != (harness == "claude" ? .session : .always) }
     }
     static func more(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
         let shown = allowing(approval, harness: harness)
@@ -956,12 +1198,6 @@ enum ChatProgress {
         return "Working"
     }
 
-    /// "Writing · 47 tok/s · 0:41". The model's speed only while it writes or thinks.
-    static func line(_ doing: String, speed: String?, elapsed: TimeInterval?) -> String {
-        let writes = doing == "Writing" || doing == "Thinking"
-        return ([doing, writes ? speed : nil] + [elapsed.map(clock)]).compactMap { $0 }.joined(separator: " · ")
-    }
-
     /// "0:41", "12:05", "1:02:03".
     static func clock(_ seconds: TimeInterval) -> String {
         let whole = max(0, Int(seconds)), hours = whole / 3600, minutes = whole / 60 % 60, rest = whole % 60
@@ -1005,6 +1241,17 @@ struct ChatDiffLine: Equatable, Identifiable {
         }
         return (lines, max(0, total - lines.filter { $0.line != nil }.count))
     }
+
+    /// All that a card shows of a change, as text: each file's path and its lines.
+    static func whole(_ diffs: [DiffModel]) -> String { diffs.map { $0.path + "\n" + text($0) }.joined(separator: "\n") }
+
+    /// The change as text, each line behind its sign and the parts under "@@" as `diff -u` has them: what Copy copies.
+    static func text(_ diff: DiffModel) -> String {
+        diff.hunks.map { hunk in
+            let head = diff.numbered ? "@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@\n" : ""
+            return head + hunk.lines.map { ($0.kind == .added ? "+" : $0.kind == .removed ? "-" : " ") + $0.text }.joined(separator: "\n")
+        }.joined(separator: "\n")
+    }
 }
 
 extension ChatSessionController {
@@ -1013,7 +1260,7 @@ extension ChatSessionController {
     /// the conversation back to before that one (see `edit`).
     func submit() async throws {
         guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
+        var text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
         sends += 1
@@ -1031,9 +1278,11 @@ extension ChatSessionController {
             }
             // Taken out, changed or sent with Send Now meanwhile. The messages sent while it started go in the order
             // sent: the first now, the rest as a turn's queue goes, once the turn the first began has ended. Each one
-            // waited on its own, and the one that woke first was not always the first sent (QA round 4, N1).
-            guard queued.first?.id == waiting.id, !opening else { return }
-            queued.removeFirst()
+            // waited on its own, and the one that woke first was not always the first sent (QA round 4, N1). One that a
+            // quit had left in the queue goes before them: it kept this one from ever going.
+            guard queued.contains(where: { $0.id == waiting.id }), !opening else { return }
+            let first = queued.removeFirst()
+            (text, files) = (first.text, first.attachments)
             opening = true
         }
         do {
@@ -1054,7 +1303,8 @@ extension ChatSessionController {
     func enter() async throws {
         if let waiting = answering, attachments.isEmpty, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try await refuse(waiting.id, waiting.approval)
-        } else if ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
+        } else if held != nil || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
+            // Behind what waits for the engine too: it would overtake it.
             queue()
         } else {
             try await submit()
@@ -1072,7 +1322,9 @@ extension ChatSessionController {
     /// What Return does with what the composer holds now. Nothing while the folder waits for the person's trust: nothing
     /// goes before the answer.
     var sending: ChatComposerSend? {
-        folderTrust != nil ? nil : ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval)
+        guard folderTrust == nil else { return nil }
+        let does = ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval)
+        return does == .send && held != nil ? .queue : does
     }
 
     /// What the composer's field says while it is empty: what is written there answers a card that waits, or waits
@@ -1118,29 +1370,24 @@ extension ChatSessionController {
 
     /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
     /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
+    /// They wait there while another chat goes first (see ChatTurns.swift).
     func turnOver(_ stop: ChatTurn.Stop) {
         opening = false
+        line?.leave()
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
         guard !queued.isEmpty else { return }
-        var waiting = queued
         if stop == .cancelled {
             // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
-            waiting = queued.filter(\.instead)
+            let instead = queued.filter(\.instead)
             queued.removeAll(where: \.instead)
             unqueue()
-            guard !waiting.isEmpty else { return }
+            guard !instead.isEmpty else { return }
+            queued = instead
         }
-        queued = []
-        let text = waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        Task {
-            do { try await send(text, attachments: waiting.flatMap(\.attachments)) } catch {
-                queued = waiting + queued
-                unqueue()
-                // Why they did not go, where the composer has them back: another program has the conversation open.
-                if case ChatEngineError.refused(let why) = error { note(why) }
-            }
-        }
+        // The answer to a card goes on at once, as the turn would have.
+        if queued.contains(where: \.instead) { line?.pass() } else if line?.enter(self) == false { return }
+        goOn()
     }
     /// Gives every queued message back to the composer, before what it holds now.
     func unqueue() {
@@ -1188,7 +1435,12 @@ extension ChatSessionController {
         }
         guard !words.isEmpty else { return }
         feedback[id] = words
-        if transcript.openTurn == nil { try await send(words) } else { queued.append(ChatQueuedMessage(text: words, instead: true)) }
+        if transcript.openTurn == nil {
+            line?.pass()
+            try await send(words)
+        } else {
+            queued.append(ChatQueuedMessage(text: words, instead: true))
+        }
     }
 
     /// The subagent that asks for an approval or a question, by what it was set to do: "Explore agent: Find the cart's

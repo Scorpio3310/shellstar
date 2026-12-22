@@ -36,6 +36,7 @@ extension PickerState {
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
+        host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
             // Another chat that starts at this moment comes first: a launch is not asked for twice.
             _ = await self?.finished(within: .seconds(5))
@@ -60,6 +61,19 @@ extension PickerState {
         return host
     }
 
+    /// Whether nothing was ever said in a chat's conversation: the app's record, which takes in every conversation with a
+    /// message, does not have it, and its harness does not either. Mistral Vibe keeps none before the first message, and
+    /// makes the folder it keeps them in only with the first of all (Mistral Vibe 3.2, checked in the VM).
+    private func unsaid(_ chat: OpenChat, _ session: String) async -> Bool {
+        let look = stillThere, entry = ViewChat(folder: chat.folder, harness: chat.tool, session: session, title: "", time: .now)
+        guard !viewChatRecord().contains(where: entry.same) else { return false }
+        let folderless = chat.tool == "vibe"
+        return await Task.detached {
+            let found = look(entry)
+            return found == .gone || folderless && found == .unknown
+        }.value
+    }
+
     /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did. In the
     /// Chat view the conversation says that itself, over the composer, until the next turn has ended.
     func move(_ chat: OpenChat, to surface: ChatSurface) async {
@@ -68,6 +82,8 @@ extension PickerState {
         if surface == .chat, chat.surface == .terminal { await identify(chat) }
         carry(chat, to: surface)
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
+        // What was asked of the chat while it moved can be asked again now.
+        if chat.moving == nil, notice == OpenChat.stillMoving { notice = "" }
         switch outcome {
         case .refused(let reason): notice = reason
         case .switched(let note): if let note, surface == .terminal, terminals.shown === chat { notice = note }
@@ -144,6 +160,14 @@ extension PickerState {
         return chat
     }
 
+    /// The ids of an engine's models by their aliases, which an agent may have them by, as Copilot CLI has oMLX's. The
+    /// window's list is the selected project's engine's, and may not have come yet as a chat goes on: then the chat's own
+    /// engine is asked.
+    func aliases(on engine: any Engine, for tool: String) async -> [String: String] {
+        let listed = engine.identity == self.engine.identity && catalog.state == .ready ? catalog : await fetch(engine, tool)
+        return Dictionary(listed.models.filter { !$0.alias.isEmpty }.map { ($0.alias, $0.id) }) { first, _ in first }
+    }
+
     /// A new engine for a run of the chat's conversation. Its program starts as a terminal chat's does, through the
     /// launcher script, only on pipes, and gets what a terminal chat gets: the harness's hooks, the browser for agents
     /// and the chat's own proxy, with Block Internet and Quiet. The chat knows its processes by the program on pipes, as
@@ -172,13 +196,11 @@ extension PickerState {
             let run = chat.pipeRun()
             // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
-            return AcpEngine(harness: tool, aliases: { @MainActor [weak self] in
-                // The agent may have a model by its alias, as Copilot CLI has oMLX's.
-                Dictionary((self?.catalog.models ?? []).filter { !$0.alias.isEmpty }.map { ($0.alias, $0.id) }) { first, _ in first }
-            }, connect: { start, words in
+            return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, setup: setup)
-                return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder)))
+                return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder,
+                                                                                                     session: start.resume)))
             })
         case "pi":
             let run = chat.pipeRun()

@@ -148,6 +148,10 @@ extension Tests {
             check(row(name, #"{"ref":"@e12"}"#, clicked) == "Clicked | Add Mug to Cart", "\(name) reads as the browser's step: \(row(name, #"{"ref":"@e12"}"#, clicked))")
         }
         let browser = "mcp__shellstar-browser__browser_"
+        // A form in one call: its fields by name, and never what goes into them.
+        let form: [String: Any] = ["fields": ["Password": "orange-42", "Email": "a@b.c"]]
+        check(ChatMCPTool.words(browser + "fill", input: form) == ChatMCPTool.Words(verb: "Filled", title: "Email, Password")
+              && ChatMCPTool.summary(browser + "fill", input: form) == "Fill Email, Password in the browser", "A form that is filled is named by its fields, without their values")
         check(row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#) == "Opened | 127.0.0.1:5173/products"
               && row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#, "", .running) == "Opening | 127.0.0.1:5173/products"
               && row(browser + "click", #"{"ref":"@e12"}"#, "", .running) == "Clicking | e12"

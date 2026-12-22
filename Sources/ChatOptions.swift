@@ -48,15 +48,6 @@ struct ChatModelOption: Equatable, Sendable, Identifiable {
     var engineModel: String?
 
     var local: Bool { engineModel != nil }
-
-    /// The options that run on the chat's engine, and of those only the ones it lists, when it lists any.
-    static func local(_ options: [ChatModelOption], on engine: [String] = []) -> [ChatModelOption] {
-        let listed = Set(engine)
-        return options.filter { option in
-            guard let model = option.engineModel else { return false }
-            return listed.isEmpty || listed.contains(model)
-        }
-    }
 }
 
 /// One way of answering an approval that the harness offers itself, with its own words for it: ACP agents send a list
@@ -83,20 +74,23 @@ struct ChatApprovalChoice: Equatable, Sendable, Identifiable {
     var option: ChatApproval.Option
 
     /// The harness's choices as the app's options, in the order offered: allowing once is Allow Once, the first that
-    /// allows from now on is for this chat, a second one (Vibe's "Always allow") always, and every refusal is Deny.
+    /// allows from now on is for this chat, a second one (Vibe's "Always allow") or one for every project always, and every
+    /// refusal is Deny.
     static func options(_ choices: [ChatApprovalChoice]) -> [ChatApproval.Option] {
         var seen: [ChatApproval.Option] = []
         for choice in choices where !seen.contains(choice.option) { seen.append(choice.option) }
         return seen
     }
 
-    /// The app's option for each of the harness's kinds, in the order they come (see `options`).
-    static func options(for kinds: [Kind]) -> [ChatApproval.Option] {
+    /// The app's option for each of the harness's kinds, in the order they come (see `options`). `everywhere` has the
+    /// ones that are for every project by the harness's own words: one of those is never the narrower of two.
+    static func options(for kinds: [Kind], everywhere: Set<Int> = []) -> [ChatApproval.Option] {
         var always = 0
-        return kinds.map { kind in
+        return kinds.enumerated().map { index, kind in
             switch kind {
             case .allowOnce: return .once
             case .allowAlways:
+                if everywhere.contains(index) { return .always }
                 always += 1
                 return always == 1 ? .session : .always
             case .rejectOnce, .rejectAlways: return .deny

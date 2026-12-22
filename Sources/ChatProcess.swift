@@ -228,6 +228,7 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // After the hooks': OpenCode's inline configuration then has their plugin and the instructions.
         values.merge(setup.instructions(tool, path, values)) { $1 }
+        if tool == "opencode" { values.merge(OpenCodePackage.environment(folder: path, base: values)) { $1 } }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
         let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,

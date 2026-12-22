@@ -125,6 +125,8 @@ import AppKit
 
 struct MergeSheet: View {
     @Bindable var model: MergeModel
+    /// How tall it may be: as the window it hangs in.
+    var room = CGFloat.infinity
     var commit: () -> Void = {}
     var remove: () -> Void = {}
     /// The project's check in the folder that was merged into, once it was asked for.
@@ -132,6 +134,11 @@ struct MergeSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        SheetRoom(height: room) { content }
+            // A merge that has begun is seen to its end.
+            .interactiveDismissDisabled(model.busy)
+    }
+    private var content: some View {
         GitSheetFrame(title: model.title, project: model.chat.project) {
             if let says = model.says { Text(says).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             GitBox { row }
@@ -167,8 +174,6 @@ struct MergeSheet: View {
                     .modifier(GitMainButton(on: !hooked)).disabled(!model.ready)
             }
         }
-        // A merge that has begun is seen to its end.
-        .interactiveDismissDisabled(model.busy)
     }
     private var hooked: Bool { if case .hook = model.problem { true } else { false } }
     private var finished: Bool { if case .done = model.phase { true } else { false } }

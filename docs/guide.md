@@ -309,6 +309,7 @@ What it does not promise:
 - **What is blocked for the chat is blocked for its check.** It reaches what the chat reaches, by the chat's own proxy: single sites, the local network and Block Internet count for both, also in a task of Run Later and in **Run Check** after a merge. The Network page lists it under the chat. **Try Now** has no chat to ask, so where the project blocks anything it reaches this Mac alone.
 - **What isn't the code's fault is never sent back.** A worktree doesn't have what git leaves out: "node_modules isn't here", with **Take It Along**, which brings it from the project and runs the check again. A check that fails after something you blocked stopped it says **Blocked**, and over the composer stands what it couldn't reach, or that it had no internet. Shellstar can't tell whether it would have failed without that too, so look at what it printed, or allow the site on the Network page and run it again.
 - **It ends** after the minutes you chose, when you press Stop, and with the chat, together with everything it started. What it wrote itself, such as a coverage report, belongs to the turn, and **Undo** takes it back too.
+- **What came of it stands in the chat until you quit Shellstar.** It isn't kept with the chat, so after a restart the turns have no "Checked" line. **Chat › Run Check** checks the newest one again.
 - Before a commit, **Commit…** says how the last check went. After **Merge Back…**, **Run Check** runs it in the folder that was merged into, and the same sheet says what came of it.
 
 ### Run Later

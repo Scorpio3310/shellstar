@@ -719,6 +719,27 @@ extension Tests {
               "A call the records name after their tag is the same one, whatever its title: \(read.items.map(\.id))")
         check(readCalls.map(\.1.status) == [.cancelled, .done, .failed] && readCalls.map(\.1.denied) == [false, false, true],
               "A denied call said again as stopped reads Denied again, and a stopped one Stopped")
+
+        // A file that a call wrote whole: only who saw it written knows whether it was new, or what it held.
+        func wrote(_ id: String, _ diffs: [DiffModel]) -> ChatItem {
+            var call = ChatToolCall(name: "write", kind: .edit, title: "a.txt", inputState: .whole, status: .done)
+            call.diffs = diffs
+            return ChatItem(id: id, content: .tool(call))
+        }
+        func write(_ text: String, held: String? = nil, existed: Bool? = nil, at path: String = "a.txt") -> DiffModel { .writing(text, path: path, previous: held, existed: existed) }
+        func again(_ seen: [DiffModel], _ now: [DiffModel]) -> ChatToolCall? {
+            let live = [ChatTurn(id: "l", items: [asked("l-u", "Write it"), wrote("w", seen)], stop: .endTurn)], back = [ChatTurn(id: "r", items: [asked("r-u", "Write it"), wrote("pi-tool-w", now)], stop: .endTurn)]
+            return ChatSessionController.carried(live, into: back).turns[0].items.lazy.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.first
+        }
+        let long = (1 ... 30).map { "line \($0)" }, new = write("one\ntwo\n", existed: false)
+        check(again([new], [write("one\ntwo\n")]).map { ChatToolWords.verb($0) == "Added" && $0.diffs == [new] } == true, "A file the chat made stays Added when the harness starts again")
+        let edited = write(long.joined(separator: "\n"), held: long.joined(separator: "\n").replacingOccurrences(of: "line 20", with: "was 20"))
+        check(again([edited], [write(long.joined(separator: "\n"))])?.diffs == [edited] && edited.added == 1, "And one it wrote over keeps the lines that changed")
+        for (what, seen, now) in [("other words", new, write("one\nthree\n")), ("more of them", new, write("one\ntwo\nthree\n")), ("another file", new, write("one\ntwo\n", at: "b.txt")),
+                                  ("an edit in another place", edited, write((["line 0"] + long).joined(separator: "\n"))), ("one that nobody saw", write("one\ntwo\n"), write("one\ntwo\n"))] {
+            check(again([seen], [now])?.diffs == [now], "Never from \(what)")
+        }
+        check(again([write("", existed: false)], [write("")])?.diffs.first?.created == true, "An empty file that was new is Added too")
     }
 
     /// QA round 5, R1 and R2: what a quit keeps of the column's turns that the records may not, and how it goes back over

@@ -1,5 +1,7 @@
+import AppKit
 import Darwin
 import Foundation
+import SwiftUI
 import Synchronization
 
 /// The benchmark of the person's own work: what a project needs beside its git, a task made of two pictures of a project,
@@ -28,6 +30,34 @@ extension Tests {
         try ownResults()
         ownTurns()
         try await ownEditor(root)
+    }
+
+    /// The page as Open Benchmark leaves it: My Tasks in view, in a window as small as it gets that is opened by it, and in
+    /// one that was open and is scrolled to its start. Never shown.
+    private static func ownRevealed(_ model: BenchWindowModel) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        check(model.revealing, "Asked for")
+        let hosting = NSHostingView(rootView: BenchSetupView(model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: BenchWindow.minimum.width - 230, height: BenchWindow.minimum.height), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.contentView = nil; window.close() }
+        func scroller() -> NSScrollView? { hosting.descendants.lazy.compactMap { $0 as? NSScrollView }.first { ($0.documentView?.frame.height ?? 0) > 600 } }
+        func seen() -> Bool {
+            guard let place = elements(window).first(where: { $0.text.contains("My Tasks") && $0.frame.height > 0 })?.frame else { return false }
+            return window.frame.contains(place) && (scroller()?.contentView.bounds.minY ?? 0) > 100
+        }
+        func soon() async -> Bool {
+            for _ in 0 ..< 40 { try? await settle(window); if seen() { return true } }
+            return false
+        }
+        check(await soon() && !model.revealing, "Its window opens with My Tasks in view: \(scroller()?.contentView.bounds.minY ?? -1)")
+        scroller()?.contentView.scroll(to: .zero)
+        try await settle(window)
+        check(!seen(), "Scrolled back")
+        model.revealing = true
+        check(await soon(), "And goes to them again where it was open: \(scroller()?.contentView.bounds.minY ?? -1)")
     }
 
     // MARK: Helpers
@@ -610,6 +640,7 @@ extension Tests {
         model.selection = .result("x")
         OwnDesk(model: { model }, show: {}).open()
         check(model.suiteChoice == .own && model.selection == .new && model.revealing, "Open Benchmark goes to them")
+        try await ownRevealed(model)
         check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == core.tasks.first { $0.id == "py-paginate" }?.title
               && BenchGrid.name("nobody-knows", model.tasks) == "nobody-knows", "In a result they have the names that the person gave them: \(["own-1", "own-9", "py-paginate", "nobody-knows"].map { BenchGrid.name($0, model.tasks) })")
 
@@ -908,6 +939,9 @@ extension Tests {
 
     private static func ownResults() throws {
         let four = ownResult(4), six = ownResult(6)
+        var one = ownResult(1)
+        one.skipped = []
+        check(BenchFacts(result: one).facts.contains(" · 1 task · ") && BenchFacts(result: one).facts.contains("(close calls ") && !BenchFacts(result: one).facts.contains("1 tasks"), "One task is one: \(BenchFacts(result: one).facts)")
         check(four.suite.own && !benchSample().suite.own, "A result of the person's own tasks is known by its suite")
         // What a result holds is planted everywhere: were it exported as any other, it would show.
         let whole = String(decoding: try BenchArchive.encoder.encode(four), as: UTF8.self)

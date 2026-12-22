@@ -73,7 +73,7 @@ struct NetQuestion: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(14).frame(width: 268, alignment: .leading)
-        .background(TakesKeys())
+        .background(TakesKeys { enter() })
         // Ends with the view: closing the question leaves nothing behind.
         .task(id: moment) {
             guard case .tries(let scope) = moment else { return }
@@ -92,6 +92,14 @@ struct NetQuestion: View {
             if case .tries = now { AccessibilityNotification.Announcement("Trying \(NetName.cut(site))").post() } else {
                 AccessibilityNotification.Announcement(NetworkWords.question(now, site: site, whom: whom, keeps: keeps, harness: harness)).post()
             }
+        }
+    }
+    /// Return, where macOS doesn't take it to the default button by itself.
+    private func enter() {
+        switch moment {
+        case .asks: press { moment = .tries(projectOnly ? .always : .chat) }
+        case .fails(let scope, _): press { moment = .tries(scope) }
+        case .tries, .shares: break
         }
     }
     private func wide(_ title: String, _ act: @escaping () -> Void) -> some View {
@@ -131,9 +139,16 @@ extension NetworkWords {
 /// Gives the keys to the popover it stands in. One without a text field leaves them with the window behind it, so that Return
 /// would go to the message being written there.
 private struct TakesKeys: NSViewRepresentable {
+    let enter: () -> Void
     func makeNSView(context: Context) -> Taker { Taker() }
-    func updateNSView(_ view: Taker, context: Context) {}
+    func updateNSView(_ view: Taker, context: Context) { view.enter = enter }
     final class Taker: NSView {
+        var enter: () -> Void = {}
+        // Without a view that takes keys a popover has none to give them to.
+        override var acceptsFirstResponder: Bool { true }
+        override func keyDown(with event: NSEvent) {
+            if [36, 76].contains(event.keyCode), event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) { enter() } else { super.keyDown(with: event) }
+        }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window != nil else { return }
@@ -143,7 +158,10 @@ private struct TakesKeys: NSViewRepresentable {
                 for _ in 0 ..< 40 {
                     guard let window = self?.window else { return }
                     if window.isVisible, let under = window.parent {
-                        if under.isKeyWindow { window.makeKey() }
+                        if under.isKeyWindow {
+                            window.makeFirstResponder(self)
+                            window.makeKey()
+                        }
                         return
                     }
                     try? await Task.sleep(for: .milliseconds(25))

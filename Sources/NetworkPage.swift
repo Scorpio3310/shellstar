@@ -563,7 +563,7 @@ struct NetPlaceRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
-                .accessibilityLabel([NetName.cut(place.name, 80), ChatMarks.shown(place.reason)].joined(separator: ", "))
+                .accessibilityLabel([NetName.end(place.name, 80), ChatMarks.shown(place.reason)].joined(separator: ", "))
                 .accessibilityValue(Self.spoken(word, place) + (open ? ", open" : ""))
                 .accessibilityHint(open ? "Hides the details" : "Shows its connections")
                 .accessibilityAction { toggle() }

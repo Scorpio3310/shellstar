@@ -12,10 +12,9 @@ enum NetName {
         return name.unicodeScalars.map { (0x21 ... 0x7E).contains($0.value) ? String($0) : "‹U+" + String(repeating: "0", count: max(0, 4 - String($0.value, radix: 16).count)) + String($0.value, radix: 16, uppercase: true) + "›" }.joined()
     }
     /// The end of it, where it is longer: `…login.example.com.evil.net`.
-    static func cut(_ name: String, _ most: Int = 40) -> String {
-        let name = shown(name)
-        return name.count <= most ? name : "…" + name.suffix(most - 1)
-    }
+    static func cut(_ name: String, _ most: Int = 40) -> String { end(shown(name), most) }
+    /// The same of what is no program's word, such as "The model", or is shown already.
+    static func end(_ name: String, _ most: Int) -> String { name.count <= most ? name : "…" + name.suffix(most - 1) }
     /// A program's words or a tool's name, in one line and not without end.
     static func words(_ text: String, _ most: Int = 120) -> String {
         let line = ChatMarks.shown(text.prefix(most * 4).split(whereSeparator: \.isWhitespace).joined(separator: " "))

@@ -33,6 +33,8 @@ enum NetStop: String, Sendable, Codable {
     case unnamed
     /// What was sent named another site than the one asked for.
     case other
+    /// macOS, which has not been told yet that the app may reach the local network, or was told that it may not.
+    case macos
 }
 
 /// A site as the rules know it: by its name.

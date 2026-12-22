@@ -65,8 +65,8 @@ enum NetChain {
     }
 
     /// The programs from the harness down to `pid`, and the command it is part of. `harness`: the leader is the harness's own
-    /// program, and all below it is what it runs.
-    static func origin(_ pid: pid_t, leader: pid_t, table: [ProcessEntry], tool: String, harness: Bool = false) -> NetOrigin {
+    /// program, and all below it is what it runs. `called`: its name, for one that may be over by now.
+    static func origin(_ pid: pid_t, leader: pid_t, table: [ProcessEntry], tool: String, harness: Bool = false, called: String? = nil) -> NetOrigin {
         let parents = Dictionary(table.map { ($0.pid, $0.parent) }, uniquingKeysWith: { first, _ in first })
         var path: [pid_t] = []
         var current = pid
@@ -75,7 +75,14 @@ enum NetChain {
             current = parents[current] ?? 0
         }
         path.reverse()
-        let names = path.map { name(of: $0) }
+        // One that is over, and that no look saw, has no place in the tree: it is not one that has left it. Its name is all there is.
+        guard pid == leader || parents[pid] != nil else {
+            return NetOrigin(pid: pid, chain: [tool] + [called.flatMap(clean)].compactMap { $0 }.filter { $0 != tool }, command: nil)
+        }
+        let names = path.map { one in
+            let name = name(of: one)
+            return name == "?" && one == pid ? called.flatMap(clean) ?? name : name
+        }
         // The launchers above the harness go: the first other program is the harness. One that has left the chat's tree has no
         // harness above it, and all of it is what the harness ran.
         let start = harness || current != leader ? -1 : names.firstIndex { !launchers.contains($0) && $0 != helper } ?? names.count
@@ -85,6 +92,8 @@ enum NetChain {
         var shell = !harness && current != leader
         for (index, name) in names.enumerated() where index >= start {
             if index == start { continue }
+            // One between the harness and it that is over by now: a shell that ran it, far more often than anything else.
+            if name == "?", index < names.count - 1 { shell = true; continue }
             if chain.last != name || shells.contains(name) { chain.append(name) }
             if shells.contains(name) { shell = true; continue }
             if shell && command == nil { command = words(ProcessTree.arguments(of: path[index]), name: name) }

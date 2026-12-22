@@ -56,10 +56,10 @@ enum ChatColumn {
     /// The ground of output and of a diff, set into a card.
     static let inset = tone(rgb(0xF4F4F5), grey(1, 0.05))
     static let bubble = tone(rgb(0xECECEF), rgb(0x333336))
-    static let added = tone(rgb(0x196F2A), rgb(0x52CF6B))
-    static let removed = tone(rgb(0xB51C21), rgb(0xFC746D))
-    static let addedGround = tone(rgb(0x30C047, 0.13), rgb(0x30C047, 0.17))
-    static let removedGround = tone(rgb(0xFC2125, 0.11), rgb(0xFC2B2D, 0.18))
+    static let addedColor = shade(rgb(0x196F2A), rgb(0x52CF6B)), added = Color(nsColor: addedColor)
+    static let removedColor = shade(rgb(0xB51C21), rgb(0xFC746D)), removed = Color(nsColor: removedColor)
+    static let addedGroundColor = shade(rgb(0x30C047, 0.13), rgb(0x30C047, 0.17)), addedGround = Color(nsColor: addedGroundColor)
+    static let removedGroundColor = shade(rgb(0xFC2125, 0.11), rgb(0xFC2B2D, 0.18)), removedGround = Color(nsColor: removedGroundColor)
     /// A card that asks the person: the sidebar's bell's orange.
     static let asking = tone(rgb(0xFD8208), rgb(0xFD8D0E))
     static let askingGround = tone(rgb(0xFD8208, 0.06), rgb(0xFD8D0E, 0.09))
@@ -276,7 +276,7 @@ struct ChatConversationView: View {
         let undoable = conversation.undo.carded, checked = conversation.checker.map { Set($0.runs.keys) } ?? []
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
             let made = ChatBlock.placed(conversation.said, folder: conversation.folder, reverted: conversation.reverted,
-                                         undoable: undoable, checked: checked, kept: conversation.blocks, work: work)
+                                         undoable: undoable, checked: checked, emptied: conversation.emptied, kept: conversation.blocks, work: work)
             var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
                                         unfollowed: conversation.unfollowed)
             ChatRhythm.settle(&all)
@@ -848,6 +848,7 @@ struct ChatCallAsText: View {
                     Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
                         .font(type.codeFont).textSelection(.enabled)
                         .fixedSize().padding(12)
+                        .shadedSideways()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .chatInset()
@@ -1153,6 +1154,7 @@ struct ChatCodeBlock: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first, size: type.code))
                     .fixedSize().padding(.horizontal, 12).padding(.vertical, 9)
+                    .shadedSideways()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

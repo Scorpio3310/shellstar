@@ -149,6 +149,20 @@ extension Tests {
         check(try await fresh.store(bench.project).plan(third.id, said: [bench.path("a.txt")]).get().files.map(\.group) == [.since], "What the person wrote after that has changed since, and stays")
     }
 
+    /// Two copies of the app in one folder: what one took a picture of is no news to git, and has to be to the other.
+    static func undoTwice(_ root: URL) async throws {
+        let bench = try UndoBench(root, "twice"), other = TurnUndo(folder: bench.store.folder, place: bench.place, limits: bench.store.limits, tools: bench.tools)
+        try bench.write("a.txt", "1\n")
+        await bench.store.warm()
+        await other.warm()
+        try bench.write("a.txt", "mine\n")
+        await other.warm()
+        let turn = try await bench.turn { try bench.write("a.txt", "theirs\n") }
+        check(try await bench.undo(turn!).done == ["a.txt"] && bench.read("a.txt") == "mine\n", "What was written before the turn is there after an undo, though another copy of the app saw it first: \(bench.read("a.txt") ?? "nothing")")
+        let late = try await bench.turn { try bench.write("b.txt", "b\n") }
+        check(await other.turns(harness: "h", session: "s").map(\.id) == [turn!.id, late!.id], "And each copy has the turns of both")
+    }
+
     /// Many files at once, with the times the app has.
     static func undoMany(_ root: URL) async throws {
         let rounds = ProcessInfo.processInfo.environment["SHELLSTAR_UNDO_ROUNDS"].flatMap(Int.init) ?? 1

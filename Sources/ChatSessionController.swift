@@ -143,7 +143,11 @@ final class ChatSessionController {
     /// show nowhere. The column has it at its end (`said`).
     private(set) var underway: ChatUserMessage?
     /// The parts of the chat's changes the person took back, by `ChatRevert.key`: they are left out of its changes.
-    var reverted: Set<String> = []
+    /// The ones of files that the pictures have are `ChatTaken`'s.
+    var reverted: Set<String> = [] { didSet { taken = ChatTaken(reverted) } }
+    @ObservationIgnored private(set) var taken = ChatTaken()
+    /// The list of the chat's changes as it was last made (`standing`).
+    @ObservationIgnored var changeList: ChatListed?
     /// The files the person took changes back from since the last message, by their paths in the project: the next
     /// message tells the harness, which would otherwise go on from the files as it left them (see `ChatRevert.told`).
     var untold: [String] = []
@@ -1710,21 +1714,25 @@ struct ChatChanges: Equatable, Sendable {
                 files.append(diff)
                 continue
             }
-            var file = files[index]
-            file.hunks += diff.hunks
-            file.numbered = file.numbered && diff.numbered
-            file.binary = file.binary || diff.binary
-            // Written over whole once, what it held before that is not known.
-            file.overwritten = file.overwritten || diff.overwritten
-            file.deleted = diff.deleted
-            if diff.path != file.path {
-                file.oldPath = file.oldPath ?? file.path
-                file.path = diff.path
-                places[diff.path] = index
-            }
-            files[index] = file
+            if diff.path != files[index].path { places[diff.path] = index }
+            files[index] = join(files[index], diff)
         }
         return files
+    }
+    /// A file's change with the next one after it.
+    static func join(_ file: DiffModel, _ diff: DiffModel) -> DiffModel {
+        var file = file
+        file.hunks += diff.hunks
+        file.numbered = file.numbered && diff.numbered
+        file.binary = file.binary || diff.binary
+        // Written over whole once, what it held before that is not known.
+        file.overwritten = file.overwritten || diff.overwritten
+        file.deleted = diff.deleted
+        if diff.path != file.path {
+            file.oldPath = file.oldPath ?? file.path
+            file.path = diff.path
+        }
+        return file
     }
 }
 

@@ -6,7 +6,7 @@ struct Repository: Equatable {
     /// The branch, or a short commit hash when HEAD is detached.
     var branch: String
     var detached = false
-    /// The lines of `git status`: one for each changed file, and one for a new folder whatever it holds.
+    /// The lines of `git status`: one for each changed file, also for each in a new folder, as a turn's card counts them.
     /// Nil until git has answered, and for good when there is no git, or when asking it would not be
     /// safe or would give a wrong number.
     var changes: Int? = nil
@@ -139,7 +139,7 @@ enum Git {
         if let rules = text(top.appendingPathComponent(".gitattributes"), limit: 1 << 20), converts(rules) { return nil }
         return ["-C", path, "--git-dir=" + data.path, "--work-tree=" + top.path, "-c", "core.fsmonitor=false",
                 "-c", "core.attributesFile=/dev/null", "--no-optional-locks", "--attr-source=" + (GitPlace.of(path, user: user)?.emptyTree ?? emptyTree),
-                "status", "--porcelain", "--ignore-submodules=dirty", "--", "."]
+                "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."]
     }
 
     /// How many changes a folder has that are not committed. Nil when there is no git, when it must not be

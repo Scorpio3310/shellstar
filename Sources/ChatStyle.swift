@@ -37,8 +37,9 @@ enum ChatInk {
     static let criticalColor = ChatColumn.shade(NSColor(srgbRed: 0.8, green: 0.13, blue: 0.1, alpha: 1), NSColor(srgbRed: 1, green: 0.42, blue: 0.39, alpha: 1),
                                                 contrast: (NSColor(srgbRed: 0.65, green: 0.08, blue: 0.06, alpha: 1), NSColor(srgbRed: 1, green: 0.55, blue: 0.52, alpha: 1)))
     /// The numbers beside a diff's lines, which are looked up and not read: 3:1, as a sign.
-    static let number = ChatColumn.tone(NSColor(white: 0, alpha: 0.48), NSColor(white: 1, alpha: 0.45),
-                                        contrast: (NSColor(white: 0, alpha: 0.7), NSColor(white: 1, alpha: 0.75)))
+    static let number = Color(nsColor: numberColor)
+    static let numberColor = ChatColumn.shade(NSColor(white: 0, alpha: 0.48), NSColor(white: 1, alpha: 0.45),
+                                              contrast: (NSColor(white: 0, alpha: 0.7), NSColor(white: 1, alpha: 0.75)))
 }
 
 /// How a popover, a panel or the composer stands off the page: in dark a lighter ground, a light edge and a deeper

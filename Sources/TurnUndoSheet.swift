@@ -89,7 +89,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
                 if let trouble = changes.trouble { ChatUndoTrouble(words: trouble).padding(.leading, ChatStep.indent) }
                 if open {
                     ForEach(changes.rows) { row in
-                        if let diff = row.diff ?? row.kept.flatMap({ read[$0] }) { ChatDiffView(diff: diff, path: true, folder: folder) }
+                        if let diff = row.kept.flatMap({ read[$0] }) ?? row.diff { ChatDiffView(diff: diff, path: true, folder: folder) }
                     }
                 }
             }

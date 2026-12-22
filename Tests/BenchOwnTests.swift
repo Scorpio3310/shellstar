@@ -538,6 +538,17 @@ extension Tests {
         coordinator.places = { tasks in OwnPlaces.Found(all: [own.root] + tasks.map { URL(fileURLWithPath: $0.origin.project) }, tried: []) }
         let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core], state: picker, own: own)
         model.model = large
+        // As a fresh app: nobody has opened the benchmark's window or asked for a benchmark, and the first thing is a turn that
+        // is to be kept. One without words is told so before anything is looked for on the disk.
+        let fresh = AppDelegate(forceWindow: true, state: picker)
+        defer { try? fm.removeItem(at: BenchOwn.standard) }
+        let wordless = await picker.ownDesk.keep(draft(world.project, world.pictures, words: " "), CheckStop()) { _ in }
+        check(wordless == .refused(OwnRefusal(OwnFault.words)) && fresh.benchmarkWindow == nil, "The benchmark is there for it: \(wordless)")
+        fresh.benchmark().coordinator.runner = runner
+        fresh.benchmark().coordinator.places = { _ in OwnPlaces.Found(all: [world.project], tried: []) }
+        let alone = await picker.ownDesk.keep(draft(world.project, world.pictures), CheckStop()) { _ in }
+        check({ if case .kept = alone { true } else { false } }() && picker.ownDesk.count() == 1 && fresh.benchmarkWindow == nil && BenchOwn.standard.path.hasPrefix(fm.temporaryDirectory.path),
+              "Tried and kept, with no window: \(alone)")
         let without = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core], state: picker)
         check(without.ownSuite == nil && without.all.map(\.id) == ["core"] && without.choice(for: ownResult(4)) == without.defaultChoice, "A window that was given none has no such choice")
 

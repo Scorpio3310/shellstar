@@ -15,6 +15,16 @@ import Foundation
     var open: @MainActor () -> Void = {}
 }
 
+extension OwnDesk {
+    /// `model` makes the benchmark when it is first asked for. A turn is tried there, where a benchmark would check it.
+    init(model: @escaping @MainActor () -> BenchWindowModel?, show: @escaping @MainActor () -> Void) {
+        self.init(keep: { await model()?.keep($0, stop: $1, say: $2) ?? .stopped }, count: { model()?.listing.tasks.count ?? 0 }, open: {
+            if let model = model(), !model.coordinator.phase.busy { model.suiteChoice = .own }
+            show()
+        })
+    }
+}
+
 /// A turn of a chat that is to become a task: what was asked, the files from before it, and the files as it left them.
 @MainActor struct KeepTurn {
     let conversation: ChatSessionController
@@ -134,6 +144,8 @@ extension BenchWindowModel {
     /// and the other tasks.
     func keep(_ draft: OwnDraft, stop: CheckStop, say: @escaping @Sendable (OwnTrial.Step) async -> Void) async -> BenchOwn.Outcome {
         guard let own else { return .refused(OwnRefusal("Not kept", "The benchmark is not there.")) }
+        // Before anything is looked for on the disk.
+        do { try BenchOwn.sound(draft) } catch { return .refused(OwnRefusal(error)) }
         guard !ownLocked else { return .refused(OwnRefusal("Not kept: the benchmark is busy", "Try again once it is done.")) }
         trial = stop
         defer { if trial === stop { trial = nil } }

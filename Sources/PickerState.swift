@@ -341,6 +341,8 @@ final class PickerState {
             // With Local Network on it reaches the devices there, as the chat's commands do.
             browsers.near = Set($0.filter { $0.value.lan == true }.keys)
         }
+        // What the person lets through beside Block Internet opens there as well.
+        network.doors = { [browsers] in browsers.passes = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         network.serves = { [weak self] chat, run, began in
             guard let self else { return }

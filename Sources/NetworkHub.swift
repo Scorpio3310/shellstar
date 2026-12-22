@@ -263,13 +263,15 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     }
     /// What a chat's list has beside its rules: the sites that are on, and which it has from its project (see `list`).
     var listed: [UUID: ChatSites] = [:] {
-        didSet { if listed != oldValue { allowances?(listed.mapValues(\.passes)) } }
+        didSet { if listed != oldValue { allowances?(listed.mapValues(\.passes)); doors?(listed.compactMapValues { $0.passes.isEmpty ? nil : Set($0.passes.keys) }) } }
     }
     /// The chats whose programs started in the sandbox of Block Internet, for that or for their rules.
     var enclosed: Set<UUID> = []
     /// Told of the rules at once, for the chats' proxies and browsers. Set by the watch and the window.
     @ObservationIgnored var gates: (@MainActor ([UUID: NetRules]) -> Void)?
     @ObservationIgnored var walls: (@MainActor ([UUID: NetRules]) -> Void)?
+    /// Told of the sites let through beside Block Internet, for the chats' browsers. Set by the window.
+    @ObservationIgnored var doors: (@MainActor ([UUID: Set<String>]) -> Void)?
     /// A chat's rules changed: the window notes them, and starts the chat again where they don't hold for all of it yet.
     @ObservationIgnored var ruled: (@MainActor (UUID) -> Void)?
     /// Whether a chat can have none (`ruleable`). Set by the window, which knows its harness and its engine.

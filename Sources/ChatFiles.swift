@@ -171,10 +171,7 @@ enum ChatFiles {
     @MainActor static func quickLook(_ url: URL) { ChatQuickLook.shared.show(url) }
 
     /// Whether an address is a page of a server on this Mac, which the browser beside the chat opens.
-    static func local(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", let host = url.host()?.lowercased() else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1" || host == "0.0.0.0" || host.hasSuffix(".localhost")
-    }
+    static func local(_ url: URL) -> Bool { DevServerWatch.page(url) != nil }
 
     /// The path as the column shows it: in the project, from the project's folder.
     static func shown(_ url: URL, folder: String) -> String {

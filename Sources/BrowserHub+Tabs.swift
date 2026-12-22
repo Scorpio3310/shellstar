@@ -441,7 +441,7 @@ extension BrowserHub {
     /// Shift was down. It opens as the person's step.
     private func linked(_ opener: Record, _ url: URL, front: Bool) -> Bool {
         guard !barred(opener.chat, url) else {
-            refuse(opener, url, barring(opener.chat))
+            refuse(opener, url, barring(opener.chat, url))
             return false
         }
         guard roomForTab(opener.chat) else {

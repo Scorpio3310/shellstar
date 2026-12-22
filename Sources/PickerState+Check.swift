@@ -95,7 +95,7 @@ extension PickerState {
         guard setting.on else { return .open }
         let git = Fence.gitFencing(for: folder)
         do {
-            let start = try Fence.start(FencePlan(project: folder, extra: setting.also, cache: Fence.cacheFolder(for: folder, harness: "").path,
+            let start = try Fence.start(FencePlan(project: folder, extra: setting.also, cache: Fence.cacheFolder(for: folder, harness: "").path, short: Fence.shortRoot.path,
                                                   tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree))
             return .inside([Fence.sandbox, "-p", start.profile], environment: start.environment)
         } catch { return .unproved(error.localizedDescription) }

@@ -691,10 +691,9 @@ extension Tests {
         window.sendEvent(key("\r", 36))
         conversation.draft = "And then this"
         let returned = await commandSoon { conversation.draft == "/hello\n\nAnd then this" }
-        check(returned && state.notice == "The conversation is open in another chat.",
-              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(state.notice)")
+        check(returned && conversation.refusal == "The conversation is open in another chat." && state.notice.isEmpty && ChatDetail.asks(state, chat),
+              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(conversation.refusal ?? "-")")
         conversation.writers = writers
-        state.notice = ""
         await typed("/comp")
         await press(enter)
         let waiting = await sent().count == 1

@@ -318,13 +318,12 @@ struct ChatComposer: View {
         }
     }
 
-    /// Runs what a command does. What fails goes back into the field, before what is written there since, and the notice
-    /// line says why.
+    /// Runs what a command does. What fails goes back into the field, before what is written there since, and the line
+    /// under the chat says why.
     private func act(_ command: ChatCommand, _ words: String, _ work: @escaping @MainActor () async throws -> Void) {
         Task {
-            do { try await work() } catch {
+            if await !conversation.asked(work) {
                 conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
-                state.notice = chatWords(error)
             }
         }
     }
@@ -335,7 +334,7 @@ struct ChatComposer: View {
         // The move would stop the reply that is being written. The command waits in the field.
         if chat.replying, let conversation = chat.conversation {
             conversation.draft = [line, conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            state.notice = "This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended."
+            conversation.refuse("This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended.")
             return
         }
         await state.move(chat, to: .terminal)
@@ -364,17 +363,11 @@ struct ChatComposer: View {
             perform(command, arguments: typed.arguments)
             return
         }
-        Task {
-            do { try await conversation.enter() } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
+        Task { await conversation.asked { try await conversation.enter() } }
     }
 
     private func sendNow(_ id: UUID) {
-        Task {
-            do { try await conversation.sendNow(id) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.sendNow(id) } }
     }
 
     private func attach() {
@@ -806,19 +799,11 @@ struct ChatModelMenu: View {
     }
 
     private func choose(effort: String) {
-        Task {
-            do { try await conversation.setEffort(effort) } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
+        Task { await conversation.asked { try await conversation.setEffort(effort) } }
     }
 
     private func choose(_ model: String) {
-        Task {
-            do { try await conversation.setModel(model) } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
+        Task { await conversation.asked { try await conversation.setModel(model) } }
     }
 }
 
@@ -859,11 +844,9 @@ struct ChatModeMenu: View {
 
     private func choose(_ permission: ChatPermission) {
         Task {
-            do {
+            await conversation.asked {
                 // A harness with modes of its own is put in one by its id; the others take the app's permission.
                 if conversation.modes.isEmpty { try await conversation.setPermission(permission) } else { try await conversation.setMode(permission.rawValue) }
-            } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
     }

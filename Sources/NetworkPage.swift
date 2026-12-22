@@ -17,8 +17,9 @@ struct NetworkAnswer: Equatable {
 
     /// `place`: where the chat's model runs when that is not on this Mac, also before anything went there. `allowed`: the
     /// sites the person lets through although the rest is blocked.
+    /// `over`: the chat's program has ended, as after a block that it could not go on from by itself.
     /// `shut`: how many sites the person blocked while the rest is open. `lan`: the local network is open while the internet is not.
-    init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], shut: Int = 0, lan: Bool = false) {
+    init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], shut: Int = 0, lan: Bool = false, over: Bool = false) {
         let reached = summary.hosts - summary.near
         let stopped = summary.blocked == 0 ? nil : summary.blocked == 1 ? "1 attempt was stopped." : "\(summary.blocked) attempts were stopped."
         let bytes = NetBytes.both(sent: summary.sent, received: summary.received)
@@ -38,7 +39,7 @@ struct NetworkAnswer: Equatable {
             title = lan ? "Nothing goes to the internet" : "Nothing leaves this Mac"
             // What was reached before the chat was blocked stays in the list.
             let before = reached > 0 ? sites(reached) + " before." : nil
-            line = !watched ? "What the chat tries is not listed, as it runs without a proxy of its own."
+            line = over ? said("The chat is stopped, and starts blocked.", stopped) : !watched ? "What the chat tries is not listed, as it runs without a proxy of its own."
                 : stopped == nil && before == nil ? (lan ? "The chat reaches only this Mac, the model on it and your network." : "The chat reaches only this Mac and the model on it.")
                 : said(stopped, before)
         } else if !watched || problem != nil {
@@ -194,7 +195,8 @@ struct NetPlace: Identifiable, Equatable {
     }
     /// Under Block Internet: what being on or off means, or why it can't help.
     static func block(on: Bool, wait: NetworkWait?, place: String?, allowed: Int, harness: String) -> String {
-        if let wait { return waits(wait) }
+        // Open until then, and said so: nothing is called blocked before it is.
+        if let wait { return on ? waits(wait) : wait.ends ? "Still open. Blocks when the reply ends." : "Still open. Blocks once the chat starts again." }
         if place != nil { return on ? "It holds the chat’s programs, but the model isn’t on this Mac." : "Can’t help here: the model isn’t on this Mac." }
         guard on else { return "Keeps the chat to this Mac and the model on it." }
         let reach = allowed == 0 ? "Only this Mac and the model on it." : "Only this Mac, its model and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
@@ -216,7 +218,7 @@ struct NetPlace: Identifiable, Equatable {
     static func allow(_ allowance: NetAllowance, harness: String) -> (title: String, text: String) {
         ("Allow \(allowance.host) for this chat?",
          (allowance.commands ? "Commands the agent runs can then send anything they can read" : "\(harness) can then send anything it can read")
-            + " to \(allowance.host), your project’s files too. "
+            + " to \(allowance.host), your files too. "
             + "It counts until this chat is closed or you take it back. Everything else stays blocked, also for the browser beside the chat.")
     }
 }
@@ -251,7 +253,7 @@ struct NetworkPage: View {
         let summary = hub.summary(id), blocked = hub.blocked.contains(id), unwatched = hub.unwatched.contains(id)
         let allowed = hub.allowedHosts(id), passes = hub.allowed[id] ?? [], shut = hub.sites[id] ?? [], place = summary.modelHost ?? state.modelElsewhere(chat)
         let answer = NetworkAnswer(summary, blocked: blocked, watched: !unwatched, problem: unwatched && hub.policy.watch ? hub.reasons[id] ?? hub.problem : nil,
-                                   place: place, allowed: blocked ? allowed : [], shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true)
+                                   place: place, allowed: blocked ? allowed : [], shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true, over: chat.over)
         let rules = NetRules(passes: blocked ? passes : [], shut: blocked ? [] : shut)
         let places = Dictionary(grouping: rules.first(NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name)), by: \.who)
         ScrollView {
@@ -300,7 +302,7 @@ struct NetworkPage: View {
         return VStack(alignment: .leading, spacing: 0) {
             control("Block Internet",
                     NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, harness: chat.tool),
-                    help: NetworkWords.blockHelp, on: wanted.blocked, waits: wanted.blocked != runs.blocked) {
+                    help: NetworkWords.blockHelp, on: wanted.blocked, waits: wanted.blocked != runs.blocked, now: wanted.blocked ? "Block Now" : "Now") {
                 hub.change(id, blocked: $0, quiet: wanted.quiet)
             }
             // One that can only be switched off can't be switched on: the model could not be reached.
@@ -328,7 +330,7 @@ struct NetworkPage: View {
         .background(Color(nsColor: .quaternarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func control(_ title: String, _ line: String, help: String, on: Bool, waits: Bool, set: @escaping (Bool) -> Void) -> some View {
+    private func control(_ title: String, _ line: String, help: String, on: Bool, waits: Bool, now: String = "Now", set: @escaping (Bool) -> Void) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13))
@@ -337,9 +339,9 @@ struct NetworkPage: View {
             .accessibilityHidden(true)
             Spacer(minLength: 0)
             if waits {
-                Button("Now") { state.switchNow(chat.id) }.controlSize(.small)
+                Button(now) { state.switchNow(chat.id) }.controlSize(.small).fixedSize()
                     .help("Ends the reply that is being written and starts \(chat.harness.name) again")
-                    .accessibilityLabel("Restart Now")
+                    .accessibilityLabel(now == "Now" ? "Restart Now" : now)
             }
             Toggle(title, isOn: Binding(get: { on }, set: set)).toggleStyle(.switch).controlSize(.mini).labelsHidden()
                 .accessibilityHint(line)

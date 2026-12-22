@@ -8,6 +8,24 @@ struct NetworkRestart: Equatable {
     var note: String?
 }
 
+/// Block Internet, switched on for a chat while a reply is being written: what the question says. Whoever blocks may want it
+/// now, and may want the reply too.
+struct BlockRequest: Equatable {
+    let chat: OpenChat.ID
+    let switches: NetSwitches
+    let harness: String
+    /// The app knows that a reply is being written, and will know when it has ended.
+    let known: Bool
+    /// It waits for an answer of the person's.
+    let asks: Bool
+
+    var title: String { known ? "Block the internet when the reply ends?" : "Block the internet for this chat now?" }
+    var words: String {
+        known ? "\(harness) is " + (asks ? "waiting for your answer" : "still replying") + ". Blocking now stops the reply, and what it has written so far may be lost. If you wait, the chat stays open until the reply has ended."
+            : "\(harness) does not say when it is replying. If it is, blocking stops the reply, and what it has written so far may be lost."
+    }
+}
+
 // Block Internet and Quiet in the window: either changes how a chat's programs are started, so switching one ends the
 // chat's program and starts it again in the same row, with the same conversation where its harness can go on with it.
 extension PickerState {
@@ -17,8 +35,9 @@ extension PickerState {
     /// A chat that runs nothing takes the switches at its next start. The hub shows what a chat's programs run with:
     /// the new switches once they do.
     ///
-    /// A reply that is being written is never cut off for it: the switches wait for its end, and come before the next
-    /// message (`switchLater`). Asked for what runs, what waited is taken back.
+    /// A reply that is being written is never cut off without a word: the switches wait for its end, and come before the
+    /// next message (`switchLater`), and Block Internet switched on asks first whether to stop the reply (`blockRequest`).
+    /// Asked for what runs, what waited is taken back.
     func switchNetwork(_ id: UUID, blocked: Bool, quiet: Bool) {
         guard let chat = terminals.chats.first(where: { $0.id == id }) else { return }
         let switches = NetSwitches(blocked: blocked, quiet: quiet)
@@ -37,7 +56,12 @@ extension PickerState {
         // It could not reach its model, so it goes on as it runs.
         if blocked, let outside = NetEngine.outside(chat.engine ?? engine, running: true)
             ?? modelPlace(id).map({ NetEngine.outside(host: $0.host, running: true) }) { notice = outside; return }
-        if chat.replying || chat.mayReply || switchStarts[id] != nil { return switchLater(chat, switches) }
+        let replies = chat.replying || chat.mayReply
+        if replies, switches.blocked, !network.switches(of: id).blocked, network.waiting[id]?.switches.blocked != true {
+            blockRequest = BlockRequest(chat: id, switches: switches, harness: chat.harness.name, known: chat.replying, asks: SidebarMood.of(chat) == .waiting)
+            return
+        }
+        if replies || switchStarts[id] != nil { return switchLater(chat, switches) }
         // In Chat mode the program starts again in the Chat view, on the same conversation, made with the new switches.
         if chat.conversation != nil {
             Task { await switchInChat(chat, switches) }
@@ -45,6 +69,15 @@ extension PickerState {
         }
         startAgain(chat, with: switches)
     }
+    /// The answer names its request, because the question may have been taken down a moment before it arrives. Either way the
+    /// chat is to be blocked from now on: should the app go, or the program end by itself, it comes back so.
+    func confirmBlock(_ request: BlockRequest, now: Bool) {
+        blockRequest = nil
+        guard let chat = terminals.chats.first(where: { $0.id == request.chat }), !network.blocked.contains(request.chat) else { return }
+        switchLater(chat, request.switches)
+        if now { switchNow(request.chat) }
+    }
+    func cancelBlock() { blockRequest = nil }
     /// Has the switches wait for the end of the chat's reply. A harness that says nothing of its turns in its terminal is
     /// not watched: the person says when (`switchNow`).
     private func switchLater(_ chat: OpenChat, _ switches: NetSwitches) {

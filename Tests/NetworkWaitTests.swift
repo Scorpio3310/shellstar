@@ -106,6 +106,12 @@ extension Tests {
             guard await until({ chat.running && chat.conversation?.phase == .running }), let conversation = chat.conversation else { return nil }
             return (chat, conversation)
         }
+        /// Block Internet switched on while a reply is written, and the answer to its question.
+        func block(_ id: UUID, quiet: Bool = false, now: Bool = false) {
+            state.network.change(id, blocked: true, quiet: quiet)
+            guard let request = state.blockRequest else { return check(false, "Switched on while a reply is being written, it asks") }
+            state.confirmBlock(request, now: now)
+        }
         func send(_ conversation: ChatSessionController, _ words: String) { Task { try? await conversation.send(words) } }
         func asked(_ run: Int) async -> [String] { runs.indices.contains(run) ? await runs[run].engine.asked : [] }
 
@@ -114,6 +120,13 @@ extension Tests {
         send(conversation, "One")
         _ = await until { conversation.busy }
         hub.change(id, blocked: true, quiet: false)
+        let request = state.blockRequest
+        check(request == BlockRequest(chat: id, switches: NetSwitches(blocked: true), harness: "Claude Code", known: true, asks: false) && hub.waiting.isEmpty && hub.own[id]?.blocked != true
+              && request?.words.contains("stays open until the reply has ended") == true && !state.enabled(.newChat),
+              "Block Internet switched on while a reply is being written asks, and changes nothing yet: \(String(describing: request))")
+        state.cancelBlock()
+        check(state.blockRequest == nil && hub.waiting.isEmpty && hub.wanted(id) == NetSwitches(), "Cancel leaves the chat as it is")
+        block(id)
         try await Task.sleep(for: .milliseconds(200))
         let quiet = await asked(first)
         check(!quiet.contains("stop") && conversation.busy && hub.waiting[id] == NetworkWait(switches: NetSwitches(blocked: true)) && !hub.blocked.contains(id),
@@ -135,7 +148,7 @@ extension Tests {
         // Taken back: nothing starts again.
         _ = await until { conversation.busy }
         hub.change(id, blocked: false, quiet: false)
-        let waited = hub.waiting[id] != nil
+        let waited = hub.waiting[id] != nil && state.blockRequest == nil && hub.blocked.contains(id)
         hub.change(id, blocked: true, quiet: false)
         let count = runs.count
         await runs[count - 1].engine.say(.turnEnded(.endTurn, usage: nil))
@@ -155,7 +168,7 @@ extension Tests {
         // A start for another reason takes what waits: the program ended by itself, another model, a move to the terminal.
         send(conversation, "Four")
         _ = await until { conversation.busy }
-        hub.change(id, blocked: true, quiet: true)
+        block(id, quiet: true)
         await runs[count].engine.stop()
         _ = await until { if case .ended = conversation.phase { true } else { false } }
         send(conversation, "Five")
@@ -170,7 +183,7 @@ extension Tests {
         _ = await until { conversation.phase == .running }
         send(conversation, "Six")
         _ = await until { conversation.busy }
-        hub.change(id, blocked: true, quiet: false)
+        block(id)
         await state.move(chat, to: .terminal)
         await state.settled()
         func starts() -> [String] { ((try? String(contentsOf: folder.appendingPathComponent("starts"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
@@ -184,20 +197,35 @@ extension Tests {
         let before = runs.count
         send(talk, "One")
         _ = await until { talk.busy }
-        hub.change(late.id, blocked: true, quiet: false)
+        block(late.id)
         await runs[before - 1].engine.say(.turnEnded(.endTurn, usage: nil))
         _ = await until { !talk.busy }
         send(talk, "Two")
         let landed = await until { await asked(before).contains("send Two") }, stale = await asked(before - 1)
         check(landed && !stale.contains("send Two") && runs[before].switches.blocked, "A message sent just as the reply ends waits for the blocked program: \(stale)")
+        // Stop and Block, then: at once.
+        hub.change(late.id, blocked: false, quiet: false)
+        state.switchNow(late.id)
+        _ = await until { !hub.blocked.contains(late.id) && talk.phase == .running }
+        send(talk, "Three")
+        _ = await until { talk.busy }
+        let runsBefore = runs.count
+        block(late.id, now: true)
+        let stopped = await until { runs.count == runsBefore + 1 && hub.blocked.contains(late.id) && talk.phase == .running }, ended = await asked(runsBefore - 1)
+        check(stopped && ended.last == "stop" && runs.last?.switches.blocked == true && hub.waiting.isEmpty, "Stop and Block ends the reply and starts the chat blocked at once: \(ended)")
+        hub.change(late.id, blocked: false, quiet: false)
+        _ = await until { !hub.blocked.contains(late.id) && talk.phase == .running }
+        check(state.blockRequest == nil && hub.waiting.isEmpty, "Without a reply under way nothing asks, and nothing waits")
+        send(talk, "Four")
         // Closed while it waits.
         _ = await until { talk.busy }
-        hub.change(late.id, blocked: false, quiet: false)
+        block(late.id)
+        let last = runs.count
         state.confirmClose(late.id)
         _ = await until { state.terminals.chats.isEmpty }
         try await Task.sleep(for: .milliseconds(100))
-        check(runs.count == before + 1 && hub.waiting.isEmpty && state.switchStarts.isEmpty,
-              "A chat closed while a switch waits starts nothing: \(runs.count - before) starts, \(hub.waiting.count) waiting, \(state.switchStarts.count) under way")
+        check(runs.count == last && hub.waiting.isEmpty && state.switchStarts.isEmpty,
+              "A chat closed while a switch waits starts nothing: \(runs.count - last) starts, \(hub.waiting.count) waiting, \(state.switchStarts.count) under way")
     }
 
     private static func networkWaitsInTerminal(_ root: URL) async throws {
@@ -217,6 +245,7 @@ extension Tests {
         chat.view.send(txt: "s-work\n")
         let works = await until { chat.replying }
         hub.change(chat.id, blocked: true, quiet: false)
+        if let request = state.blockRequest { state.confirmBlock(request, now: false) }
         try await Task.sleep(for: .milliseconds(200))
         check(works && starts() == ["new:open"] && hub.waiting[chat.id]?.ends == true && !hub.blocked.contains(chat.id) && chat.running,
               "In a terminal too the reply goes on: \(starts())")
@@ -246,6 +275,15 @@ extension Tests {
         await state.settled()
         check(silent && waits == NetworkWait(switches: NetSwitches(), ends: false, before: OwnSwitches(blocked: true)) && told && starts().last == "resume:open" && hub.waiting.isEmpty,
               "A chat whose replies nobody can tell waits for the person's word: \(silent), \(starts())")
+        // Blocking such a chat asks too, without the choice to wait for an end that nobody hears of.
+        _ = await until { screen(chat).contains("READY") && chat.running }
+        _ = state.terminals.intercept(key, responder: chat.view)
+        hub.change(chat.id, blocked: true, quiet: false)
+        let unknown = state.blockRequest
+        if let unknown { state.confirmBlock(unknown, now: true) }
+        let shut = await until { starts().count == 4 }
+        await state.settled()
+        check(unknown?.known == false && unknown?.title == "Block the internet for this chat now?" && shut && starts().last == "resume:blocked" && hub.blocked.contains(chat.id), "Blocked at the person's word: \(starts())")
         check(NetworkWords.waits(NetworkWait(switches: NetSwitches(), ends: false)) == "Once the chat starts again." && NetworkWords.waits(NetworkWait(switches: NetSwitches())) == "From the next message on.",
               "What waits is said under its switch")
         for each in state.terminals.chats { state.terminals.close(each) }

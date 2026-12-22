@@ -27,7 +27,9 @@ extension Tests {
     }
 
     private static func networkAllowHub() {
-        let hub = NetworkHub(), chat = UUID()
+        let hub = NetworkHub(), chat = UUID(), lets = NetworkHub.lets
+        NetworkHub.lets = true
+        defer { NetworkHub.lets = lets }
         let npm = NetAllowance(host: "registry.npmjs.org", commands: true)!, figma = NetAllowance(host: "mcp.figma.com", commands: false)!
         func stopped(_ cause: NetCause, _ allowance: NetAllowance?) -> NetFlow {
             NetFlow(id: 1, chat: chat, started: .now, host: allowance?.host, address: "a:443", port: 443, seenBy: .proxy, chain: ["claude"], cause: cause, outcome: .blocked, allowance: allowance)
@@ -59,7 +61,7 @@ extension Tests {
         hub.forget(chat)
         check(hub.allowed.isEmpty && told.last == 0, "A closed chat leaves none")
         let words = NetworkWords.allow(npm, harness: "Claude Code"), tool = NetworkWords.allow(figma, harness: "Claude Code")
-        check(words.title == "Allow registry.npmjs.org for this chat?" && words.text.hasPrefix("Commands the agent runs can then send anything they can read to registry.npmjs.org, your project’s files too.")
+        check(words.title == "Allow registry.npmjs.org for this chat?" && words.text.hasPrefix("Commands the agent runs can then send anything they can read to registry.npmjs.org, your files too.")
               && tool.text.hasPrefix("Claude Code can then send anything it can read to mcp.figma.com"), "The question names the site and says what it costs")
     }
 

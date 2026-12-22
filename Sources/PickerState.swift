@@ -414,6 +414,8 @@ final class PickerState {
     private(set) var closeRequest: OpenChat.ID?
     /// The question before a chat moves away from a reply that is being written (see `requestMove`).
     var moveRequest: MoveRequest?
+    /// Block Internet switched on while the chat replies: whether to stop the reply. See `BlockRequest`.
+    var blockRequest: BlockRequest?
     /// Closes the window. Set by whoever owns it.
     var closeWindow: () -> Void = {}
     private(set) var appearance = Appearance.current
@@ -3484,7 +3486,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -3636,7 +3638,7 @@ final class PickerState {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

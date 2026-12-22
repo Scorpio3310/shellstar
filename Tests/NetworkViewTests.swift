@@ -117,9 +117,12 @@ extension Tests {
         says(NetworkAnswer(NetSummary(), blocked: false, place: "ollama.com"), "Your prompts leave this Mac", "The model runs at ollama.com. What the chat reads and writes goes there.", looks: true, "A cloud model, before anything was sent")
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats.", looks: true, "Not watched")
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false, problem: "The chat's proxy could not start"), "Not watched", "What this chat sends can’t be shown: The chat's proxy could not start.", looks: true, "Why it is not")
+        says(NetworkAnswer(NetSummary(), blocked: true, over: true), "Nothing leaves this Mac", "The chat is stopped, and starts blocked.", "Blocked, and its program was ended")
         says(NetworkAnswer(NetSummary(), blocked: true, watched: false), "Nothing leaves this Mac", "What the chat tries is not listed, as it runs without a proxy of its own.", "Blocked and not watched")
         check(NetworkWords.block(on: true, wait: nil, place: nil, allowed: 0, harness: "codex").contains("also kept to its folder")
               && NetworkWords.block(on: false, wait: nil, place: "ollama.com", allowed: 0, harness: "claude") == "Can’t help here: the model isn’t on this Mac."
+              && NetworkWords.block(on: false, wait: NetworkWait(switches: NetSwitches(blocked: true)), place: nil, allowed: 0, harness: "claude") == "Still open. Blocks when the reply ends."
+              && NetworkWords.block(on: true, wait: NetworkWait(switches: NetSwitches()), place: nil, allowed: 0, harness: "claude") == "From the next message on."
               && NetworkWords.block(on: true, wait: nil, place: nil, allowed: 2, harness: "claude") == "Only this Mac, its model and the 2 sites you allowed.",
               "Under Block Internet stands what it means for the harness, or why it can't help")
         check(NetworkWords.skip(on: true, wait: nil, blocked: false, harness: "codex", name: "Codex") == "Codex is asked. Codex still checks GitHub."
@@ -396,7 +399,7 @@ extension Tests {
         hub.wait(chat.id, NetSwitches(blocked: true), ends: true)
         try await settled()
         found = elements(window)
-        check(control("Block Internet")?.value == "1" && found.contains { $0.text == "Restart Now" && $0.role == "AXButton" } && found.contains { $0.text == "5 sites were reached" },
+        check(control("Block Internet")?.value == "1" && found.contains { $0.text == "Block Now" && $0.role == "AXButton" } && found.contains { $0.text == "5 sites were reached" },
               "One that waits for the reply's end shows as asked for, with the way to do it now, and the headline says what is so")
         hub.unwait(chat.id)
         hub.own[chat.id] = nil

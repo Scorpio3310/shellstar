@@ -82,10 +82,13 @@ enum NetAddress {
 }
 
 extension NetworkHub {
+    /// Whether Allow for This Chat is offered at all. Not yet: a tunnel to one site could still open another on the same
+    /// servers, as the name inside it is not looked at. The checks switch it on for themselves.
+    static var lets = false
     /// What the person could let through of a connection that Block Internet stopped. Nil when it isn't offered: the proxy
     /// can't tell enough of it (`ChatNetwork`), or it was the harness's own doing, such as its telemetry, or nobody knows whose.
     func offer(_ flow: NetFlow) -> NetAllowance? {
-        guard flow.outcome == .blocked, let allowance = flow.allowance, blocked.contains(flow.chat), refuses?(allowance.host) != true else { return nil }
+        guard Self.lets, flow.outcome == .blocked, let allowance = flow.allowance, blocked.contains(flow.chat), refuses?(allowance.host) != true else { return nil }
         return allowance.commands || [.tool, .mcp].contains(flow.cause.kind) ? allowance : nil
     }
     /// The person let a site through for a chat, on the question that names it.

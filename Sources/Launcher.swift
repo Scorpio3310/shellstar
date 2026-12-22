@@ -583,6 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Someone clicked the notification about a chat: the window comes forward and shows it.
     private func reveal(_ chat: OpenChat.ID) {
         if window == nil { present(force: true, launch: false) } else { showWindow() }
+        if chat == PickerState.laterNotice { return state.show(.later) }
         state.showChat(chat)
     }
     @objc private func summoned(_ note: Notification) {
@@ -682,7 +683,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let benchmarkModel { return benchmarkModel }
         let state = state
         let coordinator = BenchCoordinator(runner: BenchRunner(engine: BenchEngine.make(state.engine)), archive: BenchArchive(state.store))
-        coordinator.chatsBusy = { [weak state] in state?.terminals.chats.contains { $0.activity == .working } ?? false }
+        // Run Later too, between two of its tasks.
+        coordinator.chatsBusy = { [weak state] in state.map { $0.terminals.chats.contains { $0.activity == .working } || $0.later.running } ?? false }
         coordinator.versions = { [weak state] id in await state?.benchmarkVersion(of: id) }
         // Their own tasks stay out of every run's reach, wherever they are: the project, the app's copies and results, and
         // what the harnesses wrote down of the chats.
@@ -833,7 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         await state.terminals.closeAll()
     }
     /// Whether the app may go: no chat is running in the window, or the person agrees to end them.
-    private func agreed() -> Bool { state.terminals.quitQuestion.map(confirm) ?? true }
+    private func agreed() -> Bool { state.quitQuestion.map(confirm) ?? true }
     /// Quit from the menu, the Dock or a logout asks about running chats, then waits for the same things.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // "Later" keeps the main thread in a run loop until the reply. That suits a quit that came in as an

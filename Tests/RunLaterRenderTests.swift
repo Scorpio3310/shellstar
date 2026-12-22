@@ -22,7 +22,7 @@ extension Tests {
         let kept = Fence.Setting(.keepUnasked), npm = ProjectCheck(command: "npm test")
         let facts: [String: LaterFacts] = [
             "coffee-store": LaterFacts(keeping: kept, check: npm), "design-system": LaterFacts(keeping: kept), "studio-site": LaterFacts(check: npm), "drafts": LaterFacts(fence: .gateway("")),
-            "notes": LaterFacts(repository: false), "shop": LaterFacts(keeping: kept, check: npm, host: "studio.local", uncommitted: 3), "docs": LaterFacts(keeping: kept, trusted: false),
+            "notes": LaterFacts(repository: false), "shop": LaterFacts(keeping: kept, check: npm, host: "studio.local", uncommitted: 3), "docs": LaterFacts(keeping: kept, distrust: .unasked),
             "api": LaterFacts(fence: .firstStart("")),
         ]
         func later(_ tasks: [LaterTask], _ change: (inout LaterList) -> Void = { _ in }, live: RunLater.Live? = nil) -> RunLater {
@@ -66,6 +66,24 @@ extension Tests {
         try draw("other-results", width: 560, rows(others.map { task("Fix the expired code test", "coffee-store", "claude", $0) }))
         let waiting = later([ahead[0], task("Move the prices to integer cents, and run the tests.")])
         try draw("task-that-waits", width: 460, page(LaterTaskCard(later: waiting, id: waiting.list.tasks[1].id)))
+
+        // The rows of tasks that wait, under their project and its chats.
+        let place = Project(path: waiting.list.tasks[1].folder), chat = OpenChat.still(folder: place.path, model: large, phase: .running, title: "Fix the login redirect loop")
+        let group = SidebarGroup(project: place, unlisted: false, chats: [chat], shown: [chat], folded: false, tasks: waiting.list.tasks)
+        try draw("sidebar-rows", width: 280, VStack(alignment: .leading, spacing: 9) {
+            SidebarProjectRow(group: group, available: true, newChat: {}, fold: { _ in })
+            SidebarChatRow(chat: chat, named: false) {}
+            ForEach(waiting.list.tasks) { task in
+                SidebarLaterRow(task: task, line: waiting.list.line(task.id) ?? "-", chosen: task.id == waiting.list.tasks[1].id, named: task.id == waiting.list.tasks[1].id)
+            }
+        })
+
+        // The Send button with the list in its menu looks as the one without: the first is in a chat that has begun.
+        try draw("send-button", width: 300, page(HStack(spacing: 24) {
+            ChatSendButton(sending: .send, name: "Claude Code") {}
+            ChatSendButton(sending: .send, name: "Claude Code", later: {}) {}
+            ChatSendButton(sending: nil, name: "Claude Code", later: {}) {}
+        }))
 
         // Those that no picture was approved for.
         var running = after.prefix(2) + [ahead[2], ahead[3]]

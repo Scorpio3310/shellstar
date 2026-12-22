@@ -181,10 +181,12 @@ extension PickerState {
 
     /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
     /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone. `draft`: the chat
-    /// written on the project's page, which is that new chat unless the project's choices have changed since.
+    /// written on the project's page, which is that new chat unless the project's choices have changed since. `quietly`:
+    /// for a task of Run Later. It is listed and not shown, and calls nobody. `trust`: a question of its own about the
+    /// folder.
     func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil,
-                    draft: OpenChat? = nil) -> OpenChat {
-        notice = ""
+                    draft: OpenChat? = nil, quietly: Bool = false, trust: ChatFolderGate? = nil) -> OpenChat {
+        if !quietly { notice = "" }
         let held = draft.flatMap { $0.folder == path && $0.model == model && $0.tool == tool && $0.engine?.identity == engine.identity ? $0 : nil }
         let chat = held ?? OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
         if let held {
@@ -198,7 +200,9 @@ extension PickerState {
         network.set(chat.id, switches)
         network.unwatched.remove(chat.id)
         chat.fenceChoice = fence
-        terminals.show(chat, focus: true)
+        chat.unattended = quietly
+        if let trust { chat.chatMode.trust = trust }
+        if !quietly { terminals.show(chat, focus: true) }
         chat.beginInChat()
         return chat
     }

@@ -56,9 +56,18 @@ extension PickerState {
 
     /// The checker of a conversation in the Chat view.
     func checker(for chat: OpenChat, _ conversation: ChatSessionController) -> ChatChecker {
+        ChatChecker(port: checkPort(for: chat, conversation), runner: checkRunner)
+    }
+    /// What it needs of the app. The checks of Run Later put a runner and a fence of their own under it.
+    func checkPort(for chat: OpenChat, _ conversation: ChatSessionController) -> ChatChecker.Port {
         let folder = chat.folder, tool = chat.tool
-        return ChatChecker(port: .init(
-            check: { [weak self] in self?.store.check(for: folder) },
+        return ChatChecker.Port(
+            check: { [weak self, weak chat] in
+                guard var check = self?.store.check(for: folder) else { return nil }
+                // Nobody is there to send a task's failure back (Run Later). Once the chat is the person's, their choice counts.
+                if chat?.unattended == true, check.tries == 0 { check.tries = RunLater.tries }
+                return check
+            },
             folder: { folder },
             // Without a gate there is no knowing, and nothing runs.
             trusted: { [weak chat] in chat?.chatMode.trust.map { $0.ask(tool, folder) == nil } ?? false },
@@ -71,7 +80,7 @@ extension PickerState {
             send: { [weak conversation] in await conversation?.sendCheck($0, asked: $1) ?? false },
             interrupt: { [weak conversation] in Task { await conversation?.stop() } },
             after: { [weak conversation] in _ = await conversation?.undo.extend($0) },
-            settled: { [weak conversation] in conversation?.checkSettled($0) }), runner: checkRunner)
+            settled: { [weak conversation] in conversation?.checkSettled($0) })
     }
     /// As a chat's programs start: the person's own shell, and the variables a chat gets.
     private var checkRunner: CheckRunner {

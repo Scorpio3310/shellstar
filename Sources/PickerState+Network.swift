@@ -321,7 +321,7 @@ extension PickerState {
         if switches.blocked, let problem = await blockProblem(engine, names) { return problem }
         // Single sites and the local network: the sandbox again, with the chat's proxy as the only way out.
         if switches.enclosed, !switches.blocked {
-            if Self.ruleless(tool) || NetEngine.outside(engine) != nil || !network.policy.watch { return Self.unruledStart }
+            if Self.ruleless(tool) || NetEngine.outside(engine) != nil || !network.policy.watch { return Self.unruledStart(tool) }
             if let problem = await NetworkBlock.ready() { return problem }
         }
         guard NetworkGateway.harnesses.contains(tool) else { return nil }
@@ -386,13 +386,16 @@ extension PickerState {
     /// also of a row kept from the app's last run, or of one that stopped to go on with another model, runs as that one did.
     /// One that goes on with an earlier conversation (`session`) runs as that one did, as the app's record says. A new
     /// chat, and a conversation the app knows nothing of, take the settings for new chats.
-    func switches(replacing: OpenChat?, tool: String, session: String? = nil) -> NetSwitches {
+    func switches(replacing: OpenChat?, in folder: String, tool: String, session: String? = nil) -> NetSwitches {
         let row = replacing.flatMap { chat in
             (chat.over || chat.trouble != nil) && terminals.chats.contains { $0 === chat } ? chat : nil
         }
-        guard let session, session != row?.conversationID else { return row.map { network.next($0.id) } ?? network.newChat }
+        guard let session, session != row?.conversationID else { return row.map { network.next($0.id) } ?? newSwitches(in: folder) }
         // Another conversation than the row had: its own word counts, and the row's Block Internet stays on all the same.
-        var switches = ownSwitches(tool, session).filled(row.map { network.next($0.id) } ?? network.newChat)
+        // One that the record says something of keeps its own sites, whatever its project has got since.
+        let own = ownSwitches(tool, session)
+        guard row != nil || !own.isEmpty else { return newSwitches(in: folder) }
+        var switches = own.filled(row.map { network.next($0.id) } ?? usualSwitches(in: folder))
         if let row, network.next(row.id).blocked { switches.blocked = true }
         return switches
     }
@@ -414,6 +417,9 @@ extension PickerState {
     func own(of chat: OpenChat) -> OwnSwitches {
         var own = network.own[chat.id] ?? OwnSwitches()
         own.kept = chat.fenceChoice?.on == true ? true : nil
+        let list = network.list(chat.id)
+        own.on = list.on.isEmpty ? nil : list.on.sorted()
+        own.given = list.given.isEmpty ? nil : list.given.sorted()
         return own
     }
     /// Keep to This Folder for a chat that had it of its own, with the folders its project has beside it.
@@ -437,7 +443,7 @@ extension PickerState {
             guard !own.isEmpty else {
                 // All that was noted of it was that it is kept to its folder, or its rules, and the person took that off.
                 let ran = network.told.contains(chat.id) && !network.revived.contains(chat.id)
-                if let had = record.of[key]?.own, chat.fenceChoice?.on == false || ran && (had.sites != nil || had.lan != nil) {
+                if let had = record.of[key]?.own, chat.fenceChoice?.on == false || ran && (had.sites != nil || had.lan != nil || had.on != nil) {
                     record.of[key] = nil
                     changed = true
                 }
@@ -473,10 +479,12 @@ extension PickerState {
                 if own.kept == nil { own.kept = said.kept }
                 if own.sites == nil { own.sites = said.sites }
                 if own.lan == nil { own.lan = said.lan }
+                (own.on, own.given) = (said.on, said.given)
             }
             if own.blocked == nil, ran.contains(ChatSwitches.key(item.harness, item.folder)) { own.blocked = true }
-            network.revive(chat.id, own)
+            network.revive(chat.id, own, usual: usualSwitches(in: item.folder))
             if own.blocked == nil, older || item.older == true || item.session.map({ olderChat(item.harness, $0) }) == true { network.older.insert(chat.id) }
+            network.listed[chat.id] = own.listed
             keep(chat, own)
         }
         if guessed { notice = Self.unreadSwitches }

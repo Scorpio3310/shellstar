@@ -42,7 +42,7 @@ extension Tests {
     }
 
     /// The app on settings of its own, with one project whose program does `plan`.
-    private static func networkWaitWindow(_ root: URL, _ name: String, plan: String) async throws -> (state: PickerState, folder: URL, store: Store) {
+    static func networkWaitWindow(_ root: URL, _ name: String, plan: String, watched: Bool = false) async throws -> (state: PickerState, folder: URL, store: Store) {
         let base = root.appendingPathComponent(name), folder = base.appendingPathComponent("project"), store = Store(base.appendingPathComponent("settings"))
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try plan.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
@@ -53,6 +53,7 @@ extension Tests {
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
         setup.release = "1.0.0"
+        if watched { setup.network = { NetworkWiring.Setup(report: { _ in }, upstream: { nil }) } }
         setup.environment = ["HOME": base.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         var services = inert
@@ -73,7 +74,7 @@ extension Tests {
         _ = await networkWaitUntil { state.chatsRestored }
         return (state, folder, store)
     }
-    private static func networkWaitUntil(_ limit: Duration = .seconds(10), _ done: () async -> Bool) async -> Bool {
+    static func networkWaitUntil(_ limit: Duration = .seconds(10), _ done: () async -> Bool) async -> Bool {
         let clock = ContinuousClock(), end = clock.now + limit
         while await !done() {
             if clock.now >= end { return false }

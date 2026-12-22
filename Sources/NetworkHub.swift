@@ -224,6 +224,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var rules: [UUID: NetRules] = [:] {
         didSet { if rules != oldValue { gates?(rules); walls?(rules) } }
     }
+    /// What a chat's list has beside its rules: the sites that are on, and which it has from its project (see `list`).
+    var listed: [UUID: ChatSites] = [:]
     /// The chats whose programs started in the sandbox of Block Internet, for that or for their rules.
     var enclosed: Set<UUID> = []
     /// Told of the rules at once, for the chats' proxies and browsers. Set by the watch and the window.
@@ -233,6 +235,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored var ruled: (@MainActor (UUID) -> Void)?
     /// Whether a chat can have none (`ruleable`). Set by the window, which knows its harness and its engine.
     @ObservationIgnored var unruled: (@MainActor (UUID) -> Bool)?
+    /// What new chats of the chat's project start with, but for its sites. Set by the window.
+    @ObservationIgnored var usual: (@MainActor (UUID) -> NetSwitches?)?
     /// Told of them at once, for the chats' proxies: what is taken back ends there. Set by the watch.
     @ObservationIgnored var allowances: (@MainActor ([UUID: Set<NetAllowance>]) -> Void)?
     /// Whether a site is one that no chat may be let through to: where a cloud model runs. Set by the window.
@@ -336,6 +340,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         waiting[chat] = nil
         allowed[chat] = nil
         rules[chat] = nil
+        listed[chat] = nil
         enclosed.remove(chat)
         told.remove(chat)
         older.remove(chat)

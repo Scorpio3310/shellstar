@@ -237,6 +237,8 @@ final class PickerState {
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
     let setup: ChatSetup
+    /// What each project gives its new chats of the network. See `NetworkBook`.
+    let networks: NetworkBook
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
          chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
          fetch: @escaping @Sendable (any Engine, String) async -> Catalog = { await $0.catalog(for: $1) }, services: Services = Services(),
@@ -252,6 +254,7 @@ final class PickerState {
         catalog = Catalog(state: .checking, engine: first.name)
         self.setup = setup
         network.policy = NetworkPolicy.load(from: store)
+        networks = NetworkBook(store)
         updates = SoftwareUpdate(store: store)
         load = LoadMonitor(sample: services.sample)
         // The watch asks each engine that a running chat is on, whichever project is selected.
@@ -302,8 +305,15 @@ final class PickerState {
         network.restart = { [weak self] in self?.switchNetwork($0, $1) }
         network.ruled = { [weak self] in self?.rulesChanged($0) }
         network.unruled = { [weak self] in self?.unruled($0) ?? true }
+        network.usual = { [weak self] id in
+            guard let self, let chat = self.terminals.chats.first(where: { $0.id == id }) else { return nil }
+            return self.usualSwitches(in: chat.folder)
+        }
+        networks.trouble = { [weak self] in self?.notice = $0 }
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
+        // And beside one with sites blocked, none of those.
+        network.walls = { [browsers] in browsers.shut = $0.compactMapValues { $0.sites.isEmpty ? nil : $0.sites } }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         terminals.chatMode = countingContext(chatModeHost())
         // The chats on one engine take turns (see ChatTurns.swift): on whichever engine a chat runs, but not with a model
@@ -2855,9 +2865,10 @@ final class PickerState {
             do {
                 if chatPlace == .window {
                     // Block Internet or Quiet switched for the chat this one takes the place of, which it now starts with.
+                    await networks.ready()
                     @MainActor func asked() -> (switched: NetworkRestart?, switches: NetSwitches) {
                         let switched = replacing.flatMap { networkRestarts[$0.id] }
-                        var switches = switched?.switches ?? self.switches(replacing: replacing, tool: harness.id, session: chat)
+                        var switches = switched?.switches ?? self.switches(replacing: replacing, in: project.path, tool: harness.id, session: chat)
                         // The harness's own list: which conversation is chosen there nobody hears. With one among them that is
                         // to be kept off the internet, all of them are.
                         if kind == .resume, chat == nil, keepsOffline(harness.id, in: project.path) { switches.blocked = true }
@@ -2884,8 +2895,9 @@ final class PickerState {
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own
+                        network.listed[started.id] = own.listed
                         keep(started, own)
-                    }
+                    } else if switched == nil, started !== replacing { network.give(started.id, networks.of(project.path).network.list) }
                     noteSwitches()
                     started.limit = model.limit
                     if !topic.isEmpty { started.name(topic: topic) }
@@ -2895,7 +2907,8 @@ final class PickerState {
                 } else {
                     // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
                     // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
-                    let asked = self.switches(replacing: replacing, tool: harness.id, session: chat)
+                    await networks.ready()
+                    let asked = self.switches(replacing: replacing, in: project.path, tool: harness.id, session: chat)
                     guard !asked.enclosed else { notice = asked.blocked ? Self.unblocked : Self.unruledTerminal; return }
                     // So is Keep to This Folder.
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }

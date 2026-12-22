@@ -175,7 +175,11 @@ struct OwnSwitches: Codable, Equatable, Sendable {
     var kept: Bool? = nil
     var sites: [String]? = nil
     var lan: Bool? = nil
-    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil && sites == nil && lan == nil }
+    /// Of the chat's list, the sites that are on, and those that stand as its project has them (see `ChatSites`). Anybody
+    /// can write in this record, so none of them opens anything.
+    var on: [String]? = nil
+    var given: [String]? = nil
+    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil && sites == nil && lan == nil && on == nil }
     /// With what is not said taken from `other`.
     func filled(_ other: NetSwitches) -> NetSwitches {
         var made = NetSwitches(rules: rules).closed(with: other)
@@ -656,6 +660,14 @@ struct Store {
             encoder.dateEncodingStrategy = .iso8601
             let list = Array(chatSwitches.sorted { $0.time > $1.time }.prefix(Store.mostChatSwitches))
             try encoder.encode(list).write(to: file(Store.chatSwitches), options: .atomic)
+        }
+    }
+    /// The copy of the projects' network settings (see `NetworkBook`). Nil takes it away.
+    func keep(networkSites data: Data?) throws {
+        try locked {
+            let place = file(NetworkBook.file)
+            if let data { try data.write(to: place, options: .atomic) }
+            else if fm.fileExists(atPath: place.path) { try fm.removeItem(at: place) }
         }
     }
     /// Writes the list, within `chatsWritten` bytes: what the composers held is left out, the largest first, until

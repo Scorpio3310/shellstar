@@ -72,6 +72,7 @@ extension PickerState {
         let begin = { [self] in
             let next = openInChat(in: chat.folder, model: model, tool: chat.tool, engine: chat.engine ?? engine, switches: switches, fence: chat.fenceChoice)
             next.limit = chat.limit
+            network.listed[next.id] = network.listed[chat.id]
             next.conversation?.draft = text
             started(in: chat.folder)
         }

@@ -220,7 +220,7 @@ extension NetworkHub {
     /// The site that Block This Site is offered for on a connection. Nil when it isn't: the site has no name or is this
     /// Mac's own, it is blocked already, or the chat can't have rules of its own (`unruled`).
     func canBlock(_ flow: NetFlow) -> String? {
-        guard !blocked.contains(flow.chat), ruleable(flow.chat), let host = flow.host, let name = NetSite.name(host),
+        guard !blocked.contains(flow.chat), ruleable(flow.chat), let host = flow.host, let name = NetSite.listed(host),
               (rules[flow.chat] ?? NetRules()).covering(name) == nil else { return nil }
         return name
     }
@@ -233,11 +233,11 @@ extension NetworkHub {
     /// The person blocked a site for a chat. It counts for the programs that use the proxy at once, and for all of them once
     /// they have started again (`holds`).
     func block(_ chat: UUID, site: String) {
-        guard ruleable(chat), let name = NetSite.name(site) else { return }
-        rule(chat) { $0.sites = $0.sites.filter { !$0.hasSuffix("." + name) }.union([name]) }
+        guard let name = NetSite.listed(site) else { return }
+        arrange(chat) { $0.set(name, on: false) }
     }
     func unblock(_ chat: UUID, site: String) {
-        rule(chat) { $0.sites.remove(site) }
+        arrange(chat) { $0.set(site, on: true) }
     }
     /// Whether the chat reaches the local network, as the person switched it or as Block Internet has it. Nil when it can't
     /// be switched for the chat.
@@ -253,7 +253,7 @@ extension NetworkHub {
     /// Whether the chat's rules hold for every program of it: those that run were started in the sandbox.
     func holds(_ chat: UUID) -> Bool { !switches(of: chat).enclosed || enclosed.contains(chat) }
 
-    private func rule(_ chat: UUID, _ change: (inout NetRules) -> Void) {
+    func rule(_ chat: UUID, _ change: (inout NetRules) -> Void) {
         var made = rules[chat] ?? NetRules()
         let before = made
         change(&made)
@@ -274,6 +274,11 @@ extension OwnSwitches {
     mutating func ruled(_ rules: NetRules) {
         sites = rules.sites.isEmpty ? nil : rules.sites.sorted()
         lan = rules.lan == false ? false : nil
+    }
+    /// The rest of its list, which holds nothing: what is on, and what the project gave.
+    var listed: ChatSites? {
+        let made = ChatSites(on: Set((on ?? []).compactMap(NetSite.listed)), given: Set(given ?? []))
+        return made.on.isEmpty && made.given.isEmpty ? nil : made
     }
     /// As a record says them, whoever wrote it.
     var rules: NetRules { NetRules(sites: Set((sites ?? []).compactMap(NetSite.name)), lan: lan == false ? false : nil) }

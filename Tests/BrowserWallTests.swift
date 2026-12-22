@@ -65,6 +65,104 @@ extension Tests {
         try await wallRefuses(hub, project, server, outside)
         try await wallGoesUp(hub, project, server, outside)
         try await wallMissing(project, server, temp)
+        wallSiteRules()
+        try await wallSites(hub, project, server, outside)
+    }
+
+    private static func wallSiteRules() {
+        let sites: Set<String> = ["youtube.com", "xn--bcher-kva.example"]
+        func bar(_ text: String) -> BrowserWall.Bar? { BrowserWall.bar(URL(string: text)!, sites) }
+        for text in ["https://youtube.com", "https://www.youtube.com/watch?v=1", "http://YouTube.com:8080/", "https://youtube.com./", "wss://a.b.youtube.com/x", "https://localhost@youtube.com/", "https://127.0.0.1:80@youtube.com/"] {
+            check(bar(text) == .site("youtube.com"), "\(text) is on the blocked site: \(String(describing: bar(text)))")
+        }
+        check(bar("https://bücher.example/") == .site("xn--bcher-kva.example"), "also in other letters: \(String(describing: bar("https://bücher.example/")))")
+        for text in ["https://93.184.215.14/", "https://[2606:4700::1]/", "http://[::ffff:7f00:1]/", "http://0x7f.1/", "http://2130706433/"] { check(bar(text) == .unnamed, "\(text) goes by a number: \(String(describing: bar(text)))") }
+        for text in ["https://notyoutube.com", "https://youtube.com.example", "https://example.com/youtube.com/", "https://youtube.com@example.com/", "http://localhost:3000", "http://127.0.0.1:5173", "http://[::1]:80/", "http://192.168.1.50:8080",
+                     "http://10.0.0.2", "http://172.20.1.1", "http://[fd12::1]/", "http://[fe80::1]/", "about:blank", "file:///youtube.com", "data:text/plain,youtube.com"] { check(bar(text) == nil, "\(text) is not: \(String(describing: bar(text)))") }
+        check(BrowserWall.bar(URL(string: "https://93.184.215.14/")!, []) == nil, "Without a blocked site a number is as good as a name")
+        check(BrowserWall.refused(URL(string: "https://youtube.com/x")!, .site("youtube.com")) == "youtube.com did not open. It is blocked for this chat, on its Network page."
+              && BrowserWall.refused(URL(string: "https://www.youtube.com/x")!, .site("youtube.com")) == "www.youtube.com did not open. youtube.com is blocked for this chat, on its Network page.", "The pane says which it is")
+    }
+
+    /// Single sites blocked: whatever a page of another site tries, nothing reaches one of them, and the rest loads.
+    private static func wallSites(_ hub: BrowserHub, _ project: URL, _ server: EngineServer, _ outside: WallWitness) async throws {
+        let there = "http://www.shut.localhost:\(outside.port)", open = "http://free.localhost:\(outside.port)", sockets = there.replacingOccurrences(of: "http:", with: "ws:")
+        server.put("/sites", title: "Sites", """
+            <link rel="preconnect" href="\(there)/?preconnect"><link rel="stylesheet" href="\(there)/css"><img src="\(there)/img"><img src="http://shut.localhost:\(outside.port)/bare"><img src="http://shut.localhost.:\(outside.port)/dot">
+            <img src="http://127.0.0.1:80@shut.localhost:\(outside.port)/named"><img src="\(outside.origin)/number"><img src="/sites-img"><img src="\(open)/free"><iframe src="\(there)/iframe"></iframe><iframe src="/sites-frame"></iframe>
+            <script>
+            const quiet = (work) => { try { const made = work(); if (made && made.catch) made.catch(() => {}) } catch (_) {} };
+            quiet(() => fetch("\(there)/fetch", { mode: 'no-cors' }));
+            quiet(() => navigator.sendBeacon("\(there)/beacon", 'x'));
+            quiet(() => new WebSocket("\(sockets)/socket"));
+            quiet(() => new Worker('/sites-worker.js'));
+            quiet(() => navigator.serviceWorker.register('/sites-service.js', { scope: '/sites' }).then(() => navigator.serviceWorker.ready).then(r => r.active.postMessage('go')));
+            window.kinds = [typeof RTCPeerConnection, typeof SharedWorker, typeof navigator.serviceWorker].join(' ');
+            </script>
+            """)
+        for name in ["img", "frame"] { server.put("/sites-\(name)", .init(status: 302, headers: ["Location": "\(there)/away-\(name)"])) }
+        server.put("/sites-worker.js", .init(type: "text/javascript", body: "fetch('\(there)/worker', { mode: 'no-cors' }).catch(() => {})"))
+        server.put("/sites-service.js", .init(type: "text/javascript", body: """
+            self.addEventListener('install', () => self.skipWaiting());
+            self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+            self.addEventListener('message', () => fetch('\(there)/service', { mode: 'no-cors' }).catch(() => {}));
+            """))
+        let free = wallChat(project), chat = wallChat(project), id = chat.id
+        defer { hub.shut = [:]; hub.close(id) }
+        outside.heard.withLock { $0 = [] }
+        _ = await send(hub, free, .open, .init(url: server.url("/sites").absoluteString))
+        let ways = ["GET /css", "GET /img", "GET /bare", "GET /dot", "GET /named", "GET /number", "GET /away-img", "GET /free", "GET /iframe", "GET /away-frame", "GET /fetch", "POST /beacon", "GET /socket", "GET /worker", "GET /service"]
+        let reached = await until(.seconds(12)) { Set(ways).isSubset(of: Set(outside.all)) }
+        check(reached, "Without a blocked site the page reaches it in every way it tries; missing: \(Set(ways).subtracting(outside.all).sorted())")
+        hub.close(free.id)
+        try await Task.sleep(for: .milliseconds(500))
+        outside.heard.withLock { $0 = [] }
+
+        hub.shut = [id: ["shut.localhost"]]
+        let opened = await send(hub, chat, .open, .init(url: server.url("/sites").absoluteString))
+        _ = await until { outside.all.contains("GET /free") }
+        try await Task.sleep(for: .seconds(3))
+        check(opened.ok && Set(outside.all) == ["GET /free"], "With it blocked nothing gets there, and other sites load: \(outside.all)")
+        let kinds = try await hub.frontTab(id)?.evaluate("return window.kinds", in: .page) as? String
+        check(kinds == "undefined undefined undefined" && hub.tabProblems[id] == nil, "What the rules do not reach is off, and the pane doesn't complain of a page's parts: \(kinds ?? "nil"), \(hub.tabProblems[id] ?? "")")
+        let console = await send(hub, chat, .console).text, status = await send(hub, chat, .status).text
+        check(console.contains("Not loaded, as its site is blocked for this chat: \(there)/img"), "The console names what was kept back: \(console.prefix(400))")
+        check(status.contains("Blocked for this chat, with every name under it: shut.localhost. It does not open, and the person is not asked."), "Status says it to the agent: \(status)")
+
+        // Asked for by the agent, by the page and by the person.
+        outside.heard.withLock { $0 = [] }
+        let page = await send(hub, chat, .open, .init(url: there + "/agent")), site = "www.shut.localhost:\(outside.port)"
+        let line = "\(site) did not open. shut.localhost is blocked for this chat, on its Network page."
+        check(!page.ok && page.error == .blocked && page.text.contains("is blocked for this chat") && hub.tabProblems[id] == line && hub.questions[id] == nil, "The agent's page there is refused, and nobody is asked: \(page.text) \(hub.tabProblems[id] ?? "nothing")")
+        server.put("/sites-links", title: "Links", #"<a id="away" href="/sites-frame">Away</a>"#)
+        _ = await send(hub, chat, .open, .init(url: server.url("/sites-links").absoluteString))
+        hub.tabProblems[id] = nil
+        _ = try await hub.groups[id]?.agentRecord?.tab.evaluate("document.querySelector('#away').click()", in: .page)
+        check(await until { hub.tabProblems[id] == line }, "A page that sends on to it goes nowhere: \(hub.tabProblems[id] ?? "nothing")")
+        hub.takeOver(id)
+        let typed = await hub.navigate(chat, to: there + "/typed"), number = await hub.navigate(chat, to: outside.origin + "/number")
+        check(typed?.contains("is blocked for this chat") == true && number != nil && outside.all.isEmpty, "Nor does the person's own address, or one by its number: \(typed ?? "opened"), \(number ?? "opened"), \(outside.all)")
+
+        // Blocked with a page of it open, and let go again.
+        hub.shut = [:]
+        let back = await hub.navigate(chat, to: there + "/open")
+        check(back == nil && outside.all.contains("GET /open"), "Let go, it opens again: \(back ?? "opened")")
+        guard let front = hub.groups[id]?.frontRecord ?? hub.records(id).first, let second = hub.newTab(chat) else { return check(false, "Two tabs") }
+        _ = await hub.navigate(second, to: open + "/other")
+        _ = hub.news(id)
+        hub.shut = [id: ["shut.localhost"]]
+        check(hub.tabProblems[id] == "\(site) closed: blocked for this chat, on its Network page." && hub.news(id).contains { $0.hasPrefix("Blocked for this chat") && $0.hasSuffix("\(site) closed.") }, "Blocked now, its page closes, and both are told: \(hub.tabProblems[id] ?? "nothing")")
+        check(await until { front.tab.url == nil && second.tab.url == URL(string: open + "/other") && !second.tab.loading }, "and the other stays: \(String(describing: front.tab.url)) \(String(describing: second.tab.url))")
+        try await Task.sleep(for: .milliseconds(500))
+        outside.heard.withLock { $0 = [] }
+        try await Task.sleep(for: .milliseconds(600))
+        check(outside.all.isEmpty, "Nothing of the closed page goes on: \(outside.all)")
+        // Block Internet over it, and off again: the sites are still blocked.
+        hub.offline = [id]
+        let shutAll = await hub.navigate(chat, to: open + "/again")
+        hub.offline = []
+        let still = await hub.navigate(chat, to: there + "/still")
+        check(shutAll == nil && still?.contains("is blocked for this chat") == true && !outside.all.contains("GET /still"), "Block Internet comes over it and goes, and the site stays blocked: \(still ?? "opened")")
     }
 
     private static func wallAddresses() {

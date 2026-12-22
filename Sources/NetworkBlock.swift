@@ -282,8 +282,8 @@ extension NetworkHub {
         own[chat] = mine
     }
     /// A chat from the app's last run, or one of a conversation that is opened again, with what it had of its own.
-    func revive(_ chat: UUID, _ mine: OwnSwitches) {
-        set(chat, mine.filled(newChat))
+    func revive(_ chat: UUID, _ mine: OwnSwitches, usual: NetSwitches? = nil) {
+        set(chat, mine.filled(usual ?? newChat))
         own[chat] = mine
         revived.insert(chat)
     }
@@ -293,7 +293,7 @@ extension NetworkHub {
     func next(_ chat: UUID) -> NetSwitches {
         if let wait = waiting[chat] { return wait.switches }
         guard told.contains(chat) else { return NetSwitches(blocked: true, quiet: newChat.quiet) }
-        var switches = revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(newChat) : switches(of: chat)
+        var switches = revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(usual?(chat) ?? newChat) : switches(of: chat)
         if older.contains(chat) { switches.blocked = true }
         return switches
     }

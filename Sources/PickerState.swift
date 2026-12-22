@@ -414,6 +414,7 @@ final class PickerState {
     /// Where a task's worktree is made, and what the list looks at of this Mac. The checks hand in their own.
     @ObservationIgnored var laterGround = LaterGround()
     @ObservationIgnored var laterMac: @MainActor ([String]) -> LaterMac = { LaterMac.now($0) }
+    @ObservationIgnored var laterMoment: @MainActor () -> LaterMoment = { LaterMoment.now() }
     /// The task whose card is shown in the project's place, until something else is.
     var laterShown: LaterTask.ID?
     /// The list Run Later comes back once the sheet that it opened has closed.

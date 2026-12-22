@@ -15,7 +15,7 @@
 #   tools look for a word and for a file in such chats, each in a home where the harness never ran before. "history", for each,
 #   has one turn in an open and in a kept chat, in both views, in a folder called "my_app v1.0 š", and then another process
 #   find each of them by the app's own readers: in the list, with its turns and title, and by the search inside the chats.
-#   SHELLSTAR_LIVE_NAME gives the folder another name. "files", for each, has files and pictures attached in the Chat view,
+#   SHELLSTAR_LIVE_NAME gives the folder another name, and SHELLSTAR_LIVE_TWIN has the same done in a second one. "files", for each, has files and pictures attached in the Chat view,
 #   in an open and in a kept chat, and looks for their words, their paths and the pictures in what reaches the model.
 #   All four need the app, in SHELLSTAR_LIVE_APP. "stops", for each, stops a running command five times, and with
 #   Codex a server from an earlier turn has to survive it.
@@ -113,6 +113,8 @@ project=$work/project
 if [ "$steps" = history ]; then
   project=$work/${SHELLSTAR_LIVE_NAME:-my_app v1.0 š}
   mkdir -p "$(dirname "$project")" && mv "$work/project" "$project" || fail "no folder $project"
+  # A second project beside it, whose chats have to stay apart from the first one's.
+  if [ -n "${SHELLSTAR_LIVE_TWIN:-}" ]; then twin=$work/$SHELLSTAR_LIVE_TWIN; mkdir -p "$twin" && git -C "$twin" init -q || fail "no folder $twin"; export SHELLSTAR_LIVE_TWIN=$twin; fi
 fi
 git -C "$project" init -q
 printf 'canned line\nsecond line\n' > "$project/edit-me.txt"
@@ -157,6 +159,7 @@ case "$harness" in
     export CODEX_HOME=$HOME/.codex
     mkdir -p "$CODEX_HOME"
     { [ -z "$steps" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n' "$project"
+      [ -z "${twin:-}" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n' "$twin"
       printf '[mcp_servers.canned]\ncommand = "%s"\nargs = ["%s"]\n' "$(command -v node)" "$given/hooks/canned.js"; } > "$CODEX_HOME/config.toml"
     provider=model_providers.shellstar
     set -- "$program" -c 'model_provider="shellstar"' -c "$provider.name=\"Canned\"" -c "$provider.base_url=\"$base/v1\"" \
@@ -209,15 +212,16 @@ esac
 if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
-  node - "$given" "$project" "$harness" "$base" "$HOME" <<'JS'
-const [given, project, harness, url, home] = process.argv.slice(2), fs = require('fs');
+  node - "$given" "$project" "$harness" "$base" "$HOME" "${twin:-$project}" <<'JS'
+const [given, project, harness, url, home, twin] = process.argv.slice(2), fs = require('fs');
+const all = (value) => ({ [project]: value, [twin]: value });
 const write = (name, value) => fs.writeFileSync(given + '/' + name, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
 // The canned server speaks one way of the three, and the app picks for a harness among those the endpoint has.
 write('endpoint', { url, wires: [harness === 'claude' ? 'messages' : harness === 'codex' ? 'responses' : 'chat'] }); write('engine', 'endpoint\n');
-write('project-harnesses.json', { [project]: harness }); write('project-engines.json', { [project]: 'endpoint' }); write('project-models-endpoint.json', { [project]: 'demo-model' });
+write('project-harnesses.json', all(harness)); write('project-engines.json', all('endpoint')); write('project-models-endpoint.json', all('demo-model'));
 write('network.json', { watch: false, keepHistory: false }); write('harness-updates', 'off\n'); write('app-updates', 'off\n');
 fs.writeFileSync(home + '/.zshrc', '# none\n');
-fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: { [project]: { hasTrustDialogAccepted: true }, [project.normalize('NFC')]: { hasTrustDialogAccepted: true } } }));
+fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: Object.fromEntries([project, twin].flatMap((folder) => [folder, folder.normalize('NFC')]).map((folder) => [folder, { hasTrustDialogAccepted: true }])) }));
 JS
   chmod 700 "$given"
   # Mistral Vibe's terminal offers an update before anything else, and Return would take it. Its variable for that is not heard.

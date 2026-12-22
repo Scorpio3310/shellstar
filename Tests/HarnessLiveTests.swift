@@ -264,7 +264,8 @@ private final class LiveLaunch: Sendable {
             }
             case "codex": return CodexAppServerEngine(kept: kept || launched?.fence != nil) { begun, words in
                 let pipe = try start(words, begun.folder)
-                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() },
+                             end: { await CodexCommands.end($0, below: pipe.pid) })
             }
             case "pi": return PiRpcEngine(files: files) { begun, words in
                 let pipe = try start(words, begun.folder)
@@ -330,12 +331,18 @@ private final class LiveLaunch: Sendable {
     func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once, with attachments: [ChatAttachment] = []) async -> (asked: Int, ended: Bool) {
         // A harness that says the turns so far again as it goes on has them all ended: they are heard out first.
         _ = try? await chat.ready()
-        let before = chat.turns.count { $0.stop != nil }
+        let before = Self.ended(chat, prompt)
         do { try await chat.send(prompt, attachments: attachments) } catch { if !attachments.isEmpty { print("LIVE \(harness) could not send: \(error)") }; return (0, false) }
-        return await answer(chat, option, after: before)
+        return await answer(chat, option, after: before, of: prompt)
+    }
+    /// How many turns have ended that have this prompt, or any. A harness may say something before the first, in a turn of its own.
+    private static func ended(_ chat: ChatSessionController, _ prompt: String?) -> Int {
+        chat.turns.count { turn in
+            turn.stop != nil && (prompt.map { prompt in turn.items.contains { if case .user(let said) = $0.content { said.text.contains(prompt) } else { false } } } ?? true)
+        }
     }
     /// Answers what a turn asks until one more than `before` have ended.
-    func answer(_ chat: ChatSessionController, _ option: ChatApproval.Option = .once, after before: Int) async -> (asked: Int, ended: Bool) {
+    func answer(_ chat: ChatSessionController, _ option: ChatApproval.Option = .once, after before: Int, of prompt: String? = nil) async -> (asked: Int, ended: Bool) {
         var asked = 0
         let ended = await until {
             if let pending = chat.pendingApproval, !answered.contains(pending.id) {
@@ -344,7 +351,7 @@ private final class LiveLaunch: Sendable {
                 asked += 1
                 Task { do { try await chat.approve(pending.id, option) } catch { print("LIVE \(harness) could not answer: \(error)") } }
             }
-            return chat.turns.count { $0.stop != nil } > before || !chat.active
+            return Self.ended(chat, prompt) > before || !chat.active
         }
         return (asked, ended && chat.active)
     }
@@ -760,7 +767,7 @@ extension Tests {
 
     /// A chat of the step before, for the process that reads it: a word that only its prompt has, and its id where the
     /// Chat view knows it, as the app's own record does.
-    private struct LiveChat: Codable { var kind: String, view: String, word: String, session: String? }
+    private struct LiveChat: Codable { var kind: String, view: String, word: String, session: String?, folder: String }
 
     /// One turn in an open chat and in one kept to the project, in the Chat view and in the terminal, in a folder whose
     /// name has a space, a dot, an underscore and a letter that ASCII has not.
@@ -768,24 +775,26 @@ extension Tests {
         let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
         let values = surroundings(given, home: home)
         var made: [LiveChat] = []
-        for kind in ["open", "kept"] {
+        // A second project, whose path begins as the first one's does for longer than a harness may take it apart.
+        let folders = [(project, "")] + (given["SHELLSTAR_LIVE_TWIN"].map { [($0, "twin")] } ?? [])
+        for (project, mark) in folders { for kind in ["open", "kept"] {
             guard kind == "open" || Fence.availability(harness, home: home).ok else { print("LIVE \(harness) history, kept: not offered"); continue }
             func launch() -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
-            var word = "quince\(kind)chat"
+            var word = "quince\(mark)\(kind)chat"
             // Hermes Agent is set up only by its own settings file, which the app's launcher leaves alone and this run has made.
-            let own = NetworkGateway.harnesses.contains(harness), chat = own ? run.chat() : run.chat(trusted: true, launched: launch())
+            let own = NetworkGateway.harnesses.contains(harness), chat = own ? run.chat(in: project) : run.chat(in: project, trusted: true, launched: launch())
             chat.begin()
             _ = await run.until { chat.running || !chat.active }
             let went = await run.turn(chat, "Please greet \(word)")
             run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
-            made.append(LiveChat(kind: kind, view: "Chat view", word: word, session: chat.session))
+            made.append(LiveChat(kind: mark + kind, view: "Chat view", word: word, session: chat.session, folder: project))
             await run.end(chat)
 
-            word = "quince\(kind)terminal"
+            word = "quince\(mark)\(kind)terminal"
             if own {
-                let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"]).shown
+                let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"], in: project).shown
                 run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
-                made.append(LiveChat(kind: kind, view: "terminal", word: word, session: nil))
+                made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
                 continue
             }
             let terminal = Process(), output = Pipe()
@@ -804,8 +813,8 @@ extension Tests {
             let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
             terminal.waitUntilExit()
             run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
-            made.append(LiveChat(kind: kind, view: "terminal", word: word, session: nil))
-        }
+            made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+        } }
         try JSONEncoder().encode(made).write(to: URL(fileURLWithPath: run.out + "/history.json"))
     }
 
@@ -818,8 +827,9 @@ extension Tests {
         let claude = homeURL.appendingPathComponent(".claude/projects"), hermes = homeURL.appendingPathComponent(".hermes/state.db")
         var acp = AcpHistory.Places()
         acp.hermes = hermes
-        let listed = harness == "claude" ? Sessions.list(for: project, in: claude) : harness == "hermes" ? HermesStore.list(for: project, at: hermes) : Histories.list(harness, for: project)
-        func turns(_ session: String) -> ChatHistory? {
+        func list(_ project: String) -> [Chat] { harness == "claude" ? Sessions.list(for: project, in: claude) : harness == "hermes" ? HermesStore.list(for: project, at: hermes) : Histories.list(harness, for: project) }
+        let folders = made.map(\.folder).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, lists = Dictionary(uniqueKeysWithValues: folders.map { ($0, list($0)) })
+        func turns(_ session: String, _ project: String) -> ChatHistory? {
             harness == "hermes" ? AcpHistory.read(harness: harness, session: session, folder: project, places: acp)
                 : ChatHistory.read(harness: harness, folder: project, session: session, claude: claude, pictures: nil)
         }
@@ -828,25 +838,27 @@ extension Tests {
             guard let turn = history?.turns.first(where: { $0.items.contains { if case .user(let words) = $0.content { words.text.contains(word) } else { false } } }) else { return (false, false) }
             return (true, turn.items.contains { if case .assistant(let words) = $0.content { !words.text.isEmpty } else { false } })
         }
-        let views = made.compactMap { one in one.session.map { ViewChat(folder: project, harness: harness, session: $0, title: "A chat", time: Date()) } }
+        let views = made.compactMap { one in one.session.map { ViewChat(folder: one.folder, harness: harness, session: $0, title: "A chat", time: Date()) } }
         let places = ChatRecords.Places(claude: claude, codex: CodexStore.root, pi: PiStore.pi.single ?? PiStore.pi.root, piTogether: PiStore.pi.single != nil,
                                         acp: acp, home: home)
         let index = ChatIndex(folder: URL(fileURLWithPath: out + "/index"), places: places, free: { _ in .max })
-        index.look([project], views: views, make: true)
+        index.look(folders, views: views, make: true)
         await index.settled()
         var failed = 0
         for one in made {
-            let session = one.session ?? listed.first { said(turns($0.id), one.word).asked }?.id, row = listed.first { $0.id == session }
-            let (asked, answered) = said(session.flatMap(turns), one.word)
-            let hits = await index.find(one.word, in: [project], most: 20)?.hits ?? [], hit = hits.first { $0.session == session }
+            let listed = lists[one.folder] ?? [], session = one.session ?? listed.first { said(turns($0.id, one.folder), one.word).asked }?.id, row = listed.first { $0.id == session }
+            let (asked, answered) = said(session.flatMap { turns($0, one.folder) }, one.word)
+            let hits = await index.find(one.word, in: [one.folder], most: 20)?.hits ?? [], hit = hits.first { $0.session == session }
+            // A chat of one project is none of the other's.
+            let astray = lists.filter { $0.key != one.folder }.values.contains { $0.contains { $0.id == session } }
             let there = views.first { $0.session == session }.map { ViewChatPresence.of($0, places: .init(claude: claude, acp: acp)) }
             // The Chat view's own are listed by the app's record as well: some harnesses' lists leave them out.
-            let fine = session != nil && asked && answered && hit != nil && (row != nil || there == .there) && row?.title.isEmpty != true && there != .gone
+            let fine = session != nil && asked && answered && hit != nil && (row != nil || there == .there) && row?.title.isEmpty != true && there != .gone && !astray
             if !fine { failed += 1 }
             print("LIVE \(harness) read again, \(one.kind), \(one.view) \(fine ? "ok" : "FAIL") in the list \(row != nil) title \(row?.title.debugDescription ?? "none")"
-                  + " prompt \(asked) answer \(answered) found by the search \(hit != nil)" + (there.map { " the app's record: \($0)" } ?? ""))
+                  + " prompt \(asked) answer \(answered) found by the search \(hit != nil)" + (there.map { " the app's record: \($0)" } ?? "") + (astray ? " IN THE OTHER PROJECT'S LIST" : ""))
         }
-        print("LIVE \(harness) read again: \(listed.count) in the list, \(failed) of \(made.count) not whole")
+        print("LIVE \(harness) read again: \(lists.values.map(\.count).reduce(0, +)) in the list, \(failed) of \(made.count) not whole")
         exit(failed == 0 && !made.isEmpty ? 0 : 1)
     }
 

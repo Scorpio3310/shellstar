@@ -308,12 +308,7 @@ struct ChatConversationView: View {
     /// Files open in the person's editor; a page of a server on this Mac in the browser beside the chat, where the
     /// browser is on.
     private var links: ChatLinks {
-        ChatLinks(folder: conversation.folder, editor: state.editor, local: { [state, chat] url in
-            guard state.browsers.policy.enabled, state.terminals.shown?.id == chat.id else { return false }
-            if !state.browserShown { state.toggleBrowser() }
-            Task { if let refused = await state.browsers.navigate(chat, to: url.absoluteString) { state.notice = refused } }
-            return true
-        }, attach: { [conversation] url in ChatAdding.add(to: conversation) { await conversation.attach([url]) } })
+        ChatLinks(folder: conversation.folder, editor: state.editor, local: { [state, chat] url in state.opensLink(url, in: chat) }, attach: { [conversation] url in ChatAdding.add(to: conversation) { await conversation.attach([url]) } })
     }
 
     /// The pointer went into a turn's block, or out of it. Out of one, the actions stay a moment, in case it goes into

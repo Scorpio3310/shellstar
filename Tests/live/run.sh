@@ -199,7 +199,8 @@ if [ "$steps" = shared ] || [ "$steps" = search ]; then
   node - "$given" "$project" "$harness" "$base" "$HOME" <<'JS'
 const [given, project, harness, url, home] = process.argv.slice(2), fs = require('fs');
 const write = (name, value) => fs.writeFileSync(given + '/' + name, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
-write('endpoint', { url, wires: ['messages', 'responses', 'chat'] }); write('engine', 'endpoint\n');
+// The canned server speaks one way of the three, and the app picks for a harness among those the endpoint has.
+write('endpoint', { url, wires: [harness === 'claude' ? 'messages' : harness === 'codex' ? 'responses' : 'chat'] }); write('engine', 'endpoint\n');
 write('project-harnesses.json', { [project]: harness }); write('project-engines.json', { [project]: 'endpoint' }); write('project-models-endpoint.json', { [project]: 'demo-model' });
 write('network.json', { watch: false, keepHistory: false }); write('harness-updates', 'off\n'); write('app-updates', 'off\n');
 fs.writeFileSync(home + '/.zshrc', '# none\n');

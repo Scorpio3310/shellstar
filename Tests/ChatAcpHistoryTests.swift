@@ -30,6 +30,7 @@ extension Tests {
         places.hermes = made("hermes")
         places.goose = made("goose")
         places.opencode = made("opencode")
+        places.fence = temp.appendingPathComponent("fence")
         let sessions = [
             ("copilot", "5c64551e-270e-4b2d-b02b-597ce3b2c9a0"), ("qwen", "1fb09b38-2046-4d6e-95a3-d452d8a0ab4b"),
             ("vibe", "7e6f1860-f0fe-d9f8-11ea-1822725548e6"), ("omp", "01a29678-2d72-74e3-b3d9-809c27c176fc"),
@@ -269,6 +270,7 @@ extension Tests {
             ]))
             var places = AcpHistory.Places()
             places.hermes = url
+            places.fence = url
             return (AcpHistory.read(harness: "hermes", session: id(session), places: places)?.turns ?? []).flatMap(\.items).compactMap { item in
                 switch item.content {
                 case .user(let message): message.text

@@ -20,6 +20,8 @@ enum AcpHistory {
         var hermes = HermesStore.database
         var goose = GooseStore.database
         var opencode = OpenCodeStore.database
+        /// Where the chats of OpenCode and Oh My Pi that are kept to their project have theirs (`Fence.chats`).
+        var fence = Fence.chatRoot
     }
 
     /// The harnesses with a reader: every one the Chat view speaks ACP with.
@@ -37,15 +39,19 @@ enum AcpHistory {
         case "qwen": qwen(session, folder: folder, in: places.qwen)
         case "vibe": vibe(session, in: places.vibe)
         // The conversations of kept chats are apart (`Fence.chats`).
-        case "omp": omp(session, folder: folder, in: places.omp) ?? Fence.chats("omp").lazy.compactMap { omp(session, folder: folder, in: $0) }.first
+        case "omp": omp(session, folder: folder, in: places.omp) ?? Fence.chats("omp", root: places.fence).lazy.compactMap { omp(session, folder: folder, in: $0) }.first
         case "hermes": hermes(session, at: places.hermes)
         case "goose": goose(session, at: places.goose)
-        case "opencode": opencode(session, at: places.opencode) ?? Fence.chats("opencode").lazy.compactMap { opencode(session, at: $0) }.first
+        // A database that has no such conversation gives one without a word.
+        case "opencode": ([places.opencode] + Fence.chats("opencode", root: places.fence)).lazy.compactMap { opencode(session, at: $0) }.first(where: spoken)
         default: nil
         }
-        guard let events, events.contains(where: { if case .user = $0 { true } else { false } }) else { return nil }
+        guard let events, spoken(events) else { return nil }
         return ChatHistory.of(events, harness: harness, folder: folder ?? "")
     }
+
+    /// Whether there is a prompt in it.
+    private static func spoken(_ events: [ChatEvent]) -> Bool { events.contains { if case .user = $0 { true } else { false } } }
 
     /// The first prompt of a conversation as read, in one line: what a list can call a chat by when the harness's
     /// own list leaves it out, as Goose's does the conversations its agent began (`session_type` "acp") and Hermes

@@ -133,8 +133,8 @@ enum ChatRecords {
                 }
             }
             return each(folders) { folder in
-                named(Histories.spellings(folder).map { store.folderName($0, home: places.home) })
-                    .map { (root.appendingPathComponent($0, isDirectory: true), { _ in true }) }
+                let names = named(Histories.spellings(folder).map { store.folderName($0, home: places.home) })
+                return ([root] + kept(harness, in: folder, places)).flatMap { root in names.map { (root.appendingPathComponent($0, isDirectory: true), { _ in true }) } }
             } name: { session(ofPi: $0) }.map { mark($0, harness) }
         case "copilot":
             guard let names = names(in: places.acp.copilot) else { return nil }
@@ -189,7 +189,7 @@ enum ChatRecords {
         case "pi", "omp":
             guard let folder else { return .gone }
             let store: PiStore = harness == "pi" ? .pi : .omp, root = harness == "pi" ? places.pi : places.acp.omp
-            guard let file = store.file(of: session, folder: folder, in: root, home: places.home) else { return missing(root) }
+            guard let file = ([root] + kept(harness, in: folder, places)).lazy.compactMap({ store.file(of: session, folder: folder, in: $0, home: places.home) }).first else { return missing(root) }
             return record([file], begins: file)
         case "qwen":
             let projects = places.acp.qwen.appendingPathComponent("projects", isDirectory: true)
@@ -265,6 +265,11 @@ enum ChatRecords {
         }
     }
 
+    /// Where the chats that are kept to the project have their conversations, of a harness that then keeps them apart.
+    private static func kept(_ harness: String, in folder: String? = nil, _ places: Places) -> [URL] {
+        folder.map { Fence.chats(harness, in: $0, root: places.acp.fence) } ?? Fence.chats(harness, root: places.acp.fence)
+    }
+
     // MARK: Files
 
     /// The files of every folder, each as a record. Nil when a place is there and cannot be read.
@@ -332,15 +337,20 @@ enum ChatRecords {
     /// it. Nil when the database is there and could not be read.
     private static func rows(_ harness: String, only: String? = nil, places: Places) -> [Row]? {
         let database: URL?, read: (OpaquePointer) -> [Row]?
+        var more: [URL] = []
         switch harness {
         case "codex": (database, read) = (CodexStore.database(in: places.codex), { codex($0, only) })
-        case "opencode": (database, read) = (places.acp.opencode, { opencode($0, only) })
+        case "opencode": (database, read, more) = (places.acp.opencode, { opencode($0, only) }, kept(harness, places))
         case "hermes": (database, read) = (places.acp.hermes, { hermes($0, only) })
         case "goose": (database, read) = (places.acp.goose, { goose($0, only) })
         default: return []
         }
-        guard let database, fm.fileExists(atPath: database.path) else { return [] }
-        return Usage.consult(database, read)
+        var found: [Row] = []
+        for place in ([database].compactMap { $0 } + more) where fm.fileExists(atPath: place.path) {
+            guard let rows = Usage.consult(place, read) else { return nil }
+            found += rows
+        }
+        return found
     }
 
     // The words of the four queries are those of the lists (`CodexStore.list`, `OpenCodeStore.list`, `HermesStore.list`,

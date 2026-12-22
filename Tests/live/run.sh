@@ -15,6 +15,7 @@
 #   tools look for a word and for a file in such chats, each in a home where the harness never ran before. "history", for each,
 #   has one turn in an open and in a kept chat, in both views, in a folder called "my_app v1.0 š", and then another process
 #   find each of them by the app's own readers: in the list, with its turns and title, and by the search inside the chats.
+#   SHELLSTAR_LIVE_NAME gives the folder another name.
 #   All three need the app, in SHELLSTAR_LIVE_APP.
 #
 # The last line says how it ended, and so does the exit status:
@@ -107,7 +108,10 @@ echo "LIVE $harness version ${said:-unknown}"
 # MARK: The project and the model server
 project=$work/project
 # A name with more than letters, which each harness writes in its own way where it names a folder of its records after it.
-[ "$steps" = history ] && project="$work/my_app v1.0 š" && mv "$work/project" "$project"
+if [ "$steps" = history ]; then
+  project=$work/${SHELLSTAR_LIVE_NAME:-my_app v1.0 š}
+  mkdir -p "$(dirname "$project")" && mv "$work/project" "$project" || fail "no folder $project"
+fi
 git -C "$project" init -q
 printf 'canned line\nsecond line\n' > "$project/edit-me.txt"
 git -C "$project" -c user.name=check -c user.email=check@example.invalid add -A
@@ -189,7 +193,9 @@ JS
   opencode)
     export OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
     export OPENCODE_CONFIG_CONTENT="{\"\$schema\":\"https://opencode.ai/config.json\",\"autoupdate\":false,\"share\":\"disabled\",\"model\":\"shellstar/demo-model\",\"provider\":{\"shellstar\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"Canned\",\"options\":{\"baseURL\":\"$base/v1\",\"apiKey\":\"shellstar\"},\"models\":{\"demo-model\":{\"name\":\"demo-model\",\"tool_call\":true,\"reasoning\":true,\"limit\":{\"context\":32768,\"output\":4096}}}}}}"
-    set -- "$program" '{words}' ;;
+    set -- "$program" '{words}'
+    # Version 1's own port is shut for a chat that is kept to its folder, so the app gives each of its servers another.
+    [[ $said = 1.* ]] && set -- "$@" --port "$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')" ;;
   hermes)
     export HERMES_HOME=$HOME/.hermes
     mkdir -p "$HERMES_HOME"

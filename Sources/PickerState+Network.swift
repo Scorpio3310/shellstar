@@ -34,11 +34,15 @@ struct GatewayRequest: Equatable {
     /// Nil for a chat that is only to begin.
     let chat: OpenChat.ID?
     let tool: String
+    /// macOS starts it as a service the person set up. Else a chat of the harness did, and the next one does it again: the
+    /// harness's `gateway start` would only set up a service that nobody asked for.
+    var service = false
     private var name: String { Harness.named(tool).name }
     var title: String { "Stop \(name)’s gateway?" }
     var words: String {
         "\(name) runs this chat’s tools in a gateway, and the one that runs now has the internet. Once it is stopped, the chat starts blocked, with a gateway of its own. "
-            + "Whatever else goes through it, such as messages and scheduled jobs, stops until you start it again with “\(tool) gateway start”."
+            + (service ? "It is a service on this Mac: whatever else goes through it, such as messages and scheduled jobs, stops until you sign in again or start it with “\(tool) gateway start”."
+                : "Your next chat of \(name) with the internet starts it again by itself.")
     }
 }
 
@@ -338,7 +342,7 @@ extension PickerState {
         // With no other chat of the harness here, the gateway may be this very chat's from before the switch: the app can stop
         // it, if the person says so.
         if state == .open, switches.blocked, !terminals.chats.contains(where: { $0 !== chat && $0.tool == tool && !$0.over }) {
-            gatewayRequest = GatewayRequest(chat: chat?.id, tool: tool)
+            gatewayRequest = GatewayRequest(chat: chat?.id, tool: tool, service: services.keptGateway(tool))
         }
         return NetworkGateway.problem(tool, blocked: switches.blocked, state)
     }

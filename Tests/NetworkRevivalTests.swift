@@ -89,9 +89,10 @@ extension Tests {
         // Whether Claude Code has written no conversation down yet.
         let unsaid = Mutex(false)
         // The conversations of Claude Code in the folder, and what its other harnesses' gateway waits for.
-        let known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0)
+        let histories = Mutex<[String: [Chat]]>([:]), known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0)
         var services = inert
         services.recorded = { _, _, _ in unsaid.withLock { !$0 } }
+        services.history = { tool, _ in histories.withLock { $0[tool] ?? [] } }
         services.gateway = { _ in
             asking.withLock { $0 += 1 }
             while waits.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(20)) }
@@ -321,6 +322,43 @@ extension Tests {
             let before = starts().count
             let viewed = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) } }
             check(viewed == "resume:chat:blocked" || viewed == "new:chat:blocked", "In the Chat view the first message waits for the answer: \(viewed), \(before)")
+            // By the switch between Chat and Terminal it is asked as well, before its program starts there.
+            await crash(state)
+            (state, _) = try await upgraded("moved", stops: [true, false], [row(session), row(other)])
+            guard let mover = state.terminals.chats.first else { return check(false, "The rows come back") }
+            let rests = starts().count, trip = Task { await state.move(mover, to: .chat) }
+            _ = await until { state.olderRequest != nil }
+            state.cancelOlder()
+            await trip.value
+            check(starts().count == rests && mover.surface == .terminal && state.network.older.contains(mover.id), "Show in Chat View asks before anything starts, and Cancel leaves the chat where it is")
+            let arrives = await start {
+                let trip = Task { await state.move(mover, to: .chat) }
+                _ = await until { state.olderRequest != nil }
+                if let request = state.olderRequest { state.confirmOlder(request, blocked: false) }
+                await trip.value
+            }
+            check(arrives.hasSuffix(":chat:open") && !state.network.blocked.contains(mover.id), "Leave Open leaves it open there: \(arrives)")
+            await crash(state)
+            // A row whose conversation nobody knows is one question, not two: its harness goes on with the newest by its id.
+            let hers = Chat(id: "20261216_101500_a1b2c3", title: "Hers", time: .distantPast)
+            histories.withLock { $0 = ["hermes": [hers]] }
+            (state, _) = try await upgraded("unnamed", stops: [true, false], [KeptChat(folder: folder.path, harness: "hermes", model: large), row(other)])
+            guard let unnamed = state.terminals.chats.first(where: { $0.tool == "hermes" }) else { return check(false, "Its row comes back") }
+            state.resume(in: unnamed)
+            var questions = 0
+            let once = await start {
+                while let request = state.olderRequest, questions < 3 {
+                    questions += 1
+                    state.confirmOlder(request, blocked: false)
+                    _ = await until(.seconds(2), { state.olderRequest != nil })
+                }
+                await state.settled()
+            }
+            check(questions == 1 && once == "resume:terminal:open", "A row whose conversation is not known is asked about once: \(questions), \(once)")
+            histories.withLock { $0 = [:] }
+            await crash(state)
+            (state, _) = try await upgraded("either-again", stops: [true, false], [row(session), row(other)])
+            for item in state.terminals.chats { state.askOlder(.row(item.id), harness: "Claude Code") {}; if let request = state.olderRequest { state.confirmOlder(request, blocked: item.session == session) } }
             await crash(state)
             state = await window()
             let again = await start { if let row = state.terminals.chats.first(where: { $0.session == other }) { state.resume(in: row) }; await state.settled() }
@@ -849,8 +887,15 @@ extension Tests {
         state.network.change(early.id, blocked: true, quiet: false)
         _ = await until { state.gatewayRequest != nil }
         let offer = state.gatewayRequest
-        check(offer == GatewayRequest(chat: early.id, tool: "hermes") && early.over && state.network.blocked.contains(early.id) && stops.withLock({ $0 }) == 0 && offer?.words.contains("hermes gateway start") == true,
+        check(offer == GatewayRequest(chat: early.id, tool: "hermes") && early.over && state.network.blocked.contains(early.id) && stops.withLock({ $0 }) == 0 && offer?.words.contains("gateway start") == false,
               "Switched on before its first message, a Hermes chat stops, and the app offers to stop its gateway: \(state.notice)")
+        // Only a person who has set it up as a service is told how it starts again: the command sets one up where there is none.
+        let agents = root.appendingPathComponent("mac/Library/LaunchAgents")
+        try fm.createDirectory(at: agents, withIntermediateDirectories: true)
+        let before = NetworkGateway.kept("hermes", user: root.path + "/mac")
+        try "".write(to: agents.appendingPathComponent("ai.hermes.gateway-default.plist"), atomically: true, encoding: .utf8)
+        check(!before && NetworkGateway.kept("hermes", user: root.path + "/mac") && !NetworkGateway.kept("openclaw", user: root.path + "/mac") && !NetworkGateway.kept("claude", user: root.path + "/mac")
+              && GatewayRequest(chat: nil, tool: "hermes", service: true).words.contains("hermes gateway start"), "A gateway that is a service is told by its file")
         if let offer { state.stopGateway(offer) }
         check(await until(.seconds(15), { !early.over && screen(early).contains("RAN:hermes:blocked") }) && stops.withLock({ $0 }) == 1 && state.terminals.chats.count == 1, "Stopped by the person's word, the chat starts blocked in its place: \(state.notice)")
         // With another Hermes chat open it is that one's gateway too, and nothing is offered.

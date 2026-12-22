@@ -131,6 +131,8 @@ struct Services: Sendable {
     /// The gateway that a chat of a harness would run its tools in now, and the end of one that was left behind.
     var gateway: @Sendable (String) async -> NetworkGateway.State = { await NetworkGateway.state($0) }
     var retireGateway: @Sendable ([ProcessEntry]) async -> Bool = { await NetworkGateway.retire($0) }
+    /// Whether macOS keeps a gateway of the harness as a service of the person's.
+    var keptGateway: @Sendable (String) -> Bool = { NetworkGateway.kept($0) }
     /// Stops the gateway of a harness by the harness's own command, and says whether it went.
     var stopGateway: @Sendable (String, ChatSetup) async -> Bool = { await NetworkGateway.stop($0, setup: $1) }
     /// The MCP servers a harness is set up with in a folder, which name its connections to them.
@@ -2807,7 +2809,8 @@ final class PickerState {
     /// `replacing` names an ended chat in the window that the new one takes the place of. `words` go to the harness
     /// after the launcher's own, for a chat in the window (see `ChatLaunch.moveWordsVariable`).
     /// `draft`: the chat written on the project's page, which begins with what its composer holds (see ProjectDraft.swift).
-    /// `sure`: a chat that began a new conversation nobody knows is known to have said something in it (see `goOn`).
+    /// `sure`: what this start needs to know was asked before it: whether a chat that began a new conversation nobody knows
+    /// said something in it (see `goOn`), and whether an older one had Block Internet.
     func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", words: [String] = [],
                 replacing: OpenChat? = nil, draft: OpenChat? = nil, sure: Bool = false) {
         guard !launching else { return }
@@ -2820,7 +2823,7 @@ final class PickerState {
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
         guard harness.installed else { installRequest = harness; return }
         // An older version left the conversation, and only the person knows whether it had Block Internet.
-        if let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
+        if !sure, let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
             return askOlder(subject, harness: harness.name) { [self] in
                 launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure)
             }
@@ -2969,8 +2972,9 @@ final class PickerState {
                 self.unswitch(replacing)
                 return
             }
-            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title,
-                        replacing: self.terminals.chats.first { $0.id == replacing })
+            // Of a row the person was asked as it was to go on: its conversation is not another question.
+            let row = self.terminals.chats.first { $0.id == replacing }
+            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title, replacing: row, sure: row != nil)
         }
     }
     func openTerminal() {

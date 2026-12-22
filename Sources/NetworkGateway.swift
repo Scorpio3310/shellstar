@@ -77,6 +77,12 @@ enum NetworkGateway {
         return true
     }
 
+    /// Whether a gateway of the harness is a service that launchd starts as the person signs in, by its file. Nothing in it is
+    /// read, and the app never writes one.
+    static func kept(_ tool: String, user: String = NSHomeDirectory()) -> Bool {
+        let start = ["hermes": "ai.hermes.gateway", "openclaw": "ai.openclaw."][tool]
+        return start.map { start in ((try? fm.contentsOfDirectory(atPath: user + "/Library/LaunchAgents")) ?? []).contains { $0.hasPrefix(start) && $0.hasSuffix(".plist") } } ?? false
+    }
     /// Stops a harness's gateway with its own command, in the shell a chat starts in, and waits until none runs with the
     /// internet. A gateway that launchd keeps is only stopped that way: ended, it would come back.
     @concurrent static func stop(_ tool: String, setup: ChatSetup, patience: Duration = .seconds(12)) async -> Bool {

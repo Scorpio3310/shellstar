@@ -288,8 +288,20 @@ extension Tests {
         open.conversation.folds.flip(ChatWork.id(turn))
         for _ in 0 ..< 5 { try await open.rest(20) }
         check(off() <= 1, "and folds: \(off()) points off")
-        // Find takes it to its match and opens a bar over the column. At the end, the bar alone lets go of nothing.
+        // The composer grows with what is written, by a few lines and by many, and gets lower again: the end stays over it.
         await open.fake.say(.turnEnded(.endTurn, usage: nil))
+        open.conversation.sends += 1
+        for _ in 0 ..< 10 { try await open.rest(20) }
+        var gaps: [String] = []
+        for lines in [2, 10, 4, 1] {
+            let under = open.column.contentView.contentInsets.bottom
+            open.conversation.draft = (1 ... lines).map { "Line \($0)" }.joined(separator: "\n")
+            for _ in 0 ..< 15 { try await open.rest(20) }
+            gaps.append("\(lines): \(open.end.gap), \(open.column.contentView.contentInsets.bottom - under) more")
+            check(abs(open.end.gap) <= 1 && open.column.contentView.contentInsets.bottom != under, "With \(lines) lines in the composer the column's end stands over it: \(gaps.last!)")
+        }
+        open.conversation.draft = ""
+        // Find takes it to its match and opens a bar over the column. At the end, the bar alone lets go of nothing.
         open.conversation.sends += 1
         for _ in 0 ..< 10 { try await open.rest(20) }
         check(abs(open.end.gap) <= 1, "Sent, it is at its end: \(open.end.gap)")

@@ -141,10 +141,13 @@ final class FakeServer: Sendable {
     }
 }
 
-/// The application object of the checks. It cannot quit, answer a quit or show in the Dock: it writes down
-/// what it was asked instead, so that the app delegate can be tried as it runs in the app.
+/// The application object of the checks. It cannot quit, answer a quit, show in the Dock or come to the front, where it
+/// would take the keyboard from whoever works on this Mac: it writes down what it was asked instead, so that the app
+/// delegate can be tried as it runs in the app.
 final class TestApp: NSApplication {
-    var quits = 0
+    var quits = 0, fronts = 0
+    override func activate() { fronts += 1 }
+    override func activate(ignoringOtherApps flag: Bool) { fronts += 1 }
     var replies: [Bool] = []
     override func terminate(_ sender: Any?) { quits += 1 }
     override func reply(toApplicationShouldTerminate shouldTerminate: Bool) { replies.append(shouldTerminate) }
@@ -164,22 +167,24 @@ struct Tests {
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
         if !result, getenv("SHELLSTAR_TEST_ON") != nil { print("FAIL  \(label)"); return }
-        guard result else {
-            // A failed check stops the program where it stands, and nothing that was set up to run at the end
-            // runs. What the checks started must not stay behind: every process below this one, and the folders.
-            let own = getpid(), table = ProcessTree.table()
-            var below: Set<pid_t> = [own], grew = true
-            while grew {
-                grew = false
-                for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
-            }
-            for pid in below where pid != own { kill(pid, SIGKILL) }
-            for folder in scratch { try? FileManager.default.removeItem(at: folder) }
-            // What passed before it is still on its way to the log.
-            fflush(stdout)
-            fatalError("FAILED: \(label)")
-        }
+        guard result else { halt(label) }
         print("PASS  \(label)")
+        ScreenGuard.passed(label)
+    }
+    /// A failed check stops the program where it stands, and nothing that was set up to run at the end runs. What the
+    /// checks started must not stay behind: every process below this one, and the folders.
+    static func halt(_ label: String) -> Never {
+        let own = getpid(), table = ProcessTree.table()
+        var below: Set<pid_t> = [own], grew = true
+        while grew {
+            grew = false
+            for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
+        }
+        for pid in below where pid != own { kill(pid, SIGKILL) }
+        for folder in scratch { try? FileManager.default.removeItem(at: folder) }
+        // What passed before it is still on its way to the log.
+        fflush(stdout)
+        fatalError("FAILED: \(label)")
     }
     /// The folder a process is in.
     static func place(of pid: pid_t) -> String? {
@@ -292,6 +297,8 @@ struct Tests {
             print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
             exit(0)
         }
+        // Before any check: none of them comes to the screen.
+        ScreenGuard.set()
         // Tests/BrowserHarness/run.sh, in a virtual machine: a real harness with the browser. Before the checks' own
         // variables: the harness reads the throwaway home that the script made.
         if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-wire" {
@@ -550,10 +557,9 @@ struct Tests {
             let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
-            // Chat | Terminal gets its room in the toolbar a few turns after the window's first layout, later on a busy Mac.
-            let picked = { window.toolbar?.items.contains { $0.label.isEmpty && ($0.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth } == true }
+            // The bar's items take their places a few turns after the window's first layout, later on a busy Mac.
             let late = Date(timeIntervalSinceNow: 5)
-            while name.hasPrefix("ChatView"), !picked(), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+            while name.hasPrefix("ChatView"), !barInView(window), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
             // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
             // takes the room it has a turn after it.
             if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") {
@@ -595,31 +601,18 @@ struct Tests {
             }
             if name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
                 // A row for each project and one for each open chat, under its project.
-                check(list.numberOfRows == state.projects.count + state.terminals.chats.count && window.title == state.terminals.shown?.name
-                      && window.subtitle == state.terminals.shown.map { $0.harness.name + " · " + shortened($0.folder) },
-                      "Open chats are listed under their projects, and the window is titled with the shown chat's folder, its harness and its path · " + name)
+                check(list.numberOfRows == state.projects.count + state.terminals.chats.count && window.title == state.terminals.shown.map(SidebarWords.title)
+                      && window.subtitle == state.terminals.shown.map { state.headerLine($0).words },
+                      "Open chats are listed under their projects, and the window is named after the shown chat and where it works · " + name)
             }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
                       "Chat search field and one row per chat · " + name)
             }
-            if name.hasPrefix("ChatView-Window") {
-                // The whole window's pictures have a state of their own, and widths where the switch gives way to its icons.
-            } else if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
-               let span = reading.span {
-                // Chat | Terminal has the room the toolbar has, as in a window in use: in words, before the chat's tools, and no
-                // capsule in the middle while the engine runs.
-                let room = ToolbarRoom.room(width: window.frame.width, title: reading.title, span: span, engine: reading.engine)
-                let unlabeled = toolbar.items.filter { $0.label.isEmpty && besideSidebar($0) }
-                let tools = toolbar.items.firstIndex { $0.label == "Keep Mac Awake" }
-                check(ChatSurfacePicker.fit(chat, room: room) == .words && unlabeled.count == 1 && reading.engine == 0
-                      && unlabeled.allSatisfy { toolbar.visibleItems?.contains($0) == true }
-                      && (unlabeled.first?.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth
-                      && tools.map { toolbar.items.firstIndex(of: unlabeled[0])! < $0 } == true,
-                      "Chat | Terminal is in the toolbar in words, before the chat's tools · " + name)
-            } else if name.hasPrefix("ChatView") {
-                check(false, "The toolbar of the Chat view's picture can be measured · " + name)
+            if name.hasPrefix("ChatView") {
+                // The whole window's pictures have widths where the facts are signs.
+                check(barInView(window) && surfaceItem(window) != nil, "The bar has the chat's name, Chat | Terminal and the side pane's button in view · " + name)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError() }
             // In a window the rows that scroll under the toolbar, the search field and the bar at the bottom are faded
@@ -1112,6 +1105,12 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrashes" { try await gitCrashes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
+        // SHELLSTAR_TEST_ONLY=screen runs the checks of what keeps the checks from the screen alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "screen" {
+            if ProcessInfo.processInfo.environment["SHELLSTAR_SCREEN_PROBE"] != nil { return screenProbe() }
+            try await screenGuard()
+            return
+        }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
         // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
@@ -1808,21 +1807,21 @@ struct Tests {
         check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
-        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, a check of them, or the chat into a project: \(chatMenu)")
+        check(chatMenu == ["Run Later", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
               && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Three commands move between open chats, four are about the chat that is shown, two go on finding in it and four
+        // Three commands move between open chats, five are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree, .runCheck]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .sendLater]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the sixteen that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the seventeen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1988,6 +1987,7 @@ struct Tests {
         try await gitWork(temp)
         try await gitSheets(temp)
         try await looseChats(temp)
+        try await screenGuard()
         try await projectPage(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
@@ -2281,7 +2281,7 @@ struct Tests {
         check(codex.launcher.isEmpty && codex.harness == ["--cross-session", "--tools-profile", "x", "--opus", "big"]
               && claw.launcher == ["--tools-profile", "minimal"] && claw.harness == ["--cross-session"],
               "An option oMLX has for one harness is just a word for another")
-        check(fault("--model x") == "--model cannot be set here. The model is chosen in the Model row." && fault("--model=x") != nil
+        check(fault("--model x") == "--model cannot be set here. The model is chosen on the project's page." && fault("--model=x") != nil
               && fault("--api-key secret", for: "codex")?.hasPrefix("--api-key cannot be set here.") == true && fault("-- --model x") == nil
               && fault("--cross-session=1") == "--cross-session takes no value." && fault("--opus") == "--opus needs a value after it."
               && fault("--opus --sonnet") != nil && fault("--sonnet=") != nil
@@ -4170,10 +4170,13 @@ struct Tests {
               "A copy that comes through a symlink is refused the window, and names the settings folder as the first copy does")
         let second = AppDelegate(forceWindow: true, state: state(aliased))
         second.front = { _, _ in fatalError("FAILED: A second copy must not put up a window") }
+        // The first copy is this program here, which must not come to the front.
+        var yielded: [pid_t] = []
+        second.yield = { yielded.append($0.processIdentifier) }
         let shown = fronted.count, quits = app.quits
         second.application(app, open: [URL(fileURLWithPath: paths[3])])
         try await wait { fronted.count > shown && app.quits > quits }
-        check(fronted.count == shown + 1 && fronted.last === window && app.quits == quits + 1 && desk.path == paths[3],
+        check(fronted.count == shown + 1 && fronted.last === window && app.quits == quits + 1 && desk.path == paths[3] && yielded == [getpid()],
               "It summons the first copy, hands it the folder it was asked to open, and quits")
 
         // Quitting while a change is still being saved.
@@ -7181,8 +7184,9 @@ extension Tests {
               "Choosing a chat in the menu brings the window back, whatever app is in front, and shows that chat")
         check(barDelegate.applicationShouldTerminate(app) == .terminateCancel && barQuestions == ["Quit and end 3 running chats?"] && barChat.running,
               "Quit still asks about the chats that run")
+        let barFronts = app.fronts
         barChoose("Quit Shellstar")
-        check(app.quits == barQuits + 1, "Quit in the menu is the app's Quit")
+        check(app.quits == barQuits + 1 && app.fronts == barFronts + 1, "Quit in the menu is the app's Quit, which comes forward first: its question would not be seen behind")
         for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
         check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
               "Closed chats leave the item and its menu")
@@ -8169,12 +8173,6 @@ extension Tests {
         case .stopped: return OpenChat.still(folder: folder, model: large, tool: tool, phase: .ended(1), title: title, attention: true,
                                              call: ChatStop.call(code: 1, harness: name))
         }
-    }
-
-    /// A toolbar's item that has a view and stands beside the sidebar: not the sidebar's own button, nor the bell and New Chat.
-    static func besideSidebar(_ item: NSToolbarItem) -> Bool {
-        guard let view = item.view, item.itemIdentifier != .flexibleSpace, !item.itemIdentifier.rawValue.localizedCaseInsensitiveContains("sidebar") else { return false }
-        return !ToolbarMarker.marks(view, .sidebar)
     }
 
     /// Held by a picture's views alone, so that it is gone when they are.

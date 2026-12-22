@@ -6,7 +6,12 @@ import Foundation
 extension PickerState {
     /// A project's check as the window shows it. Off only where it was removed. What runs is read again from the file.
     func check(for path: String) -> ProjectCheck? {
-        path.hasPrefix("/") ? ProjectChecks.check(for: path, in: checks) : nil
+        guard !checks.isEmpty, path.hasPrefix("/") else { return nil }
+        if let own = checks[path] { return own }
+        // A worktree has its repository's. Which that is stays the same, and each look for it reads the disk.
+        let owner = checkOwners[path] ?? ProjectInstructions.owner(path)
+        checkOwners[path] = owner
+        return checks[owner]
     }
     /// The sheet, for a project's folder or a chat's; the project shown without one. `trying`: as if Try Now was pressed.
     func showCheck(_ folder: String? = nil, trying: Bool = false) {
@@ -51,9 +56,18 @@ extension PickerState {
 
     /// The checker of a conversation in the Chat view.
     func checker(for chat: OpenChat, _ conversation: ChatSessionController) -> ChatChecker {
+        ChatChecker(port: checkPort(for: chat, conversation), runner: checkRunner)
+    }
+    /// What it needs of the app. The checks of Run Later put a runner and a fence of their own under it.
+    func checkPort(for chat: OpenChat, _ conversation: ChatSessionController) -> ChatChecker.Port {
         let folder = chat.folder, tool = chat.tool
-        return ChatChecker(port: .init(
-            check: { [weak self] in self?.store.check(for: folder) },
+        return ChatChecker.Port(
+            check: { [weak self, weak chat] in
+                guard var check = self?.store.check(for: folder) else { return nil }
+                // Nobody is there to send a task's failure back (Run Later). Once the chat is the person's, their choice counts.
+                if chat?.unattended == true, check.tries == 0 { check.tries = RunLater.tries }
+                return check
+            },
             folder: { folder },
             // Without a gate there is no knowing, and nothing runs.
             trusted: { [weak chat] in chat?.chatMode.trust.map { $0.ask(tool, folder) == nil } ?? false },
@@ -63,10 +77,10 @@ extension PickerState {
             },
             busy: { [weak conversation] in conversation?.busy ?? true },
             held: { [weak conversation, weak chat] in conversation?.holdsCheck(stuck: chat?.stuck != nil) },
-            send: { [weak conversation] in await conversation?.sendCheck($0) ?? false },
+            send: { [weak conversation] in await conversation?.sendCheck($0, asked: $1) ?? false },
             interrupt: { [weak conversation] in Task { await conversation?.stop() } },
             after: { [weak conversation] in _ = await conversation?.undo.extend($0) },
-            settled: { [weak conversation] in conversation?.checkSettled($0) }), runner: checkRunner)
+            settled: { [weak conversation] in conversation?.checkSettled($0) })
     }
     /// As a chat's programs start: the person's own shell, and the variables a chat gets.
     private var checkRunner: CheckRunner {
@@ -90,7 +104,7 @@ extension PickerState {
         guard setting.on else { return .open }
         let git = Fence.gitFencing(for: folder)
         do {
-            let start = try Fence.start(FencePlan(project: folder, extra: setting.also, cache: Fence.cacheFolder(for: folder, harness: "").path,
+            let start = try Fence.start(FencePlan(project: folder, extra: setting.also, cache: Fence.cacheFolder(for: folder, harness: "").path, short: Fence.shortRoot.path,
                                                   tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree))
             return .inside([Fence.sandbox, "-p", start.profile], environment: start.environment)
         } catch { return .unproved(error.localizedDescription) }

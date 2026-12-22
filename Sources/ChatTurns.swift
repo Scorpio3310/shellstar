@@ -55,6 +55,8 @@ struct ChatWaiter: Equatable, Sendable {
     let number: Int
     let since: Date
     var passed = 0
+    /// A task of Run Later: every chat the person has goes before it, however long it has waited.
+    var later = false
 
     /// How often others may go before it.
     static let patience = 2
@@ -62,7 +64,7 @@ struct ChatWaiter: Equatable, Sendable {
     /// Who goes when: one that was passed over often enough first, then the chat the person looks at, then the one that
     /// has waited longest.
     static func order(_ waiters: [ChatWaiter], shown: UUID?) -> [ChatWaiter] {
-        func rank(_ waiter: ChatWaiter) -> Int { waiter.passed >= patience ? 0 : waiter.id == shown ? 1 : 2 }
+        func rank(_ waiter: ChatWaiter) -> Int { waiter.later ? 3 : waiter.passed >= patience ? 0 : waiter.id == shown ? 1 : 2 }
         return waiters.sorted { (rank($0), $0.number) < (rank($1), $1.number) }
     }
 }
@@ -100,6 +102,8 @@ final class ChatTurns {
         var sign = Date.distantPast
         /// What its conversation is called.
         var title: @MainActor () -> String? = { nil }
+        /// A task of Run Later, which goes last.
+        var later = false
     }
     /// What an engine says of itself: the requests it answers or holds, and how many it answers at once. Nil for what
     /// it does not say.
@@ -165,7 +169,7 @@ final class ChatTurns {
         if let since = places[id], now().timeIntervalSince(since) < grace { return true }
         if !entries.contains(where: { $0.waiter.id == id }) {
             count += 1
-            entries.append(Entry(waiter: ChatWaiter(id: id, number: count, since: now()), chat: chat))
+            entries.append(Entry(waiter: ChatWaiter(id: id, number: count, since: now(), later: fact.later), chat: chat))
         }
         entering = id
         look()
@@ -382,6 +386,7 @@ extension ChatSessionController: ChatInLine {
         line?.pass()
         held = nil
         sends += 1
+        passes += 1
         goOn()
     }
 

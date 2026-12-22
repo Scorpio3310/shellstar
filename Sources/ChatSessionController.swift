@@ -148,6 +148,8 @@ final class ChatSessionController {
     /// end for each. A turn that begins by itself, as a queued message's at a turn's end, leaves the column where the
     /// person reads, unless it keeps to its end.
     var sends = 0
+    /// How many of those were a message that waited already, sent on with Send Anyway: no words of the person's own.
+    @ObservationIgnored var passes = 0
     /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
     /// for it in the queue (see `submit`).
     @ObservationIgnored var opening = false
@@ -720,9 +722,9 @@ final class ChatSessionController {
         return nil
     }
     /// Sends a failure back, as any message goes: while another chat has the engine it stands in the queue. Only to the
-    /// program that runs: a check starts no harness.
-    func sendCheck(_ text: String) async -> Bool {
-        guard phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
+    /// program that runs, as a check starts no harness, unless the person `asked`.
+    func sendCheck(_ text: String, asked: Bool) async -> Bool {
+        guard asked || phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
         do { try await send(text) } catch { return false }
         return true
     }
@@ -947,6 +949,11 @@ final class ChatSessionController {
         switch event {
         case .child(let parent, let inner):
             return .child(of: parent, answering(inner, run: run))
+        // An agent's engine says an approval once more as its answer goes, with the choice that was taken: that asks nothing.
+        // One that the app allowed stays allowed by the app. Asked again, the engine would not know it, and its card came back.
+        case .approval(let id, var approval) where approval.picked != nil:
+            if case .approval(let there)? = transcript.item(id)?.content { (approval.resolution, approval.unasked) = (there.resolution, there.unasked) }
+            return .approval(id: id, approval)
         case .approval(let id, var approval) where approval.pending:
             if approval.plan == nil, approval.choices.isEmpty, keeping.on() { approval.options.removeAll { $0 == .always } }
             guard allows(approval) else { return .approval(id: id, approval) }

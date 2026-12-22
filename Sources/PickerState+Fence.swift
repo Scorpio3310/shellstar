@@ -173,7 +173,7 @@ extension PickerState {
     func fenceForProgram(of chat: OpenChat) throws -> (command: [String], environment: [String: String])? {
         guard keeping(chat).on() else { return nil }
         let git = Fence.gitFencing(for: chat.folder)
-        let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path,
+        let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path, short: Fence.shortRoot.path,
                                               tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree,
                                               offline: network.switches(of: chat.id).enclosed || Fence.harnesses[chat.tool]?.offline == true))
         return ([Fence.sandbox, "-p", start.profile], start.environment)

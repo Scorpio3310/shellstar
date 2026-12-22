@@ -25,7 +25,7 @@ struct LaunchOptions: Equatable, Sendable {
     static let profiles = ["minimal", "coding", "messaging", "full"]
     /// What the launcher sets itself, and what does not belong in a settings file.
     static let reserved = [
-        "--model": "The model is chosen in the Model row.",
+        "--model": "The model is chosen on the project's page.",
         "--api-key": "oMLX's key comes from its own settings and is not kept here.",
     ]
     /// oMLX's own options that mean something for one harness: those that stand alone, and those

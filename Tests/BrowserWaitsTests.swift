@@ -63,6 +63,47 @@ extension Tests {
         return false
     }
 
+    /// The app hidden, or its window in the Dock, with the page in the pane: it goes on in its tab's own window while the agent
+    /// works there, and is back in the pane, under the agent's pointer, once the window is.
+    private static func waitsPutAway(_ temp: URL, _ page: URL) async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let container = BrowserPageContainer(frame: NSRect(x: 0, y: 0, width: 600, height: 400)), hidden = Shared(true)
+        container.isAway = { _ in hidden.get() }
+        window.contentView = container
+        let tab = BrowserTab(chat: UUID(), project: temp.path, store: .nonPersistent())
+        defer { container.release(); tab.close(); window.close() }
+        try await tab.open(page)
+        container.show(tab, label: "Pi")
+        window.makeFirstResponder(tab.webView)
+        let center = NotificationCenter.default, size = tab.webView.frame.size
+        center.post(name: NSApplication.didHideNotification, object: nil)
+        check(!container.lent && tab.webView.superview === container.stage, "Put away with nobody at work the page stays where it is")
+        await tab.attend()
+        let there = await pace(tab)
+        check(container.lent && tab.webView.window !== window && tab.webView.frame.size == size && there.state == "visible" && there.frames >= 1,
+              "Once the agent works in it, it runs in its tab's own window, at the size it had: \(there)")
+        container.show(tab, label: "Pi")
+        check(container.lent && tab.webView.window !== window, "The pane that is drawn again meanwhile leaves it there")
+        hidden.set(false)
+        center.post(name: NSApplication.willUnhideNotification, object: nil)
+        check(!container.lent && tab.webView.superview === container.stage && container.cursor.map { container.stage.subviews.firstIndex(of: tab.webView)! < container.stage.subviews.firstIndex(of: $0)! } == true
+              && tab.pointer === container.cursor && window.firstResponder === tab.webView && tab.webView.frame.size == size,
+              "As the app comes back so does the page, under the pointer, with the keyboard it had")
+        hidden.set(true)
+        center.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        check(container.lent, "Into the Dock while the agent works, it goes at once")
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: NSWindow())
+        check(container.lent, "Another window that comes back is none of its")
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        check(!container.lent && tab.webView.window === window, "Its own is")
+        center.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        container.release()
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        check(!container.lent && tab.webView.window !== window && container.stage.subviews.allSatisfy { $0 !== tab.webView }, "A pane that closed meanwhile takes nothing back")
+        tab.unattend(after: .zero)
+    }
+
     /// A page in a window never shown, or behind another, runs as one in view for as long as the agent works in it.
     static func waitsInView(_ temp: URL) async throws {
         let server = try EngineServer()
@@ -113,6 +154,8 @@ extension Tests {
         tab.unattend(after: .milliseconds(50))
         tab.close()
         check(tab.webView.window?.isVisible != true, "A closed tab is in view for nobody")
+
+        try await waitsPutAway(temp, server.url("/moves"))
 
         // Through the hub: the commands that read a page or work in it, and no other.
         let without: Set<BrowserCommand> = [.status, .show, .tabs, .console, .network, .clearData]

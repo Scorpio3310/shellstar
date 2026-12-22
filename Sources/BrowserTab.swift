@@ -42,6 +42,8 @@ enum BrowserError: Error, Equatable {
     func layoutChanged()
     /// The page it holds was closed while it had the keyboard.
     func closedWithKeys()
+    /// The agent begins work in the page: where the pane's window is put away, the page goes to its tab's own.
+    func lendIfPutAway()
 }
 
 /// A line of the page's console, or an uncaught error.
@@ -1014,7 +1016,7 @@ private struct Unchecked: @unchecked Sendable {
     private(set) var attended = false
 
     /// The agent begins something in the page, which runs until `unattend` as it would beside the chat: also with
-    /// the pane closed, or the app's window behind another one. Without this WebKit gives such a page no animation
+    /// the pane closed, the app hidden or in the Dock, or its window behind another one. Without this WebKit gives such a page no animation
     /// frames, and what it draws by them, or shows once a transition ends, never comes. A page that stood still until
     /// now draws itself once before this returns.
     func attend() async {
@@ -1022,6 +1024,7 @@ private struct Unchecked: @unchecked Sendable {
         parting?.cancel()
         parting = nil
         guard !closed, !attended else { return }
+        holder?.lendIfPutAway()
         let seen = webView.window.map { $0.isVisible && $0.occlusionState.contains(.visible) } == true
         attended = true
         attentionChanged()

@@ -116,12 +116,12 @@ extension Tests {
 
     // MARK: Conversations
 
-    private static func talk(_ turns: Int, _ events: (Int) -> [ChatEvent]) -> [ChatTurn] {
+    private static func talk(_ turns: Int, ends: (Int) -> ChatTurn.Stop = { _ in .endTurn }, _ events: (Int) -> [ChatEvent]) -> [ChatTurn] {
         var chat = ChatTranscript(session: ChatSession(harness: "claude", folder: "/tmp/coffee-store", model: large, permission: .ask))
         for turn in 0 ..< turns {
             chat.apply(.turnStarted(id: "turn-\(turn)"))
             for event in events(turn) { chat.apply(event) }
-            chat.apply(.turnEnded(.endTurn, usage: nil))
+            chat.apply(.turnEnded(ends(turn), usage: nil))
         }
         return chat.turns
     }
@@ -153,14 +153,24 @@ extension Tests {
             }
         }
     }()
+    /// A picture of the person's.
+    private static let picture: String = {
+        let file = fm.temporaryDirectory.appendingPathComponent("scrolled-\(UUID().uuidString).png")
+        let drawn = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        memset(drawn.bitmapData!, 190, drawn.bytesPerRow * 400)
+        try? drawn.representation(using: .png, properties: [:])?.write(to: file)
+        return file.path
+    }()
     /// Every kind of row there is, long and short ones mixed.
     private static func kinds(_ turns: Int) -> [ChatTurn] {
         let words = "The totals are put together in one place now, and rounded once, where they are shown, so that a cart of many lines adds up."
         let page = "# What changed\n\n" + words + "\n\n- one\n- two, `src/total.js`\n- three\n\n> " + words
             + "\n\n| File | Lines |\n| --- | ---: |\n| `src/total.js` | 12 |\n| `src/server.js` | 3 |\n\n```swift\nlet total = items.map(\\.price).reduce(0, +)\nprint(total)\n```\n\n" + words
-        return talk(turns) { turn in
+        return talk(turns, ends: { $0 % 16 == 7 ? .error("The program stopped: " + words) : $0 % 16 == 15 ? .maxTokens : .endTurn }) { turn in
             let id = "\(turn)"
-            var said: [ChatEvent] = [.user(id: "u" + id, ChatUserMessage(text: turn % 4 == 1 ? String(repeating: words + "\n\n", count: 5) : "Question \(turn)"))]
+            var said: [ChatEvent] = [.user(id: "u" + id, ChatUserMessage(text: turn % 4 == 1 ? String(repeating: words + "\n\n", count: 5) : "Question \(turn)",
+                                                                         attachments: turn % 8 == 6 ? [ChatAttachment(path: picture, kind: .image), ChatAttachment(path: "/someone/notes.md", kind: .file)] : []))]
             switch turn % 8 {
             case 0: said += [.text(id: "a" + id, page)]
             case 1: said += call("c" + id, .execute, "npm test", output: (1 ... 40).map { "line \($0) of what it printed" }.joined(separator: "\n"), failed: true) + [.text(id: "a" + id, words)]
@@ -171,7 +181,9 @@ extension Tests {
             case 5: said += [.question(id: "q" + id, ChatQuestion(parts: [ChatQuestion.Part(text: "Which one?", choices: [ChatQuestion.Choice(label: "This"), ChatQuestion.Choice(label: "That")])])),
                              .questionResolved(id: "q" + id, .answered([["This"]])), .text(id: "a" + id, "This one, then.")]
             case 6: said += [.compaction(id: "m" + id, ChatCompaction(automatic: false, before: nil, done: true)), .text(id: "a" + id, words)]
-            default: said += [.text(id: "a" + id, "Done.")]
+            default: said += [.notice(id: "n" + id, ChatNote(level: .warning, text: words)), .thinking(id: "t" + id, text: words, summary: "**A plan**\n\n" + words)]
+                + call("e" + id, .execute, "rm -r build", output: "gone") + [.approval(id: "k" + id, ChatApproval(tool: "f" + id, kind: .execute, summary: "Run make", options: [.once, .deny])),
+                                                                            .approvalResolved(id: "k" + id, .chosen(.deny)), .text(id: "a" + id, "Done.")]
             }
             return said
         }
@@ -247,6 +259,12 @@ extension Tests {
                 if steps > 4_000 { break }
             }
             check(worst <= 1, "A row that is read moves with the hand alone, as the ones over it are measured: \(worst) points off in \(steps) steps of \(step), \(Int(width)) wide \(first)")
+            // Rows that were built later stand where they belong for VoiceOver too.
+            enhancedAccessibility(true)
+            try await open.rest(20)
+            let asked = elements(open.window).compactMap { element in element.text.hasPrefix("Question ") ? Int(element.text.dropFirst(9)) : nil }
+            enhancedAccessibility(false)
+            check(asked.count > 1 && asked == asked.sorted(), "VoiceOver goes through the turns in their order: \(asked)")
             check(abs(open.length - guess) / open.length < 0.25, "The guess at the whole length was near: \(guess), and it is \(open.length)")
             await open.close()
         }
@@ -330,6 +348,10 @@ extension Tests {
         let less = ids.filter { $0 != "row-0" && $0 != anchor }
         _ = table.rows(of: rows(less), type: .standard)
         check(table.anchor.map { less.contains($0.id) } == true && abs(table.shift + 70 + guess / 400) < 0.01, "It is folded away with the first row: the next one keeps its place: \(table.shift)")
+        // Pulled past an edge the column goes nowhere, and owes it.
+        let owes = table.shift
+        table.stand(top: -40, room: 100, over: 0, ended: false, moved: true, owed: true)
+        check(owes != 0 && table.shift == owes, "What the column could not follow yet is not forgotten: \(owes), \(table.shift)")
         // A harness that starts again gives its turns new ids.
         let known = table.heights.length
         _ = table.rows(of: rows(less.map { "new-" + $0 }), type: .standard)

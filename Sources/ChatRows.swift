@@ -242,11 +242,13 @@ final class ChatRowHeights: Sendable {
 
     /// The column shows this much of the rows now, from `top` on. `moved`: the person moved it, and the row that keeps its
     /// place is the first they see that is known for what it is; else it is the one it was. Builds other rows once less
-    /// than half a screen is left on a side.
-    func stand(top: CGFloat, room: CGFloat, over: CGFloat, ended: Bool, moved: Bool) {
+    /// than half a screen is left on a side. `owed`: the column has not gone with the rows yet, and will.
+    func stand(top: CGFloat, room: CGFloat, over: CGFloat, ended: Bool, moved: Bool, owed: Bool = false) {
         shows = (top, room)
         self.ended = ended
-        if moved || anchor.flatMap({ heights.top($0.id) }) == nil {
+        if owed {
+            // The row that keeps its place stays the one it was, from where it was.
+        } else if moved || anchor.flatMap({ heights.top($0.id) }) == nil {
             let seen = heights.places(from: top + over, to: top + room)
             middle = false
             anchor = heights.with { known in

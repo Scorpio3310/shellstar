@@ -227,16 +227,17 @@ import AppKit
         stand(moved: false)
     }
     /// Tells the rows what shows of them. The last thing done, as SwiftUI may lay the column out in it.
-    private func stand(moved: Bool) {
+    private func stand(moved: Bool, owed: Bool = false) {
         let now = last
-        rows.stand(top: now.offset - ChatColumn.over, room: now.room, over: now.top, ended: keeps, moved: moved)
+        rows.stand(top: now.offset - ChatColumn.over, room: now.room, over: now.top, ended: keeps, moved: moved, owed: owed)
     }
     /// The rows above the one that is read came out taller or shorter, or were folded: the column goes with it. `old` is
-    /// where the column was, and is moved with it, so that only what the person did is left between the two.
-    private func follow(_ old: inout ChatScrollEnd, _ now: ChatScrollEnd) -> ChatScrollEnd {
+    /// where the column was, and is moved with it, so that only what the person did is left between the two. Nil while the
+    /// column is pulled past an edge: it springs back first.
+    private func follow(_ old: inout ChatScrollEnd, _ now: ChatScrollEnd) -> ChatScrollEnd? {
         let shift = rows.shift
-        // Pulled past an edge, the column springs back first.
-        guard let view, shift != 0, !opening, !(scrolling && (now.gap < 0 || now.offset < -now.top)) else { return now }
+        guard let view, shift != 0, !opening else { return now }
+        if scrolling, now.gap < 0 || now.offset < -now.top { return nil }
         // AppKit has put a column that got shorter to its end before it says that it did.
         let cut = now.length < old.length && now.offset < old.offset && now.gap <= 1
         let place = min((cut ? old.offset : now.offset) + shift, max(-now.top, now.length - now.room))
@@ -255,27 +256,25 @@ import AppKit
     /// Looks at where the column is now, and whose move brought it there from where it was last. The person moves it with
     /// the trackpad, a wheel, the scroll bar, the keys, or a selection dragged past the edge. The system moves it too.
     /// AppKit keeps it from standing past its end, as it gets shorter and as the bars under it go, and leaves it at its
-    /// end with that. SwiftUI moves it by what the rows above came out taller or shorter, as in a window of another
-    /// width: always in one go with the column's new length (see `laying`).
+    /// end with that. SwiftUI can move it in a layout, in one go with the column's new length (see `laying`).
     ///
     /// Everything that is told of the column looks first: another that hears of the scroll before this does, as SwiftUI
     /// may, can have made the column longer by then, and the first thing told here of the person's scroll is its length.
     private func see() {
         guard let view else { return }
         var old = last
-        let now = follow(&old, ChatScrollEnd(view))
-        last = now
-        judge(old, now)
+        let place = ChatScrollEnd(view), now = follow(&old, place)
+        last = now ?? place
+        judge(old, last)
         // Told again, as the column may have been laid out in the middle of that.
         last = ChatScrollEnd(view)
-        stand(moved: last.offset != old.offset && !opening)
+        stand(moved: last.offset != old.offset && !opening, owed: now == nil)
     }
     private func judge(_ old: ChatScrollEnd, _ now: ChatScrollEnd) {
         // While a chat opens, this moves the column. The person's hand on it says so itself (see `scrolled`).
         if opening { return }
-        guard now.offset != old.offset else { return }
-        guard now.top == old.top else { return }
-        if bars, !scrolling { return }
+        // The room over the column is another one, and moved it.
+        guard now.offset != old.offset, now.top == old.top, !bars || scrolling else { return }
         if let until = finding { finding = .now < until ? max(until, .now + .milliseconds(500)) : nil }
         if now.offset < old.offset, now.gap > 1 {
             // Up, and the end does not show. With a hand on the column, the first points are not yet away.

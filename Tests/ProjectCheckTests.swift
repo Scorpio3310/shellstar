@@ -837,7 +837,7 @@ extension Tests {
         state.closeCheck()
         check(state.checkEditor == nil, "The sheet is gone")
         let line = ProjectSetting.all(state).first { $0.kind == .check }
-        check(line?.value == saved.command && line?.command == true && line?.note == nil && ProjectSetting.all(state).map(\.kind) == [.instructions, .fence, .check, .options], "The project's settings have it: \(String(describing: line))")
+        check(line?.value == saved.command && line?.command == true && line?.note == nil && ProjectSetting.all(state).map(\.kind) == [.instructions, .fence, .network, .check, .options], "The project's settings have it: \(String(describing: line))")
         check(ProjectSetting.check(nil).value == "None" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).value == "Off" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).note == nil
               && ProjectSetting.check(ProjectCheck(command: "x", tries: 3)).note == "Sends failures back by itself", "And say whether failures go back")
 

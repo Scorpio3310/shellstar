@@ -1182,16 +1182,16 @@ extension Tests {
         await inside.settled()
         check(inside.hits.map(\.session) == [hit.session], "search: a turn's words are found once it has ended")
 
-        // ← and → belong to the projects above: the shop's row has a chat under it now, which ← would fold.
+        // ← and → belong to the projects above: the shop has a chat under it now. While something is looked for every project
+        // shows open, and one that ← folds is folded once the search is over.
         state.search = "shop"
         check(await searchUntil { inside.answer?.typed == "shop" && !inside.hits.isEmpty }, "search: the rows for the project's name")
         terminals.show(nil)
         inside.chosen = inside.hits.first?.id
-        let still = !state.step(left: true, every: false) && !state.step(left: true, every: true) && state.sidebar.allSatisfy { !$0.folded }
+        check(!state.step(left: true, every: false) && !state.step(left: true, every: true) && state.folded.isEmpty, "search: ← on a row of In Chats folds no project")
         inside.chosen = nil
-        check(still && state.listSelection == world.shop && state.step(left: true, every: false) && state.sidebar.contains { $0.folded },
-              "search: ← on a row of In Chats folds no project, and on the project it does")
-        _ = state.step(left: false, every: false)
+        check(state.listSelection == world.shop && state.step(left: true, every: false) && state.folded == [world.shop], "search: on the project it does")
+        state.fold(world.shop, false)
 
         // While a chat works nothing is read.
         let busy = OpenChat.still(folder: world.notes, model: large, phase: .running, activity: .working)

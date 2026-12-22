@@ -1,0 +1,145 @@
+import Foundation
+
+/// An engine that says what a check tells it to, for a task's chat in the window.
+private actor LaterEngine: ChatEngine {
+    nonisolated let harness = "claude"
+    nonisolated let events: AsyncStream<ChatEvent>
+    private let continuation: AsyncStream<ChatEvent>.Continuation
+    private(set) var sent: [String] = []
+    init() { (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self) }
+    func start(_ start: ChatStart) async throws { continuation.yield(.session(id: "later-1", model: start.model, permission: start.permission)) }
+    func send(_ message: ChatUserMessage) async throws { sent.append(message.text) }
+    func interrupt() async { continuation.yield(.turnEnded(.cancelled, usage: nil)) }
+    func respond(to approval: String, with option: ChatApproval.Option) async throws {}
+    func answer(_ question: String, with answers: [[String]]) async throws {}
+    func setModel(_ model: String) async throws {}
+    func setPermission(_ permission: ChatPermission) async throws {}
+    func stop() async { say(.ended(error: nil)); continuation.finish() }
+    func say(_ event: ChatEvent) { continuation.yield(event) }
+    func die(_ why: String?) { say(.ended(error: why)); continuation.finish() }
+}
+
+/// Run Later in the window: how a task gets on the list, how its chat looks to it, who goes first on the engine, and a quit.
+/// The harness is a stand-in, and nothing of the person's is read.
+extension Tests {
+    static func laterWindow(_ root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        laterLine()
+        let bench = try TerminalBench(root), picker = bench.picker, terminals = bench.terminals
+        var awake: [Bool] = [], notices: [ChatNotice] = []
+        picker.laterHold = { if awake.last != $0 { awake.append($0) } }
+        terminals.effects.notify = { notices.append($0) }
+        let folder = try bench.project("shop", "")
+        var engine = LaterEngine()
+        terminals.chatMode.engine = { _, _ in engine }
+
+        // From a new chat's composer to the list.
+        picker.choose(folder.path)
+        picker.pickModel(large)
+        await picker.settled()
+        func open(_ quietly: Bool) -> OpenChat {
+            engine = LaterEngine()
+            return picker.openInChat(in: folder.path, model: large, tool: "claude", engine: picker.engine, switches: NetSwitches(), fence: Fence.Setting(.keepUnasked), quietly: quietly)
+        }
+        let new = open(false)
+        guard let composer = new.conversation else { return check(false, "Run Later: a new chat has a composer") }
+        check(!picker.canRunLater(new), "Run Later: with nothing written there is nothing to put on the list")
+        composer.draft = "  Fix the sum \n"
+        check(picker.canRunLater(new) && picker.enabled(.runLater), "A new chat's first message can go on it")
+        picker.runLater(new)
+        let task = picker.later.list.tasks.first
+        check(task?.message == "Fix the sum" && task?.folder == folder.path && task?.model == large && task?.harness == "claude" && task?.engine == picker.engine.identity && composer.draft.isEmpty,
+              "It is on the list with its project, harness, model and engine, and the composer is empty")
+        check(picker.screen == .later, "The list shows itself the first time")
+        check(LaterFile.read(bench.store.file(LaterFile.name)).list == picker.later.list, "and it is written down")
+        picker.show(.projects)
+        composer.draft = "And tidy up"
+        picker.runLater(new)
+        check(picker.screen == .projects && picker.notice == "Added to Run Later, 2nd in the list.", "The next one says its place: \(picker.notice)")
+        composer.draft = "Hello"
+        try await composer.enter()
+        await engine.say(.turnStarted(id: "t1"))
+        _ = await until { composer.busy }
+        composer.draft = "More"
+        check(!picker.canRunLater(new), "A chat that has begun goes on by itself, and not on the list")
+        picker.perform(.runLater)
+        check(picker.screen == .later, "File › Run Later… shows it")
+        picker.show(.projects)
+        terminals.close(new)
+
+        // A task's chat, as the list sees it.
+        let chat = open(true), window = LaterWindowChat(picker, chat)
+        check(terminals.shown !== chat && terminals.chats.contains { $0 === chat } && chat.unattended, "A task's chat is in the sidebar and not shown")
+        check(chat.conversation?.permission == .inFolder, "It is in Don't Ask in This Folder: \(String(describing: chat.conversation?.permission))")
+        _ = await until { chat.conversation?.running == true }
+        check(window.sight().proof == .nothing && window.sight().doing == .resting(.init()), "Before its harness is proved to be kept nothing is, and no turn has begun: \(window.sight())")
+        var kept = false
+        let run = FenceRun(project: folder.path, also: [], harness: "claude")
+        chat.fence = ChatFence(run, leader: { 2 }, keeps: { _, _ in kept })
+        check(window.sight().proof == .nothing, "nor while its shell starts")
+        _ = run.ask()
+        kept = true
+        check(window.sight().proof == .holds && window.sight().blocked, "It is once macOS says so for this run")
+        kept = false
+        check(window.sight().proof != .holds, "asked each time, and not remembered")
+        kept = true
+        check(await window.send("Fix the sum", []), "Its message goes")
+        await engine.say(.turnStarted(id: "t1"))
+        check(await until { window.sight().doing == .working } && !window.sight().person, "It works, and nobody wrote in it")
+        await engine.say(.approval(id: "a1", ChatApproval(kind: .fetch, summary: "Fetch a page", options: [.once, .deny])))
+        check(await until { window.sight().doing == .asking }, "A card that nobody has answered is a question: \(window.sight().doing)")
+        check(notices.isEmpty && !chat.attention, "It calls nobody in the night")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        let ended = await until { if case .resting(let rest) = window.sight().doing { rest.turn != nil && rest.stop == .endTurn } else { false } }
+        check(ended, "A turn that ended is at rest: \(window.sight().doing)")
+        check(window.session == "later-1", "The list knows its conversation")
+        chat.conversation?.sends += 1
+        check(window.sight().person, "What the person sends makes it theirs")
+        chat.conversation?.passes += 1
+        check(!window.sight().person, "and Send Anyway does not")
+        check(await window.end() && chat.conversation?.active == false && terminals.chats.contains { $0 === chat } && !chat.unattended, "Its program is ended, and the chat stays")
+        terminals.close(chat)
+        check(window.sight().doing == .gone, "One that was closed is gone")
+
+        // A harness that goes by itself, with and without a turn.
+        for turn in [true, false] {
+            let lost = open(true), seen = LaterWindowChat(picker, lost)
+            _ = await until { lost.conversation?.running == true }
+            _ = await seen.send("Go", [])
+            if turn { await engine.say(.turnStarted(id: "t1")); _ = await until { seen.sight().doing == .working } }
+            await engine.die("the model runner has stopped")
+            let failed = await until { if case .resting(let rest) = seen.sight().doing, case .error = rest.stop { rest.turn != nil } else { false } }
+            check(failed, "A harness that went away \(turn ? "in its turn" : "before one") is an error, and nothing the person stopped: \(seen.sight().doing)")
+            terminals.close(lost)
+        }
+
+        // A quit, and one that did not come to it.
+        picker.look(later: 2)
+        _ = await until { picker.later.starting == 2 }
+        check(picker.quitQuestion == nil, "A list that only waits is no reason to ask: \(picker.quitQuestion ?? "-")")
+        picker.later.start(at: Date() + 3_600)
+        check(picker.quitQuestion?.contains("only while \(appName) is open") == true && awake.last == true, "One that is set for a time is: \(picker.quitQuestion ?? "-")")
+        picker.freeze()
+        check(picker.later.armed == nil && awake.last == false && picker.later.list.word != nil, "A quit takes it back")
+        let stopped = picker.later.list
+        picker.thaw()
+        check(picker.later.add(laterTask("Three", folder.path)) && picker.later.list.tasks.count == stopped.tasks.count + 1, "Where the app stays after all, the list goes on being one")
+        await terminals.closeAll()
+    }
+
+    /// Who goes first on an engine.
+    private static func laterLine() {
+        func waiter(_ number: Int, passed: Int = 0, later: Bool = false) -> ChatWaiter {
+            var waiter = ChatWaiter(id: UUID(), number: number, since: Date(), later: later)
+            waiter.passed = passed
+            return waiter
+        }
+        let task = waiter(1, passed: 9, later: true), mine = waiter(2), old = waiter(3, passed: 2)
+        check(ChatWaiter.order([task, mine, old], shown: task.id).map(\.number) == [3, 2, 1], "Run Later: the person's own chats go before a task, however long it has waited")
+    }
+}
+
+private extension PickerState {
+    /// The list's tasks as they are once each could start: what a project needs is checked elsewhere.
+    func look(later count: Int) { later.pretend(later.list, ready: Dictionary(uniqueKeysWithValues: later.list.tasks.map { ($0.id, LaterReadiness(.ready)) })) }
+}

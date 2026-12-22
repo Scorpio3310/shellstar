@@ -3,7 +3,7 @@ import AppKit
 import SwiftTerm
 
 /// What the window shows over the list: nothing, or one sheet.
-enum Screen { case projects, models, chats, options, worktree, instructions }
+enum Screen { case projects, models, chats, options, worktree, instructions, later }
 
 /// Where the keyboard is when a key arrives. The window's bare keys apply only when nothing else wants them.
 enum KeyFocus {
@@ -200,7 +200,7 @@ final class PickerState {
     let fetch: @Sendable (any Engine, String) async -> Catalog
     let services: Services
     /// The engine of each kind, as the settings folder describes it. The checks hand in engines of their own.
-    private let engines: @Sendable (EngineKind, Store) -> any Engine
+    let engines: @Sendable (EngineKind, Store) -> any Engine
     /// The engine the selected project's chats run on, and whose models the window shows.
     private(set) var engine: any Engine
     /// The chats that run in this window.
@@ -342,6 +342,15 @@ final class PickerState {
     var chats: [Chat] = []
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
+    /// Run Later. Read from its file the first time it is asked for, and nothing in it starts by itself.
+    @ObservationIgnored private(set) lazy var later = RunLater.open(store.file(LaterFile.name), port: laterPort())
+    /// Keeps the Mac awake for the list. The checks hand in their own.
+    @ObservationIgnored var laterHold: @MainActor (Bool) -> Void = {
+        let awake = KeepAwake(reason: RunLater.reason)
+        return { awake.hold($0) }
+    }()
+    /// The sheet Keep to This Folder over the window, for the project that is selected.
+    var fencing = false
     /// Opens a file that was clicked in a chat's terminal. The checks hand in their own, and open none.
     @ObservationIgnored var opensFile: @MainActor (URL, Int?, String?) -> Void = { ChatFiles.open($0, line: $1, editor: $2) }
     var chatSearch = "" {
@@ -2188,6 +2197,8 @@ final class PickerState {
     func freeze() {
         guard !frozen else { return }
         frozen = true
+        // Before the chats end: their ends are then no ends of tasks.
+        later.quit()
         terminals.leaving = true
         defer { noteSwitches() }
         guard restoresChats, keptChats != nil else { return }
@@ -2201,6 +2212,7 @@ final class PickerState {
         guard frozen else { return }
         frozen = false
         terminals.leaving = false
+        later.stay()
         guard restoresChats, let kept = keptChats, terminals.chats.isEmpty else { return }
         revive(kept)
     }
@@ -3417,7 +3429,7 @@ final class PickerState {
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)
         case .editor: return present && available(target) && editor != nil
-        case .openFolder, .terminal, .find, .sidebar, .statusBar, .reload, .settings, .close, .defaultText: return true
+        case .openFolder, .terminal, .find, .sidebar, .statusBar, .reload, .settings, .close, .defaultText, .runLater: return true
         // From match to match in the chat shown: in its terminal always, where the last words looked for anywhere stand,
         // as in other Mac apps, and in the Chat view while its find bar is open.
         case .findNext, .findPrevious: return chat.map { $0.conversation?.find.shown ?? true } == true
@@ -3472,6 +3484,7 @@ final class PickerState {
         case .resume: if harness.keepsTranscripts || !chats.isEmpty { show(.chats) } else { launch("resume") }
         case .openFolder: chooseFolder()
         case .terminal: openTerminal()
+        case .runLater: show(.later)
         case .changeModel: show(.models)
         case .launchOptions: show(.options)
         case .worktreeChat:
@@ -3534,7 +3547,7 @@ final class PickerState {
         case .chats: chatSearching = true
         case .projects: columns = .all; searching = true
         // These sheets have nothing to search.
-        case .options, .worktree, .instructions: break
+        case .options, .worktree, .instructions, .later: break
         }
     }
 
@@ -3567,7 +3580,7 @@ final class PickerState {
             if stepInside(step, above: { go(to: $0.id) }) { return }
             ids = sidebarRows.filter(\.selectable).map(\.id)
             current = sidebarSelection ?? ""
-        case .options, .worktree, .instructions: return
+        case .options, .worktree, .instructions, .later: return
         }
         guard !ids.isEmpty else { return }
         let i = screen == .projects
@@ -3577,7 +3590,7 @@ final class PickerState {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
         case .projects: go(to: ids[i])
-        case .options, .worktree, .instructions: break
+        case .options, .worktree, .instructions, .later: break
         }
     }
     /// Shows the chat or the project of a row of the sidebar.
@@ -3646,7 +3659,7 @@ final class PickerState {
             return true
         }
         // A sheet with a field and buttons of its own takes every other key itself.
-        if [.options, .worktree, .instructions].contains(screen) { return false }
+        if [.options, .worktree, .instructions, .later].contains(screen) { return false }
         // While a chat is shown, the sidebar keeps the arrow keys and Return, and the letters do nothing:
         // a stray key next to a running chat must not start, pin or remove anything.
         if screen == .projects && terminals.shown != nil && !inSearch {

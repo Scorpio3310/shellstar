@@ -169,16 +169,20 @@ extension PickerState {
     }
 
     /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
-    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone.
-    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil) -> OpenChat {
-        notice = ""
+    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone. `quietly`: for a task
+    /// of Run Later. It is listed and not shown, and calls nobody. `trust`: a question of its own about the folder.
+    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil,
+                    quietly: Bool = false, trust: ChatFolderGate? = nil) -> OpenChat {
+        if !quietly { notice = "" }
         let chat = OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
         terminals.add(chat)
         // Its engine is made with the chat's switches, as it begins.
         network.set(chat.id, switches)
         network.unwatched.remove(chat.id)
         chat.fenceChoice = fence
-        terminals.show(chat, focus: true)
+        chat.unattended = quietly
+        if let trust { chat.chatMode.trust = trust }
+        if !quietly { terminals.show(chat, focus: true) }
         chat.beginInChat()
         return chat
     }

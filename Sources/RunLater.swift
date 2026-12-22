@@ -550,6 +550,8 @@ struct LaterFacts: Equatable, Sendable {
     var check: ProjectCheck?
     /// The engine is on another computer: its name there.
     var host: String?
+    /// What else would keep its chat from starting, in a sentence: its engine is gone, or can't be reached without internet.
+    var problem: String?
     /// The changes in the project's folder that are not committed. A task does not see them.
     var uncommitted = 0
 }
@@ -606,6 +608,7 @@ struct LaterReadiness: Equatable, Sendable {
             self.init(.needs, "Needs Keep to This Folder without questions: nobody is there to answer.", fix: .fence)
             return
         }
+        if let problem = facts.problem { self.init(.needs, problem); return }
         if let distrust = facts.distrust { self.init(.needs, distrust.words(harness: harness, project: project)); return }
         var notes: [String] = []
         if let host = facts.host { notes.append("Your code goes to \(host) while you are away.") }

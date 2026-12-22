@@ -1,0 +1,237 @@
+import Foundation
+
+// Run Later in the window: what the list asks of the app (`RunLater.Port`), a task's chat as the list sees it, and what the
+// sheet's buttons do.
+//
+// GAP, feature 3 (Check After Each Turn) is not wired yet. Until it is, no task is checked and every one that ends well is
+// "Done, not checked". When it is, four places here change, each marked GAP 3:
+//  - `laterFacts`: the project's check, instead of nil;
+//  - `LaterWindowChat.doing`: `.checking` while the chat's checker runs, and `.working` while its loop goes on;
+//  - `LaterWindowChat.rest`: the run that followed the last change, its tries, and whether the same failure came again;
+//  - `laterChat`: `RunLater.tries` for a project whose check sends nothing back; and `laterFix`, the sheet for a check.
+
+extension PickerState {
+    /// The list's notification has a name that never changes, so that a click on it can be told from one on a chat's.
+    static let laterNotice = UUID(uuidString: "5E11E57A-0000-4000-8000-000000000003")!
+    /// What the sheet can put right here and now. GAP 3: with a check's sheet, `.check` as well.
+    static let laterFixes: Set<LaterReadiness.Fix> = [.fence]
+
+    func laterPort() -> RunLater.Port {
+        RunLater.Port(
+            facts: { [weak self] task in await self?.laterFacts(task) ?? LaterFacts(there: false) },
+            ground: { task throws(LaterFault) in try await LaterGround().make(task) },
+            open: { [weak self] task, work, blocked throws(LaterFault) in
+                guard let self else { throw .start(Harness.named(task.harness).name, nil) }
+                return try await self.laterChat(task, work, blocked: blocked)
+            },
+            changed: { await LaterGround().changed($0) },
+            answers: { [weak self] task in
+                guard let self, let engine = self.laterEngine(task) else { return false }
+                return [.ready, .empty, .loading].contains(await self.services.health(engine))
+            },
+            mac: { LaterMac.now($0) },
+            awake: laterHold,
+            save: { [store] list in try LaterFile.write(list, to: store.file(LaterFile.name)) },
+            tell: { [weak self] title, text in
+                guard let self, self.terminals.notifies else { return }
+                self.terminals.effects.notify(ChatNotice(id: Self.laterNotice, project: title, call: ChatCall(headline: text), sound: true))
+            })
+    }
+
+    /// The engine a task runs on, as it is set up now. Nil when it is not any more: an endpoint with another address.
+    private func laterEngine(_ task: LaterTask) -> (any Engine)? {
+        ([engine] + EngineKind.allCases.map { engines($0, store) }).first { $0.identity == task.engine }
+    }
+    /// The switches a task starts with: those of a new chat, and Block Internet as the list says.
+    private func laterSwitches(_ blocked: Bool) -> NetSwitches {
+        var switches = network.newChat
+        if blocked { switches.blocked = true }
+        return switches
+    }
+
+    private func laterFacts(_ task: LaterTask) async -> LaterFacts {
+        // Asked only where the chats ask: the checks' chats have no gate.
+        let asks = terminals.chatMode.trust != nil
+        let place = (try? Git.plan(for: task.folder, branch: task.branches[0]))?.project
+        let engine = laterEngine(task)
+        var facts = await LaterFacts.look(task, keeping: store.fence(for: task.folder), check: nil /* GAP 3 */,
+                                          distrust: asks ? LaterTrust.project(task.harness, task.folder) : nil,
+                                          covered: !asks || place.map { LaterTrust.covers(task.harness, $0) } ?? true,
+                                          host: engine.flatMap { $0.local ? nil : Self.host(of: $0) })
+        guard let engine else {
+            facts.problem = "\(task.engineName) is not set up as it was when you added this."
+            return facts
+        }
+        // What would keep the chat from starting in the night, as Block Internet with a model elsewhere.
+        if facts.there { facts.problem = await startProblem(task.harness, laterSwitches(later.list.settings.blocked), engine, [task.model]) }
+        return facts
+    }
+    private static func host(of engine: any Engine) -> String {
+        (engine as? EndpointEngine).flatMap { URL(string: $0.settings.url)?.host() } ?? engine.name
+    }
+
+    /// Opens a task's chat in its worktree, kept to it and in Don't Ask in This Folder, without showing it.
+    private func laterChat(_ task: LaterTask, _ work: LaterTask.Work, blocked: Bool) async throws(LaterFault) -> any LaterChat {
+        let name = Harness.named(task.harness).name, switches = laterSwitches(blocked)
+        guard let engine = laterEngine(task) else { throw .engine(task.engineName) }
+        if let problem = await startProblem(task.harness, switches, engine, [task.model]) { throw .start(name, problem) }
+        // As the project says now, read from the file: the person may have changed it since the list began.
+        let setting = store.fence(for: task.folder)
+        guard setting.choice == .keepUnasked else { throw .fence }
+        let gate = terminals.chatMode.trust.map { Self.laterGate(task, its: $0) }
+        if terminals.chatMode.trust != nil, let refusal = LaterTrust.refusal(task.harness, project: task.folder, worktree: work.folder) {
+            throw .trust(refusal.words(harness: task.harness, project: task.project))
+        }
+        let chat = openInChat(in: work.folder, model: task.model, tool: task.harness, engine: engine, switches: switches, fence: setting,
+                              quietly: true, trust: gate)
+        chat.name(topic: task.name)
+        if engine.identity == self.engine.identity, let model = catalog.models.first(where: { $0.id == task.model }) { chat.limit = model.limit }
+        return LaterWindowChat(self, chat)
+    }
+    /// The question whether a folder is trusted, for a chat in a task's worktree: the yes for the project counts there while
+    /// what can run something is the same (`LaterTrust`). Asked at each start, also when the person goes on with it.
+    private static func laterGate(_ task: LaterTask, its gate: ChatFolderGate) -> ChatFolderGate {
+        ChatFolderGate(ask: { harness, folder in
+            LaterTrust.refusal(harness, project: task.folder, worktree: folder) == nil ? nil : gate.ask(harness, folder)
+        }, keep: gate.keep)
+    }
+
+    // MARK: What the person does
+
+    /// Run Later is offered for a new chat's first message, in a project.
+    func canRunLater(_ chat: OpenChat) -> Bool {
+        guard let conversation = chat.conversation, conversation.fresh, !conversation.busy, conversation.queued.isEmpty, conversation.editing == nil,
+              !LooseChats.is(chat.folder), chat.mode != .update else { return false }
+        return !conversation.draft.allSatisfy(\.isWhitespace)
+    }
+    /// Puts what the composer holds on the list and empties it. The words stay when they could not be written down.
+    func runLater(_ chat: OpenChat) {
+        guard canRunLater(chat), let conversation = chat.conversation else { return }
+        let runs = chat.engine ?? engine, first = later.list.tasks.isEmpty
+        let message = KeptComposer.Message(conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines), conversation.attachments)
+        let task = LaterTask(folder: chat.folder, message: message.text, files: message.files, harness: chat.tool, model: conversation.model,
+                             engine: runs.identity, engineName: runs.name)
+        guard later.add(task) else { return conversation.refuse("The task could not be put on the list. Look at the space on your disk.") }
+        conversation.draft = ""
+        conversation.attachments = []
+        // The list shows itself once, so that the person sees where the task went.
+        if first { show(.later) } else { notice = "Added to Run Later, \(LaterClock.ordinal(later.list.place(task.id) ?? 1)) in the list." }
+    }
+
+    func laterActions() -> LaterActions {
+        LaterActions(fix: { [weak self] in self?.laterFix($0, $1) }, act: { [weak self] task, _ in self?.laterShow(task) },
+                     show: { [weak self] in self?.laterShow($0) }, list: { [weak self] in self?.show(.later) },
+                     close: { [weak self] in self?.show(.projects) })
+    }
+    /// Turn On…: the project's own sheet, where the person chooses. The list comes back once it has closed.
+    private func laterFix(_ task: LaterTask, _ fix: LaterReadiness.Fix) {
+        guard fix == .fence else { return }
+        choose(task.folder)
+        Task {
+            // The list's sheet closes first: a window has one sheet at a time.
+            try? await Task.sleep(for: .milliseconds(50))
+            fencing = true
+        }
+    }
+    /// Shows a task's chat. Review and Commit… are on its turns' cards. One that was closed since is among its worktree's
+    /// earlier chats.
+    private func laterShow(_ task: LaterTask) {
+        guard let work = task.work else { return }
+        if let chat = laterChat(of: work) { return show(chat, focus: true) }
+        if screen != .projects { show(.projects) }
+        choose(work.folder)
+    }
+    func laterChat(of work: LaterTask.Work) -> OpenChat? {
+        terminals.chats.last { chat in
+            chat.folder == work.folder && (work.session == nil || chat.conversationID == nil || chat.conversationID == work.session)
+        }
+    }
+
+    // MARK: Quitting
+
+    /// What to ask before the app quits. Nil when nothing would be cut off.
+    var quitQuestion: String? {
+        if later.running { return "Quit and stop Run Later? Its other tasks will not start by themselves." }
+        if let date = later.armed { return "Quit? Run Later starts at \(LaterClock().time(date)) only while \(appName) is open." }
+        return terminals.quitQuestion
+    }
+}
+
+/// A task's chat in the window, as the list sees it: judged each time from how it is, never from a count kept beside it.
+@MainActor final class LaterWindowChat: LaterChat {
+    private weak var state: PickerState?
+    private weak var chat: OpenChat?
+    /// How many turns there were as the message went.
+    private var before = 0
+
+    init(_ state: PickerState, _ chat: OpenChat) {
+        self.state = state
+        self.chat = chat
+    }
+
+    var session: String? { chat?.conversationID }
+
+    func sight() -> LaterSight {
+        guard let state, let chat, state.terminals.chats.contains(where: { $0 === chat }) else { return LaterSight(doing: .gone, proof: .nothing) }
+        // Moved to its terminal: whoever did that goes on with it.
+        guard let conversation = chat.conversation else { return LaterSight(doing: .working, proof: proof(chat), blocked: blocked(chat), person: true) }
+        return LaterSight(doing: doing(conversation), proof: proof(chat), blocked: blocked(chat), stuck: chat.circles, person: conversation.sends > conversation.passes)
+    }
+    private func proof(_ chat: OpenChat) -> LaterProof {
+        guard let fence = chat.fence, !fence.over else { return .nothing }
+        // A run that is not to be kept is none of the list's.
+        guard let run = fence.run else { return .fails }
+        if fence.proves() { return .holds }
+        // Its shell's own files come first, and the trial after them: until then nothing of the harness runs.
+        return run.asked.flatMap { Fence.tried($0) } == nil ? .nothing : .fails
+    }
+    /// Whether macOS keeps the harness's own process off the internet, asked of the one the proof above is of. Where there
+    /// is none nothing could reach it.
+    private func blocked(_ chat: OpenChat) -> Bool {
+        guard let ask = chat.fence?.run?.asked, let leader = chat.process?.pid, let harness = Fence.kept(ask, leader: leader) else { return true }
+        return NetworkBlock.fenced(harness)
+    }
+    private func doing(_ conversation: ChatSessionController) -> LaterSight.Doing {
+        if conversation.folderTrust != nil { return .asking }
+        switch conversation.status {
+        case .waitingApproval, .waitingQuestion: return .asking
+        case .starting, .working, .retrying: return .working
+        case .idle, .ended: break
+        }
+        if let held = conversation.held { return .waiting(String(held.line.dropFirst("Waiting for ".count))) }
+        if conversation.opening || conversation.queued.contains(where: { !$0.kept }) { return .working }
+        // GAP 3: `.checking` while the chat's checker runs, and `.working` while its loop goes on.
+        return .resting(rest(conversation))
+    }
+    /// How the turn that followed the message ended. One the program did not live to end is no turn the person stopped.
+    private func rest(_ conversation: ChatSessionController) -> LaterSight.Rest {
+        let turns = conversation.turns
+        guard turns.count > before, let turn = turns.last else {
+            guard case .ended(let error) = conversation.phase else { return LaterSight.Rest() }
+            return LaterSight.Rest(turn: "none", stop: .error(conversation.setup?.words ?? error ?? "it ended before its turn began"))
+        }
+        var stop = turn.stop ?? .cancelled
+        if case .ended(let error) = conversation.phase, stop == .cancelled { stop = .error(error ?? "\(chat?.harness.name ?? "The harness") ended by itself") }
+        // GAP 3: `check` is the run that followed the last change, with `tries` and `same` as the loop has them.
+        return LaterSight.Rest(turn: turn.id, stop: stop)
+    }
+
+    func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool {
+        guard let conversation = chat?.conversation else { return false }
+        before = conversation.turns.count
+        do {
+            try await conversation.send(message, attachments: KeptComposer.Message(text: message, files: files).attachments)
+            return true
+        } catch { return false }
+    }
+    func end() async -> Bool {
+        guard let chat else { return true }
+        let program = chat.process
+        await chat.conversation?.end()
+        // The chat stays in the sidebar, and calls the person as any other from here on.
+        chat.unattended = false
+        guard let program else { return true }
+        return await ProcessTree.end(ProcessTree.targets(for: program), grace: .zero).isEmpty
+    }
+    func handOver() { chat?.unattended = false }
+}

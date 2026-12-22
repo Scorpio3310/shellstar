@@ -65,6 +65,8 @@ enum LaterWords {
 struct RunLaterSheet: View {
     let later: RunLater
     var actions = LaterActions()
+    /// What the app has a sheet for. A task that needs something else says it without a button.
+    var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
     var clock = LaterClock()
     /// Whether this Mac has a lid that must stay open.
     var lid = BenchMac.lid
@@ -121,7 +123,7 @@ struct RunLaterSheet: View {
             ForEach(Array(list.tasks.enumerated()), id: \.element.id) { index, task in
                 if index > 0 { Divider().padding(.leading, 34) }
                 LaterRow(task: task, place: index + 1, ready: later.ready[task.id], live: later.live?.id == task.id ? later.live : nil,
-                         clock: clock, act: { act(task, $0) }, fix: { actions.fix(task, $0) }, show: { actions.show(task) })
+                         fixes: fixes, clock: clock, act: { act(task, $0) }, fix: { actions.fix(task, $0) }, show: { actions.show(task) })
                     .modifier(LaterMoves(task: task, later: later))
             }
         }
@@ -204,6 +206,7 @@ struct LaterRow: View {
     var place: Int?
     var ready: LaterReadiness?
     var live: RunLater.Live?
+    var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
     var clock = LaterClock()
     var act: @MainActor (LaterResult.Action) -> Void = { _ in }
     var fix: @MainActor (LaterReadiness.Fix) -> Void = { _ in }
@@ -257,7 +260,7 @@ struct LaterRow: View {
         } else if task.running {
             Button("Open", action: show).disabled(live?.doing == nil)
         } else if let ready {
-            if let fix = ready.fix {
+            if let fix = ready.fix, fixes.contains(fix) {
                 Button(fix.title) { self.fix(fix) }
             } else if ready.starts {
                 Label("Ready", systemImage: "checkmark").foregroundStyle(.secondary).font(.callout)

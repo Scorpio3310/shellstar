@@ -38,6 +38,8 @@ import Foundation
     func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool
     /// Ends the turn and the harness's program. The chat stays in the sidebar, at rest. False: something of it still runs.
     func end() async -> Bool
+    /// The chat is the person's from now on, as it asks them something or they wrote in it: it calls them as any other.
+    func handOver()
 }
 
 /// The list Run Later, and its work: one task after the other, each as a chat in a worktree of its own, until the list is
@@ -247,6 +249,8 @@ final class RunLater {
         live = nil
         port.awake(false)
     }
+    /// The app stays after all, as it does when its window is asked for on the way out. What ran is over.
+    func stay() { closed = false }
 
     // MARK: The night
 
@@ -440,7 +444,7 @@ final class RunLater {
             asking[id] = chat
             followAsking()
         }
-        if end.ends { await self.end(chat, name) }
+        if end.ends { await self.end(chat, name) } else { chat.handOver() }
         guard !closed else { return nil }
         let changed = await changes(work)
         let kind: LaterResult.Kind = switch end {

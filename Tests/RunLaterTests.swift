@@ -25,6 +25,7 @@ extension Tests {
         await laterClockAndSleep()
         try await laterGround(root)
         try await laterTrust(root)
+        try await laterWindow(root.appendingPathComponent("window"))
     }
 
     // MARK: Words
@@ -395,7 +396,7 @@ extension Tests {
 
         // A question.
         (stage, later, result) = await run(.init([(.working, 300), (.asking, 1e9)], .init(turn: "t"), changed: 1))
-        check(result?.words() == "Waits for your answer" && !stage.opened[0].ended && stage.opened.count == 2 && later.list.tasks[1].result?.kind == .unchecked(nil),
+        check(result?.words() == "Waits for your answer" && !stage.opened[0].ended && stage.opened[0].handed && !stage.opened[1].handed && stage.opened.count == 2 && later.list.tasks[1].result?.kind == .unchecked(nil),
               "A question nobody answers is left as it is, with its chat, and the next task begins")
         check(stage.opened[0].sent.count == 1, "Nothing was written to it in the person's place")
         stage.opened[0].instead = LaterSight(doing: .working)
@@ -839,7 +840,7 @@ extension Tests {
         /// When it was opened, in seconds since the stage began.
         let at: TimeInterval
         unowned let stage: LaterStage
-        var sent: [String] = [], ended = false, instead: LaterSight?
+        var sent: [String] = [], ended = false, handed = false, instead: LaterSight?
         private var began: TimeInterval?, told = false
 
         init(_ stage: LaterStage, _ task: LaterTask, _ work: LaterTask.Work, _ blocked: Bool) {
@@ -870,6 +871,7 @@ extension Tests {
             began = stage.awakeFor
             return true
         }
+        func handOver() { handed = true }
         func end() async -> Bool {
             if stage.stubborn { return false }
             ended = true

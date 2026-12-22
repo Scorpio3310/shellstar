@@ -12,6 +12,7 @@ enum Command: Int, CaseIterable {
     case newTab, reopenTab, previousTab, nextTab
     case chatView, nextNeeding
     case findNext, findPrevious
+    case runLater
 
     var title: String {
         switch self {
@@ -50,6 +51,7 @@ enum Command: Int, CaseIterable {
         // Named after the other mode: the one the chat shown would move to. See `PickerState.title`.
         case .chatView: "Show in Chat View"
         case .nextNeeding: "Next Chat Needing You"
+        case .runLater: "Run Later…"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -90,7 +92,7 @@ enum Command: Int, CaseIterable {
         case .chatView: ("j", .command)
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
-        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions: nil
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .runLater: nil
         }
     }
 }
@@ -262,6 +264,8 @@ enum MainMenu {
         opening.representedObject = recents
         add(.terminal, to: file)
         file.addItem(.separator())
+        // The list of tasks for the night. A new chat's Send button puts one on it.
+        add(.runLater, to: file)
         // For the chat that is shown, with a checkmark while it is on.
         add(.keepAwake, to: file)
         file.addItem(.separator())

@@ -85,6 +85,9 @@ struct PickerView: View {
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
+        .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, actions: state.laterActions(), fixes: PickerState.laterFixes) }
+        // Asked for by a task that needs it. The list comes back after it.
+        .sheet(isPresented: $state.fencing, onDismiss: { state.show(.later) }) { FenceSheet(state: state) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))

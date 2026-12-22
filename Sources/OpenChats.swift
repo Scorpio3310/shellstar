@@ -131,6 +131,7 @@ final class OpenChats {
             fact.terminal = chat.conversation == nil
             fact.sign = chat.conversation.map { Date() - ($0.heardAt.duration(to: .now) / .seconds(1)) } ?? chat.spoke
             fact.title = { SidebarWords.own(chat) }
+            fact.later = chat.unattended
             return fact
         }
     }
@@ -302,7 +303,7 @@ final class OpenChats {
     /// A chat that nobody is looking at asked for attention. The first call marks it, bounces the Dock
     /// icon and notifies. While it waits, a later call that says more replaces what the notification says.
     private func signalled(_ chat: OpenChat, _ call: ChatCall) {
-        guard chats.contains(where: { $0 === chat }) else { return }
+        guard chats.contains(where: { $0 === chat }), !chat.unattended else { return }
         defer { if call.unanswered { unanswered(chat) } }
         guard chat.id != shownID || !effects.active() else { chat.heard(call); return }
         let first = !chat.attention

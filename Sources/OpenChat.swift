@@ -69,6 +69,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Chats off.
     private(set) var stuck: StuckFinding?
     @ObservationIgnored private var watch = StuckWatch()
+    /// What it may be going in circles with, whether or not the person has Notice Stuck Chats on: a task of Run Later ends
+    /// by it.
+    var circles: StuckFinding? { watch.shown }
+    /// A task of Run Later that is at work: nobody waits for it, so it calls nobody. The list says in the morning how it went.
+    @ObservationIgnored var unattended = false
     /// Notice Stuck Chats. `OpenChats` sets it.
     @ObservationIgnored var noticesStuck = true {
         didSet { if noticesStuck != oldValue { refreshStuck() } }

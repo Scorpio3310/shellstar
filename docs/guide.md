@@ -227,6 +227,7 @@ What each harness adds:
 What it does not promise:
 
 - **The internet stays open**, unless Block Internet is on, and so do servers on this Mac, such as a database. What a chat can read in the project it can also send away.
+- **With the internet shut, by Block Internet or in Codex,** `curl` and macOS's Python don't trust a server on this Mac whose certificate only your keychain knows: they say "unable to get local issuer certificate". The macOS service that would tell them also fetches an address that a certificate names, so it stays shut there.
 - **What the chat leaves in the folder runs with your rights when you run it.** A changed `package.json`, `Makefile` or script does what it says once you start it yourself, or your editor does.
 - **Files outside your home folder can be read**, as on any Mac: programs, `/Library`, `/opt`. Other disks and `/Users/Shared` are closed.
 - **Repositories inside the project** are guarded, their hooks and settings, as far as they are there when the chat starts, four folders deep and up to 50. One that the chat makes later, or more of them, is not: look at its hooks before you use Git there.

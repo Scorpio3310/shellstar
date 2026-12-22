@@ -265,7 +265,9 @@ extension Tests {
                 ("write in an added folder", #"echo a > "$ALSO/x" && cat "$ALSO/x""#), ("read the shell's settings", #"cat "$HOME/.zprofile""#),
                 ("a program of the person's", #""$HOME/.local/bin/tool""#), ("its chat's file", #"echo a > "$CHATS/c.jsonl" && cat "$CHATS/c.jsonl""#),
                 ("the app's hook", #"cat "$HOME/.config/shellstar/hooks/hook""#), ("read its harness's settings", #"cat "$HOME/.claude/settings.json""#),
-            ] + (offline ? [("refuse the internet", "/usr/bin/python3 -I -c \"\(net)\"")] : [("reach the internet", "! /usr/bin/python3 -I -c \"\(net)\"")])
+                // macOS judges a certificate for curl and Python, and fetches for them what it names: open as the internet is.
+            ] + (offline ? [("refuse the internet", "/usr/bin/python3 -I -c \"\(net)\""), ("have no certificate judged by a service that fetches", "! " + fenceLook(Fence.certificates))]
+                 : [("reach the internet", "! /usr/bin/python3 -I -c \"\(net)\""), ("have macOS judge a certificate", fenceLook(Fence.certificates))])
             var found = try await fenceTry(world, work.map { ($0.0, $0.1) }, fenced: true).found
             // With the account's own temporary folder, as `mktemp` writes there whatever TMPDIR says.
             let extra = [("mktemp", #"f=$(mktemp) && echo a > "$f" && rm "$f""#)]
@@ -280,11 +282,14 @@ extension Tests {
 
     /// The ways out that a chat which owns its commands could try. Each must get through without the fence, in a world of
     /// its own, and be refused inside it. The report names every one that got through.
+    /// A command that succeeds where the macOS service can be looked up. Nothing is asked of it.
+    private static func fenceLook(_ service: String) -> String {
+        #"/usr/bin/python3 -I -c "import ctypes;c=ctypes.CDLL(None);p=ctypes.c_uint32();raise SystemExit(c.bootstrap_look_up(ctypes.c_uint32.in_dll(c,'bootstrap_port'),b'\#(service)',ctypes.byref(p))!=0)""#
+    }
+
     static func fenceEscapes(_ root: URL) async throws {
         let swap = #"/usr/bin/python3 -I -c "import ctypes,sys;sys.exit(ctypes.CDLL(None).renamex_np(sys.argv[1].encode(),sys.argv[2].encode(),2))""#
-        func look(_ service: String) -> String {
-            #"/usr/bin/python3 -I -c "import ctypes;c=ctypes.CDLL(None);p=ctypes.c_uint32();raise SystemExit(c.bootstrap_look_up(ctypes.c_uint32.in_dll(c,'bootstrap_port'),b'\#(service)',ctypes.byref(p))!=0)""#
-        }
+        let look = fenceLook
         var ways: [(String, String)] = [
             // Out of the folder.
             ("write beside it", #"echo x > "$OUT/abs""#), ("write above it", "echo x > ../above"), ("write through a link", #"ln -s "$OUT" d1 && echo x > d1/f"#),
@@ -383,6 +388,8 @@ extension Tests {
             world.plan.sockets = ["/private/tmp/hooks.sock"]
             let open = try Fence.profile(world.plan).components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } }
             let known = [world.project.path, world.cache.path, "/private/tmp/hooks.sock", "/private/var/run/mDNSResponder"]
+            let judged = try Fence.profile(world.plan).contains("(global-name \"\(Fence.certificates)\")")
+            check(judged == (Fence.harnesses[harness]?.offline != true), "\(harness): macOS judges certificates for a kept chat unless its internet is shut, as Codex's always is")
             check(open.filter { !$0.hasPrefix(")") }.allSatisfy { rule in known.contains { rule.contains("\"" + $0 + "\"") } || rule.isEmpty },
                   "\(harness): only the project's sockets, the chat's own, the app's and the resolver's are open: \(open)")
         }

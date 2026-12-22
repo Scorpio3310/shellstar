@@ -12,7 +12,18 @@ import AppKit
 ///
 /// `pinned` changes only by what the person does, by the button to the latest, a message sent and find: a move of the
 /// column's own never counts, wherever it lands.
+///
+/// Away from the end it keeps the row that is read in its place: where the rows above it come out taller or shorter than
+/// they were known to be (`ChatRowTable`), the column is moved by as much, in the same frame. It is moved by the difference
+/// and never back to a place, as the first thing told of the person's scroll can be the column's new length.
 @MainActor @Observable final class ChatScroll {
+    /// The column's rows, which begin `ChatColumn.over` under its top.
+    @ObservationIgnored let rows: ChatRowTable
+
+    init(rows: ChatRowTable = ChatRowTable()) {
+        self.rows = rows
+    }
+
     /// The column keeps to its end. While it does not, the button to the latest shows.
     private(set) var pinned = true
     /// The same, for what is decided here. SwiftUI lays the column out in the middle of a change of `pinned`, before the
@@ -34,10 +45,14 @@ import AppKit
     /// Until when a move of the column is find's, which takes it to a match over many frames, some of them back and forth
     /// by a hair. SwiftUI does not say reliably when that is over: each move puts it off, and a rest ends it.
     @ObservationIgnored private var finding: ContinuousClock.Instant?
-    /// The column has just been opened at the start of a turn, which it keeps at its top while it is laid out, and where
-    /// that is once it has come into the column (see `open`).
+    /// The column has just been opened at the start of a turn, which it keeps at its top while it is laid out (see `open`),
+    /// and the turn's first row, with the room over it.
     @ObservationIgnored private var opening = false
-    @ObservationIgnored private weak var head: NSView?
+    @ObservationIgnored private var head: (row: String, above: CGFloat)?
+    /// The row that find takes the column to, until it is there.
+    @ObservationIgnored private var wanted: String?
+    /// Until when the column moves for a bar that comes over it or goes (see `bar`).
+    @ObservationIgnored private var barring: ContinuousClock.Instant?
     /// The column was moved up while it was laid out: by SwiftUI, unless a wheel says that it was the person's.
     @ObservationIgnored private var doubted = false
 
@@ -47,6 +62,7 @@ import AppKit
         stop(view)
         view = scroll
         last = ChatScrollEnd(scroll)
+        rows.begin { [weak self] in self?.look() }
         let clip = scroll.contentView
         clip.postsBoundsChangedNotifications = true
         clip.postsFrameChangedNotifications = true
@@ -58,6 +74,8 @@ import AppKit
         // A wheel without a gesture says only this.
         on(NSScrollView.didLiveScrollNotification, scroll) { $0.scrolled() }
         on(NSScrollView.didEndLiveScrollNotification, scroll) { $0.ended() }
+        // The column can have its length by now, and the first frame shows its end then.
+        look()
         settle()
     }
     /// The scroll view has gone, unless another took its place already.
@@ -83,6 +101,7 @@ import AppKit
     /// To the end, and keeping to it from then on: the button to the latest, a message sent, turns that were read.
     func toEnd() {
         finding = nil
+        wanted = nil
         keep(true)
         settle()
     }
@@ -91,9 +110,25 @@ import AppKit
         finding = .now + .seconds(1)
         letGo()
     }
-
-    /// Find's move is not over, and the person has not scrolled since.
-    var finds: Bool { finding.map { .now < $0 } ?? false }
+    /// A bar comes over the column or goes, as find's does: SwiftUI moves the column by its height, frame by frame, and
+    /// says of the new inset before some of these moves and after others. None of them is the person's scroll.
+    func bar() { barring = .now + .milliseconds(500) }
+    private var bars: Bool { barring.map { .now < $0 } ?? false }
+    /// Find takes the column to this row, into the middle of what shows, as soon as the row is among the column's. In one
+    /// go: the rows on the way are not built.
+    func find(_ row: String) {
+        find()
+        wanted = row
+        look()
+        settle()
+    }
+    private func seek() {
+        guard let view, let row = wanted, let top = rows.heights.top(row), let height = rows.heights.height(row) else { return }
+        wanted = nil
+        let now = last, middle = ChatColumn.over + top + height / 2
+        rows.hold(row, middle: true)
+        go(min(max(-now.top, middle - (now.top + now.room - view.contentView.contentInsets.bottom) / 2), max(-now.top, now.length - now.room)))
+    }
 
     private func keep(_ now: Bool) {
         leaving = false
@@ -106,31 +141,27 @@ import AppKit
     }
 
     /// A chat opens at the start of its last turn: what was asked at the top, and the answer from its first word. A turn
-    /// that shows whole is at the column's end, which the column then keeps to. SwiftUI goes to the block, which a lazy
-    /// column makes only then; from when it is there (`starts`) its place is kept here for as long as the column is laid
-    /// out, as its length is a guess at first. After that nothing holds it: an open chat never moves by itself.
-    func open() {
+    /// that shows whole is at the column's end, which the column then keeps to. That is kept so for as long as the column
+    /// is laid out, as some of its rows are a guess at first. After that nothing holds it: an open chat never moves by
+    /// itself.
+    func open(at row: String, above: CGFloat) {
         finding = nil
+        wanted = nil
         keep(false)
         opening = true
-        head = nil
+        head = (row, above)
         opens += 1
         let count = opens
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
             MainActor.assumeIsolated { if let self, count == self.opens { self.opened() } }
         }
+        settle()
     }
     @ObservationIgnored private var opens = 0
     static let patience: TimeInterval = 0.6
     /// How far under the toolbar the turn begins.
     static let over: CGFloat = 16
 
-    /// The block that the turn begins with is in the column.
-    func starts(at block: NSView) {
-        guard opening else { return }
-        head = block
-        settle()
-    }
     private func opened() {
         guard opening else { return }
         opening = false
@@ -139,10 +170,11 @@ import AppKit
     }
     /// To the turn's start, or to the column's end where that is nearer.
     private func begin() {
-        guard let view, let head, let column = view.documentView, head.isDescendant(of: column) else { return }
+        guard view != nil, let head, let top = rows.heights.top(head.row) else { return }
         let now = last, end = max(-now.top, now.length - now.room)
-        let place = max(-now.top, head.convert(head.bounds, to: column).minY - now.top - Self.over)
+        let place = max(-now.top, ChatColumn.over + top + head.above - now.top - Self.over)
         set(place >= end - 1)
+        rows.hold(head.row, middle: false)
         guard abs(now.offset - min(place, end)) > 1 else { return }
         go(min(place, end))
         settle()
@@ -167,6 +199,7 @@ import AppKit
         see()
         doubted = false
         if opening { return begin() }
+        if wanted != nil { seek() }
         let now = last
         if leaving {
             // More came in under someone who had begun to scroll up: they are away from the end now.
@@ -191,6 +224,30 @@ import AppKit
         view.reflectScrolledClipView(clip)
         moving = false
         last = ChatScrollEnd(view)
+        stand(moved: false)
+    }
+    /// Tells the rows what shows of them. The last thing done, as SwiftUI may lay the column out in it.
+    private func stand(moved: Bool) {
+        let now = last
+        rows.stand(top: now.offset - ChatColumn.over, room: now.room, over: now.top, ended: keeps, moved: moved)
+    }
+    /// The rows above the one that is read came out taller or shorter, or were folded: the column goes with it. `old` is
+    /// where the column was, and is moved with it, so that only what the person did is left between the two.
+    private func follow(_ old: inout ChatScrollEnd, _ now: ChatScrollEnd) -> ChatScrollEnd {
+        let shift = rows.shift
+        // Pulled past an edge, the column springs back first.
+        guard let view, shift != 0, !opening, !(scrolling && (now.gap < 0 || now.offset < -now.top)) else { return now }
+        // AppKit has put a column that got shorter to its end before it says that it did.
+        let cut = now.length < old.length && now.offset < old.offset && now.gap <= 1
+        let place = min((cut ? old.offset : now.offset) + shift, max(-now.top, now.length - now.room))
+        old.offset += shift
+        let clip = view.contentView
+        moving = true
+        // Only the origin: this is nobody's scroll.
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: max(-now.top, place)))
+        view.reflectScrolledClipView(clip)
+        moving = false
+        return ChatScrollEnd(view)
     }
 
     // MARK: What moved
@@ -205,11 +262,20 @@ import AppKit
     /// may, can have made the column longer by then, and the first thing told here of the person's scroll is its length.
     private func see() {
         guard let view else { return }
-        let old = last, now = ChatScrollEnd(view)
+        var old = last
+        let now = follow(&old, ChatScrollEnd(view))
         last = now
-        // While a chat opens, SwiftUI moves the column. The person's hand on it says so itself (see `scrolled`).
+        judge(old, now)
+        // Told again, as the column may have been laid out in the middle of that.
+        last = ChatScrollEnd(view)
+        stand(moved: last.offset != old.offset && !opening)
+    }
+    private func judge(_ old: ChatScrollEnd, _ now: ChatScrollEnd) {
+        // While a chat opens, this moves the column. The person's hand on it says so itself (see `scrolled`).
         if opening { return }
         guard now.offset != old.offset else { return }
+        guard now.top == old.top else { return }
+        if bars, !scrolling { return }
         if let until = finding { finding = .now < until ? max(until, .now + .milliseconds(500)) : nil }
         if now.offset < old.offset, now.gap > 1 {
             // Up, and the end does not show. With a hand on the column, the first points are not yet away.
@@ -231,9 +297,11 @@ import AppKit
 
     /// A wheel or a gesture has moved the column.
     private func scrolled() {
-        if doubted || opening { keep(false) }
+        if doubted || opening || bars { keep(false) }
         doubted = false
         finding = nil
+        wanted = nil
+        barring = nil
     }
 
     /// The column was moved. It goes the rest of the way to its end once no hand is on it.
@@ -291,26 +359,6 @@ struct ChatScrollEnd: Equatable {
     var reached: Bool { gap <= 24 || short }
     /// Its end is at the bottom of what shows, to the point.
     var exact: Bool { abs(gap) <= 1 || short }
-}
-
-/// Stands in the block that the column opens at, for `ChatScroll.open`.
-struct ChatScrollStart: NSViewRepresentable {
-    let scroll: ChatScroll
-
-    final class Mark: NSView {
-        var scroll: ChatScroll?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window != nil { scroll?.starts(at: self) }
-        }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
-    func makeNSView(context: Context) -> Mark {
-        let mark = Mark()
-        mark.scroll = scroll
-        return mark
-    }
-    func updateNSView(_ mark: Mark, context: Context) {}
 }
 
 /// Finds the scroll view under SwiftUI's, from inside what it scrolls, for `ChatScroll`.

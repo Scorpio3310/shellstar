@@ -260,6 +260,8 @@ final class ChatSessionController {
     @ObservationIgnored private var takenAt = ContinuousClock.now
     /// The finished turns' blocks, for the column.
     @ObservationIgnored let blocks = ChatBlock.Kept()
+    /// How tall the column's rows are, and which of them are built (ChatRows.swift).
+    @ObservationIgnored let rows = ChatRowTable()
     /// The matches of what find looks for, for the column.
     @ObservationIgnored let found = ChatFinding.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.

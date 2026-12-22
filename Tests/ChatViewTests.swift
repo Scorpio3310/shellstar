@@ -137,6 +137,7 @@ extension Tests {
         try await chatReadingLong()
         try await chatReadingCard(root)
         try await chatSpeed(root)
+        try await chatScrolling(root)
         await chatViewScroll()
         try await chatViewFollows(root)
         try await chatViewStaysUp(root)

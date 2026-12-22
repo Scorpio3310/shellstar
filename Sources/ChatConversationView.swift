@@ -6,6 +6,10 @@ import AppKit
 enum ChatColumn {
     static let width: CGFloat = 680
     static let margin: CGFloat = 24
+    /// The room over the first row.
+    static let over: CGFloat = 20
+    /// And under the last one.
+    static let under: CGFloat = 12
 
     /// `contrast`: the colours with Increase Contrast on, where they differ.
     static func tone(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> Color {
@@ -68,9 +72,7 @@ struct ChatConversationView: View {
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
     /// Keeps the column at its end, until the person scrolls away from it.
-    @State private var scroll = ChatScroll()
-    /// The block the column was opened at (see `open`).
-    @State private var start: String?
+    @State private var scroll: ChatScroll
     /// The turn whose end the person has had in view, once it was over.
     @State private var ended: String?
     /// The turn the pointer is over, whose reply's actions show; and a count that lets a move to the next block keep
@@ -80,13 +82,14 @@ struct ChatConversationView: View {
     /// Where the conversation ends in the window's content (see `chatFoot`).
     @State private var foot: CGFloat?
 
-    var body: some View {
-        // Find goes to its match by this, which is done with it then. A `ScrollPosition` keeps the place it was sent to,
-        // and goes there again later.
-        ScrollViewReader { proxy in column(proxy) }
+    init(state: PickerState, chat: OpenChat, conversation: ChatSessionController) {
+        self.state = state
+        self.chat = chat
+        self.conversation = conversation
+        _scroll = State(initialValue: ChatScroll(rows: conversation.rows))
     }
 
-    @ViewBuilder private func column(_ proxy: ScrollViewProxy) -> some View {
+    var body: some View {
         let pinnedPlan = conversation.pinnedPlan
         let shown = shown(without: pinnedPlan?.id), placed = shown.placed, blocks = placed.map(\.block)
         let (looking, matches, chosen, found) = (conversation.find.looking, shown.matches, shown.chosen, shown.found), folds = conversation.folds
@@ -101,11 +104,13 @@ struct ChatConversationView: View {
         // Where a turn ends that was kept out of something.
         let keptOut = conversation.keptOut, kept = keptOut.isEmpty ? [:]
             : Dictionary(keptOut.keys.compactMap { turn in placed.last { $0.turn == turn }.map { ($0.id, turn) } }) { $1 }
+        let rows = conversation.rows
         ScrollView {
-            // Each block has its own room over it (see `ChatRhythm`).
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 if blocks.isEmpty, !conversation.loaded { reading }
-                ForEach(placed) { entry in
+                // Each block has its own room over it (see `ChatRhythm`). Not a `LazyVStack`: see ChatRows.swift.
+                ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize))) { row in
+                    let entry = row.entry
                     VStack(alignment: .leading, spacing: 14) {
                         ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
                                       shown: entry.turn == hovered || entry.turn == newest,
@@ -119,10 +124,9 @@ struct ChatConversationView: View {
                         if let turn = kept[entry.id], let places = keptOut[turn] { FenceKeptOut(refusals: places) }
                         if entry.id == seam { ChatSeam(text: "Earlier, from the last session") }
                     }
-                    .background { if entry.id == start { ChatScrollStart(scroll: scroll) } }
                     .padding(.top, entry.above)
-                    .id(entry.id)
-                }
+                    .layoutValue(key: ChatRowPlace.self, value: ChatRowPlace(id: entry.id, place: row.place))
+                } }
                 // Under the words that come: what the turn does and how long it has taken (see ChatTurnMeter.swift). A finished turn's figures are in its reply's row.
                 if shown.lined {
                     ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
@@ -132,9 +136,7 @@ struct ChatConversationView: View {
                 GoneOnLine(state: state, chat: chat).id("went")
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
-            .frame(maxWidth: ChatColumn.width, alignment: .leading)
-            .padding(.horizontal, ChatColumn.margin).padding(.top, 20).padding(.bottom, 12)
-            .frame(maxWidth: .infinity)
+            .chatColumn(rows.heights)
             .background(ChatScrollWatch(scroll: scroll))
         }
         // A short conversation starts at the top; a long one opens at its end, and stays there as it grows, as a card
@@ -147,8 +149,8 @@ struct ChatConversationView: View {
         // The turns read from the records come after the column has appeared, all at once. A later turn follows the end
         // only where the column keeps to it: one that begins by itself, as a queued message's at a turn's end, leaves the
         // person where they read.
-        .onChange(of: conversation.turns.count) { before, _ in if before == 0 { open(proxy) } }
-        .onAppear { open(proxy) }
+        .onChange(of: conversation.turns.count) { before, _ in if before == 0 { open() } }
+        .onAppear { open() }
         // A message the person sent, from the composer or with Send Now: to the end, wherever they had scrolled.
         .onChange(of: conversation.sends) { scroll.toEnd() }
         // The chosen match comes into view, in the middle of the column; the column lets go of its end for it.
@@ -157,9 +159,9 @@ struct ChatConversationView: View {
             guard let chosen, conversation.sought == nil else { return }
             // The work that opened for the match stays open.
             if let found, !folds.watched.contains(found) { conversation.folds.unfold(found) }
-            scroll.find()
-            withAnimation(ChatMotion.snappy) { proxy.scrollTo(chosen.block, anchor: .center) }
+            scroll.find(chosen.block)
         }
+        .onChange(of: conversation.find.shown) { scroll.bar() }
         // What opened by itself in a turn stays open while the person may be reading it: until they send a message, or
         // open the chat again.
         .onChange(of: conversation.transcript.openTurn?.id, initial: true) { _, open in
@@ -177,7 +179,7 @@ struct ChatConversationView: View {
         }
         // Opened from a search inside the chats: to where the words were said, once the turns are there.
         .onChange(of: blocks.isEmpty ? nil : conversation.sought, initial: true) { _, spot in
-            if let spot { go(to: spot, proxy, matches: matches) }
+            if let spot { go(to: spot, matches: matches) }
         }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
@@ -238,14 +240,14 @@ struct ChatConversationView: View {
     /// The chat has come into the window, or its turns from the records have: it shows what was asked last and the answer
     /// from its first word. One at work, one that asks and one whose last turn went wrong show their end. An open chat never
     /// moves by itself.
-    private func open(_ proxy: ScrollViewProxy) {
+    private func open() {
         // One that a search opened goes to where the words were said, once its turns are there.
         guard conversation.sought == nil else { return }
-        start = conversation.transcript.openTurn != nil ? nil : ChatBelow.start(shown(without: conversation.pinnedPlan?.id).placed, of: conversation.turns.last)
-        guard let start else { return scroll.toEnd() }
+        let placed = shown(without: conversation.pinnedPlan?.id).placed
+        guard conversation.transcript.openTurn == nil, let start = ChatBelow.start(placed, of: conversation.turns.last),
+              let first = placed.first(where: { $0.id == start }) else { return scroll.toEnd() }
         ended = nil
-        scroll.open()
-        proxy.scrollTo(start, anchor: .top)
+        scroll.open(at: start, above: first.above)
     }
     /// What the button to the latest says of the column's end.
     private var below: ChatBelow {
@@ -325,23 +327,16 @@ struct ChatConversationView: View {
         }
     }
 
-    /// To where a search found the words, with the find bar's match there, as find goes to a match, and again once what is
-    /// there has been laid out, unless the person has scrolled since. Where the place is not there any more, the chat opens
-    /// as any other does.
-    private func go(to spot: ChatSpot, _ proxy: ScrollViewProxy, matches: [ChatFindMatch]) {
+    /// To where a search found the words, with the find bar's match there, as find goes to a match. Where the place is not
+    /// there any more, the chat opens as any other does.
+    private func go(to spot: ChatSpot, matches: [ChatFindMatch]) {
         Task { @MainActor in
             // The find bar begins at its first match when its words change.
             await Task.yield()
             conversation.sought = nil
-            guard let found = conversation.open(at: spot, matches: matches) else { return open(proxy) }
+            guard let found = conversation.open(at: spot, matches: matches) else { return open() }
             if let match = found.match { conversation.find.current = match }
-            scroll.find()
-            proxy.scrollTo(found.block, anchor: .center)
-            for wait in [50, 250] {
-                try? await Task.sleep(for: .milliseconds(wait))
-                guard scroll.finds else { return }
-                proxy.scrollTo(found.block, anchor: .center)
-            }
+            scroll.find(found.block)
         }
     }
 

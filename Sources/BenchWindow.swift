@@ -808,6 +808,10 @@ struct BenchHistoryRow: View {
 struct BenchSetupView: View {
     let model: BenchWindowModel
 
+    /// A choice of tasks: its name, and how many they are and how long they take. That is the app's own quiet ink, as the
+    /// system's has no more than 4.5:1 on a light form.
+    static func choice(_ name: String, _ detail: String) -> Text { Text("\(name)   \(Text(detail).foregroundStyle(ChatInk.secondary))") }
+
     var body: some View {
         @Bindable var model = model
         Form {
@@ -867,7 +871,7 @@ struct BenchSetupView: View {
             Section {
                 Picker("Tasks", selection: $model.suiteChoice) {
                     ForEach(model.choices) { choice in
-                        Text("\(model.name(choice))   \(Text(model.detail(choice)).foregroundStyle(.secondary))").tag(choice)
+                        Self.choice(model.name(choice), model.detail(choice)).tag(choice)
                     }
                 }
                 .pickerStyle(.radioGroup)

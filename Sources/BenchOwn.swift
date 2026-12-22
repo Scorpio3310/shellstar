@@ -911,7 +911,7 @@ enum OwnExport {
             text += "| Harness | Solved | 95% interval | Median time | Tokens per task |\n| --- | --- | --- | --- | --- |\n"
             for row in BenchSummary.make(result, model: result.matrix ? model : nil) {
                 let tokens = row.prompt.map { $0 + (row.completion ?? 0) }
-                text += "| \(row.name) | \(row.passed) of \(row.total) | \(BenchFormat.interval(row)) | \(BenchFormat.duration(row.medianAll)) | \(BenchFormat.tokens(tokens)) |\n"
+                text += "| \(row.name) | \(row.total > 0 ? "\(row.passed) of \(row.total)" : "–") | \(BenchFormat.interval(row)) | \(BenchFormat.duration(row.medianAll)) | \(BenchFormat.tokens(tokens)) |\n"
             }
             let solved = result.suite.tasks.map { task -> String in
                 "| \(task) | " + result.harnesses.map { harness in

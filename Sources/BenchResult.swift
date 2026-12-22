@@ -1170,15 +1170,16 @@ enum BenchExport {
                       "runs_tests_known", "ran_tests", "ended_green", "done_while_red", "harness_peak_bytes", "pass_k", "pass_all_k",
                       "pass_any_k", "pass_k_tasks", "tasks", "runs_per_task", "worked_per_solved", "cached_per_solved"].joined(separator: ","))
         for row in BenchSummary.make(result) {
-            let version = result.versionText(of: row.harness)
-            let cells: [Any?] = [row.harness, version, row.passed, row.total, number(row.rate), number(row.interval?.low),
+            // A harness that has no run that counts solved nothing and failed at nothing: its fields are empty, and "runs" says 0.
+            let version = result.versionText(of: row.harness), ran = row.total > 0
+            let cells: [Any?] = [row.harness, version, ran ? row.passed : nil, row.total, number(row.rate), number(row.interval?.low),
                                  number(row.interval?.high), number(row.medianPassed), number(row.medianAll), number(row.prompt),
                                  number(row.cached), number(row.completion), number(row.requests), number(row.invalid),
-                                 number(row.editFailed), row.retries, row.timeouts, row.crashes, row.memoryErrors, row.setup,
-                                 number(row.coldStart?.seconds), row.coldStart?.promptTokens, row.modelPeak, row.macPeak, row.pressure,
+                                 number(row.editFailed), ran ? row.retries : nil, ran ? row.timeouts : nil, ran ? row.crashes : nil, ran ? row.memoryErrors : nil, row.setup,
+                                 number(row.coldStart?.seconds), row.coldStart?.promptTokens, row.modelPeak, row.macPeak, ran ? row.pressure : nil,
                                  row.model ?? result.setup.model, number(row.perSolved), number(row.tokensPerSolved),
                                  row.measured > 0 ? row.regressions : nil, row.measured > 0 ? row.brokenTests : nil,
-                                 row.measured > 0 ? row.brokeBuild : nil, row.testKnown, row.testKnown > 0 ? row.tested : nil,
+                                 row.measured > 0 ? row.brokeBuild : nil, ran ? row.testKnown : nil, row.testKnown > 0 ? row.tested : nil,
                                  row.testKnown > 0 ? row.green : nil, row.testKnown > 0 ? row.doneWhileRed : nil, row.harnessPeak,
                                  row.passK?.k, number(row.passK?.all), number(row.passK?.any), row.passK?.tasks, row.tasks,
                                  row.tasks > 0 ? BenchFormat.runs(fewest: row.fewestRuns, most: row.mostRuns) : nil, number(row.workedPerSolved), number(row.cachedPerSolved)]
@@ -1239,7 +1240,8 @@ enum BenchExport {
                 let cold = row.coldStart?.ok == false ? "failed"
                     : row.coldStart.flatMap(\.seconds).map { BenchFormat.duration($0) + (row.coldStart?.promptTokens.map { ", \(BenchFormat.tokens($0)) tokens" } ?? "") } ?? "–"
                 let scope = row.tasks > 0 ? "\(row.tasks) × \(BenchFormat.runs(fewest: row.fewestRuns, most: row.mostRuns))" : "–"
-                let left = row.setup == 0 ? "None" : "\(row.setup) setup"
+                let away = result.leftOut(row.harness, on: row.model ?? result.setup.model)
+                let left = [away ? "After its warm-up" : "", row.setup > 0 ? "\(row.setup) setup" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
                 var pass = ""
                 if passing {
                     pass = row.passK.map { all in
@@ -1247,7 +1249,7 @@ enum BenchExport {
                     } ?? "–"
                     pass += " | "
                 }
-                text += "| \(row.name) | \(BenchFormat.share(row.rate)) | \(BenchFormat.interval(row)) | \(scope) | \(row.passed)/\(row.total) | \(left) | \(pass)"
+                text += "| \(row.name) | \(BenchFormat.share(row.rate)) | \(BenchFormat.interval(row)) | \(scope) | \(row.total > 0 ? "\(row.passed)/\(row.total)" : "–") | \(left.isEmpty ? "None" : left) | \(pass)"
                     + "\(BenchFormat.duration(row.medianPassed)) | "
                     + "\(BenchFormat.duration(row.perSolved)) | \(BenchFormat.worked(row)) | \(BenchFormat.broke(row)) | \(BenchFormat.tested(row)) | "
                     + "\(row.invalid.map { String(format: "%.1f", $0) } ?? "–") | \(row.editFailed.map { String(format: "%.1f", $0) } ?? "–") | "

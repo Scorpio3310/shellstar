@@ -1680,8 +1680,8 @@ enum BenchAdvisor {
     private static func overhead(_ result: BenchResult, _ rows: [BenchSummary], model: String?) -> BenchAdvice? {
         // The prefill speed the engine measured, over every run on the model: prompt tokens it read, not those from its cache.
         let read = result.counted.filter { model == nil || result.model(of: $0) == model }.compactMap { run -> (Double, Double)? in
-            guard let server = run.server, server.prefill > 0 else { return nil }
-            return (Double(max(0, server.prompt - server.cached)), server.prefill)
+            guard let server = run.server, server.reading > 0 else { return nil }
+            return (Double(max(0, server.prompt - server.cached)), server.reading)
         }
         let speed = read.isEmpty ? nil : read.map(\.0).reduce(0, +) / read.map(\.1).reduce(0, +)
         let prompts = rows.compactMap { row in row.firstPrompt.map { (row, $0) } }.sorted { $0.1 > $1.1 }

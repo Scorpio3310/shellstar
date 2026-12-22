@@ -67,6 +67,9 @@ final class BenchProxy: Sendable {
         var prompt: Int?
         var cached: Int?
         var completion: Int?
+        /// A streamed reply's events that carried generated text or a tool call. A reply cut off before its end never says
+        /// its usage: what it wrote is reckoned from these (see `usage`). Nil for a reply that was not streamed.
+        var chunks: Int? = nil
         /// Whether the harness went away before the reply ended: the engine's work was stopped.
         var aborted = false
         /// Why the proxy answered itself, when it did.
@@ -167,24 +170,34 @@ final class BenchProxy: Sendable {
     }
 
     /// Totals of the model's work among some requests. The prompt, cache and reply come from the usage the replies
-    /// said; a reply that said none adds nothing, and when none said any the totals are unknown. Prefill is the time
-    /// to a streamed reply's first token, or a whole reply that was not streamed; generation is the rest.
+    /// said. A streamed reply that was cut off, by the run's time limit or by the harness, never said what it wrote: that
+    /// is reckoned from the events it had sent, at as many tokens an event as the other replies had, and kept apart as
+    /// `streamed`, so that a reply's time is never counted without its tokens. How long its prompt was nobody said: the
+    /// time it took to read is kept apart as `unread`. When no reply said or sent anything the totals are unknown. Prefill
+    /// is the time to a streamed reply's first token, or a whole reply that was not streamed; generation is the rest.
     static func usage(_ records: [Record]) -> BenchUsage? {
         let asked = records.filter { generating.contains($0.path) && (200 ..< 300).contains($0.status) }
         guard !asked.isEmpty else { return BenchUsage() }
-        let counted = asked.filter { $0.prompt != nil || $0.completion != nil }
-        guard !counted.isEmpty else { return nil }
+        guard asked.contains(where: { $0.prompt != nil || $0.completion != nil || ($0.chunks ?? 0) > 0 }) else { return nil }
         var usage = BenchUsage(requests: asked.count)
-        for record in counted {
+        // One token an event on most engines; more where the engine writes several at once.
+        let whole = asked.filter { ($0.completion ?? 0) > 0 && ($0.chunks ?? 0) > 0 }
+        let each = whole.isEmpty ? 1 : Double(whole.compactMap(\.completion).reduce(0, +)) / Double(whole.compactMap(\.chunks).reduce(0, +))
+        for record in asked {
             usage.prompt += record.prompt ?? 0
-            usage.completion += record.completion ?? 0
             usage.cached += record.cached ?? 0
+            if let completion = record.completion { usage.completion += completion } else if let chunks = record.chunks, chunks > 0 {
+                let reckoned = Int((Double(chunks) * each).rounded())
+                usage.completion += reckoned
+                usage.streamed = (usage.streamed ?? 0) + reckoned
+            }
         }
         for record in asked {
             // A stream the harness left before its first token was the model reading, all of it.
             let reading = record.aborted && record.firstToken == nil
             let first = record.stream && !reading ? min(record.firstToken ?? record.firstByte ?? record.seconds, record.seconds) : record.seconds
             usage.prefill += first
+            if record.prompt == nil { usage.unread = (usage.unread ?? 0) + first }
             usage.generation += max(0, record.seconds - first)
         }
         return usage
@@ -580,7 +593,8 @@ final class BenchProxy: Sendable {
                 record.model = record.model ?? meter.model
                 record.prompt = meter.prompt
                 record.cached = meter.cached
-                record.completion = meter.completion
+                record.completion = meter.said ? meter.completion : nil
+                record.chunks = meter.events ? meter.tokens : nil
                 if !meter.events { record.firstToken = nil }
             } else if record.status == 0 && record.aborted {
                 // The harness went away before the engine began its reply, as when its run ended while the engine still
@@ -671,6 +685,10 @@ final class BenchProxy: Sendable {
         private(set) var prompt: Int?
         private(set) var cached: Int?
         private(set) var completion: Int?
+        /// Events that carried generated text or a tool call.
+        private(set) var tokens = 0
+        /// Whether `completion` is the whole reply's. Anthropic's first event names a count too, of what is not written yet.
+        private(set) var said = false
         // Anthropic says the prompt in three parts: read anew, read from the cache, written to it.
         private var fresh: Int?, cacheRead: Int?, cacheWrite: Int?
 
@@ -758,7 +776,7 @@ final class BenchProxy: Sendable {
             defer { data.removeAll(keepingCapacity: true) }
             guard !data.isEmpty, data != Array("[DONE]".utf8),
                   let object = try? JSONSerialization.jsonObject(with: Data(data)) as? [String: Any] else { return }
-            if read(object) { token = true }
+            if read(object) { token = true; tokens += 1 }
         }
 
         /// One event's JSON. True when it carries generated text or a tool call.
@@ -770,6 +788,7 @@ final class BenchProxy: Sendable {
                 let message = object["message"] as? [String: Any]
                 model = model ?? (message?["model"] as? String).map { BenchParser.line($0, 120) }
                 usage(message?["usage"])
+                said = false
                 return false
             case "message_delta":
                 usage(object["usage"])
@@ -811,6 +830,7 @@ final class BenchProxy: Sendable {
                 cacheRead = Meter.number(usage["cache_read_input_tokens"]) ?? cacheRead
                 cacheWrite = Meter.number(usage["cache_creation_input_tokens"]) ?? cacheWrite
                 completion = Meter.number(usage["output_tokens"]) ?? completion
+                said = completion != nil
                 if fresh != nil || cacheRead != nil || cacheWrite != nil {
                     prompt = (fresh ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
                     cached = cacheRead ?? cached
@@ -821,11 +841,13 @@ final class BenchProxy: Sendable {
                 prompt = input
                 completion = Meter.number(usage["output_tokens"]) ?? completion
                 cached = Meter.number((usage["input_tokens_details"] as? [String: Any])?["cached_tokens"]) ?? cached
+                said = completion != nil
             }
             if let input = Meter.number(usage["prompt_tokens"]) {
                 prompt = input
                 completion = Meter.number(usage["completion_tokens"]) ?? completion
                 cached = Meter.number((usage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"]) ?? cached
+                said = completion != nil
             }
         }
 

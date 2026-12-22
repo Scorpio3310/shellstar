@@ -75,11 +75,14 @@ struct BenchPlan: Equatable, Sendable {
     /// A model's speed as the engine counted it in earlier runs: what it wrote over its time writing, and what it read
     /// of prompts, not from its cache, over its time reading. Nil when no run of it was counted.
     static func speed(of model: String, in history: [BenchResult]) -> Speed? {
-        let served = history.flatMap { result in result.counted.filter { result.model(of: $0) == model }.compactMap(\.server) }
-        let written = served.filter { $0.generation > 0 }, read = served.filter { $0.prefill > 0 }
+        // A run that ended on its time limit before cut replies were counted has the last one's time without its tokens.
+        let served = history.flatMap { result in
+            result.counted.filter { result.model(of: $0) == model && !($0.limit == "time" && $0.server?.streamed == nil) }.compactMap(\.server)
+        }
+        let written = served.filter { $0.generation > 0 }, read = served.filter { $0.reading > 0 }
         guard !written.isEmpty else { return nil }
         let generation = Double(written.map(\.completion).reduce(0, +)) / written.map(\.generation).reduce(0, +)
-        let prompt = read.isEmpty ? nil : Double(read.map { max(0, $0.prompt - $0.cached) }.reduce(0, +)) / read.map(\.prefill).reduce(0, +)
+        let prompt = read.isEmpty ? nil : Double(read.map { max(0, $0.prompt - $0.cached) }.reduce(0, +)) / read.map(\.reading).reduce(0, +)
         return generation > 0 ? Speed(generation: generation, prompt: prompt) : nil
     }
 
@@ -574,7 +577,7 @@ final class BenchCoordinator {
                     lost += 1
                     // Two in a row: whatever is wrong is not of one task, and the rest would go the same way.
                     if lost == 2, mine.contains(where: left) {
-                        return finish(value, state: .paused, problem: "Two runs in a row could not start: \(BenchFormat.sentence(run.error ?? "a setup problem")) "
+                        return finish(value, state: .paused, problem: "Two runs in a row could not \(run.verdict.unchecked == true ? "be checked" : "start"): \(BenchFormat.sentence(run.error ?? "a setup problem")) "
                                       + "When that is right again, choose Resume to go on.")
                     }
                 }

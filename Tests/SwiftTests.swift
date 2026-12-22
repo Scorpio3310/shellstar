@@ -22,6 +22,8 @@ final class LooseDefaults: UserDefaults, @unchecked Sendable {
     override func dictionary(forKey name: String) -> [String: Any]? { values[name] as? [String: Any] }
     override func string(forKey name: String) -> String? { values[name] as? String }
     override func set(_ value: Any?, forKey name: String) { values[name] = value }
+    override func bool(forKey name: String) -> Bool { values[name] as? Bool ?? false }
+    override func set(_ value: Bool, forKey name: String) { values[name] = value }
     override func removeObject(forKey name: String) { values[name] = nil }
 }
 
@@ -1080,6 +1082,11 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
+        // SHELLSTAR_TEST_ONLY=search runs the checks of Search Inside Chats alone. search-speed says how long it takes with
+        // 100,000 turns, and search-pictures draws it in every state.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search" { try await chatIndex(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-speed" { try await chatIndexSpeed(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-pictures" { try await chatIndexPictures(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // SHELLSTAR_TEST_ONLY=revival runs the checks of Block Internet on every way a chat begins again, and of the gateways.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "revival" { try await networkRevival(temp); return }
@@ -1918,6 +1925,7 @@ struct Tests {
         try await looseChats(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
+        try await chatIndex(temp)
     }
 
     // MARK: Which version a harness is, and its update

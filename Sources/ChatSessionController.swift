@@ -193,6 +193,10 @@ final class ChatSessionController {
     var editing: ChatEdit?
     /// The find bar over the conversation, and what it looks for.
     var find = ChatFind()
+    /// Where a search inside the chats found the words: the column goes there once the turns are read, and forgets it.
+    var sought: ChatSpot?
+    /// The conversation was opened from such a search, to be read.
+    var fromSearch = false
     /// What the person wrote beside an answer, by the approval's id: what to change in a plan.
     var feedback: [String: String] = [:]
     /// What the last engine could take back of the conversation, and before any ran, what the harness can.

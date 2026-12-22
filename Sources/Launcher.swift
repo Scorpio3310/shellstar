@@ -826,5 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         BenchProcess.endAll()
         hooks?.stop()
         networkWatch?.stop()
+        // The conversation being read is finished or left out, and the next start goes on after it.
+        state.inside.quit()
     }
 }

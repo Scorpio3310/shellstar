@@ -319,6 +319,11 @@ extension BrowserHub {
             guard let self, let record, self.groups[record.chat]?.frontRecord === record else { return }
             self.landed(record.chat)
         }
+        tab.held = { [weak self] url in
+            guard let host = url.host(percentEncoded: false), let ask = self?.held else { return false }
+            let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+            return await Task.detached { ask(host, port) }.value
+        }
         tab.persons = { [weak record] in record?.isPersonal == true }
         if let wall = wall(of: chat) { tab.setWall(wall) }
         tab.leaves = { [weak self, weak record] in

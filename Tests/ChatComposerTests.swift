@@ -33,9 +33,10 @@ extension Tests {
               && ChatComposerSend.of(.idle, draft: "Fix it") == .send && ChatComposerSend.of(.working, draft: "More") == .queue
               && ChatComposerSend.of(.working, draft: "", attachments: 1) == .queue && ChatComposerSend.of(.waitingQuestion, draft: "More") == .queue
               && ChatComposerSend.of(.waitingApproval, draft: "Not that", card: approval) == .deny
-              && ChatComposerSend.of(.waitingApproval, draft: "Not that", attachments: 1, card: approval) == .queue
+              && ChatComposerSend.of(.waitingApproval, draft: "Not that", attachments: 1, card: approval) == .deny
+              && ChatComposerSend.of(.waitingQuestion, draft: "More", question: true) == .answer && ChatComposerSend.of(.waitingQuestion, draft: "", attachments: 1, question: true) == .answer
               && ChatComposerSend.of(.waitingApproval, draft: "Smaller steps", card: plans) == .revise,
-              "The button beside the composer's words does what Return does with them: sends, queues, denies or plans on")
+              "The button beside the composer's words does what Return does with them: sends, queues, denies, plans on or answers")
         check(ChatComposerSend.send.word == nil && ChatComposerSend.queue.word == "Queue" && ChatComposerSend.deny.word == "Deny with This"
               && ChatComposerSend.revise.word == "Keep Planning",
               "and says so where that is not sending")
@@ -61,7 +62,7 @@ extension Tests {
               && ChatComposerFoot.Room.of(471, mode: ChatMenuLabel.width("Accept Edits"), short: ChatMenuLabel.width(nil), effort: low) == .narrow
               && ChatComposerFoot.Room.of(471 + low, mode: ChatMenuLabel.width("Accept Edits"), short: ChatMenuLabel.width(nil), effort: low) == .whole,
               "The foot keeps room for the effort: \(low)")
-        let words = [ChatComposerSend.queue, .deny, .revise].compactMap(\.word)
+        let words = [ChatComposerSend.queue, .deny, .revise, .answer].compactMap(\.word)
         let longest = words.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: ChatMenuLabel.size)]).width }.max() ?? 0
         check(26 + 8 + longest + 7 + 26 <= ChatComposerFoot.Room.ending, "The room kept for Stop and Send holds the longest word: \(longest)")
     }

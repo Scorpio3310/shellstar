@@ -14,7 +14,8 @@ import Synchronization
 // - respond: the answer to Claude Code's `can_use_tool` request (`--permission-prompt-tool stdio`, as the Agent SDKs
 //   ask for it). Once allows the call with its input; for this session and always send the request's own suggestions
 //   back as `updatedPermissions`, with the session or the project's local settings as where they go; deny refuses it.
-// - answer: AskUserQuestion asks through the same request, and is answered by allowing it with `answers` in its input.
+// - answer: AskUserQuestion asks through the same request, and is answered by allowing it with `answers` in its input, or
+//   with `response`, the person's own reply in place of its choices.
 // - interrupt: the `interrupt` control request. Ctrl+C to the program's group when that cannot be written, is refused,
 //   or has no answer within `grace`.
 // - setModel and setPermission: the `set_model` and `set_permission_mode` control requests, which wait for the answer.
@@ -417,6 +418,21 @@ actor ClaudeStreamEngine: ChatEngine {
         guard write(.permission(requestID: ask.request, ask.permission.answer(chosen))) else { throw ChatEngineError.notRunning }
         asked[question] = nil
         say(.questionResolved(id: question, .answered(answers)))
+    }
+
+    /// The person's own words are the question's `response`. Files have no place in it: a message with some goes into the
+    /// turn as a message does (`steer`), before the answer, which only names it, and the model reads both at once.
+    func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool {
+        guard running else { throw ChatEngineError.notRunning }
+        guard let ask = asked[question], ask.question else { throw ChatEngineError.unknown(question) }
+        let beside = !message.attachments.isEmpty
+        if beside { try await send(message) }
+        let words = beside ? ClaudeStreamPermission.beside : message.text
+        guard write(.permission(requestID: ask.request, ask.permission.reply(words, with: ticked))) else { throw ChatEngineError.notRunning }
+        asked[question] = nil
+        say(.questionResolved(id: question, .said(with: ticked)))
+        if !beside { say(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true))) }
+        return true
     }
 
     func setModel(_ model: String) async throws {

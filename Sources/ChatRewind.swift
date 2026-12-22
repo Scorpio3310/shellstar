@@ -59,7 +59,8 @@ extension ChatSessionController {
     var messages: [(item: ChatItem, turn: String)] {
         turns.flatMap { turn in
             turn.items.compactMap { item in
-                guard item.parent == nil, case .user = item.content else { return nil }
+                // Words that answered a question are no message to the harness.
+                guard item.parent == nil, case .user(let message) = item.content, !message.answer else { return nil }
                 return (item, turn.id)
             }
         }

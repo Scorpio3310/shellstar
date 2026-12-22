@@ -33,6 +33,7 @@ extension Tests {
         try await chatQueue(root)
         try await chatForms(root)
         try await chatSteer()
+        try await chatOwnWords()
         try await chatModelItems()
         await chatContextNoteChoice(root)
     }

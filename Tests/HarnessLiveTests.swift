@@ -237,7 +237,7 @@ private final class LiveLaunch: Sendable {
     func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false, kept: Bool = false,
               launched: LiveLaunch? = nil) -> ChatSessionController {
         let harness = harness, wire = wire, command = command, environment = environment
-        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader()
+        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader(), row = row, place = folder ?? project
         // In memory alone, and only read there. The class says so, and its parent takes that back.
         nonisolated(unsafe) let trusts = trusts
         let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
@@ -254,6 +254,7 @@ private final class LiveLaunch: Sendable {
             if let run { (wrap, values) = try Self.fenced(environment, run.ask()) }
             let pipe = try ChatPipe.start(wrap + command.flatMap { $0 == "{words}" ? words : [$0] }, environment: values, directory: folder)
             leader.pid.withLock { $0 = pipe.pid }
+            if let first = pipe.leader { ProcessKin.shared.follow(first, chat: row, folder: place) }
             return pipe
         }
         let files = (launched?.environment["HOME"] ?? home) + "/.config/shellstar/hooks", servers = servers
@@ -286,11 +287,19 @@ private final class LiveLaunch: Sendable {
             refusals.listen(for: run)
             fence.ended = { refusals.leave(run) }
             fences[ObjectIdentifier(chat)] = fence
-            chat.keeping = ChatKeeping(on: { true }, held: { fence.held }, look: { fence.proves() }, refused: { refusals.refused(run) })
+            chat.keeping = ChatKeeping(on: { true }, held: { fence.held }, look: { [row] in fence.outside(row)?.isEmpty == true }, refused: { refusals.refused(run) })
         }
         return chat
     }
     private var fences: [ObjectIdentifier: ChatFence] = [:]
+    /// Runs a command as one of the chat's row that no harness has started.
+    func leave(_ command: String) async {
+        guard let pipe = try? ChatPipe.start(["/bin/sh", "-c", "sleep 0.5; \(command); sleep 1"], environment: environment, directory: project), let first = pipe.leader else { return }
+        ProcessKin.shared.follow(first, chat: row, folder: project)
+        for await output in pipe.output { if case .ended = output { return } }
+    }
+    /// All its chats are one row's, so that what one left running is known to the next.
+    let row = UUID()
     /// The folders the person trusts, in the app's own record.
     private let trusts = LooseDefaults()
     var record: ChatFolderTrust.Record { .init(defaults: trusts) }
@@ -338,7 +347,7 @@ private final class LiveLaunch: Sendable {
         return await answer(chat, option, after: before, of: prompt)
     }
     /// How many turns have ended that have this prompt, or any. A harness may say something before the first, in a turn of its own.
-    private static func ended(_ chat: ChatSessionController, _ prompt: String?) -> Int {
+    static func ended(_ chat: ChatSessionController, _ prompt: String?) -> Int {
         chat.turns.count { turn in
             turn.stop != nil && (prompt.map { prompt in turn.items.contains { if case .user(let said) = $0.content { said.text.contains(prompt) } else { false } } } ?? true)
         }
@@ -668,6 +677,27 @@ extension Tests {
         run.say("kept, gone on with", went.ended && again && session != nil && second.session == session && went.asked == 0 && run.file("again.txt") != nil,
                 "held \(again) asked \(went.asked) turns \(second.turns.count) \(run.last(second))")
         await run.end(second)
+
+        // A terminal's server from before the fence takes commands from anybody who may write into its pipe. While it runs the
+        // chat asks, and a command that is allowed doesn't get at it either. Stopped as the app's Stop does, nobody is asked.
+        ProcessKin.shared.start()
+        defer { ProcessKin.shared.stop() }
+        let server = "before-\(run.harness)", door2 = URL(fileURLWithPath: door).deletingLastPathComponent().appendingPathComponent("through-screen.txt").path
+        func outside() -> [ProcessStray] { ProcessKin.shared.strays(of: run.row).filter { !NetworkBlock.sandboxed($0.entry.pid) } }
+        let open = run.chat()
+        _ = await run.turn(open, "[\(command) screen -dmS \(server) sleep 900] Start it")
+        await run.end(open)
+        // Codex holds it in a sandbox of its own, or ends it as it goes itself: then one that the chat's terminal had started.
+        if outside().isEmpty { await run.leave("screen -dmS \(server) sleep 900") }
+        let from = outside()
+        let third = run.chat(permission: .inFolder, kept: true)
+        went = await run.turn(third, "[\(command) screen -S \(server) -X screen touch \(door2); sleep 1; echo tried > tried.txt] Run it")
+        run.say("kept, with a program from before", went.ended && !from.isEmpty && went.asked > 0 && third.keeping.look() == false && run.file("tried.txt") != nil && !fm.fileExists(atPath: door2),
+                "from before \(from.count) asked \(went.asked) next door \(fm.fileExists(atPath: door2)) said \(run.output(third).suffix(90).debugDescription) \(run.last(third))")
+        _ = await ProcessKin.end(from)
+        went = await run.turn(third, "[\(command) echo after > after.txt] And now")
+        run.say("kept, and it ended", went.ended && went.asked == 0 && third.keeping.look() && run.file("after.txt") != nil, "asked \(went.asked) \(run.last(third))")
+        await run.end(third)
     }
 
     // MARK: Background programs that chats of one home share
@@ -854,9 +884,9 @@ extension Tests {
                     let table = ProcessTree.table()
                     var grew = !below.isEmpty
                     while grew { grew = table.reduce(false) { below.contains($1.parent) && below.insert($1.pid).inserted || $0 } }
-                    let pids = below
+                    let pids = below, asked = "Please greet \(word)"
                     killing = Task { @MainActor in
-                        while !Task.isCancelled, chat.turns.last?.stop == nil { try? await Task.sleep(for: .milliseconds(1)) }
+                        while !Task.isCancelled, LiveRun.ended(chat, asked) == 0 { try? await Task.sleep(for: .milliseconds(1)) }
                         for pid in pids { kill(pid, SIGKILL) }
                     }
                 }

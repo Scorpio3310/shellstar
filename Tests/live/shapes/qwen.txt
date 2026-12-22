@@ -150,6 +150,14 @@ session/update available_commands_update  params.update.availableCommands[].name
 session/update available_commands_update  params.update.sessionUpdate: string
 session/update available_commands_update  params.update: object
 session/update available_commands_update  params: object
+session/update session_info_update
+session/update session_info_update  jsonrpc: string
+session/update session_info_update  method: string
+session/update session_info_update  params.sessionId: string
+session/update session_info_update  params.update._meta: object
+session/update session_info_update  params.update.sessionUpdate: string
+session/update session_info_update  params.update: object
+session/update session_info_update  params: object
 session/update tool_call
 session/update tool_call  jsonrpc: string
 session/update tool_call  method: string

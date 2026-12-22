@@ -121,7 +121,7 @@ extension PickerState {
         network.strayStops[id] = .asked
         Task {
             if let stray = await Task.detached(operation: { ProcessKin.shared.strays(of: chat).first { NetStray.id($0.entry) == id } }).value {
-                if again { await ProcessTree.end(ProcessTree.Targets(leftovers: [stray.entry])) } else {
+                if again { await ProcessTree.end(ProcessTree.Targets(leftovers: [stray.entry]), engines: true) } else {
                     let all = await Task.detached { ProcessTree.survivors(of: [stray.entry], in: ProcessTree.table()) }.value
                     _ = await ProcessKin.end(all.map { ProcessStray(entry: $0, kind: stray.kind) })
                 }

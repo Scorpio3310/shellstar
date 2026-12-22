@@ -317,6 +317,7 @@ final class PickerState {
         }
         networks.trouble = { [weak self] in self?.notice = $0 }
         networks.answered = { [weak self] in self?.keychainAnswered() }
+        takeUpNewChats()
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
         // And beside one with sites blocked, none of those.
@@ -1745,16 +1746,21 @@ final class PickerState {
         policy.askBeforeTakeOver = standard.askBeforeTakeOver
         policy.anySite = standard.anySite
         if policy != browsers.policy { browsers.update(policy) }
-        setNetworkPolicy(NetworkPolicy())
+        setNetworkPolicy(NetworkPolicy(), saysNewChats: true)
         endSearch()
     }
     /// Settings › Chats, its Network section: what is watched and kept, and how new chats start.
-    func setNetworkPolicy(_ next: NetworkPolicy) {
-        let previous = network.policy
-        guard next != previous else { return }
+    /// `saysNewChats`: Block Internet in New Chats is what was switched. While nobody can say how it was, it shows as on, and
+    /// off is a word on it although the file has it off already.
+    func setNetworkPolicy(_ next: NetworkPolicy, saysNewChats: Bool = false) {
+        let previous = network.policy, said = saysNewChats || next.blockNewChats != previous.blockNewChats
+        guard next != previous || said && network.newChatsUntold else { return }
         network.policy = next
         do { try next.save(to: store); settingsNotice = "" }
-        catch { network.policy = previous; settingsNotice = explain(error, "Could not save your preference.") }
+        catch { network.policy = previous; settingsNotice = explain(error, "Could not save your preference."); return }
+        guard said else { return }
+        network.newChatsUntold = false
+        networks.holdNewChats(next.blockNewChats)
     }
     /// Clear… beside Settings › Chats › Keep Network History, once confirmed: every chat's connections on disk go.
     func clearNetworkHistory() {
@@ -3011,6 +3017,7 @@ final class PickerState {
                         return (switched, switches)
                     }
                     var (switched, switches) = asked()
+                    let heir = replacing.map(blocked) ?? false
                     while true {
                         // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
                         // Nor does one start whose model it could then not reach.
@@ -3039,10 +3046,10 @@ final class PickerState {
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own
-                        network.listed[started.id] = own.listed
-                        if let chat, networks.word(harness.id, chat) == .unknown { network.untold[started.id] = (filedSwitches(harness.id, chat), false) }
+                        network.listed[started.id] = listed(own, in: project.path)
+                        if let chat, networks.word(harness.id, chat) == .unknown { network.untold[started.id] = .init(own: filedSwitches(harness.id, chat)) }
                         keep(started, own)
-                    } else if switched == nil, started !== replacing { network.give(started.id, networks.of(project.path).network.list) }
+                    } else if switched == nil, started !== replacing { beginsNew(started, in: project.path, heir: heir) }
                     noteSwitches()
                     started.limit = model.limit
                     if !topic.isEmpty { started.name(topic: topic) }

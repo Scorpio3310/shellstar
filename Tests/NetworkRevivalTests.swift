@@ -653,7 +653,7 @@ extension Tests {
         var services = inert
         services.recorded = { _, _, _ in true }
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large), given = services, chatSetup = setup
-        let files = [Store.chats, Store.chatSwitches, NetworkBook.file].map { store.file($0).path }
+        let files = [Store.chats, Store.chatSwitches, NetworkBook.file, NetworkPolicy.file].map { store.file($0).path }
         defer { NetworkBook.vault = nil }
         func until(_ limit: Duration = .seconds(15), _ done: () async -> Bool) async -> Bool { await networkWaitUntil(limit, done) }
         /// The app, started on the same settings and the same Keychain.
@@ -754,9 +754,27 @@ extension Tests {
         await quit(state)
         check(store.openChats().first?.sites == ["youtube.com"] && store.openChats().first?.blocked == false, "Its row has that: \(store.openChats().map { [$0.blocked as Any, $0.sites as Any] })")
         let opened = try await forge([#"s/"youtube.com"/"else.example"/g"#, #"s/"blocked" *: *true/"blocked":false/g"#, #"s/"on" *: *false/"on":true/g"#])
+        // The Terminal menu reads the file before the app has started: the Keychain counts there as well.
+        let lied = NetworkBook.closes(folder.path, store: store), asks = await NetworkBook.holdsNew(in: folder.path, vault: vault), elsewhere = await NetworkBook.holdsNew(in: root.path, vault: vault)
+        let mutes = await NetworkBook.holdsNew(in: folder.path, vault: NetworkVaultStandIn(.refused))
+        check(asks == true && elsewhere == false && mutes == nil, "A new chat of the project in the Terminal menu is asked about, whatever the file says (\(lied)): \(String(describing: asks)), \(String(describing: elsewhere)), \(String(describing: mutes))")
         state = await app(vault)
+        await state.networks.settled()
+        await state.settled()
+        let file = (try? JSONDecoder().decode([String: ProjectNetwork].self, from: Data(contentsOf: store.file(NetworkBook.file)))) ?? [:]
+        check(file[folder.path] == ProjectNetwork(blocked: true, sites: [OwnSite(name: "youtube.com")]) && store.chatSwitches().list.first { $0.session == session }?.own.sites?.contains("youtube.com") == true,
+              "The app puts the files right as it starts, by what the Keychain has: \(file), \(store.chatSwitches().list.map(\.own))")
         check(opened && state.terminals.chats.first.map { state.network.next($0.id) }.map { !$0.blocked && $0.rules.sites.contains("youtube.com") } == true, "A blocked site stays blocked too, and Block Internet that the person took off is off: \(state.terminals.chats.first.map { state.network.next($0.id) } as Any)")
         check(state.newSwitches(in: folder.path).blocked && state.newSwitches(in: folder.path).rules.sites == ["youtube.com"], "and what is Always so in the project, and its own Block Internet: \(state.newSwitches(in: folder.path))")
+        await quit(state)
+        for name in [Store.chats, Store.chatSwitches, NetworkBook.file] { try? fm.removeItem(at: store.file(name)) }
+        state = await app(vault)
+        await state.networks.settled()
+        await state.settled()
+        check(NetworkBook.closes(folder.path, store: store) && store.chatSwitches().list.contains { $0.session == session && $0.own.sites?.contains("youtube.com") == true }, "Files that were thrown away are there again: \(store.chatSwitches().list.map(\.own))")
+        _ = await start { state.launch("resume", chat: session); await state.settled() }
+        let old = state.terminals.chats.first.map { state.network.list($0.id) }
+        check(old?.given == ["youtube.com"] && old?.off.contains("youtube.com") == true, "and the old chat knows which site is its project's: \(old as Any)")
         state.networks.save(folder.path) { $0 = ProjectNetwork() }
         await quit(state)
 
@@ -809,6 +827,62 @@ extension Tests {
         await quit(state)
         state = await app(NetworkVaultStandIn())
         check(state.terminals.chats.first.map { state.network.next($0.id).blocked } == false, "and the next time it is open, as it was")
+        await quit(state)
+        // Block Internet in New Chats, by the same rule.
+        for name in [Store.chats, Store.chatSwitches, NetworkBook.file, NetworkPolicy.file] { try? fm.removeItem(at: store.file(name)) }
+        let settings = NetworkVaultStandIn()
+        func set(_ on: Bool, _ state: PickerState) { var next = state.network.policy; next.blockNewChats = on; state.setNetworkPolicy(next, saysNewChats: true) }
+        state = await app(settings)
+        check(!state.newSwitches(in: folder.path).blocked && !state.network.newChatsUntold, "New chats begin open where nobody said otherwise")
+        set(true, state)
+        await quit(state)
+        let opens = try await forge([#"s/"blockNewChats" *: *true/"blockNewChats" : false/"#])
+        check(opens && !NetworkPolicy.load(from: store).blockNewChats, "A program of a blocked chat can write that new chats begin open")
+        state = await app(settings)
+        let shut = await start { state.launch("new"); await state.settled() }
+        check(shut == "blocked" && state.network.newChat.blocked && state.network.policy.blockNewChats && state.network.untold.isEmpty && NetworkPolicy.load(from: store).blockNewChats, "They begin blocked all the same, Settings shows it, and the file has it again: \(shut)")
+        for chat in state.terminals.chats { state.terminals.close(chat) }
+        try fm.removeItem(at: store.file(NetworkPolicy.file))
+        state = await app(settings)
+        check(state.newSwitches(in: folder.path).blocked, "also with the file thrown away")
+        set(false, state)
+        await quit(state)
+        state = await app(settings)
+        check(!state.newSwitches(in: folder.path).blocked && !state.network.newChatsUntold, "Switched off by the person they begin open again")
+        await quit(state)
+        _ = try await forge([#"s/"blockNewChats" *: *false/"blockNewChats" : true/"#])
+        state = await app(settings)
+        check(state.newSwitches(in: folder.path).blocked, "A file that closes counts")
+        await quit(state)
+        // An older version's: the file alone has it, once.
+        let older = NetworkVaultStandIn()
+        state = await app(older)
+        check(state.newSwitches(in: folder.path).blocked, "What an older version's file says is believed")
+        await quit(state)
+        _ = try await forge([#"s/"blockNewChats" *: *true/"blockNewChats" : false/"#])
+        state = await app(older)
+        check(state.newSwitches(in: folder.path).blocked, "and is the Keychain's from then on")
+        await quit(state)
+        let menu = await NetworkBook.holdsNewChats(vault: older), menuNone = await NetworkBook.holdsNewChats(vault: NetworkVaultStandIn()), menuMute = await NetworkBook.holdsNewChats(vault: NetworkVaultStandIn(.refused))
+        check(menu == true && menuNone == false && menuMute == nil && TerminalApp.snapshot(Catalog(state: .offline), store, blocks: true).contains("net\tblock"), "The Terminal menu hears of it from there too: \(String(describing: menu)), \(String(describing: menuNone)), \(String(describing: menuMute))")
+        // Nobody can say.
+        try? fm.removeItem(at: store.file(NetworkPolicy.file))
+        state = await app(NetworkVaultStandIn(.refused))
+        let unsure = await start { state.launch("new"); await state.settled() }
+        guard let new = state.terminals.chats.last else { return check(false, "A new chat opens: \(state.notice)") }
+        check(unsure == "blocked" && state.network.untold[new.id]?.new == true && state.own(of: new).blocked == nil && state.network.newChat.blocked
+              && NetworkWords.untold(state.networks.reading, new: true) == "The Keychain can’t be read. You may want new chats blocked, so this one is.", "With a Keychain that can't be read a new chat begins blocked, its page says why, and that is not written down as the person's word: \(unsure)")
+        var quiet = state.network.policy
+        quiet.quietNewChats = true
+        state.setNetworkPolicy(quiet)
+        check(state.network.newChatsUntold && state.newSwitches(in: folder.path).blocked, "Another of Settings' switches is no word on it")
+        set(false, state)
+        check(!state.newSwitches(in: folder.path).blocked, "Off in Settings, which shows it as on, is")
+        await quit(state)
+        for name in [Store.chats, Store.chatSwitches, NetworkPolicy.file] { try? fm.removeItem(at: store.file(name)) }
+        state = await app(NetworkVaultStandIn(.empty, wait: .seconds(1)), answers: false)
+        let patient = state.network.newChatsUntold, answered = await start { state.launch("new"); await state.settled() }
+        check(patient && answered == "open" && !state.network.newChatsUntold && state.network.untold.isEmpty, "A new chat waits a moment for the answer, and begins open where there is no word: \(answered)")
         await quit(state)
         // The Terminal menu, whose program asks by itself.
         let there = await NetworkBook.holds("claude", session, folder: folder.path, vault: fresh), newest = await NetworkBook.holds("claude", "", folder: folder.path, vault: fresh), none = await NetworkBook.holds("claude", "x", folder: folder.path, vault: fresh)

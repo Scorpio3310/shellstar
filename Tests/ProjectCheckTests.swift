@@ -32,6 +32,8 @@ extension Tests {
         try await checkTrees(root)
         try await checkFences(root)
         try await checkExcuses(root)
+        try await checkBlocked(root)
+        try await checkGuests(root)
         try await checkLanes(root)
         try await checkChats(root)
         try await checkConversation(root)
@@ -616,7 +618,7 @@ extension Tests {
         let swift = ProjectCheck(command: "swift() { echo \"$@\"; return 1; }; swift test -c release")
         run = await runner.run(swift, folder: place.path, fence: held)
         check(run.output == "test --disable-sandbox -c release" && run.check == swift && CheckMessage.text(run)?.contains("swift test --disable-sandbox -c release") == true, "Swift is told so in the fence, and the model what ran: \(run)")
-        for (fence, what) in [(CheckFence.open, "Without a fence"), (.inside(["/usr/bin/sandbox-exec", "-p", profile]), "In Block Internet's sandbox alone")] {
+        for (fence, what) in [(CheckFence.open, "Without a fence"), (.inside(["/usr/bin/sandbox-exec", "-p", profile], environment: ["TMPDIR": root.path + "/"], net: .shut, loose: true), "In Block Internet's sandbox alone")] {
             run = await runner.run(swift, folder: place.path, fence: fence)
             check(run.output == "test -c release" && run.ran == nil, "\(what) the command stays as it was written: \(run)")
         }
@@ -968,7 +970,7 @@ extension Tests {
         // own harness's port too, as a check is no harness.
         let others = HarnessPort.others.withLock { set in let was = set; set = [50_123]; return was }
         defer { HarnessPort.others.withLock { $0 = others } }
-        guard case .inside(let around, _) = state.fenceOfCheck(chat), around.count == 3 else { return check(false, "Block Internet holds the check too") }
+        guard case .inside(let around, _, _, _) = state.fenceOfCheck(chat), around.count == 3 else { return check(false, "Block Internet holds the check too") }
         let alone = around[2], own = try NetworkBlock.environment(tool: chat.tool, switches: state.network.switches(of: chat.id), sockets: [], folder: chat.folder)[NetworkBlock.profileVariable] ?? ""
         func lines(_ profile: String, _ start: String) -> Set<Substring> { Set(profile.split(separator: "\n").filter { $0.hasPrefix(start) }) }
         check(around[0] == NetworkBlock.sandbox && lines(own, "(deny").isSubset(of: lines(alone, "(deny")) && lines(alone, "(allow").isSubset(of: lines(own, "(allow")) && alone.contains("50123") && own.contains("50123"),
@@ -979,12 +981,14 @@ extension Tests {
         check({ if case .unproved = state.fenceOfCheck(chat) { true } else { false } }(), "A chat whose own fence does not hold has no check")
         chat.fence?.end()
         state.setFence(project.path, Fence.Setting(.keep))
-        if case .inside(let command, let more) = state.fenceOfCheck(chat) {
+        if case .inside(let command, let more, _, _) = state.fenceOfCheck(chat) {
             check(command.first == Fence.sandbox && command.count == 3 && command[2] != alone && !more.isEmpty, "Keep to This Folder holds it as it holds the chat")
             let runner = runner(root), out = base.appendingPathComponent("out")
             let done = await runner.run(ProjectCheck(command: "echo x > inside; echo x > ../out || exit 9"), folder: project.path, fence: .inside(command, environment: more))
             check(done.state == .failed(9) && there(project.appendingPathComponent("inside")) && !there(out), "It writes in the project and nowhere else: \(done)")
         } else { check(false, "Kept, the check runs inside the fence: \(state.fenceOfCheck(chat))") }
+
+        try await checkBlockedWindow(root, state, project, conversation)
 
         // A round that ended badly out of sight, and a check that the person runs again.
         let elsewhere = OpenChat.still(folder: project.path, model: model, phase: .ended(0))
@@ -1027,6 +1031,266 @@ extension Tests {
         check(gone?.ready == false, "A closed chat runs none")
     }
 
+    /// The window's side of it: which proxy a check gets, in the chat, for Run Later, after a merge and in the sheet.
+    private static func checkBlockedWindow(_ root: URL, _ state: PickerState, _ project: URL, _ conversation: ChatSessionController) async throws {
+        let server = try NetServer(size: 20), blocks = Blocks(), other = try folder(root, "window/other"), was = state.check(for: project.path), trust = state.terminals.chatMode.trust
+        defer { server.stop() }
+        let network = try proxy(blocks, server)
+        func made(_ tool: String, _ network: ChatNetwork?) -> OpenChat {
+            let launch = ChatLaunch(executable: "/usr/bin/false", arguments: [], environment: [], directory: project.path, start: project.path, network: network)
+            return OpenChat(launch, mode: .new, model: large, tool: tool, font: .systemFont(ofSize: 12), theme: .light)
+        }
+        func parts(_ fence: CheckFence) -> (net: CheckNet, loose: Bool, profile: String)? { if case .inside(let command, _, let net, let loose) = fence { (net, loose, command.last ?? "") } else { nil } }
+        func lines(_ profile: String) -> Set<Substring> { Set(profile.split(separator: "\n").filter { $0.hasPrefix("(deny") || $0.hasPrefix("(allow") }) }
+        let chat = made("claude", network), bare = made("claude", nil), hub = state.network
+        state.setFence(project.path, Fence.Setting(.off))
+        for switches in [NetSwitches(rules: Blocks.video), NetSwitches(rules: NetRules(lan: false)), NetSwitches(blocked: true)] {
+            for one in [chat, bare] { hub.set(one.id, switches) }
+            let mine = parts(state.fenceOfCheck(chat)), own = try NetworkBlock.environment(tool: chat.tool, switches: switches, sockets: [], folder: chat.folder)[NetworkBlock.profileVariable] ?? ""
+            check(mine?.net == .proxy(network) && mine?.loose == true && mine.map { lines($0.profile) == lines(own) } == true, "The check has the chat's own proxy, in the chat's own sandbox: \(switches) \(String(describing: mine?.net))")
+            check(parts(state.fenceOfCheck(bare))?.net == .shut, "Without a proxy it is shut: \(switches)")
+            check(parts(state.fenceOfCheck(chat, in: other.path))?.net == .proxy(network), "And wherever its work went: \(switches)")
+            chat.fenceChoice = Fence.Setting(.keep)
+            let kept = parts(state.fenceOfCheck(chat)), there = parts(state.fenceOfCheck(chat, in: other.path))
+            check(kept?.net == .proxy(network) && kept?.loose == false && kept?.profile.contains("(deny network*)") == true, "Kept to its folder too: \(switches)")
+            check(there?.net == .proxy(network) && there?.loose == false && there?.profile.contains(other.path) == true && there?.profile.contains("(deny network*)") == true, "Also where its work went: \(switches)")
+            chat.fenceChoice = nil
+        }
+        // What the person switched while the model wrote waits for the reply's end, and the proxy goes by what was before.
+        hub.set(chat.id, NetSwitches(rules: Blocks.video))
+        hub.wait(chat.id, NetSwitches(blocked: true), ends: true)
+        check(parts(state.fenceOfCheck(chat))?.net == .shut, "What waits for the end of the reply counts already")
+        chat.fenceChoice = Fence.Setting(.keep)
+        check(parts(state.fenceOfCheck(chat)).map { $0.net == .shut && $0.profile.contains("(deny network*)") } == true, "Kept to its folder too")
+        hub.unwait(chat.id)
+        hub.set(chat.id, NetSwitches())
+        hub.wait(chat.id, NetSwitches(blocked: true), ends: true)
+        check(parts(state.fenceOfCheck(chat)).map { $0.net == .shut && $0.profile.contains("(deny network*)") } == true, "Also where nothing was blocked before")
+        hub.unwait(chat.id)
+        hub.set(chat.id, NetSwitches())
+        check(parts(state.fenceOfCheck(chat)).map { $0.net == .open && !$0.profile.contains("(deny network*)") } == true, "Kept with nothing blocked, the internet is open as before")
+        chat.fenceChoice = nil
+        check(state.fenceOfCheck(chat) == .open && state.fenceOfCheck(chat, in: other.path) == .open, "With nothing blocked nothing holds it")
+        state.setFence(other.path, Fence.Setting(.keep))
+        check(parts(state.fenceOfCheck(chat, in: other.path)).map { $0.net == .open && $0.profile.contains(other.path) } == true, "What the other folder's project says holds there too")
+        state.setFence(other.path, Fence.Setting(.off))
+        // Codex, kept to its folder, has no internet by its own rule, and its proxy knows that.
+        let codex = made("codex", network)
+        codex.fenceChoice = Fence.Setting(.keep)
+        check(parts(state.fenceOfCheck(codex)).map { $0.net == .proxy(network) && $0.profile.contains("(deny network*)") } == true, "One whose harness closes the internet has it closed for its check")
+
+        // Run Later's tasks have the same hand.
+        hub.set(chat.id, NetSwitches(blocked: true))
+        chat.unattended = true
+        let task = await state.checkPort(for: chat, conversation).fence()
+        check(parts(task)?.net == .proxy(network), "A task's check has what its chat has")
+        chat.unattended = false
+
+        // After a merge, and in the sheet.
+        state.terminals.chatMode.trust = ChatFolderGate(ask: { _, _ in nil }, keep: { _ in })
+        state.showCheck(project.path)
+        state.saveCheck(ProjectCheck(command: "echo \"by $HTTPS_PROXY\"; " + get + "www.video.example/ || exit 1"))
+        hub.set(chat.id, NetSwitches(rules: Blocks.video))
+        blocks.set(Blocks.video)
+        try await living(network, chat.id) {
+            let merged = state.gitChat(chat).runCheck?(project.path) ?? nil
+            check(await until(.seconds(120)) { merged?.trying == false } && merged?.result?.blocked == ["www.video.example"] && merged?.result?.output.hasPrefix("by " + network.address) == true && server.requests == 0,
+                  "After a merge what the chat wrote gets no more of the network than the chat: \(String(describing: merged?.result))")
+        }
+        network.end()
+        check(parts(state.fenceOfCheck(chat))?.net == .shut && parts(state.fenceOfCheck(chat, in: other.path))?.net == .shut, "Once the chat has ended it is shut")
+        state.networks.save(project.path) { $0.blocked = true }
+        state.showCheck(project.path)
+        state.checkEditor?.command = get + "shop.example/"
+        state.checkEditor?.tryNow()
+        check(await until(.seconds(120)) { state.checkEditor?.trying == false } && state.checkEditor?.result?.blocked == [], "Try Now has what a new chat would have: \(String(describing: state.checkEditor?.result))")
+        state.networks.save(project.path) { $0.blocked = false }
+        state.checkEditor?.command = "echo \"$TMPDIR\""
+        state.checkEditor?.tryNow()
+        check(await until(.seconds(120)) { state.checkEditor?.trying == false } && state.checkEditor?.result?.state == .passed && state.checkEditor?.result?.output.contains("shellstar-block") == false, "And nothing holds it where nothing would: \(String(describing: state.checkEditor?.result))")
+        state.saveCheck(was)
+        state.closeCheck()
+        state.terminals.chatMode.trust = trust
+        for one in [chat, bare] { hub.set(one.id, NetSwitches()) }
+    }
+
+    // MARK: What is blocked for the chat
+
+    /// What the person blocked, as the checks' proxy asks for it at each connection.
+    private final class Blocks: Sendable {
+        let rules = Mutex(NetRules()), shut = Mutex(false), reports = NetReports()
+        func set(_ rules: NetRules = NetRules(), shut: Bool = false) { self.rules.withLock { $0 = rules }; self.shut.withLock { $0 = shut } }
+        static let video = NetRules(sites: ["video.example"])
+    }
+    /// A chat's proxy that finds every site at one server on this Mac.
+    private static func proxy(_ blocks: Blocks, _ server: NetServer) throws -> ChatNetwork {
+        var setup = netSetup(blocks.reports)
+        setup.resolve = { _ in ["93.184.215.14"] }
+        setup.connect = { _, _ in Wire.connect("127.0.0.1", server.port, patience: 5) }
+        setup.rules = { _ in blocks.rules.withLock { $0 } }
+        setup.blocked = { _ in blocks.shut.withLock { $0 } }
+        return try ChatNetwork(setup)
+    }
+    /// The chat runs for as long as `body` does: a program that waits, as its shell would.
+    private static func living(_ network: ChatNetwork, _ chat: UUID, _ body: () async throws -> Void) async throws {
+        let process = Process(), input = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/cat")
+        (process.standardInput, process.standardOutput, process.standardError) = (input, FileHandle.nullDevice, FileHandle.nullDevice)
+        try process.run()
+        defer { try? input.fileHandleForWriting.close(); process.waitUntilExit() }
+        guard let leader = ProcessTree.entry(process.processIdentifier) else { return check(false, "The chat's program did not start") }
+        network.begin(chat: chat, leader: leader)
+        try await body()
+    }
+    private static let get = "/usr/bin/curl -sSf -m 20 -o /dev/null http://"
+
+    /// A check has of the network what its chat has, by the chat's own proxy, and what is blocked there is no failure of the code.
+    private static func checkBlocked(_ root: URL) async throws {
+        let place = try folder(root, "blocked/project"), home = try folder(root, "blocked/home"), server = try NetServer(size: 20), blocks = Blocks(), id = UUID()
+        defer { server.stop() }
+        let network = try proxy(blocks, server), held = try NetworkBlock.program(in: place.path, home: home.path, temporary: root.path)
+        func fence(_ net: CheckNet) -> CheckFence { .inside(held.command, environment: held.environment, net: net, loose: true) }
+        func tried(_ command: String, _ net: CheckNet, _ runner: CheckRunner? = nil) async -> CheckRun {
+            await (runner ?? Tests.runner(root)).run(ProjectCheck(command: command), folder: place.path, fence: fence(net))
+        }
+        blocks.set(Blocks.video)
+        try await living(network, id) {
+            var run = await tried(get + "shop.example/", .proxy(network))
+            let flow = blocks.reports.latest.last
+            check(run.state == .passed && server.requests == 1 && flow?.chat == id && flow?.cause == .command("curl"), "A site that is open for the chat is open for its check, and the chat's list has it: \(run) \(String(describing: flow?.cause))")
+            run = await tried("env", .proxy(network))
+            let has = Set(run.output.split(separator: "\n").map(String.init)), all = network.harnessEnvironment().merging(held.environment) { one, _ in one }
+            check(all.count > held.environment.count && all.allSatisfy { has.contains($0.key + "=" + $0.value) }, "It has the variables of the chat's commands, every one: \(all.filter { !has.contains($0.key + "=" + $0.value) })")
+
+            run = await tried(get + "www.video.example/", .proxy(network))
+            check(run.blocked == ["www.video.example"] && server.requests == 1 && CheckMessage.text(run) == nil && run.digest == nil, "A blocked site is blocked for the check too, and its failure is not the code's: \(run)")
+            check(run.words == "Couldn't reach www.video.example" && run.detail == "It is blocked here, so this failure says nothing of the code." && !run.output.isEmpty, "It says so, with what was printed: \(run)")
+            run = await tried(get + "video.example/; " + get + "a.video.example/; " + get + "video.example/", .proxy(network))
+            check(run.blocked == ["video.example", "a.video.example"] && run.words == "Couldn't reach video.example and 1 more", "Each site once: \(run)")
+            run = await tried(get + "video.example/ || true", .proxy(network))
+            check(run.state == .passed, "One that passes all the same has passed: \(run)")
+            run = await tried(get + "shop.example/ && echo '1 failed' && exit 1", .proxy(network))
+            check(run.state == .failed(1) && CheckMessage.text(run) != nil && server.requests == 2, "A failure of its own goes back as ever: \(run)")
+            run = await tried("/usr/bin/curl -sSf -m 20 --noproxy '*' http://shop.example/", .proxy(network))
+            check(run.blocked == [] && server.requests == 2 && run.words == "Had no internet", "A program that asks no proxy gets nowhere, as in the chat, and that is not the code's either: \(run)")
+
+            blocks.set(NetRules(lan: false))
+            run = await tried(get + "192.168.1.20/", .proxy(network))
+            check(run.blocked == ["192.168.1.20"], "The local network is off for it where it is for the chat: \(run)")
+            run = await tried(get + "shop.example/", .proxy(network))
+            check(run.state == .passed && server.requests == 3, "And the internet is open: \(run)")
+            blocks.set(shut: true)
+            run = await tried(get + "shop.example/", .proxy(network))
+            check(run.blocked == ["shop.example"] && server.requests == 3, "With Block Internet nothing is: \(run)")
+        }
+
+        // The chat ends, or starts again, under a check that is at work.
+        blocks.set(Blocks.video)
+        let slow = try NetServer(size: 20, delay: 30), short = try proxy(blocks, slow)
+        defer { slow.stop() }
+        try await living(short, UUID()) {
+            async let cut = tried(get + "shop.example/", .proxy(short))
+            check(await until(.seconds(120)) { slow.requests == 1 }, "The check waits for an answer")
+            short.end()
+            let run = await cut
+            check(run.blocked == [], "What the end of the chat cut off is not the code's failure: \(run)")
+        }
+        var run = await tried("env | /usr/bin/grep -ci _proxy; " + get + "shop.example/", .proxy(short))
+        check(run.blocked == [] && run.output.hasPrefix("0\n") && slow.requests == 1, "Without the chat's proxy it is shut: \(run)")
+
+        // Shut: no proxy at all, also none of the person's own, which would be a way out. Their start-up files may name it.
+        let house = try folder(root, "blocked/house"), theirs = (ChatNetwork.variables.map { "export \($0)=http://127.0.0.1:\(server.port)" } + ["export NO_PROXY=shop.example no_proxy=shop.example"]).joined(separator: "\n") + "\n"
+        for name in [".zshenv", ".profile", ".bash_profile"] { try theirs.write(to: house.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        for shell in [ChatShell(path: "/bin/zsh", flags: ["-l"]), ChatShell(path: "/bin/bash", flags: ["-l"]), ChatShell(path: "/bin/sh", flags: ["-l"])] {
+            var with = Tests.runner(root, shell: shell)
+            with.environment.merge(["HOME": house.path, "ZDOTDIR": house.path]) { $1 }
+            let open = await with.run(ProjectCheck(command: "echo $HTTPS_PROXY $NO_PROXY"), folder: place.path)
+            check(open.output == "http://127.0.0.1:\(server.port) shop.example", "Where nothing is blocked the person's own proxy is the check's: \(open)")
+            let count = server.requests, gone = await tried("env | /usr/bin/grep -ci _proxy; " + get + "shop.example/", .shut, with)
+            check(gone.blocked == [] && gone.output.hasPrefix("0\n") && server.requests == count, "\(shell.name): shut, it has none: \(gone)")
+            let again = try proxy(blocks, server)
+            try await living(again, UUID()) {
+                let chats = await tried("echo $http_proxy $NO_PROXY; " + get + "video.example/", .proxy(again), with)
+                check(chats.blocked == ["video.example"] && chats.output.hasPrefix(again.address + " " + again.bypass + "\n"), "\(shell.name): and the chat's proxy is the one it uses: \(chats)")
+            }
+            again.end()
+        }
+        var own = Tests.runner(root)
+        for name in ChatNetwork.variables { own.environment[name] = "http://127.0.0.1:\(server.port)" }
+        run = await tried(get + "shop.example/", .shut, own)
+        check(run.blocked == [] && server.requests == 3 && CheckMessage.text(run) == nil, "Shut, it goes nowhere: \(run)")
+        run = await tried("echo '1 failed'; exit 1", .shut)
+        check(run.state == .failed(1) && CheckMessage.text(run) != nil, "And fails as ever for what is the code's: \(run)")
+        run = await tried(get + "127.0.0.1:1/", .shut)
+        check(run.state == .failed(7), "A server on this Mac that isn't running is the project's own affair: \(run)")
+        let says = ProjectCheck(command: "echo 'getaddrinfo ENOTFOUND registry.npmjs.org'; exit 1")
+        run = await Tests.runner(root).run(says, folder: place.path)
+        check(run.state == .failed(1), "Nor is a chat with nothing blocked ever excused: \(run)")
+
+        // The words of programs that looked up a name or connected in vain, and words that only sound like them.
+        let lost = ["Error: getaddrinfo ENOTFOUND registry.npmjs.org", "getaddrinfo EAI_AGAIN github.com", "Error: connect EPERM 140.82.121.4:443 - Local (undefined:undefined)", "curl: (6) Could not resolve host: x.example",
+                    "ssh: Could not resolve hostname github.com: nodename nor servname provided, or not known", "socket.gaierror: [Errno 8] nodename nor servname provided, or not known",
+                    "dial tcp: lookup proxy.golang.org: no such host", "failed to lookup address information", "PermissionError: [Errno 1] Operation not permitted: connect", "dial tcp 1.1.1.1:443: connect: operation not permitted",
+                    "The Internet connection appears to be offline.", "Error Domain=NSURLErrorDomain Code=-1003 \"A server with the specified hostname could not be found.\""]
+        let real = ["Error: connect ECONNREFUSED 127.0.0.1:3000", "✘ Could not resolve \"./codes\"", "error[E0425]: cannot find value `host` in this scope", "expected 403 to be 200", "Error Domain=NSURLErrorDomain Code=-1004",
+                    "EPERM: operation not permitted, open '/etc/x'", "1 failed"]
+        func judged(_ words: String, _ guest: ChatNetwork.Guest? = nil) -> [String]? { CheckRunner.blocked(fail(words), .shut, guest) }
+        check(lost.allSatisfy { judged($0) == [] } && real.allSatisfy { judged($0) == nil }, "Told by its words: \(lost.filter { judged($0) != [] }) \(real.filter { judged($0) != nil })")
+        guard let me = ProcessTree.entry(getpid()) else { return check(false, "This program has an entry") }
+        check(judged("1 failed", ChatNetwork.Guest(id: UUID(), entry: me, name: "x", used: true, refused: [.init(host: "nas.local", rule: .macos)])) == nil, "What macOS has not allowed the app is nothing the person blocked")
+    }
+
+    /// Who may use a chat's proxy beside the chat's own programs: what the app runs for the chat, for as long as it runs.
+    private static func checkGuests(_ root: URL) async throws {
+        let place = try folder(root, "guests"), server = try NetServer(size: 20), blocks = Blocks()
+        defer { server.stop() }
+        let network = try proxy(blocks, server), held = try NetworkBlock.program(in: place.path, home: place.path, temporary: root.path)
+        blocks.set(Blocks.video)
+        /// A program in the chat's sandbox, with the chat's variables. It asks the proxy each time it is told to.
+        @MainActor final class Asker {
+            let folder: URL, process = Process()
+            var count = 0
+            init(_ folder: URL, _ held: (command: [String], environment: [String: String]), _ network: ChatNetwork) throws {
+                self.folder = folder
+                let script = "i=1; while [ ! -e stop ]; do if [ -e ask$i ]; then /usr/bin/curl -s -m 20 -o /dev/null -w '%{http_code}' http://shop.example/ > part; mv part got$i; i=$((i+1)); fi; sleep 0.05; done"
+                process.executableURL = URL(fileURLWithPath: held.command[0])
+                process.arguments = held.command.dropFirst() + ["/bin/sh", "-c", script]
+                process.environment = network.harnessEnvironment().merging(["PATH": "/usr/bin:/bin"]) { $1 }
+                process.currentDirectoryURL = folder
+                (process.standardInput, process.standardOutput, process.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+                try process.run()
+            }
+            func ask() async -> String {
+                count += 1
+                let got = folder.appendingPathComponent("got\(count)")
+                try? "".write(to: folder.appendingPathComponent("ask\(count)"), atomically: true, encoding: .utf8)
+                _ = await Tests.until(.seconds(120)) { fm.fileExists(atPath: got.path) }
+                return (try? String(contentsOf: got, encoding: .utf8)) ?? "nothing"
+            }
+            func end() { try? "".write(to: folder.appendingPathComponent("stop"), atomically: true, encoding: .utf8); process.waitUntilExit() }
+        }
+        let one = try Asker(folder(root, "guests/one"), held, network), two = try Asker(folder(root, "guests/two"), held, network)
+        defer { one.end(); two.end() }
+        guard let first = ProcessTree.entry(one.process.processIdentifier) else { return check(false, "It runs") }
+        check(network.admit(first, as: "x") == nil, "A chat that has not begun lets nobody in")
+        try await living(network, UUID()) {
+            let before = await one.ask()
+            check(before == "403" && server.requests == 0, "A program in a sandbox that says it is the chat's is not: \(before)")
+            let other = ProcessEntry(pid: first.pid, parent: first.parent, group: first.group, started: first.started - 1)
+            let wrong = network.admit(other, as: "x"), reused = await one.ask()
+            check(wrong != nil && reused == "403", "Nor is one with the number of a program that was let in and is over: \(reused)")
+            wrong.map { _ = network.dismiss($0) }
+            guard let guest = network.admit(first, as: "npm test") else { return check(false, "It is let in") }
+            let (mine, theirs) = (await one.ask(), await two.ask())
+            check(mine == "200" && theirs == "403" && server.requests == 1, "One that the app lets in is served, and no other for it: \(mine), \(theirs)")
+            check(blocks.reports.latest.last { $0.outcome != .blocked }?.cause == .command("npm test"), "The list has it by the name it was let in with")
+            let seen = network.dismiss(guest), after = await one.ask()
+            check(seen?.used == true && seen?.refused == [] && after == "403" && server.requests == 1 && network.dismiss(guest) == nil, "And after its end no more: \(after)")
+            network.end()
+            check(network.admit(first, as: "x") == nil, "Nor by a chat that has ended")
+        }
+    }
+
     private static func checkChats(_ root: URL) async throws {
         var count = 0
         func chat(tries: Int = 0, on: Bool = true, limit: Duration = .seconds(120), command: String = "sh check.sh") throws -> Chat {
@@ -1054,6 +1318,34 @@ extension Tests {
         one.checker.sendBack()
         check(!one.checker.acts("t3") && !one.checker.running && one.messages.isEmpty, "Nothing begins while a turn is at work")
         one.busy = false
+
+        // What is blocked for the chat made it fail: nothing goes back, whether a round was going or not, and the banner says why.
+        let lost = "echo 'getaddrinfo ENOTFOUND registry.npmjs.org'; exit 1", none = ChatChecker.Banner(title: "sh check.sh had no internet", text: "Blocked for this chat, so the failure was not sent back.", warning: true)
+        let shut = CheckFence.inside(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny file-write* (subpath \"/nowhere\"))"], net: .shut)
+        for tries in [0, 3] {
+            let apart = try chat(tries: tries)
+            apart.fence = shut
+            apart.checker.personSent()
+            apart.answer(lost)
+            check(await apart.rest() && apart.messages.isEmpty && apart.run?.blocked == [] && apart.checker.banner == none && apart.checker.resting && !apart.checker.opens("t1") && apart.settled == (tries > 0 ? [.blocked] : [])
+                  && apart.checker.call(.blocked) == ChatCall(headline: none.title, stopped: true), "Blocked with \(tries) tries: \(String(describing: apart.run)) \(String(describing: apart.checker.banner)) \(apart.settled)")
+            apart.checker.putAway()
+            check(apart.checker.banner == nil, "It can be put away")
+            apart.checker.run(on: "t1")
+            check(await apart.rest() && apart.checker.banner == none && apart.messages.isEmpty, "Run by hand it is told again")
+            apart.checker.sendBack()
+            check(apart.messages.isEmpty, "And there is nothing to send")
+            try "exit 0".write(to: apart.folder.appendingPathComponent("check.sh"), atomically: true, encoding: .utf8)
+            apart.checker.run(on: "t1")
+            check(await apart.rest() && apart.run?.state == .passed && apart.checker.banner == nil, "Once it passes the banner goes")
+        }
+        let round = try chat(tries: 3)
+        round.fence = shut
+        round.checker.personSent()
+        round.answer("echo '1 failed'; exit 1")
+        check(await until(.seconds(120)) { round.messages.count == 1 } && round.checker.banner?.action == .stop, "A failure of its own goes back from there too")
+        round.answer(lost)
+        check(await round.rest() && round.messages.count == 1 && !round.checker.loop.going && round.checker.loop.end == .blocked && round.checker.banner == none && round.settled == [.blocked], "And one of the block's ends the round: \(round.settled)")
 
         // Send Failure Back, by hand.
         one.checker.sendBack()

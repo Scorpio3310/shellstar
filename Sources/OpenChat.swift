@@ -571,6 +571,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The mode the chat is being moved to, while what ran in the other is being ended. Another move, Resume and New
     /// Chat wait until it is over (see `switchToChat`), and the window says that the chat is moving.
     var moving: ChatSurface?
+    /// The copies made of files that were dropped on its terminal, by the files' own paths.
+    @ObservationIgnored private var copies: [String: LooseFiles.Copy] = [:]
     /// The conversation that last moved from the Chat view to the terminal, and what it had there (see `ChatLeft`).
     @ObservationIgnored var leftChatView: ChatLeft?
     /// What the composer held when the chat went to its terminal, which has no place for it: words not sent, files and
@@ -712,12 +714,25 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func setFont(_ font: NSFont) { view.font = font }
     func setTheme(_ theme: TerminalTheme) { theme.apply(to: view) }
     /// Types dropped files and folders as paths, through the paste path and its safety rules. In the Chat view they
-    /// go with the next message instead, pictures as pictures (ChatAttachment.swift).
+    /// go with the next message instead, pictures as pictures (ChatAttachment.swift). A chat that is kept to its folder gets
+    /// the paths of copies of what it can't read (LooseFiles.swift).
     func drop(_ urls: [URL]) -> Bool {
         let text = DroppedPaths.text(urls)
         guard !text.isEmpty, running else { return false }
         if let conversation { ChatAdding.add(to: conversation) { await conversation.attach(urls) }; return true }
-        view.pasteText(text)
+        guard let kept = chatMode.keptTo?(self), urls.contains(where: { kept.shuts($0.path) }) else {
+            view.pasteText(text)
+            return true
+        }
+        let shown = view, known = copies
+        Task { [weak self] in
+            let given = await LooseFiles.given(urls, for: kept, known: known)
+            guard let self, self.view === shown, self.running else { return }
+            self.copies.merge(given.copies) { $1 }
+            let text = DroppedPaths.text(given.urls)
+            if !text.isEmpty { shown.pasteText(text) }
+            if let words = given.words { self.chatMode.says?(words) }
+        }
         return true
     }
     /// Types text into the chat's input as a paste does, for the person to send or change: what they pointed at in

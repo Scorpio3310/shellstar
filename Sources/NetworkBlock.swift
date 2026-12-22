@@ -24,6 +24,9 @@ enum NetworkBlock {
     /// The profile, for the launcher script, which starts the harness under it. The app's word to the script: the
     /// script takes it out before the harness starts.
     static let profileVariable = "SHELLSTAR_BLOCK_PROFILE"
+    /// A variable of the harness's own, `NAME=/a/path`, which the script sets inside the sandbox alone (see
+    /// `NetworkGateway.realm`).
+    static let setsVariable = "SHELLSTAR_BLOCK_SETS"
     /// Where the self-test tries to connect: an address set aside for examples, which no one answers. A sandbox that
     /// holds refuses it at once, before any packet leaves; one that does not would wait for it in vain.
     static let nowhere = (host: "192.0.2.1", port: 443)
@@ -39,22 +42,29 @@ enum NetworkBlock {
     }
 
     /// The profile a chat with Block Internet runs under. `sockets` are the app's own sockets that the chat's programs
-    /// talk to: the hooks' and the browser's.
-    static func profile(sockets: [String], with helpers: [String] = BenchSandbox.helpers) throws -> String {
+    /// talk to: the hooks' and the browser's. `gateway` are the sockets of a gateway that the chat's harness runs its tools
+    /// in, which is made in the sandbox too (see `NetworkGateway`): the chat may listen there as well. So it may at any
+    /// socket in `realm`, a folder that only chats with Block Internet use.
+    static func profile(sockets: [String], gateway: [String] = [], realm: String? = nil, with helpers: [String] = BenchSandbox.helpers) throws -> String {
         // The sandbox compares the path as the disk resolves it: /tmp is /private/tmp. Both spellings are allowed.
-        var paths: [String] = []
-        for socket in sockets {
-            let url = URL(fileURLWithPath: socket)
-            let resolved = realpath(url.deletingLastPathComponent().path, nil).map { found in
-                defer { free(found) }
-                return String(cString: found) + "/" + url.lastPathComponent
+        func named(_ sockets: [String]) throws -> [String] {
+            var paths: [String] = []
+            for socket in sockets {
+                let url = URL(fileURLWithPath: socket)
+                // The folder of a gateway's socket may not be there yet: what is there of it is resolved.
+                for path in [socket, BenchSandbox.real(url.deletingLastPathComponent().path) + "/" + url.lastPathComponent] where !paths.contains(path) { paths.append(path) }
             }
-            for path in [socket, resolved ?? socket] where !paths.contains(path) { paths.append(path) }
+            return try paths.map { path in
+                guard let quoted = try? BenchSandbox.quoted(path) else { throw Fault.unsafe(path) }
+                return "unix-socket (path-literal " + quoted + ")"
+            }
         }
-        let allowed = try paths.map { path in
-            guard let quoted = try? BenchSandbox.quoted(path) else { throw Fault.unsafe(path) }
-            return "(allow network-outbound (remote unix-socket (path-literal " + quoted + ")))"
-        }
+        let allowed = try named(sockets + gateway).map { "(allow network-outbound (remote " + $0 + "))" }
+            + named(gateway).map { "(allow network-bind (local " + $0 + "))" }
+            + (realm.map { folder in
+                guard let quoted = try? BenchSandbox.quoted(BenchSandbox.real(folder)) else { throw Fault.unsafe(folder) }
+                return ["(allow network-outbound (remote unix-socket (subpath " + quoted + ")))", "(allow network-bind (local unix-socket (subpath " + quoted + ")))"]
+            } ?? [])
         return ([
             "(version 1)",
             "; Written by \(appName) for a chat with Block Internet. Its programs reach this Mac and the app's own sockets,",
@@ -69,21 +79,19 @@ enum NetworkBlock {
         ] + allowed + helpers).joined(separator: "\n") + "\n"
     }
 
-    static let ompVariable = "OMP_DAEMON_DIR"
-
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
     /// harness's own switches. `sockets` are the app's sockets the chat may talk to.
-    static func environment(tool: String, switches: NetSwitches, sockets: [String]) throws -> [String: String] {
+    static func environment(tool: String, switches: NetSwitches, sockets: [String], home: String = homeURL.path) throws -> [String: String] {
         var result: [String: String] = [:]
         if switches.quiet {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
             if let words = NetworkQuiet.words[tool], !words.isEmpty { result[NetworkQuiet.wordsVariable] = words.joined(separator: "\n") }
         }
         if switches.blocked {
-            result[profileVariable] = try profile(sockets: sockets)
-            // Oh My Pi ends at once when the socket of the program its chats share is there and it may not reach it, as it is
-            // while another of its chats is open. With a folder of its own for that program it goes on without one.
-            if tool == "omp" { result[ompVariable] = (NSTemporaryDirectory() as NSString).appendingPathComponent("shellstar-omp") }
+            let realm = try NetworkGateway.realm(tool, home: home)
+            result[profileVariable] = try profile(sockets: sockets, gateway: tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current) : [],
+                                                  realm: realm?.folder)
+            if let realm { result[setsVariable] = realm.variable + "=" + realm.folder }
         }
         return result
     }
@@ -180,28 +188,60 @@ enum NetworkBlock {
 
     /// What Block Internet cannot do for a harness, in words the Network menu can show.
     static let gaps: [String: String] = [
-        "codex": "Codex's own command sandbox can't start inside Block Internet, so its commands may fail or ask to run without it.",
+        "codex": "Codex's own sandbox can't run inside Block Internet's, so the chat is also kept to its folder.",
     ]
 }
 
 extension NetworkHub {
-    /// What a chat's programs run with.
+    /// What a chat's programs run with, as the window shows it. What they start with is `next`.
     func switches(of chat: UUID) -> NetSwitches { NetSwitches(blocked: blocked.contains(chat), quiet: quiet.contains(chat)) }
     /// The chat's programs started, or will start, with these.
     func set(_ chat: UUID, _ switches: NetSwitches) {
         if switches.blocked { blocked.insert(chat) } else { blocked.remove(chat) }
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
+        told.insert(chat)
+        revived.remove(chat)
+        // A chat that ran with one of them comes back with it. One that ran without comes back as Settings says for new
+        // chats, unless the person switched it off for this one.
+        var mine = own[chat] ?? OwnSwitches()
+        if switches.blocked || mine.blocked != nil { mine.blocked = switches.blocked }
+        if switches.quiet || mine.quiet != nil { mine.quiet = switches.quiet }
+        own[chat] = mine
+    }
+    /// The person switched one for this chat: it is the chat's own from now on, on or off.
+    func choose(_ chat: UUID, _ switches: NetSwitches) {
+        let before = self.switches(of: chat)
+        var mine = own[chat] ?? OwnSwitches()
+        if switches.blocked != before.blocked { mine.blocked = switches.blocked }
+        if switches.quiet != before.quiet { mine.quiet = switches.quiet }
+        own[chat] = mine
+    }
+    /// A chat from the app's last run, or one of a conversation that is opened again, with what it had of its own.
+    func revive(_ chat: UUID, _ mine: OwnSwitches) {
+        set(chat, mine.filled(newChat))
+        own[chat] = mine
+        revived.insert(chat)
+    }
+    /// What the chat's programs start with next. One from the app's last run takes what it had of its own, and the rest as
+    /// Settings says now. A chat that nobody has told the hub of starts blocked: of such a one it is not known whether it
+    /// is to be kept off the internet, and one that is must never start without it.
+    func next(_ chat: UUID) -> NetSwitches {
+        guard told.contains(chat) else { return NetSwitches(blocked: true, quiet: newChat.quiet) }
+        return revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(newChat) : switches(of: chat)
+    }
+    /// The same, for a chat whose programs are about to start with them.
+    func starting(_ chat: UUID) -> NetSwitches {
+        let switches = next(chat)
+        set(chat, switches)
+        return switches
     }
     /// What a new chat starts with.
     var newChat: NetSwitches { NetSwitches(blocked: policy.blockNewChats, quiet: policy.quietNewChats) }
     /// What Block Internet cannot do for each harness.
     static var blockGaps: [String: String] { NetworkBlock.gaps }
-    /// What of a harness's work happens outside its chat, where neither Block Internet nor the watching reaches. Nil
-    /// for a harness whose programs all run in the chat. Hermes Agent runs its tools in a gateway that launchd starts,
-    /// and that may be serving another chat already, with its own settings.
-    static func gap(of harness: String) -> String? {
-        harness == "hermes" ? "Hermes Agent runs its tools in a gateway outside this chat, so Block Internet and this list don't cover them." : nil
-    }
+    /// What there is to know of a harness whose tools run in a program apart from the chat (see `NetworkGateway`). Nil for
+    /// one whose programs all run in the chat.
+    static func gap(of harness: String) -> String? { NetworkGateway.gap(harness) }
 }
 
 /// A port on this Mac or a socket in a folder, listening for the self-tests: what connects gets an empty page, so that

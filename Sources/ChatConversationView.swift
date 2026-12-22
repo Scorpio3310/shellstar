@@ -67,7 +67,6 @@ struct ChatConversationView: View {
     let state: PickerState
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
-    /// Opens at the end of the conversation.
     /// Keeps the column at its end, until the person scrolls away from it.
     @State private var scroll = ChatScroll()
     /// The block the column was opened at (see `open`).
@@ -126,6 +125,7 @@ struct ChatConversationView: View {
                     ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
                         .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
+                if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
             .padding(.horizontal, ChatColumn.margin).padding(.top, 20).padding(.bottom, 12)
@@ -148,7 +148,8 @@ struct ChatConversationView: View {
         .onChange(of: conversation.sends) { scroll.toEnd() }
         // The chosen match comes into view, in the middle of the column; the column lets go of its end for it.
         .onChange(of: chosen) {
-            guard let chosen else { return }
+            // A chat that a search opened goes to the match at its place, not to the first (see `go`).
+            guard let chosen, conversation.sought == nil else { return }
             // The work that opened for the match stays open.
             if let found, !folds.watched.contains(found) { conversation.folds.unfold(found) }
             scroll.find()
@@ -168,6 +169,10 @@ struct ChatConversationView: View {
         .onAppear { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
         .onChange(of: scroll.pinned && conversation.transcript.openTurn == nil ? conversation.turns.last?.id : nil, initial: true) { _, turn in
             if let turn, scroll.pinned { ended = turn }
+        }
+        // Opened from a search inside the chats: to where the words were said, once the turns are there.
+        .onChange(of: blocks.isEmpty ? nil : conversation.sought, initial: true) { _, spot in
+            if let spot { go(to: spot, proxy, matches: matches) }
         }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
@@ -217,6 +222,8 @@ struct ChatConversationView: View {
     /// from its first word. One at work, one that asks and one whose last turn went wrong show their end. An open chat never
     /// moves by itself.
     private func open(_ proxy: ScrollViewProxy) {
+        // One that a search opened goes to where the words were said, once its turns are there.
+        guard conversation.sought == nil else { return }
         start = conversation.transcript.openTurn != nil ? nil : ChatBelow.start(shown(without: conversation.pinnedPlan?.id).placed, of: conversation.turns.last)
         guard let start else { return scroll.toEnd() }
         ended = nil
@@ -281,7 +288,7 @@ struct ChatConversationView: View {
             if !state.browserShown { state.toggleBrowser() }
             Task { if let refused = await state.browsers.navigate(chat, to: url.absoluteString) { state.notice = refused } }
             return true
-        }, attach: { [conversation] url in Task { await conversation.attach([url]) } })
+        }, attach: { [conversation] url in ChatAdding.add(to: conversation) { await conversation.attach([url]) } })
     }
 
     /// The pointer went into a turn's block, or out of it. Out of one, the actions stay a moment, in case it goes into
@@ -296,6 +303,26 @@ struct ChatConversationView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(140))
             if hovers == count, hovered == turn { hovered = nil }
+        }
+    }
+
+    /// To where a search found the words, with the find bar's match there, as find goes to a match, and again once what is
+    /// there has been laid out, unless the person has scrolled since. Where the place is not there any more, the chat opens
+    /// as any other does.
+    private func go(to spot: ChatSpot, _ proxy: ScrollViewProxy, matches: [ChatFindMatch]) {
+        Task { @MainActor in
+            // The find bar begins at its first match when its words change.
+            await Task.yield()
+            conversation.sought = nil
+            guard let found = conversation.open(at: spot, matches: matches) else { return open(proxy) }
+            if let match = found.match { conversation.find.current = match }
+            scroll.find()
+            proxy.scrollTo(found.block, anchor: .center)
+            for wait in [50, 250] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard scroll.finds else { return }
+                proxy.scrollTo(found.block, anchor: .center)
+            }
         }
     }
 

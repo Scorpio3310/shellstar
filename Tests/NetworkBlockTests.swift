@@ -167,12 +167,6 @@ extension Tests {
               && blocked["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil,
               "Block Internet gives the launcher the profile, with the chat's hook socket let through, and Quiet is not implied")
         check((try? NetworkBlock.environment(tool: "claude", switches: NetSwitches(), sockets: []))?.isEmpty == true, "Without either nothing is added")
-        var shut = NetSwitches()
-        shut.blocked = true
-        let apart = try? NetworkBlock.environment(tool: "omp", switches: shut, sockets: [])[NetworkBlock.ompVariable]
-        check(apart?.hasPrefix("/") == true && (try? NetworkBlock.environment(tool: "pi", switches: shut, sockets: [])[NetworkBlock.ompVariable]) == .some(nil)
-              && (try? NetworkBlock.environment(tool: "omp", switches: NetSwitches(), sockets: []))?.isEmpty == true,
-              "With Block Internet on, Oh My Pi looks for the program its chats share in a folder of its own, where it has none: it doesn't start when it may not reach that one")
     }
 
     // MARK: Tool calls

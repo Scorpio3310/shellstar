@@ -10,6 +10,7 @@ extension Tests {
         try await networkWatch(temp)
         try await networkViews(temp)
         try await networkBlock(temp)
+        try await networkRevival(temp)
         try await networkPlaces(temp)
     }
 

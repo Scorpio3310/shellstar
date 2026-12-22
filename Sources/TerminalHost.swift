@@ -102,7 +102,7 @@ struct TerminalHost: NSViewRepresentable {
         // Set aside, the view keeps its size, so the program is told of no change, but neither the keyboard nor
         // VoiceOver reaches it: a hidden view gives up the keyboard to the window.
         if container.isHidden != (elsewhere != nil) { container.isHidden = elsewhere != nil }
-        guard terminals.takeFocusRequest() else { return }
+        guard terminals.takeFocusRequest(for: chat) else { return }
         if let elsewhere {
             // After this update: it changes what the pane draws.
             Task { @MainActor in elsewhere() }

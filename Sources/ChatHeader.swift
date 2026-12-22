@@ -139,7 +139,7 @@ struct EngineCapsule: View {
     static func width(_ facts: ChatHeader.Facts) -> CGFloat {
         around(facts) + HeaderText.width(facts.words, NSFont.preferredFont(forTextStyle: .callout))
     }
-    static func least(_ facts: ChatHeader.Facts) -> CGFloat { min(width(facts), around(facts) + 72) }
+    static func least(_ facts: ChatHeader.Facts) -> CGFloat { min(width(facts), around(facts) + 62) }
     /// Its dot, its button at the widest that one gets, and the space between.
     private static func around(_ facts: ChatHeader.Facts) -> CGFloat {
         let font = NSFont.preferredFont(forTextStyle: .callout), bold = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
@@ -377,7 +377,7 @@ struct ChatSurfacePicker: View {
         }
         .buttonStyle(.plain)
         // View › Show in Chat View and Show in Terminal move it too, with the key said for the mode it is not in.
-        .help(chat.movesLater ? "The chat moves when the reply ends. Press again to stay (⌘J)"
+        .barTip(chat.movesLater ? "The chat moves when the reply ends. Press again to stay (⌘J)"
               : (surface == .chat ? "Chat: go on with this conversation in the Chat view"
                : "Terminal: go on with this conversation in \(chat.harness.name)'s terminal") + (chosen ? "" : " (⌘J)"))
     }

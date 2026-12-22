@@ -184,6 +184,8 @@ struct OwnSwitches: Codable, Equatable, Sendable {
     func filled(_ other: NetSwitches) -> NetSwitches {
         var made = NetSwitches(rules: rules).closed(with: other)
         (made.blocked, made.quiet) = (blocked ?? other.blocked, quiet ?? other.quiet)
+        // A yes is here only where it is known to be the person's (`PickerState.held`).
+        if lan == true, made.blocked, other.rules.lan != false { made.rules.lan = true }
         return made
     }
 }

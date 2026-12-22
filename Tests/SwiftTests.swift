@@ -435,6 +435,7 @@ struct Tests {
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
         if only == "undo" { try renderUndo(); return }
+        if only == "commands" { try renderCommands(); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -1019,6 +1020,7 @@ struct Tests {
         try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures")))
         try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures")))
         try renderUndo()
+        try renderCommands()
     }
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.

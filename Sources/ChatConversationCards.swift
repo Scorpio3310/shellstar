@@ -63,7 +63,7 @@ struct ChatToolRow: View {
     var body: some View {
         let shows = ChatToolWords.opens(call), opens = shows || !thoughts.isEmpty
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: ChatStep.gap) {
+            HStack(alignment: .top, spacing: ChatStep.gap) {
                 Button(action: toggle) {
                     ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens, under: open ? nil : under) { line }
                 }
@@ -78,6 +78,7 @@ struct ChatToolRow: View {
                 if call.status == .runsOn {
                     Button("Stop") { Task { await conversation.end(command: id) } }
                         .buttonStyle(.plain).font(type.stepFont).foregroundStyle(Color(nsColor: .linkColor)).fixedSize()
+                        .frame(minHeight: ChatStep.height(type))
                         .help("Ends this command and what it started").accessibilityLabel("Stop " + ChatToolWords.title(call, folder: conversation.folder))
                 }
             }

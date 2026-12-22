@@ -316,10 +316,15 @@ final class PickerState {
             return self.usualSwitches(in: chat.folder)
         }
         networks.trouble = { [weak self] in self?.notice = $0 }
+        networks.answered = { [weak self] in self?.keychainAnswered() }
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
         // And beside one with sites blocked, none of those.
-        network.walls = { [browsers] in browsers.shut = $0.compactMapValues { $0.sites.isEmpty ? nil : $0.sites } }
+        network.walls = { [browsers] in
+            browsers.shut = $0.compactMapValues { $0.sites.isEmpty ? nil : $0.sites }
+            // With Local Network on it reaches the devices there, as the chat's commands do.
+            browsers.near = Set($0.filter { $0.value.lan == true }.keys)
+        }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         network.serves = { [weak self] chat, run, began in
             guard let self else { return }
@@ -3024,10 +3029,12 @@ final class PickerState {
                     if let first, let draft { wentToTerminal(first, from: draft, as: started) }
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
+                    if let chat { network.heldAs[started.id] = chat }
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own
                         network.listed[started.id] = own.listed
+                        if let chat, networks.word(harness.id, chat) == .unknown { network.untold[started.id] = (filedSwitches(harness.id, chat), false) }
                         keep(started, own)
                     } else if switched == nil, started !== replacing { network.give(started.id, networks.of(project.path).network.list) }
                     noteSwitches()

@@ -279,7 +279,7 @@ extension Tests {
         for view in views where view == "terminal" || ChatSurface.begins(harness) {
             switch only {
             case ["ports"]: await ports(view)
-            case ["sites"]: await sites(view)
+            case ["sites"]: if harness != "codex" || view == "chat" { await sites(view) }
             default: await run(view)
             }
         }
@@ -307,7 +307,8 @@ extension Tests {
     }
 
     /// A chat with Block Internet, its own Mac's names and a site that the person lets through, by the harness's own commands. The machine's
-    /// real files say the names: its /etc/hosts has LIVE_NAME for 127.0.0.1. Only with LIVE_ONLY=sites LIVE_WATCH=true.
+    /// real files say the names: its /etc/hosts has LIVE_NAME for 127.0.0.1. Only with LIVE_ONLY=sites LIVE_WATCH=true. Not in Codex's
+    /// terminal, which these checks start without the folder that the app keeps such a chat to.
     private func sites(_ view: String) async {
         let resolvers = (try? FileManager.default.contentsOfDirectory(atPath: "/etc/resolver")) ?? []
         LocalNames.standIn(hosts: (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? "",
@@ -318,18 +319,19 @@ extension Tests {
         guard LocalNames.here(name), let chat = view == "chat" ? await begin(blocked: true) : await terminal(blocked: true) else { say(view, "sites", false, "it did not start: \(state.notice), \(name) is this Mac's: \(LocalNames.here(name))"); return }
         func code(_ word: String, _ url: String, _ more: String = "") -> String { "echo \(word)=$(curl -s -m 15 -o /dev/null -w '%{http_code}/%{http_connect}' \(more) \(url)); " }
         func look(_ row: String, _ wanted: [String]) async {
-            let ask = code("local", "http://\(name):\(port + 1)/inside") + code("shut", "http://\(name):22/", "-p") + code("bare", "https://example.org/") + code("www", "https://www.example.org/")
-                + code("under", "https://api.example.org/") + code("other", "https://example.com/") + code("fronted", "https://example.org/", "-H 'Host: example.com'") + "echo end"
+            let ask = code("local", "http://\(name):\(port + 1)/inside") + code("shut", "http://\(name):22/", "-p") + code("bare", "https://nodejs.org/") + code("www", "https://www.nodejs.org/")
+                + code("under", "https://api.nodejs.org/") + code("other", "https://example.com/") + code("fronted", "https://nodejs.org/", "-H 'Host: example.com'")
+                + "echo end why=$(curl -sS -m 15 -o /dev/null https://nodejs.org/ 2>&1)"
             let ran = await use(chat, view, ["run bash -c '\(ask.replacingOccurrences(of: "'", with: "'\\''"))'"], answers: [.always], limit: .seconds(90))
             let missing = wanted.filter { !ran.last.contains($0) }
             say(view, row, missing.isEmpty && ran.last.contains("end"), "\(missing.isEmpty ? "" : "missing \(missing) | ")\(Self.short(ran.last.isEmpty ? ran.said + " " + ran.stop : ran.last, 400))")
         }
         await look("sites-blocked", ["local=200/", "shut=000/403", "bare=000/403", "www=000/403", "under=000/403", "other=000/403"])
-        let tried = await NetworkTry.look("example.org"), shared = await NetworkTry.look("pypi.org")
-        say(view, "sites-tried", tried == .fine && shared == .shares, "example.org \(tried), pypi.org \(shared)")
-        state.allow(NetAllowance.both("example.org"), in: chat, always: false, shares: false)
-        await look("sites-allowed", ["local=200/", "shut=000/403", "bare=200/200", "www=200/200", "under=000/403", "other=000/403", "fronted=403/200"])
-        state.takeBack("example.org", in: chat)
+        let tried = await NetworkTry.look("nodejs.org"), shared = await NetworkTry.look("pypi.org")
+        say(view, "sites-tried", tried == .fine && shared == .shares, "nodejs.org \(tried), pypi.org \(shared)")
+        state.allow(NetAllowance.both("nodejs.org"), in: chat, always: false, shares: false)
+        await look("sites-allowed", ["local=200/", "shut=000/403", "bare=307/200", "www=307/200", "under=000/403", "other=000/403", "fronted=403/200"])
+        state.takeBack("nodejs.org", in: chat)
         await look("sites-back", ["local=200/", "bare=000/403", "www=000/403"])
         let rows = Set(state.network.latest(chat.id).map { "\($0.host ?? $0.address) \($0.online ? "out" : "here") \($0.outcome)" }).sorted()
         say(view, "sites-rows", rows.contains { $0.hasPrefix(name + " here") } && rows.contains { $0.hasPrefix("example.com out blocked") }, rows.joined(separator: "; "))

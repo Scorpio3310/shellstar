@@ -53,8 +53,14 @@ extension PickerState {
         }
     }
 
-    /// What the sidebar's list has selected: a row of In Chats while the keyboard is there.
-    var listSelection: String? { inside.hits.isEmpty ? sidebarSelection : inside.chosen.map(ChatHit.tag) ?? sidebarSelection }
+    /// What the sidebar's list has selected: a row of In Chats while the keyboard is there. Nothing while a worktree is on
+    /// show that has no row: its project's row is drawn as chosen for it (`sidebarSelection`), and a click on a row that the
+    /// list has selected already would say nothing, where the project's page is asked for.
+    var listSelection: String? {
+        if !inside.hits.isEmpty, let hit = inside.chosen { return ChatHit.tag(hit) }
+        guard terminals.shownID != nil || laterTask != nil || sidebarSelection == path else { return nil }
+        return sidebarSelection
+    }
     /// The arrows, where the rows of In Chats are under the projects. True when they took the step. Up from the first of
     /// them is `above`, the last row of the projects and their chats.
     func stepInside(_ step: Int, above: (SidebarRow) -> Void) -> Bool {

@@ -144,6 +144,8 @@ actor AcpEngine: ChatEngine {
         /// The card stands for a permission request alone, for an agent that asks about no call it said (Hermes
         /// Agent's "Approve edit"): it ends as the request is answered.
         var asked = false
+        /// The person's last answer about it was no.
+        var refused = false
     }
     private var approvals: [String: Asked] = [:]
     private var questions: [String: Asked] = [:]
@@ -700,6 +702,7 @@ actor AcpEngine: ChatEngine {
     /// alone ends.
     private func settle(_ tool: String, allowed: Bool) {
         guard let call = tools[tool], !call.done else { return }
+        tools[tool]?.refused = !allowed
         if call.asked {
             tools[tool]?.done = true
             if allowed { emit(.toolFinished(id: tool, output: nil, failed: false)) }
@@ -1072,7 +1075,10 @@ actor AcpEngine: ChatEngine {
         if status == .done || status == .failed {
             tools[id]?.done = true
             let output = text ?? Acp.output(update["rawOutput"])
-            emit(.toolFinished(id: id, output: output, failed: status == .failed))
+            // A program of the model's (OpenCode 2) goes on after the person refused what it asked to do, and ends as done.
+            // Its card asked whether it may run, so its row says that it was denied.
+            let refused = tools[id]?.refused == true && Self.program(tools[id]?.input) != nil
+            emit(.toolFinished(id: id, output: output, failed: status == .failed || refused))
             if status == .failed, harness == "opencode", !loading, !toldOfSearch, let output, OpenCodeSearch.failed(output) {
                 toldOfSearch = true
                 emit(.notice(id: nil, ChatNote(level: .info, text: OpenCodeSearch.failure)))

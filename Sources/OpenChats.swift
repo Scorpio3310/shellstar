@@ -386,15 +386,27 @@ final class OpenChats {
         guard chat.conversation == nil, !chat.cancelHeld(), let leader = chat.process else { return }
         halting.insert(chat.id)
         defer { halting.remove(chat.id) }
-        let strays = chat.network.map { ProcessTree.strays($0.mark) } ?? []
-        var targets = ProcessTree.targets(for: leader)
-        targets.leftovers += strays
-        await ProcessTree.end(targets)
+        // Asked before the tree goes, and once more after it, for what lost its parent only with it.
+        async let before: Void = Self.sweep(chat.id)
+        await ProcessTree.end(ProcessTree.targets(for: leader))
+        await before
+        await Self.sweep(chat.id)
         // The terminal hears of it a moment later.
         let clock = ContinuousClock(), limit = clock.now + .seconds(3)
         while !chat.over, chat.process == leader, clock.now < limit { try? await Task.sleep(for: .milliseconds(20)) }
     }
-    /// Closes a chat for good: its terminal goes, and so does everything it started.
+    /// Asks what a chat left in the background to end, for a switch that is to hold for all of it. What serves others too, or
+    /// is not clear, stays, and the window names it; so does what needs longer than a moment, which has ten seconds in all.
+    /// `before`: only what had started by then, in microseconds as macOS keeps it, when the chat goes on by now.
+    @concurrent nonisolated static func sweep(_ chat: UUID, before: Int64 = .max, kin: ProcessKin = .shared) async {
+        let own = kin.strays(of: chat).filter { $0.kind == .own && $0.entry.started < before }
+        guard !own.isEmpty else { return }
+        let going = Task { await ProcessKin.end(own) }
+        let clock = ContinuousClock(), limit = clock.now + .seconds(2)
+        while clock.now < limit, own.contains(where: { ProcessTree.alive($0.entry) }) { try? await Task.sleep(for: .milliseconds(50)) }
+        _ = going
+    }
+    /// Closes a chat for good: its terminal goes, and so does everything it started that is still below it.
     func close(_ chat: OpenChat) {
         guard let index = chats.firstIndex(where: { $0 === chat }) else { return }
         chats.remove(at: index)

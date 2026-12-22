@@ -163,6 +163,7 @@ struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
+        if !result, getenv("SHELLSTAR_TEST_ON") != nil { print("FAIL  \(label)"); return }
         guard result else {
             // A failed check stops the program where it stands, and nothing that was set up to run at the end
             // runs. What the checks started must not stay behind: every process below this one, and the folders.

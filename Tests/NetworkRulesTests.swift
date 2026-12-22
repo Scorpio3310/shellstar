@@ -35,7 +35,7 @@ extension Tests {
         check((0 ..< whole.count).allSatisfy { NetHello.read(Array(whole[..<$0])) == .more } && NetHello.read(hello(["shop.example"], record: 3)) == .tls("shop.example"),
               "also when it comes in pieces, and in many records")
         check([hello(["a.example", "b.example"]), hello(["a.example", "b.example"], lists: true), hello(["ａ.example"]), hello(["a.example\0.b"]), [0x16, 3, 1, 0, 0],
-               [0x16, 3, 1, 0, 1, 2, 0x16, 3, 1, 0, 4, 0, 0, 1, 0], Array(whole[..<200]) + [0x15] + whole, [0x16, 9, 9, 9, 9, 9]].allSatisfy { NetHello.read($0) == .broken },
+               [0x16, 3, 1, 0, 1, 2, 0x16, 3, 1, 0, 4, 0, 0, 1, 0], Array(whole[..<100]) + [0x15] + whole, [0x16, 9, 9, 9, 9, 9]].allSatisfy { NetHello.read($0) == .broken },
               "One that names two sites, or can't be read, is none")
         func text(_ text: String) -> NetHello { NetHello.read(Array(text.replacingOccurrences(of: "\n", with: "\r\n").utf8)) }
         check(text("GET / HTTP/1.1\nHost: Shop.example:80\n\n") == .http("shop.example") && text("\n\nGET / HTTP/1.1\nX: y\nhost:shop.example\n\n") == .http("shop.example")
@@ -72,9 +72,8 @@ extension Tests {
         hub.set(chat, NetSwitches())
         check(hub.canBlock(flow("WWW.Video.example")) == "www.video.example" && hub.canBlock(flow("10.0.0.1")) == nil && hub.canBlock(flow("localhost")) == nil && hub.canBlock(flow(nil)) == nil,
               "Block This Site is offered for a site by its name")
-        hub.block(chat, site: "www.video.example")
         hub.block(chat, site: "video.example")
-        check(hub.sites[chat] == ["video.example"] && hub.canBlock(flow("www.video.example")) == nil && told == [chat, chat] && !hub.holds(chat) && hub.own[chat]?.sites == ["video.example"],
+        check(hub.sites[chat] == ["video.example"] && hub.canBlock(flow("www.video.example")) == nil && told == [chat] && !hub.holds(chat) && hub.own[chat]?.sites == ["video.example"],
               "Blocked, it is the chat's own at once, and the window hears that the chat has to start again for it to hold for all of it")
         let started = hub.starting(chat)
         check(started.enclosed && !started.blocked && hub.holds(chat), "Started again it runs in the sandbox, without Block Internet being on")

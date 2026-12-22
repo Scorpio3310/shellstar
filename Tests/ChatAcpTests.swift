@@ -394,6 +394,7 @@ extension Tests {
         try acpStandInFolder()
         try acpSignals()
         try acpOpenCodeAsks()
+        try acpOpenCodePackage()
         try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
@@ -1247,6 +1248,50 @@ enum OpenCodeReader {
 }
 
 extension Tests {
+    /// npm's check of the versions is off for a chat of OpenCode 1's while its plugin library is still to be installed in any
+    /// of its folders, and at no other time: not once it is there, not for OpenCode 2, and never over the person's own word.
+    static func acpOpenCodePackage() throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("Shellstar-checks-ocpackage-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: temp) }
+        let home = temp.appendingPathComponent("home"), project = home.appendingPathComponent("code/shop"), inner = project.appendingPathComponent("web")
+        try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+        try fm.createDirectory(at: project.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let base = ["HOME": home.path], off = ["npm_config_audit": "false"]
+        func given(_ version: String? = "1.19.6", _ more: [String: String] = [:]) -> [String: String] {
+            OpenCodePackage.environment(folder: inner.path, base: base.merging(more) { $1 }, version: version)
+        }
+        /// As npm leaves a folder: the packages, and the lock file that names what was asked for.
+        func install(_ place: URL, _ names: [String] = [OpenCodePackage.library]) throws {
+            try fm.createDirectory(at: place.appendingPathComponent("node_modules"), withIntermediateDirectories: true)
+            let wanted = Dictionary(uniqueKeysWithValues: names.map { ($0, "1.19.6") })
+            try JSONSerialization.data(withJSONObject: ["lockfileVersion": 3, "packages": ["": ["dependencies": wanted]]])
+                .write(to: place.appendingPathComponent("package-lock.json"))
+        }
+        check(given() == off && given(nil) == off && given("2.6.6").isEmpty && given("10.1.0").isEmpty,
+              "acp: npm's check is off at OpenCode 1's first start, or one of no known version, and OpenCode 2 is left alone")
+        check(given("1.19.6", ["NPM_CONFIG_AUDIT": "true"]).isEmpty && given("1.19.6", ["npm_config_audit": "true"]).isEmpty,
+              "acp: the person's own word on npm's check stays, in small and in capital letters")
+        let own = home.appendingPathComponent(".config/opencode")
+        try fm.createDirectory(at: own.appendingPathComponent("node_modules"), withIntermediateDirectories: true)
+        check(given() == off, "acp: an install that was cut off counts for none")
+        try install(own, ["other"])
+        check(given() == off, "acp: nor does one without the library")
+        try install(own)
+        check(given().isEmpty && given(nil).isEmpty, "acp: npm's check is as the person has it once the library is there")
+        check(given("1.19.6", ["XDG_CONFIG_HOME": temp.appendingPathComponent("else").path]) == off, "acp: OpenCode's folder goes where XDG_CONFIG_HOME says")
+        try fm.createDirectory(at: project.appendingPathComponent(".opencode"), withIntermediateDirectories: true)
+        check(given() == off, "acp: a project's own .opencode, above the chat's folder, gets the library too")
+        try install(project.appendingPathComponent(".opencode"))
+        try fm.createDirectory(at: home.appendingPathComponent("code/.opencode"), withIntermediateDirectories: true)
+        check(given().isEmpty, "acp: one above the git repository is not OpenCode's to read")
+        let setup = ChatSetup(script: { "/usr/bin/true" }, environment: ["HOME": temp.path], browser: { nil }, hooks: { nil }, steps: { false },
+                              network: { nil }, instructions: { _, _, _ in [:] })
+        func launched(_ tool: String) throws -> Bool {
+            try ChatLaunch.make(mode: .new, path: inner.path, model: "m", tool: tool, setup: setup).environment.contains("npm_config_audit=false")
+        }
+        check(try launched("opencode") && !launched("qwen"), "acp: a chat of OpenCode's starts with it, in either view, and no other harness's does")
+    }
+
     /// OpenCode's agents ask before they edit or run a command in the Chat view, whichever version runs and whatever its tools
     /// are called: Build and General always, Plan before a command while it still refuses edits, and every other agent,
     /// the project's and the person's own among them. So does a tool the app does not know. The person's stricter rules

@@ -2377,6 +2377,7 @@ final class PickerState {
             values["SHELLSTAR_EMBEDDED"] = nil
             let found = await services.version(command, values)
             if installedVersions[id] != found { installedVersions[id] = found }
+            if id == "opencode" { OpenCodePackage.note(found) }
         }
         let stamp = Int(now.timeIntervalSince1970)
         guard updateChecks, !harness.package.isEmpty, installedVersions[id] != nil,

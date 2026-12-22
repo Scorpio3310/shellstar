@@ -278,7 +278,8 @@ extension Tests {
     private static func kinEngines(_ root: URL) async throws {
         let folder = root.appendingPathComponent("engines"), me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        // Copies of this program. `models` stands for an Ollama whose file has another name.
+        // Copies of this program. `models` stands for an Ollama whose file has another name. In a full run this program itself
+        // has a name for each group, and macOS calls it by any of them.
         for name in ["ollama", "models", "llama-server"] { try fm.copyItem(at: me, to: folder.appendingPathComponent(name)) }
         /// The helper's `--run ollama start`, which waits for the answer, and the engine with a process that has the model.
         func starts(_ file: String, as name: String, waits: Int) -> [String: String] { Self.starts(folder.appendingPathComponent(file), as: name, waits: waits, me) }
@@ -300,7 +301,9 @@ extension Tests {
             check(engine.count == 2 && ProcessTree.members(of: leader.pid, in: ProcessTree.table()).contains(engine[0]), "\(file): it is below the chat while the launcher waits for it")
             await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
             await over(pipe)
-            check(!ProcessTree.alive(leader) && engine.allSatisfy(ProcessTree.alive), "\(file): The chat's end, and a switch, leave the engine that its launcher has just started, with its model")
+            check(!ProcessTree.alive(leader), "\(file): The chat has ended")
+            check(ProcessTree.alive(engine[0]), "\(file): The chat's end, and a switch, leave the engine that its launcher has just started")
+            check(ProcessTree.alive(engine[1]), "\(file): with the process that has its model")
             await OpenChats.sweep(id, kin: kin)
             let kinds = Dictionary(kin.strays(of: id).map { ($0.entry, $0.kind) }) { one, _ in one }
             check(engine.allSatisfy(ProcessTree.alive) && engine.allSatisfy { kinds[$0] == .person }, "\(file): and so does what looks for what the chat left: \(engine.map { String(describing: kinds[$0]) })")
@@ -417,8 +420,24 @@ extension Tests {
             await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
             ProcessTree.silent.withLock { $0 = [] }
             await over(pipe)
-            check(!ProcessTree.alive(leader) && engine.allSatisfy(ProcessTree.alive), "\(quiet): What macOS says nothing of may be an engine: the chat's end leaves it")
+            check(!ProcessTree.alive(leader), "\(quiet): The chat has ended")
+            check(engine.allSatisfy(ProcessTree.alive), "\(quiet): What macOS says nothing of may be an engine: the chat's end leaves it")
         }
+
+        // macOS calls the helper by another name of its file, as it does for one that has several.
+        let other = me.deletingLastPathComponent().appendingPathComponent("other-name-\(getpid())")
+        try fm.linkItem(at: me, to: other)
+        defer { try? fm.removeItem(at: other) }
+        let named = try chat("\"$ME\" --run ollama start; sleep 60", folder, starts(folder.appendingPathComponent("models"), as: "named", waits: 60, me))
+        guard let first = named.leader else { return check(false, "The launcher runs") }
+        let two = await both("named")
+        defer { two.forEach { end($0) } }
+        guard two.count == 2, let helper = ProcessTree.entry(two[0].pid)?.parent else { return check(false, "named: it is started") }
+        _ = fm.fileExists(atPath: other.path)
+        let called = ProcessTree.executable(of: helper).map { ($0 as NSString).lastPathComponent }
+        await ProcessTree.end(ProcessTree.targets(for: first), grace: .milliseconds(400))
+        await over(named)
+        check(called != nil && !ProcessTree.alive(first) && two.allSatisfy(ProcessTree.alive), "Whatever macOS calls the helper, here \(called ?? "nothing"), the engine it has started stays")
     }
 
     /// One that is stopped takes nothing of the next one's: each of the checks above has its own, one after the other.

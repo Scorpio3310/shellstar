@@ -67,6 +67,9 @@ HOOK_WORDS=()
 # the chat is to be kept off the internet and this Mac cannot, so nothing starts. NET_BLOCKED: it is kept off, by NET_FENCE
 # or by a profile in STAND_WRAP that does the same, since sandboxes do not nest. Also only in its window.
 NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
+# Keep to This Folder, from the app: the chat is to be kept to its project and can't be, so nothing starts. What keeps it
+# is in STAND_WRAP and STAND_SETS.
+FENCE_FAILED=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
 # The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
@@ -716,6 +719,31 @@ net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
 # chat's sandbox. A chat in one asks for none, with a word that an older Codex would stop at: so Codex is asked first.
 codex_shares() {  # DIR
   (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" codex --help) 2>/dev/null </dev/null | grep -q -- '--no-daemon'
+}
+
+# Keep to This Folder's word, from the app (see Fence.Ask there): the harness, and everything it starts, may change files
+# only in its project. The helper makes the profile here and not in the app, as only the person's shell knows the PATH
+# where the harness and its tools are. It answers in words that end in a NUL byte: the command the harness runs under, an
+# empty word, its variables, and "." last. An answer without that end is none, and then nothing starts. Only the harness
+# is under it (see stand_in): omlx-cli and the helper have the harness's settings to write.
+#
+# Before net_fence, whose profile the helper asks for in this one, since sandboxes do not nest: NET_FENCE goes then.
+fence() {  # → STAND_WRAP STAND_SETS FENCE_FAILED
+  local word line words=() i n
+  FENCE_FAILED=0; STAND_WRAP=(); STAND_SETS=()
+  if ((EMBEDDED)) && [ -n "${SHELLSTAR_FENCE:-}" ]; then
+    FENCE_FAILED=1
+    # The terminal the chat is in is the one it may write to. A chat on pipes has none.
+    line=""; ((PIPED)) || line=$(/usr/bin/tty 2>/dev/null) || line=""
+    while IFS= read -r -d '' word; do words+=("$word"); done < <("$HELPER" --fence "$line")
+    n=${#words[@]}
+    if ((n)) && [ "${words[n-1]}" = . ]; then
+      for ((i=0; i<n-1; i++)); do [ -n "${words[i]}" ] || break; STAND_WRAP+=("${words[i]}"); done
+      for ((i++; i<n-1; i++)); do STAND_SETS+=("${words[i]}"); done
+      ((${#STAND_WRAP[@]} && ${#STAND_SETS[@]})) && FENCE_FAILED=0
+    fi
+  fi
+  unset SHELLSTAR_FENCE
 }
 
 # Quiet's words for the harness, one a line, on the same terms as the browser's: Codex takes its switches there.
@@ -1765,6 +1793,12 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Go on with it here, with the whole internet?" n || return 1
   fi
+  # So is Keep to This Folder. The helper knows it of the folder's repository, as the window does.
+  # An earlier chat may have it of its own.
+  if ((!EMBEDDED)) && [ "$(if [ "$mode" = new ]; then "$HELPER" --kept "$dir"; else "$HELPER" --kept "$dir" "$TOOL" "$session"; fi 2>/dev/null)" = kept ]; then
+    printf '\n  %sKeep to This Folder is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Start this chat here, where it can change whatever you can?" n || return 1
+  fi
   while :; do
     note=""
     ((ASKS_QUIET && !EMBEDDED)) && note="Quiet is only for chats in the Shellstar window. This one starts without it."
@@ -1862,6 +1896,10 @@ embedded_chat() {  # DIR ARGS… — does not return
   local rc
   if ((NET_UNFENCED)); then
     printf '\n  %sBlock Internet is on, and this Mac has no sandbox-exec to keep the chat off the internet. Nothing was started.%s\n' "$WARN" "$RST"
+    exit 78
+  fi
+  if ((FENCE_FAILED)); then
+    printf '\n  %sThis chat could not be kept to its folder. Nothing was started.%s\n' "$WARN" "$RST"
     exit 78
   fi
   if ! stand_in "$TOOL"; then
@@ -2255,9 +2293,9 @@ resize_window() {
 # when nothing can be started it says why and ends with status 78 (a tool's own failure is never
 # mistaken for that), without waiting for a key. There SHELLSTAR_BROWSER_WORDS, one word a line, tells the
 # harness of the chat's browser (see browser_words), and SHELLSTAR_HOOK_WORDS of its hooks (see hook_words);
-# SHELLSTAR_BLOCK_PROFILE keeps it off the internet (see net_fence), SHELLSTAR_QUIET_WORDS quiets it (see quiet_words),
-# SHELLSTAR_INSTRUCTION_WORDS gives it the project's instructions (see instruction_words), and SHELLSTAR_MOVE_WORDS
-# starts it as it was in the Chat view (see move_words).
+# SHELLSTAR_FENCE keeps it to its folder (see fence), SHELLSTAR_BLOCK_PROFILE off the internet (see net_fence),
+# SHELLSTAR_QUIET_WORDS quiets it (see quiet_words), SHELLSTAR_INSTRUCTION_WORDS gives it the project's instructions (see
+# instruction_words), and SHELLSTAR_MOVE_WORDS starts it as it was in the Chat view (see move_words).
 # With SHELLSTAR_EMBEDDED=pipes the chat is all that, and the app speaks with the harness over pipes rather than a
 # terminal: the script reads nothing from them and writes what it says itself to standard error, and the harness starts
 # with SHELLSTAR_PIPE_WORDS (see pipe_words) and gets the pipes.
@@ -2300,7 +2338,9 @@ main() {
   esac
   browser_words
   hook_words
+  fence
   net_fence
+  ((${#STAND_WRAP[@]})) && NET_FENCE=()
   quiet_words
   instruction_words
   move_words

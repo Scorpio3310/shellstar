@@ -64,6 +64,7 @@ extension Tests {
         try #"""
             b=open; [ -n "$SHELLSTAR_BLOCK_PROFILE" ] && b=blocked
             w=terminal; [ "$SHELLSTAR_EMBEDDED" = pipes ] && w=chat
+            [ -n "$SHELLSTAR_FENCE" ] && b=$b+kept
             echo "$2:$w:$b" >> "$3/starts"
             # On pipes the app waits for a word of the real launcher script. This one only says how it was started.
             [ $w = chat ] && exit 0
@@ -217,6 +218,32 @@ extension Tests {
         let said = state.notice, unread = await start { if let chat = state.terminals.chats.first { send(chat) } }
         check(unread.hasSuffix(":chat:blocked") && said == PickerState.unreadSwitches, "With a record that can't be read an earlier chat starts in the sandbox, and the window says why: \(unread), \(said)")
         await crash(state)
+
+        // Keep to This Folder, switched on for a chat alone, is the chat's own in the same way.
+        for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
+        try store.keep(chats: [])
+        state = await window()
+        _ = await start { state.launch("resume", chat: other); await state.settled() }
+        guard let held = state.terminals.chats.first else { return check(false, "A chat opens") }
+        let keeps = await start { state.switchFence(held, on: true); await state.settled() }
+        held.note(session: other)
+        await crash(state)
+        check(keeps == "resume:terminal:open+kept" && store.openChats().map(\.kept) == [true] && store.chatSwitches().list.map(\.own.kept) == [true]
+              && store.keptInFolder("claude", other, folder: folder.path) && !store.keptInFolder("claude", session, folder: folder.path),
+              "Switched on for one chat, Keep to This Folder is kept with its row and its conversation: \(keeps)")
+        state = await window()
+        let goesOn = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+        await crash(state)
+        try store.keep(chats: [])
+        state = await window()
+        let listedAgain = await start { state.launch("resume", chat: other); await state.settled() }
+        check(goesOn == "resume:terminal:open+kept" && listedAgain == "resume:terminal:open+kept" && state.terminals.chats.first?.fenceChoice?.on == true,
+              "After a quit, and opened again from the list, it is kept again: \(goesOn), \(listedAgain)")
+        guard let loosed = state.terminals.chats.first else { return check(false, "The chat is there") }
+        _ = await start { state.switchFence(loosed, on: false); await state.settled() }
+        loosed.note(session: other)
+        await crash(state)
+        check(store.chatSwitches().list.isEmpty && store.openChats().map(\.kept) == [nil], "Switched off, nothing of it is kept: the chat goes by its project again")
 
         // A row an earlier version kept says nothing. The history of connections knows how its project's newest chat ran.
         guard let history = NetworkHistory(file: root.appendingPathComponent("history.sqlite")) else { return check(false, "A history opens") }

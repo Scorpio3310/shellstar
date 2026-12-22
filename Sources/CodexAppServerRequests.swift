@@ -112,6 +112,8 @@ extension CodexAppServer {
         /// `readOnly`, `workspaceWrite`, `dangerFullAccess` or `externalSandbox`.
         var type: String
         init(type: String) { self.type = type }
+        /// The program that started Codex holds its commands: the app's fence.
+        static let external = Self(type: "externalSandbox")
 
         /// The policy of a sandbox mode.
         init(_ mode: SandboxMode) {

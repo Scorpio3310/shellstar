@@ -33,11 +33,17 @@ extension PickerState {
             Task { await switchInChat(chat, switches) }
             return
         }
+        startAgain(chat, with: switches)
+    }
+    /// Starts a chat in its terminal again with other switches, or with Keep to This Folder switched: with its own
+    /// conversation where that can go on. False when nothing starts, and the window says why.
+    @discardableResult func startAgain(_ chat: OpenChat, with switches: NetSwitches) -> Bool {
+        let id = chat.id
         guard chatPlace == .window else {
             notice = "New chats open in Terminal, so this chat can't start again here with the new setting. Choose This Window for chats first."
-            return
+            return false
         }
-        guard !launchPending else { notice = "A chat is starting. Switch again once it runs."; return }
+        guard !launchPending else { notice = "A chat is starting. Switch again once it runs."; return false }
         let harness = harness(chat.tool)
         if goesOn(chat) {
             networkRestarts[id] = NetworkRestart(switches: switches)
@@ -48,7 +54,8 @@ extension PickerState {
             if adopt(chat) { launch("new", tool: chat.tool, replacing: chat) }
         }
         // Nothing is to start, and the window says why: the chat goes on as it ran.
-        if !launchPending { unswitch(id) }
+        if !launchPending { unswitch(id); return false }
+        return true
     }
     /// Block Internet or Quiet for a chat whose program runs in Chat mode: its engines start the harness through the
     /// launcher with the chat's switches, so the program is ended and started again with the new ones, and the chat
@@ -145,6 +152,16 @@ extension PickerState {
         let record = switchRecord()
         return record.of[ChatSwitches.key(tool, session)]?.own ?? OwnSwitches(blocked: record.whole ? nil : true)
     }
+    /// What a chat in the window has of its own now, for its row and for the record.
+    func own(of chat: OpenChat) -> OwnSwitches {
+        var own = network.own[chat.id] ?? OwnSwitches()
+        own.kept = chat.fenceChoice?.on == true ? true : nil
+        return own
+    }
+    /// Keep to This Folder for a chat that had it of its own, with the folders its project has beside it.
+    func keep(_ chat: OpenChat, _ own: OwnSwitches) {
+        if own.kept == true, chat.fenceChoice == nil { chat.fenceChoice = Fence.Setting(on: true, also: fence(for: chat.folder).also) }
+    }
     func switchRecord() -> (of: [String: ChatSwitches], whole: Bool) {
         if let switchesRead { return switchesRead }
         let read = store.chatSwitches()
@@ -157,9 +174,13 @@ extension PickerState {
     func noteSwitches() {
         var record = switchRecord(), changed = false
         for chat in terminals.chats {
-            guard let session = chat.conversationID, KeptChat.named(session), chat.mode != .update,
-                  let own = network.own[chat.id], !own.isEmpty else { continue }
-            let key = ChatSwitches.key(chat.tool, session)
+            guard let session = chat.conversationID, KeptChat.named(session), chat.mode != .update else { continue }
+            let key = ChatSwitches.key(chat.tool, session), own = own(of: chat)
+            guard !own.isEmpty else {
+                // All that was noted of it was that it is kept to its folder, and the person switched that off.
+                if chat.fenceChoice?.on == false, record.of.removeValue(forKey: key) != nil { changed = true }
+                continue
+            }
             guard record.of[key]?.own != own else { continue }
             record.of[key] = ChatSwitches(harness: chat.tool, session: session, folder: chat.folder, own: own,
                                           time: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
@@ -180,14 +201,16 @@ extension PickerState {
         let whole = switchRecord().whole
         var guessed = false
         terminals.restore(kept) { chat, item in
-            var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet)
+            var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet, kept: item.kept)
             if let session = item.session {
                 let said = ownSwitches(item.harness, session)
                 if own.blocked == nil { own.blocked = said.blocked; guessed = guessed || !whole && said.blocked == true && switchRecord().of[ChatSwitches.key(item.harness, session)] == nil }
                 if own.quiet == nil { own.quiet = said.quiet }
+                if own.kept == nil { own.kept = said.kept }
             }
             if own.blocked == nil, ran.contains(ChatSwitches.key(item.harness, item.folder)) { own.blocked = true }
             network.revive(chat.id, own)
+            keep(chat, own)
         }
         if guessed { notice = Self.unreadSwitches }
     }

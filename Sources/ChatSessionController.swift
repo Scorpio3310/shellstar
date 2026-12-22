@@ -208,6 +208,10 @@ final class ChatSessionController {
     /// What has to be over before a program may start: the chat's terminal and what it ran, which wrote to the same
     /// conversation. Two programs on one conversation lose each other's messages.
     @ObservationIgnored private var hold: Task<Void, Never>?
+    /// Keep to This Folder for the chat: the app fills it in (`PickerState.keeping`).
+    @ObservationIgnored var keeping = ChatKeeping()
+    /// What the fence kept each of this app's turns out of, by the turn's id.
+    private(set) var keptOut: [String: [Fence.Refusal]] = [:]
     /// The program is being ended to start again (see `restart`). A message waits for the next one.
     @ObservationIgnored private var restarting: Task<Void, Never>?
     /// The conversation is being moved here from its terminal (see `arrive`). A message waits for its turns.
@@ -357,7 +361,7 @@ final class ChatSessionController {
         restored = !earlier.isEmpty
         before = history.usage
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
-        if let mode = history.permission { permission = mode }
+        if let mode = history.permission { follow(mode) }
         if let chosen = history.effort, !chosen.isEmpty { effort = chosen }
     }
     /// What the column showed of the conversation before the chat went to its terminal, and when each part came. The
@@ -560,12 +564,12 @@ final class ChatSessionController {
         opening = false
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
-        let run = runs, start = ChatStart(folder: folder, model: model, permission: permission, resume: recorded ? session : nil,
+        let run = runs, start = ChatStart(folder: folder, model: model, permission: permission.told, resume: recorded ? session : nil,
                                           effort: effort, named: recorded ? nil : session, trusted: gate != nil)
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
-        transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
+        transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission.told))
         state = ChatRunState()
         turnBegan = nil
         thinkingSince = [:]
@@ -773,8 +777,9 @@ final class ChatSessionController {
     }
     /// How far the harness may go without asking, for the program that runs and for the next one.
     func setPermission(_ next: ChatPermission) async throws {
+        if next == .inFolder, !keeping.on() { throw ChatEngineError.refused("Don’t Ask in This Folder needs Keep to This Folder.") }
         if let engine {
-            if await engine.startsAgain(for: next) {
+            if await engine.startsAgain(for: next.told) {
                 guard !busy else {
                     throw ChatEngineError.refused("\(ChatPermissionMode.named(next, harness: harness).title) starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
                 }
@@ -782,9 +787,76 @@ final class ChatSessionController {
                 await restart()
                 return
             }
-            try await engine.setPermission(next)
+            try await engine.setPermission(next.told)
         }
         permission = next
+        if next == .inFolder { answerWaiting() }
+    }
+    /// The harness, or its records, say the mode it is in. Asking first is what it was told of Don't Ask in This Folder,
+    /// which stays; any other is the harness's own change.
+    private func follow(_ mode: ChatPermission) {
+        if permission == .inFolder, mode == .ask || modes.contains(where: { $0.id == mode.rawValue && $0.nearest == .ask }) { return }
+        permission = mode
+    }
+
+    // MARK: Don't Ask in This Folder
+
+    /// The app allows what the harness asks, once: an edit, a command, a read or a search, in a chat that is kept to its
+    /// folder and in the mode for it. Only when macOS says at this very moment that the harness's own process is kept.
+    /// Else the card asks the person, as it would without the mode.
+    private func allows(_ approval: ChatApproval) -> Bool {
+        permission == .inFolder && !replaying && approval.pending && approval.options.contains(.once)
+            && Fence.answersWithoutAsking(approval) && keeping.proves()
+    }
+    /// The event as the conversation takes it. An approval the app allows comes in as answered, so that nobody is called
+    /// for it, and the harness gets the answer; should that not reach it, the card asks after all. In a kept chat no answer
+    /// is offered that is remembered for the project: the harness's settings there are shut.
+    private func answering(_ event: ChatEvent, run: Int) -> ChatEvent {
+        switch event {
+        case .child(let parent, let inner):
+            return .child(of: parent, answering(inner, run: run))
+        case .approval(let id, var approval) where approval.pending:
+            if approval.plan == nil, approval.choices.isEmpty, keeping.on() { approval.options.removeAll { $0 == .always } }
+            guard allows(approval) else { return .approval(id: id, approval) }
+            allow(id, approval, run: run)
+            approval.resolution = .chosen(.once)
+            approval.unasked = true
+            return .approval(id: id, approval)
+        default:
+            return event
+        }
+    }
+    /// Keep to This Folder was switched off: the chat asks again, and does not stop asking by itself when it is on again.
+    func asksAgain() { if permission == .inFolder { permission = .ask } }
+    private func allow(_ id: String, _ approval: ChatApproval, run: Int) {
+        guard let engine else { return }
+        Task { [weak self] in
+            do { try await engine.respond(to: id, with: .once) } catch {
+                guard let self, run == self.runs, self.engine === engine else { return }
+                self.transcript.apply(.approval(id: id, approval))
+                if let said = self.state.next(self.transcript) { self.heard(.activity(said.activity, reason: said.reason)) }
+            }
+        }
+    }
+    /// The card that waits, once the person has chosen the mode: it is answered as the next ones are.
+    private func answerWaiting() {
+        guard let (id, approval) = pendingApproval, allows(approval) else { return }
+        var answered = approval
+        answered.resolution = .chosen(.once)
+        answered.unasked = true
+        allow(id, approval, run: runs)
+        transcript.apply(.approval(id: id, answered))
+        if let said = state.next(transcript) { heard(.activity(said.activity, reason: said.reason)) }
+    }
+    /// What the turn was kept out of, under its end. macOS's log is a moment behind, so it is asked again shortly after.
+    private func noteKeptOut(_ turn: String) {
+        func add() {
+            let places = keeping.refused()
+            guard !places.isEmpty else { return }
+            keptOut[turn] = (keptOut[turn] ?? []) + places.filter { !(keptOut[turn] ?? []).contains($0) }
+        }
+        add()
+        Task { try? await Task.sleep(for: .milliseconds(1500)); if transcript.openTurn == nil { add() } }
     }
     /// One of the modes the harness offers in its own words (`modes`), by its id: the chat's permission from then on.
     func setMode(_ id: String) async throws {
@@ -793,11 +865,24 @@ final class ChatSessionController {
     }
     /// The modes for the composer's menu: the harness's own, or the app's words for its modes.
     var permissionModes: [ChatPermissionMode] {
-        modes.isEmpty ? ChatPermissionMode.modes(harness) : modes.map(ChatPermissionMode.init)
+        var all = modes.isEmpty ? ChatPermissionMode.modes(harness) : modes.map(ChatPermissionMode.init)
+        // Don't Ask in This Folder, after the modes that ask. Not for a harness that no fence can hold.
+        guard Fence.harnesses[harness] != nil else { return all }
+        let asking = [ChatPermission.ask, .acceptEdits] + modes.filter { $0.nearest == .ask || $0.nearest == .acceptEdits }.map(\.permission)
+        if harness == "codex", keeping.on(), let never = all.firstIndex(where: { $0.permission == .bypass }) {
+            all[never].note = "Codex’s Full Access: " + ChatPermissionMode.never.lowercased()
+        }
+        all.insert(.inFolder(held: false), at: (all.lastIndex { asking.contains($0.permission) } ?? -1) + 1)
+        return all
     }
     /// The mode the chat is in, for the menu's label.
     var permissionMode: ChatPermissionMode {
-        Self.mode(permission, in: modes, harness: harness)
+        let held = keeping.held()
+        // Without the fence it asks, and says so.
+        if permission == .inFolder, keeping.on() { return .inFolder(held: held) }
+        var mode = Self.mode(permission.told, in: modes, harness: harness)
+        if held { mode.mark = Fence.lockMark }
+        return mode
     }
     /// The mode of a harness with modes of its own for one of the app's, as its engine puts it in: the one by that id,
     /// else the one nearest to it. A new chat is in the app's Ask First until its program says, which is Qwen Code's
@@ -907,6 +992,7 @@ final class ChatSessionController {
             shown = earlier
             earlier = []
         }
+        let event = answering(event, run: run)
         transcript.apply(event)
         if !replaying { follow(event, run: run) }
         time(event, at: came)
@@ -925,7 +1011,7 @@ final class ChatSessionController {
                 heard(.session(id))
             }
             if let named, !named.isEmpty { model = named }
-            if let mode { permission = mode }
+            if let mode { follow(mode) }
             // The engine knows the model's efforts, its modes and its models once the program has said what it has.
             if let engine { offered(by: engine) }
             started(run)
@@ -935,7 +1021,14 @@ final class ChatSessionController {
             if let usage { report(usage, request: false) }
             if !replaying, notice != nil { notice = nil }
             if !replaying, refusal != nil { refusal = nil }
-            if !replaying { turnOver(stop) }
+            if !replaying {
+                keeping.proves()
+                if let turn = transcript.turns.last?.id { noteKeptOut(turn) }
+                turnOver(stop)
+            }
+        case .turnStarted where !replaying:
+            // The lock is looked at again with each turn.
+            keeping.proves()
         case .ended:
             over(run)
             return
@@ -1031,6 +1124,7 @@ final class ChatSessionController {
         var error: String?
         if case .ended(let said) = transcript.session.status { error = said }
         if stopping { error = nil }
+        if !stopping, setup == nil, let problem = keeping.stopped() { setup = problem; error = problem.words }
         engine = nil
         starting = nil
         listening = nil
@@ -1059,7 +1153,8 @@ final class ChatSessionController {
         if case .ended = phase { return }
         // What the app itself ended as it started did not fail.
         if stopping { return over(run) }
-        let words = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        if setup == nil, let problem = keeping.stopped() { setup = problem }
+        let words = setup?.fence != nil ? setup!.words : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         let dropped = engine
         runs += 1
         engine = nil

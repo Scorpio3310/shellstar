@@ -385,7 +385,9 @@ struct ChatAttachmentHandling: ViewModifier {
     @State private var dropping = false
 
     func body(content: Content) -> some View {
-        let vision = ChatAttachments.vision(of: conversation.model, in: state.catalog.models)
+        // The list of the engine the chat runs on, which may be another one than the window's.
+        let chat = state.terminals.chats.first { $0.conversation === conversation }
+        let vision = ChatAttachments.vision(of: conversation.model, in: (chat.map(state.catalog(of:)) ?? state.catalog).models)
         content
             .overlay {
                 if dropping {

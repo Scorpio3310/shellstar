@@ -85,6 +85,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     /// Block Internet and Quiet, where the chat has them of its own (`OwnSwitches`). Nil: as Settings says for new chats.
     var blocked: Bool? = nil
     var quiet: Bool? = nil
+    /// Keep to This Folder, switched on for this chat alone. Nil: as its project says.
+    var kept: Bool? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -159,11 +161,14 @@ private struct ViewChatEntry: Decodable {
 }
 
 /// Block Internet and Quiet as a chat has them of its own: with one it ran with, or that the person switched for it. Nil
-/// for one that nothing was said of, which starts as Settings says for new chats.
+/// for one that nothing was said of, which starts as Settings says for new chats. And Keep to This Folder, where the person
+/// switched it on for this chat alone: only that is kept, as a chat it was switched off for goes back to what its project
+/// says, the stricter way.
 struct OwnSwitches: Codable, Equatable, Sendable {
     var blocked: Bool? = nil
     var quiet: Bool? = nil
-    var isEmpty: Bool { blocked == nil && quiet == nil }
+    var kept: Bool? = nil
+    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil }
     /// With what is not said taken from `other`.
     func filled(_ other: NetSwitches) -> NetSwitches { NetSwitches(blocked: blocked ?? other.blocked, quiet: quiet ?? other.quiet) }
 }
@@ -199,7 +204,8 @@ enum ViewChatPresence: Sendable, Equatable {
     struct Places: Sendable {
         var claude = Sessions.root
         var codex = CodexStore.root
-        var pi = PiStore.pi.root
+        /// Nil: where Pi keeps them now, its one folder for all of them too (`PiStore.single`).
+        var pi: URL? = nil
         var acp = AcpHistory.Places()
     }
     static func of(_ record: ViewChat, places: Places) -> ViewChatPresence {
@@ -220,8 +226,10 @@ enum ViewChatPresence: Sendable, Equatable {
         case "codex":
             return file(CodexStore.rollout(of: session, in: places.codex) != nil, root: places.codex.appendingPathComponent("sessions"))
         case "pi":
-            return file(PiStore.pi.file(of: session, folder: record.folder, in: places.pi) != nil, root: places.pi)
+            return file(PiStore.pi.file(of: session, folder: record.folder, in: places.pi) != nil, root: places.pi ?? PiStore.pi.single ?? PiStore.pi.root)
         case "omp":
+            // One of a kept chat is where the fence keeps them (`Fence.chats`).
+            if Fence.began(session, harness: "omp", in: record.folder) == true { return .there }
             return file(PiStore.omp.file(of: session, folder: record.folder, in: places.acp.omp) != nil, root: places.acp.omp)
         case "copilot":
             return file(fm.fileExists(atPath: places.acp.copilot.appendingPathComponent(session).path), root: places.acp.copilot)
@@ -234,7 +242,7 @@ enum ViewChatPresence: Sendable, Equatable {
             let name = session + ".jsonl"
             let folders = (try? fm.contentsOfDirectory(atPath: projects.path)) ?? []
             return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects)
-        case "opencode": return row(places.acp.opencode, "session")
+        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session")
         case "hermes": return row(places.acp.hermes, "sessions")
         case "goose": return row(places.acp.goose, "sessions")
         default: return .unknown
@@ -558,9 +566,15 @@ struct Store {
     /// without a name the newest of the harness in a folder that has a switch of its own.
     func keptOffline(_ harness: String, _ session: String, folder: String) -> Bool {
         let read = chatSwitches()
-        let own = session.isEmpty ? read.list.filter { $0.harness == harness && $0.folder == folder }.max { $0.time < $1.time }?.own
-            : read.list.first { $0.harness == harness && $0.session == session }?.own
-        return own?.blocked ?? !read.whole
+        return Self.own(harness, session, folder: folder, in: read.list)?.blocked ?? !read.whole
+    }
+    /// The same of Keep to This Folder, switched on for the chat alone.
+    func keptInFolder(_ harness: String, _ session: String, folder: String) -> Bool {
+        Self.own(harness, session, folder: folder, in: chatSwitches().list)?.kept == true
+    }
+    private static func own(_ harness: String, _ session: String, folder: String, in list: [ChatSwitches]) -> OwnSwitches? {
+        session.isEmpty ? list.filter { $0.harness == harness && $0.folder == folder }.max { $0.time < $1.time }?.own
+            : list.first { $0.harness == harness && $0.session == session }?.own
     }
     /// Writes the record: the newest `mostChatSwitches` of it.
     func record(chatSwitches: [ChatSwitches]) throws {
@@ -819,6 +833,11 @@ struct Store {
     /// in a folder of its own per project, which Copilot CLI reads as it is and the other harnesses are given.
     func personalFile(_ path: String) -> URL {
         dir.appendingPathComponent("instructions").appendingPathComponent(Recipe.digest(path)).appendingPathComponent("AGENTS.md")
+    }
+    /// The same with what a kept chat is told of its fence (`Fence.words`), written as such a chat starts, beside the
+    /// person's own. Nil when it can't be.
+    func keptInstructions(_ path: String, _ text: String) -> String? {
+        BrowserWiring.save(Data((text + "\n").utf8), as: "AGENTS.md", in: personalFile(path).deletingLastPathComponent().appendingPathComponent("kept").path)
     }
     func personalInstructions(_ path: String) -> String {
         (try? String(contentsOf: personalFile(path), encoding: .utf8)) ?? ""

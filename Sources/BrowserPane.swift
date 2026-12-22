@@ -293,8 +293,6 @@ struct BrowserPane: View {
     /// Folded at first: the newest step in one line leaves the page its room.
     @AppStorage("browserStepsShown") private var stepsShown = false
     @State private var page = BrowserPageWatch()
-    /// Why what the person last asked for from the toolbar did not happen.
-    @State private var problem: String?
     /// What the person's last clear removed, for a few seconds.
     @State private var notice: String?
     /// Counts the requests to put the keyboard into the page.
@@ -348,10 +346,9 @@ struct BrowserPane: View {
                         .padding(.top, -BrowserTabStrip.bleed).padding(.bottom, 8 - BrowserTabStrip.bleed)
                 }
                 BrowserDevServerBar(state: state, chat: chat)
-                if let problem = problem ?? hub.tabProblems[chat.id] ?? hub.problem {
+                if let problem = hub.tabProblems[chat.id] ?? hub.problem {
                     BrowserProblem(text: problem) {
-                        if self.problem == nil, hub.tabProblems[chat.id] == nil { hub.dismissProblem() }
-                        self.problem = nil
+                        if hub.tabProblems[chat.id] == nil { hub.dismissProblem() }
                         hub.tabProblems[chat.id] = nil
                     }
                     .modifier(BrowserBannerPlace())
@@ -412,12 +409,9 @@ struct BrowserPane: View {
         }
         .onChange(of: tab.map(ObjectIdentifier.init), initial: true) {
             page.follow(tab?.webView)
-            // What went wrong in one tab is not about the next, nor what was looked for.
-            problem = nil
+            // What was looked for in one tab is not about the next.
             hub.closeFind(chat.id)
         }
-        // A page that opened after all says more than a failure that came before it.
-        .onChange(of: page.url) { problem = nil }
         // The person went to another chat, or away from the chats: a question over this pane can no longer be seen
         // or answered, so it goes and the agent goes on, as when the pane is hidden.
         .onDisappear { if standIn == nil { hub.unpause(chat.id) } }
@@ -427,7 +421,6 @@ struct BrowserPane: View {
 
     /// The person's step from the toolbar. It is allowed whatever the policy says: the person asked for it.
     private func go(_ step: BrowserToolbar.Step, hub: BrowserHub) {
-        problem = nil
         if step == .stop {
             hub.frontTab(chat.id)?.webView.stopLoading()
             return
@@ -442,17 +435,20 @@ struct BrowserPane: View {
                     case .stop: break
                     }
                 }
-            } catch { problem = Self.words(error) }
+            } catch { failed(Self.words(error), hub: hub) }
         }
     }
     private func open(_ typed: String, hub: BrowserHub) {
-        problem = nil
         guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         Task {
-            problem = await navigate(typed, hub: hub)
             // The keyboard goes to the page that opened, unless the person has put it somewhere else meanwhile.
-            if problem == nil { pageFocus += 1 }
+            if let why = await navigate(typed, hub: hub) { failed(why, hub: hub) } else { pageFocus += 1 }
         }
+    }
+    /// Why the person's step came to nothing. It is the hub's to show until the next page is there: here it would go with the
+    /// address, which changes back as a page fails.
+    private func failed(_ why: String?, hub: BrowserHub) {
+        if let why, hub.tabProblems[chat.id] == nil { hub.say(unopened: why, chat.id) }
     }
     /// The one place that opens what the person typed. It returns the words to show when that fails, nil when it worked.
     private func navigate(_ typed: String, hub: BrowserHub) async -> String? {

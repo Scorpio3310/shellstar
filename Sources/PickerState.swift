@@ -3074,7 +3074,7 @@ final class PickerState {
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own
-                        network.listed[started.id] = own.listed
+                        network.listed[started.id] = listed(own, in: project.path)
                         if let chat, networks.word(harness.id, chat) == .unknown { network.untold[started.id] = .init(own: filedSwitches(harness.id, chat)) }
                         keep(started, own)
                     } else if switched == nil, started !== replacing { beginsNew(started, in: project.path, heir: heir) }

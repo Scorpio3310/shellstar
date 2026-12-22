@@ -119,7 +119,7 @@ extension Tests {
               "The choices have names of their own, Hard between the tiers and Classic, and Quick is still the one chosen first")
         model.suiteChoice = .hard
         check(model.suite?.id == "hard" && model.suite?.tasks.count == 6 && model.detail(.hard).hasPrefix("6 tasks · about 1 h ") && model.detail(.hard).hasSuffix(" · Preview")
-              && model.preview.contains("fail about half the time") && !model.preview.contains("Work suite") && model.title(.hard) == "Hard (6 tasks)",
+              && model.preview.contains("meant to be harder") && model.preview.contains("not yet measured") && !model.preview.contains("Work suite") && model.title(.hard) == "Hard (6 tasks)",
               "Hard says how many tasks it has, how long they take, what they are for, and that it is a preview: \(model.detail(.hard))")
         var hard = benchShippedSample(shipped.first { $0.id == "core" }!, model: large)
         hard.suite = .init(id: "hard", version: 1, title: "Hard", tasks: shipped.first { $0.id == "hard" }!.tasks.map(\.id))
@@ -347,8 +347,8 @@ extension Tests {
         let column = lines[0].split(separator: ",").firstIndex(of: "harness_version") ?? 0
         check(lines[0].hasSuffix("harness_version,engine_version") && Set(lines[1 ... 8].map { $0.split(separator: ",", omittingEmptySubsequences: false)[column] }) == ["1.0.0", "2.0.0", "7.0.0"]
               && BenchExport.markdown(both).contains("Pi 1.0.0 and 2.0.0") && BenchExport.markdown(both).contains("Stub (0.9.1 and 0.9.2)")
-              && BenchRunDetail.headline(both.runs.last { $0.harness == "pi" }!, in: both).contains("Pi 2.0.0")
-              && !BenchRunDetail.headline(both.runs.last { $0.harness == "opencode" }!, in: both).contains("7.0.0"),
+              && BenchRunDetail.who(both.runs.last { $0.harness == "pi" }!, in: both).contains("Pi 2.0.0")
+              && !BenchRunDetail.who(both.runs.last { $0.harness == "opencode" }!, in: both).contains("7.0.0"),
               "The exports and a run's own view say which version it was")
 
         // The same versions as last time, one that can't be read, and one of a harness with nothing left to run.

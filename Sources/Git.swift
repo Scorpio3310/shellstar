@@ -242,7 +242,7 @@ extension Git {
         return result
     }
     /// What linked worktrees share: the repository's own `.git`, wherever the folder's data is.
-    private static func common(_ data: URL) -> URL {
+    static func common(_ data: URL) -> URL {
         guard let whole = text(data.appendingPathComponent("commondir"), limit: 4096), !whole.contains("\u{FFFD}") else { return data }
         let name = whole.trimmingCharacters(in: .newlines)
         guard !name.isEmpty else { return data }

@@ -6,12 +6,14 @@ enum TerminalApp {
     static func quoted(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
-    static func command(script: String, args: [String], config: String? = nil) -> String {
+    /// `first`: the first message of the chat, for the script (`ChatLaunch.firstVariable`).
+    static func command(script: String, args: [String], config: String? = nil, first: String? = nil) -> String {
         // A fresh file for each request avoids races between two Finder drops.
         let invocation = ([script] + args).map(quoted).joined(separator: " ")
         // Terminal starts the menu with its own environment, not this app's: a folder named with
         // SHELLSTAR_CONFIG_DIR is handed on, so that the menu keeps the projects and choices the window keeps.
-        let export = config.map { "export SHELLSTAR_CONFIG_DIR=\(quoted($0))\n" } ?? ""
+        let export = (config.map { "export SHELLSTAR_CONFIG_DIR=\(quoted($0))\n" } ?? "")
+            + (first.map { "export \(ChatLaunch.firstVariable)=\(quoted($0))\n" } ?? "")
         return "#!/bin/bash\n/bin/rm -f -- \"$0\"\n\(export)exec \(invocation)\n"
     }
     /// The folder this app keeps its files in when SHELLSTAR_CONFIG_DIR names one, as `Store` reads it.
@@ -70,7 +72,10 @@ enum TerminalApp {
         return lines
     }
     /// Waits for `open` to hand the request to Terminal, so it never runs on the main thread.
+    /// Before the script's words: the next one is the first message of the chat (`ChatLaunch.first`), and none of them.
+    static let firstMark = "--first-message"
     @concurrent static func open(_ args: [String] = []) async throws {
+        let first = args.first == firstMark ? args.dropFirst().first : nil, args = first == nil ? args : Array(args.dropFirst(2))
         guard let script = Bundle.main.path(forResource: "Shellstar", ofType: "command"),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         let url: URL
@@ -80,7 +85,7 @@ enum TerminalApp {
         } else {
             guard args.allSatisfy(printable), config.map(printable) ?? true else { throw LauncherError.invalid }
             let temp = fm.temporaryDirectory.appendingPathComponent("Shellstar-\(UUID().uuidString).command")
-            let bytes = Data(command(script: script, args: args, config: config).utf8)
+            let bytes = Data(command(script: script, args: args, config: config, first: first).utf8)
             try bytes.write(to: temp, options: .withoutOverwriting)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: temp.path)
             url = temp
@@ -104,12 +109,13 @@ enum TerminalApp {
 @main
 struct Launcher {
     @MainActor static func main() {
-        umask(0o077)
+        FileMask.begin()
         let args = Array(CommandLine.arguments.dropFirst())
         // The worker of an update is a copy of this program that swaps the apps once this one has quit. It needs
         // nothing of the app: no window, no settings, no application object.
         if args.first == UpdateWorker.argument { exit(UpdateWorker.main(Array(args.dropFirst()))) }
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
+            FileMask.close()
             let app = NSApplication.shared
             let delegate = AppDelegate(forceWindow: args.first == "--window")
             app.delegate = delegate
@@ -402,6 +408,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if !TESTING
+        // Before any chat starts, so that none of its programs starts unseen.
+        ProcessKin.shared.start(before: state.store.leftRunning(), tell: { [store = state.store] left in try? store.record(leftRunning: left) })
         // The checks start the browser themselves, in folders of their own.
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-browser").path
         state.browsers.start(store: state.store, helper: fm.isExecutableFile(atPath: helper) ? helper : nil,
@@ -516,6 +524,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self, let main = self.window, let source = event.window else { return event }
             if source === main, main.attachedSheet == nil,
                self.state.terminals.intercept(event, responder: main.firstResponder) { return nil }
+            // Once something in the panel of a project's page was clicked, its popover has the keyboard.
+            if source.parent === main, self.state.runsKey(event.keyCode) { return nil }
             // Settings and panels keep their own keys. A sheet takes them while it is up.
             if self.state.screen == .projects {
                 guard source === main, main.attachedSheet == nil else { return event }
@@ -539,6 +549,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             MainActor.assumeIsolated { self?.noteOcclusion() }
         }
         state.begin()
+        giveKeyboard()
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.giveKeyboard() }
+        }
         let menuBar = MenuBarItem(state: state, place: menuBarPlace)
         menuBar.actions = MenuBarItem.Actions(
             show: { [weak self] in self?.summon($0) },
@@ -583,6 +597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Someone clicked the notification about a chat: the window comes forward and shows it.
     private func reveal(_ chat: OpenChat.ID) {
         if window == nil { present(force: true, launch: false) } else { showWindow() }
+        if chat == PickerState.laterNotice { return state.show(.later) }
         state.showChat(chat)
     }
     @objc private func summoned(_ note: Notification) {
@@ -653,6 +668,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         front(window, false)
     }
     /// Window › Check Setup…: the selected project, checked.
+    /// After the launch the field of the project's page has the keyboard, as nothing else in the window does. SwiftUI gives
+    /// a field none before the window is the key one, so this waits for that, and ends for good once somebody has it.
+    private func giveKeyboard() {
+        guard !keyboardGiven else { return }
+        Task { [weak self] in
+            for _ in 0 ..< 30 {
+                guard let self, !keyboardGiven, let window, window.isKeyWindow else { return }
+                guard window.firstResponder === window, state.screen == .projects, state.terminals.shown == nil else { keyboardGiven = true; return }
+                if state.draft != nil, state.takesWords { state.drafts.focus = state.path }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+    private var keyboardGiven = false
+
     @objc func showCheckSetup(_ sender: Any?) { showCheckSetup(path: nil, tool: nil) }
     /// The Check Setup window, made the first time: for a project and harness, from a chat that stopped, or for the
     /// selected project.
@@ -682,7 +712,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let benchmarkModel { return benchmarkModel }
         let state = state
         let coordinator = BenchCoordinator(runner: BenchRunner(engine: BenchEngine.make(state.engine)), archive: BenchArchive(state.store))
-        coordinator.chatsBusy = { [weak state] in state?.terminals.chats.contains { $0.activity == .working } ?? false }
+        // Run Later too, between two of its tasks.
+        coordinator.chatsBusy = { [weak state] in state.map { $0.terminals.chats.contains { $0.activity == .working } || $0.later.running } ?? false }
         coordinator.versions = { [weak state] id in await state?.benchmarkVersion(of: id) }
         // Their own tasks stay out of every run's reach, wherever they are: the project, the app's copies and results, and
         // what the harnesses wrote down of the chats.
@@ -693,6 +724,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return await OwnPlaces.find(tasks, store: own.root, projects: state.projects.map(\.path), app: app)
         }
         let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state, own: own)
+        // A turn kept from a chat is tried here, where a benchmark would check it.
+        state.ownDesk = OwnDesk(keep: { [weak model] in await model?.keep($0, stop: $1, say: $2) ?? .stopped }, count: { [weak model] in model?.listing.tasks.count ?? 0 },
+                                open: { [weak self, weak model] in
+                                    if let model, !model.coordinator.phase.busy { model.suiteChoice = .own }
+                                    self?.showBenchmark(nil)
+                                })
         var line = state.engine.line
         // The engine is read again at each start: the project shown, its port or its tool may have changed since.
         model.refresh = { [weak state, weak coordinator] in
@@ -818,16 +855,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSApp.terminate(nil)
         }
     }
-    /// What has to be over before the app may go. No process that a chat started outlives the app:
+    /// What has to be over before the app may go. No process that is still below a chat outlives the app:
     /// ending them takes two seconds at most. Then a change that is still being saved lands.
     private func settle() async {
         await state.terminals.closeAll()
         _ = await state.finished(within: grace)
         // A launch that was on its way when the app was asked to go has opened its chat meanwhile.
         await state.terminals.closeAll()
+        // What a chat had put into the background may run on: the app's next run names it.
+        await Task.detached { ProcessKin.shared.report(all: true) }.value
     }
     /// Whether the app may go: no chat is running in the window, or the person agrees to end them.
-    private func agreed() -> Bool { state.terminals.quitQuestion.map(confirm) ?? true }
+    private func agreed() -> Bool { state.quitQuestion.map(confirm) ?? true }
     /// Quit from the menu, the Dock or a logout asks about running chats, then waits for the same things.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // "Later" keeps the main thread in a run loop until the reply. That suits a quit that came in as an

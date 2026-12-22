@@ -1,0 +1,433 @@
+import Darwin
+import Foundation
+import Synchronization
+
+// What a chat started also runs on once its parent has gone: a server behind `nohup`, a loop that was disowned, a daemon that
+// forks twice. It has left the chat's tree then, often its group and its session too, and macOS shows nobody the environment
+// of its own programs, such as sh, curl and its python3. So the app remembers whose each program is while its parent lives:
+// macOS tells of every fork of a program that is asked about (kqueue), and each child is asked about in turn.
+//
+// A child that was gone before the app looked can have left one behind that nobody saw. Under all this is a net: macOS holds
+// the app responsible for whatever it or one of its programs started, through forks, new sessions and lost parents, and holds
+// every program that launchd starts responsible for itself, as `open` has it start one. What is ours by that and known to no
+// chat is "not clear": it is named, and never ended by itself.
+
+/// A program of a chat's that is no longer in the chat's tree.
+struct ProcessStray: Hashable, Sendable {
+    enum Kind: Hashable, Sendable {
+        /// The chat's own: a server, a loop, a build.
+        case own
+        /// It may hold somebody's work by now: an app, a terminal's server such as tmux, a virtual machine.
+        case person
+        /// A harness's background program, which the harness's other chats use: the harness's id.
+        case shared(String)
+        /// Nobody saw which chat started it, or the app that knew has been quit since.
+        case unclear
+    }
+    var entry: ProcessEntry
+    var kind: Kind
+    static func == (a: Self, b: Self) -> Bool { a.entry == b.entry && a.kind == b.kind }
+    func hash(into hasher: inout Hasher) { hasher.combine(entry) }
+}
+
+/// A chat's program as the app last knew of it, for the app's next run: its number and its start tell that it is the same.
+struct ProcessLeft: Codable, Hashable, Sendable {
+    var pid: Int32
+    var started: Int64
+    var folder: String
+}
+
+final class ProcessKin: Sendable {
+    static let shared = ProcessKin()
+    /// Whom macOS holds responsible for a program. The checks hand in their own.
+    private let responsible: @Sendable (pid_t) -> pid_t?
+    init(responsible: @escaping @Sendable (pid_t) -> pid_t? = { ProcessKin.responsible($0) }) { self.responsible = responsible }
+
+    private struct Member {
+        var entry: ProcessEntry
+        /// The app's own child that it descends from. A chat's program is one of those until the chat is known.
+        var root: pid_t
+        /// Started below one that is not the chat's alone, and so no more the chat's than that one.
+        var under: ProcessStray.Kind?
+    }
+    private struct Family {
+        var folder = ""
+        var began: Int64 = .max
+        /// The chat's shell, or its program on pipes, of each run in this row.
+        var runs: [ProcessEntry] = []
+        var members: [pid_t: Member] = [:]
+        /// The groups and sessions of its programs, for one that nobody saw start. A number counts while any process has it.
+        var groups: Set<pid_t> = []
+        /// What its programs carry in their environment, where macOS shows that (`ChatNetwork.mark`).
+        var marks: Set<String> = []
+    }
+    private struct State {
+        var queue: Int32 = -1
+        var app: pid_t = 0
+        var families: [UUID: Family] = [:]
+        var whose: [pid_t: UUID] = [:]
+        /// From the app's earlier run.
+        var before: [ProcessLeft] = []
+        /// The ports the engines listen at.
+        var engines: Set<Int> = []
+        /// The chats' programs, as last told of.
+        var told: Set<ProcessLeft> = []
+        var tell: (@Sendable ([ProcessLeft]) -> Void)?
+    }
+    private let state = Mutex(State())
+    /// What the app itself starts, such as git, that is no chat's.
+    private let apps = UUID()
+
+    // MARK: Following
+
+    /// Begins to follow the app's own programs, before any chat starts. `tell`: the chats' programs each time those are others,
+    /// for the next run of the app. Told while the app runs, as an app that is stopped or crashes has no last word, and macOS
+    /// no longer says whose they are then.
+    func start(app: pid_t = getpid(), before: [ProcessLeft] = [], tell: (@Sendable ([ProcessLeft]) -> Void)? = nil) {
+        let queue = kqueue()
+        state.withLock { state in
+            guard state.queue < 0 else { if queue >= 0 { close(queue) }; return }
+            state.queue = queue
+            state.app = app
+            state.before = before.filter { left in ProcessTree.entry(left.pid)?.started == left.started }
+            state.tell = tell
+            guard queue >= 0 else { return }
+            Self.ask(queue, app)
+        }
+        guard queue >= 0 else { return }
+        let thread = Thread { [self] in listen(queue) }
+        thread.name = "Chats' programs"
+        // Little work, but at once: a program that forks twice and goes is only seen while it is there.
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+    #if TESTING
+    /// Follows nothing any more, so that the checks after it are not slowed down.
+    func stop() {
+        state.withLock { state in
+            if state.queue >= 0 { close(state.queue) }
+            state = State()
+        }
+    }
+    #endif
+    /// A chat's program has started: what it starts from now on is the chat's, and what it started already.
+    func follow(_ leader: ProcessEntry, chat: UUID, folder: String, mark: String? = nil) {
+        state.withLock { state in
+            var family = state.families[chat] ?? Family()
+            family.folder = folder
+            family.began = min(family.began, leader.started)
+            if !family.runs.contains(leader) { family.runs.append(leader) }
+            family.groups.insert(leader.pid)
+            if let mark { family.marks.insert(mark) }
+            for (pid, member) in state.families[apps]?.members ?? [:] where member.root == leader.pid {
+                state.families[apps]?.members[pid] = nil
+                family.members[pid] = member
+                Self.group(member.entry, &family)
+                state.whose[pid] = chat
+            }
+            state.families[chat] = family
+            if family.members[leader.pid]?.entry != leader { take(leader, root: leader.pid, under: nil, into: chat, &state) }
+        }
+    }
+    /// The ports that the person's engines listen at. The app can start one itself, and what serves there is never a chat's to
+    /// end, nor one that anybody has to look at: the chat's own model runs in it.
+    func serve(_ ports: Set<Int>) { state.withLock { $0.engines = ports } }
+    /// Whether nothing can have slipped away unseen: forks are told of, and macOS says whose a program is.
+    var certain: Bool {
+        let app = state.withLock { $0.queue >= 0 ? $0.app : 0 }
+        return app > 0 && responsible(app) == app
+    }
+
+    /// NOTE_FORK and NOTE_EXIT, which Swift imports as different kinds of number.
+    private typealias Event = Darwin.kevent
+    /// The pause between two looks while a build starts one program after the other, in microseconds, and how many events in a
+    /// quarter of a second are such a build. macOS keeps a program's forks for one answer meanwhile.
+    private static let rest: UInt32 = 4_000, many = 60
+    private static let forked: UInt32 = 0x4000_0000, exited: UInt32 = 0x8000_0000
+    private static func ask(_ queue: Int32, _ pid: pid_t) {
+        var event = Event(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_CLEAR),
+                           fflags: forked | exited, data: 0, udata: nil)
+        _ = kevent(queue, &event, 1, nil, 0, nil)
+    }
+    private func listen(_ queue: Int32) {
+        var events = [Event](repeating: Event(), count: 256), looked = ContinuousClock.now, busy = looked, window = looked, heard = 0
+        while true {
+            // While programs start and end, and until the newest has lived long enough to be told of, a look at what there is
+            // every two seconds. Else it waits for the next one.
+            var wait = timespec(tv_sec: 2, tv_nsec: 0)
+            let count = ContinuousClock.now < busy ? kevent(queue, nil, 0, &events, 256, &wait) : kevent(queue, nil, 0, &events, 256, nil)
+            if count < 0 { if errno == EINTR { continue } else { return } }
+            if count > 0 { busy = .now + Self.settled + .seconds(3) }
+            state.withLock { state in
+                for event in events.prefix(Int(count)) {
+                    let pid = pid_t(truncatingIfNeeded: event.ident)
+                    if event.fflags & Self.forked != 0 { look(under: pid, &state) }
+                    if event.fflags & Self.exited != 0, let chat = state.whose.removeValue(forKey: pid) { state.families[chat]?.members[pid] = nil }
+                }
+            }
+            if ContinuousClock.now - looked > .seconds(2) {
+                looked = .now
+                report()
+            }
+            if ContinuousClock.now - window > .milliseconds(250) {
+                window = .now
+                heard = 0
+            }
+            heard += Int(count)
+            if heard > Self.many { usleep(Self.rest) }
+        }
+    }
+    /// The children of a program that has forked, and theirs, as they may have forked before they were asked about.
+    private func look(under pid: pid_t, _ state: inout State) {
+        guard let chat = state.whose[pid] ?? (pid == state.app ? apps : nil) else { return }
+        let parent = state.families[chat]?.members[pid]
+        for child in Self.children(of: pid) where state.whose[child] == nil {
+            guard let entry = ProcessTree.entry(child) else { continue }
+            var under = parent?.under
+            if under == nil, let parent, parent.entry.pid != child, chat != apps { under = Self.apart(parent.entry, runs: state.families[chat]?.runs ?? []) }
+            take(entry, root: parent?.root ?? child, under: under, into: chat, &state)
+        }
+    }
+    private func take(_ entry: ProcessEntry, root: pid_t, under: ProcessStray.Kind?, into chat: UUID, _ state: inout State) {
+        guard entry.pid > 1, entry.pid != state.app, !entry.zombie else { return }
+        state.families[chat, default: Family()].members[entry.pid] = Member(entry: entry, root: root, under: under)
+        state.whose[entry.pid] = chat
+        if chat != apps { Self.group(entry, &state.families[chat]!) }
+        if state.queue >= 0 { Self.ask(state.queue, entry.pid) }
+        look(under: entry.pid, &state)
+    }
+    private static func group(_ entry: ProcessEntry, _ family: inout Family) {
+        for number in [entry.group, getsid(entry.pid)] where number > 1 && number != getpgrp() && number != getsid(0) { family.groups.insert(number) }
+    }
+    private static func children(of pid: pid_t) -> [pid_t] {
+        var room = 64
+        while true {
+            var list = [pid_t](repeating: 0, count: room)
+            let count = Int(proc_listchildpids(pid, &list, Int32(room * MemoryLayout<pid_t>.stride)))
+            if count < room { return list.prefix(max(count, 0)).filter { $0 > 1 } }
+            room *= 4
+        }
+    }
+
+    // MARK: What has left the tree
+
+    /// What a chat started that runs outside its living tree now, in all runs of its row. `table`: a look at all processes.
+    func strays(of chat: UUID, in table: [ProcessEntry] = ProcessTree.table()) -> [ProcessStray] {
+        state.withLock { state in
+            find(in: table, &state)
+            return strays(of: chat, in: table, state)
+        }
+    }
+    /// The chat a program belongs to that is in no chat's living tree, when it is the chat's own.
+    func owns(_ entry: ProcessEntry, leader: ProcessEntry, in table: [ProcessEntry]) -> Bool {
+        let chat = state.withLock { state in state.families.first { $0.value.runs.contains(leader) }?.key }
+        return chat.map { strays(of: $0, in: table).contains { $0.entry == entry && $0.kind == .own } } ?? false
+    }
+    /// The chat whose own program this is, by what was seen as it started, without a look at all processes: in time for a
+    /// command that lives for a moment. Nil for one that others use too, or that nobody saw start.
+    func chat(of pid: pid_t) -> UUID? {
+        guard let (chat, member) = state.withLock({ state in state.whose[pid].flatMap { chat in state.families[chat]?.members[pid].map { (chat, $0) } } }),
+              chat != apps, member.under == nil, Self.kind(ProcessTree.executable(of: pid) ?? "", ProcessTree.arguments(of: pid)) == nil else { return nil }
+        return chat
+    }
+    /// The chat's row is gone. What it left is still known, by its folder.
+    func forget(_ chat: UUID) {
+        let table = ProcessTree.table()
+        state.withLock { state in
+            guard let family = state.families[chat] else { return }
+            find(in: table, &state)
+            state.before += strays(of: chat, in: table, state).filter { $0.kind != .unclear }
+                .map { ProcessLeft(pid: $0.entry.pid, started: $0.entry.started, folder: family.folder) }
+            for pid in Array(state.families[chat]?.members.keys ?? [:].keys) { state.whose[pid] = nil }
+            state.families[chat] = nil
+        }
+        report()
+    }
+
+    private func strays(of chat: UUID, in table: [ProcessEntry], _ state: State) -> [ProcessStray] {
+        guard let family = state.families[chat] else { return [] }
+        let live = Dictionary(table.filter { !$0.zombie }.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        let tree = Set(family.runs.filter { live[$0.pid] == $0 }.flatMap { ProcessTree.members(of: $0.pid, in: table) }.map(\.pid))
+        var found: [ProcessStray] = []
+        for member in family.members.values where !tree.contains(member.entry.pid) {
+            guard let now = live[member.entry.pid], now == member.entry else { continue }
+            found.append(ProcessStray(entry: now, kind: member.under ?? Self.apart(now, runs: []) ?? .own))
+        }
+        let taken = Set(found.map(\.entry))
+        // One from the app's earlier run, or of a row that has gone, may be any chat's in its folder.
+        for left in state.before where left.folder == family.folder {
+            guard let now = live[left.pid], now.started == left.started, !taken.contains(now), !tree.contains(now.pid) else { continue }
+            found.append(ProcessStray(entry: now, kind: .unclear))
+        }
+        for entry in unknown(in: table, state) where entry.started >= family.began && !tree.contains(entry.pid) { found.append(ProcessStray(entry: entry, kind: .unclear)) }
+        guard !found.isEmpty else { return [] }
+        // The engine, and what works below it: what serves at an engine's port. By its name alone only one that nobody saw start
+        // and whose words say that it serves: any other is named, as the chat may have started it, and with it a harness.
+        var engine = Set(found.filter { stray in
+            stray.kind == .unclear && Self.serves(ProcessTree.executable(of: stray.entry.pid) ?? "", ProcessTree.arguments(of: stray.entry.pid))
+                || !state.engines.isEmpty && NetSockets.tcp(of: stray.entry.pid).contains { $0.tcp && $0.remotePort == 0 && state.engines.contains($0.localPort) }
+        }.map(\.entry.pid))
+        var grew = !engine.isEmpty
+        while grew {
+            grew = false
+            for stray in found where engine.contains(stray.entry.parent) && engine.insert(stray.entry.pid).inserted { grew = true }
+        }
+        return found.filter { !engine.contains($0.entry.pid) }.sorted { $0.entry.started < $1.entry.started }
+    }
+    /// Takes in what nobody saw start: whatever a known program has started, and one whose parent has gone, by its group or
+    /// session or by the chat's mark. Only with macOS's word that it is ours, where macOS gives that.
+    private func find(in table: [ProcessEntry], _ state: inout State) {
+        let runs = Set(table.filter { !$0.zombie })
+        for (chat, family) in state.families {
+            for (pid, member) in family.members where !runs.contains(member.entry) {
+                // It may have started since the table was read.
+                guard ProcessTree.entry(pid) != member.entry else { continue }
+                state.families[chat]?.members[pid] = nil
+                if state.whose[pid] == chat { state.whose[pid] = nil }
+            }
+        }
+        var grew = true
+        while grew {
+            grew = false
+            for entry in table where state.whose[entry.pid] == nil && !entry.zombie {
+                guard let chat = state.whose[entry.parent], let parent = state.families[chat]?.members[entry.parent] else { continue }
+                take(entry, root: parent.root, under: parent.under, into: chat, &state)
+                grew = true
+            }
+        }
+        let user = getuid(), orphans = table.filter { $0.parent == 1 && $0.user == user && $0.pid != state.app && state.whose[$0.pid] == nil && !$0.zombie }
+        for entry in orphans where ours(entry.pid, state.app) != false {
+            let session = getsid(entry.pid)
+            let chat = state.families.first { $0.key != apps && ($0.value.groups.contains(entry.group) || $0.value.groups.contains(session)) }?.key
+                ?? state.families.first { !$0.value.marks.isEmpty && !$0.value.marks.isDisjoint(with: ProcessTree.environment(of: entry.pid)) }?.key
+            if let chat { take(entry, root: entry.pid, under: nil, into: chat, &state) }
+        }
+        // A group's number can be another's once nobody has it.
+        let used = Set(table.map(\.group)).union(state.whose.keys.map { getsid($0) }).union(table.map(\.pid))
+        for chat in state.families.keys where chat != apps { state.families[chat]?.groups.formIntersection(used) }
+    }
+    /// Ours by macOS's word, and seen by nobody as it started. None where macOS does not hold the app itself responsible, as
+    /// when it was started from a terminal: then all of that terminal's programs would be among them.
+    private func unknown(in table: [ProcessEntry], _ state: State) -> [ProcessEntry] {
+        guard state.app > 0, responsible(state.app) == state.app else { return [] }
+        let user = getuid()
+        return table.filter { entry in
+            entry.parent == 1 && entry.user == user && !entry.zombie && entry.pid != state.app && state.whose[entry.pid] == nil
+                && responsible(entry.pid) == state.app && !Self.service(ProcessTree.executable(of: entry.pid) ?? "")
+                && !state.before.contains { $0.pid == entry.pid && $0.started == entry.started }
+        }
+    }
+    /// How long a program has lived before it is worth telling of: a build starts thousands that don't.
+    private static let settled: Duration = .seconds(10)
+    /// Tells of the chats' programs, when those are others than before. `all`: also of the newest, as the app quits.
+    func report(all: Bool = false) {
+        let table = ProcessTree.table(), young = all ? Int64.max : Int64((Date().timeIntervalSince1970 - Self.settled / .seconds(1)) * 1_000_000)
+        let news: (tell: @Sendable ([ProcessLeft]) -> Void, left: [ProcessLeft])? = state.withLock { state in
+            find(in: table, &state)
+            state.before.removeAll { left in !table.contains { $0.pid == left.pid && $0.started == left.started } }
+            var left = Set(state.before)
+            for (chat, family) in state.families where chat != apps {
+                for member in state.families[chat]?.members.values ?? [:].values where member.entry.started < young {
+                    left.insert(ProcessLeft(pid: member.entry.pid, started: member.entry.started, folder: family.folder))
+                }
+            }
+            guard left != state.told else { return nil }
+            state.told = left
+            return state.tell.map { ($0, left.sorted { $0.started < $1.started }) }
+        }
+        if let news { news.tell(news.left) }
+    }
+
+    // MARK: Whose a program is
+
+    /// The process that macOS holds responsible for one: the app that started it, whatever has become of its parents. Nil
+    /// where macOS does not say. A function without a header, so it may be missing one day: then only what was seen counts.
+    static func responsible(_ pid: pid_t) -> pid_t? {
+        typealias Ask = @convention(c) (pid_t) -> pid_t
+        guard let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
+        let answer = unsafeBitCast(found, to: Ask.self)(pid)
+        return answer > 0 ? answer : nil
+    }
+    /// Whether macOS holds the same process responsible for it as for the app. Nil where it does not say.
+    private func ours(_ pid: pid_t, _ app: pid_t) -> Bool? {
+        guard let own = responsible(app), let other = responsible(pid) else { return nil }
+        return own == other
+    }
+    /// A part of an app that macOS runs for it, such as a web page's.
+    private static func service(_ path: String) -> Bool { path.contains(".xpc/Contents/MacOS/") || path.contains(".appex/Contents/MacOS/") || path.hasPrefix("/System/") }
+
+    /// Why a program that has left its chat's tree is not the chat's alone. `runs`: only for one that is no longer below one
+    /// of these, as the harness itself is in its own chat.
+    private static func apart(_ entry: ProcessEntry, runs: [ProcessEntry]) -> ProcessStray.Kind? {
+        guard let kind = kind(ProcessTree.executable(of: entry.pid) ?? "", ProcessTree.arguments(of: entry.pid)) else { return nil }
+        var at = entry, steps = 0
+        while !runs.isEmpty, steps < 64 {
+            if runs.contains(at) || runs.contains(where: { $0.pid == at.group }) { return nil }
+            guard at.parent > 1, let parent = ProcessTree.entry(at.parent) else { break }
+            at = parent
+            steps += 1
+        }
+        return kind
+    }
+    /// What a program is by its file and its words, when it is one that others may count on.
+    static func kind(_ path: String, _ words: [String]) -> ProcessStray.Kind? {
+        if let name = harness(path, words) { return .shared(name) }
+        if app(path) || engine(path, words) { return .person }
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return holders.contains(name) || name.hasPrefix("qemu-system-") ? .person : nil
+    }
+    /// Whether an engine's program was started to serve, and not to start a harness, as `omlx-cli launch codex` does.
+    static func serves(_ path: String, _ words: [String]) -> Bool {
+        engine(path, words) && !words.contains("launch") && words.dropFirst().prefix(4).contains { $0 == "serve" || $0 == "start" }
+    }
+    /// Whether a program is oMLX or Ollama, or one that they start, by its name. The person's model may run in it.
+    static func engine(_ path: String, _ words: [String]) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return ["ollama", "omlx", "omlx-cli"].contains(name) || ["/ollama.app/", "/omlx.app/"].contains(where: path.lowercased().contains)
+            || words.dropFirst().prefix(2).contains { $0 == "omlx.cli" || ($0 as NSString).lastPathComponent == "omlx" }
+    }
+    /// A terminal's server, which the person may be attached to, and virtual machines, whose disk a kill can damage.
+    private static let holders: Set<String> = ["tmux", "screen", "zellij", "abduco", "dtach", "colima", "lima", "limactl", "vfkit", "krunkit", "podman", "docker", "orbstack", "orb"]
+    /// An app from an Applications folder, or a part of it. Not a tool that an app only brings along, as Xcode has its Python.
+    static func app(_ path: String) -> Bool {
+        guard let end = path.range(of: ".app/"), ["/Applications/", home + "/Applications/", "/System/Applications/"].contains(where: path.hasPrefix) else { return false }
+        return ["Contents/MacOS/", "Contents/Frameworks/", "Contents/Helpers/"].contains { path[end.upperBound...].hasPrefix($0) }
+    }
+    /// The harness that a program is, by its file, or for one that an interpreter runs by its script.
+    private static func harness(_ path: String, _ words: [String]) -> String? {
+        let parts = path.split(separator: "/").map(String.init), name = parts.last ?? ""
+        let known = Dictionary(Harness.known.flatMap { harness in [(harness.id, harness.id)] }, uniquingKeysWith: { first, _ in first })
+        if let id = known[name] { return id }
+        // The terminals that OpenCode's service keeps for all its chats.
+        if name == "opencode-pty" { return "opencode" }
+        // Claude Code's file is called after its version.
+        if parts.contains("claude"), parts.contains("versions") { return "claude" }
+        // A script of the chat's own can be called pi.py: only the command itself counts, or the harness's package.
+        guard NetChain.interpreters.contains(where: { name.lowercased().hasPrefix($0) }) else { return nil }
+        for word in words.dropFirst().prefix(3) {
+            if let id = known[(word as NSString).lastPathComponent] { return id }
+            let npm = "npm install -g "
+            if let one = Harness.known.first(where: { $0.install.hasPrefix(npm) && word.contains("/node_modules/" + $0.install.dropFirst(npm.count) + "/") }) { return one.id }
+        }
+        return nil
+    }
+
+    // MARK: Ending
+
+    /// Asks the chat's own strays to end, and waits for them. What has not ended after `patience` is returned, and not killed:
+    /// a database that is writing needs its time, and the window names what is left.
+    @concurrent static func end(_ strays: [ProcessStray], patience: Duration = .seconds(10)) async -> [ProcessStray] {
+        for stray in strays where ProcessTree.alive(stray.entry) {
+            kill(stray.entry.pid, SIGTERM)
+            // A stopped program acts on it once it goes on.
+            kill(stray.entry.pid, SIGCONT)
+        }
+        let clock = ContinuousClock(), end = clock.now + patience
+        var left = strays
+        while true {
+            left.removeAll { !ProcessTree.alive($0.entry) }
+            if left.isEmpty || clock.now >= end { return left }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+}

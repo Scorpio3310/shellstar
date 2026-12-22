@@ -75,7 +75,7 @@ extension Tests {
 
     private static func headerPlan() {
         func plan(_ room: CGFloat, wanted: CGFloat = 260, _ facts: [HeaderFact] = [], capsule: CGFloat = 0, offered: Bool = true) -> HeaderPlan {
-            HeaderPlan.of(room: room, wanted: wanted, facts: facts, capsule: capsule, offered: offered)
+            HeaderPlan.of(room: room, wanted: wanted, facts: facts, capsule: (capsule, min(capsule, 200)), offered: offered)
         }
         let both: [HeaderFact] = [.blocked, .awake]
         let widths = stride(from: CGFloat(1200), through: 300, by: -5).map { plan($0, both) }
@@ -95,6 +95,12 @@ extension Tests {
         check(narrowest == SidebarRoom.toolbar - HeaderRoom.lead - HeaderRoom.margin && hidden == LauncherLayout.minimum.width - 240 - HeaderRoom.margin,
               "The room begins at the detail area, or with the sidebar hidden after what stands at the window's left edge")
         check(plan(900, wanted: 800, both).said == 2, "A very long name doesn't take the facts their words: it is cut")
+        // The longest words there are, with every fact: all of it fits, and the capsule's words are the last to be cut.
+        let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), alone = plan(narrowest, capsule: 230)
+        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + HeaderPlan.pane + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
+        check(crowd.compact && crowd.said == 0 && crowd.capsule < 345 && crowd.capsule >= 200 && crowd.title >= 44 && taken <= narrowest,
+              "In the narrowest window the longest capsule, with every fact, takes no more than there is: \(taken) of \(narrowest) points, \(crowd)")
+        check(alone.capsule == 230 && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
         check(plan(500, offered: false).title >= plan(500).title, "A harness without a Chat view leaves the name its room")
     }
 
@@ -235,7 +241,10 @@ extension Tests {
         state.network.blocked.insert(chat.id)
         try await settled()
         found = elements(window)
-        check(fact(.blocked)?.help.hasPrefix("Block Internet is on") == true && inView(), "With Block Internet on, the bar says that the internet is blocked")
+        check(fact(.blocked) != nil, "With Block Internet on, the bar says that the internet is blocked · " + barSays(window))
+        let meaning = fact(.blocked).map { HeaderRoom.wide ? $0.value : $0.help } ?? "no sign"
+        check(meaning.hasPrefix("Block Internet is on"), "And VoiceOver hears what that means: \(meaning)")
+        check(inView(), "With it every item stays in view · " + barSays(window))
         _ = fact(.blocked)?.press()
         try await settled()
         found = elements(window)
@@ -303,8 +312,12 @@ extension Tests {
         // Pressed while the engine stays as it is: "Checking…" with a spinner while it is asked again, and a moment after.
         answers.set([Catalog(state: .auth)])
         check(button("Reload")?.press() == true, "Reload can be pressed")
-        try await settled()
-        found = elements(window)
+        // Looked for at once and again, as on a slow Mac that moment is over before the window has settled.
+        for _ in 0 ..< 100 {
+            found = elements(window)
+            if button("Checking…") != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let checking = button("Checking…")
         check(checking?.enabled == false && button("Reload") == nil && checking?.help == "Asking oMLX again…",
               "Pressed, Reload says that the engine is being asked again, and cannot be pressed meanwhile")
@@ -385,7 +398,7 @@ extension Tests {
                     found = elements(window)
                     let name = ToolbarMarker.item(window, .title)?.view?.frame.width ?? 0, pair = picker()?.view?.frame.width ?? 0
                     if !inView() || name < 60 || pair < (engine || width > 860 ? ChatSurfacePicker.compactWidth : 60) {
-                        out.append("\(Int(width)): name \(Int(name)), pair \(Int(pair)), \(HeaderRoom.Probe.hidden(window).count) in the menu")
+                        out.append("\(Int(width)): name \(Int(name)), pair \(Int(pair)), \(HeaderRoom.Probe.hidden(window).count) in the menu, \(barSays(window))")
                     }
                     if facts && !hidden { check(fact(.blocked) != nil && fact(.awake) != nil, "Both facts are there at \(Int(width)) points, in words or as signs") }
                 }
@@ -410,8 +423,8 @@ extension Tests {
         try await settled()
         found = elements(window)
         let clocked = picker()?.view?.frame.width ?? 0
-        check(inView() && abs(clocked - waiting[0]) < 1.5 && found.contains { $0.help.hasPrefix("The chat moves when the reply ends") },
-              "The clock is in the bar, \(clocked) points of \(waiting[0]), and everything stays in view: \(inView()), \(found.filter { $0.help.contains("move") || $0.help.contains("go on with") }.map(\.help))")
+        check(inView() && abs(clocked - waiting[0]) < 1.5 && found.contains { $0.text.contains("It moves when the reply ends") },
+              "The clock is in the bar, \(clocked) points of \(waiting[0]), and everything stays in view: \(inView()), VoiceOver \(found.filter { $0.text.contains("Show the conversation") }.map(\.text))")
         long.movesLater = false
         for said in 0 ... 3 {
             let reckoned = HeaderFacts.width(HeaderFact.allCases, said: said), real = taken(HeaderFacts(state: state, chat: long, facts: HeaderFact.allCases, said: said))
@@ -429,6 +442,7 @@ extension Tests {
         let whole = taken(HeaderTitle(name: SidebarWords.title(long), line: state.headerLine(long), help: "", width: 2000) { EmptyView() })
         check(wide >= whole - 1 && wide - whole < 8, "So does a name: \(whole) points of \(wide)")
         terminals.close(long)
+        try await headerCrowded(root, folder)
         state.show(chat)
         state.catalog = Catalog(state: .offline)
         try await settled()
@@ -505,7 +519,53 @@ extension Tests {
         check(window.title == "shop" && window.subtitle == shortened(there.path) && !labels().contains(SidePane.title)
               && part("oMLX status") == nil && button("Start oMLX") != nil,
               "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
+        // Its mode is the harness's own while new chats open in the terminal, as they do in these checks.
+        check(!found.contains { $0.role == "AXMenuButton" }, "Where new chats open in the terminal the page's field has no mode to choose")
+        state.setNewChats(.chat)
+        await state.settled()
+        try await settled()
+        found = elements(window)
+        // A menu button has its name as its title, which these elements don't give: its value tells it.
+        check(found.filter { $0.role == "AXMenuButton" && $0.value == "Ask First" }.count == 1 && found.filter { $0.text == "Harness, model and engine" }.count == 1,
+              "VoiceOver finds each choice in the page's field once, not once for each part of its label: \(found.map { $0.role + " " + $0.text })")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
+    }
+
+    /// The engine with the longest name, which says the longest things, over a chat with every fact and a long name: in the
+    /// narrowest window nothing goes into the toolbar's menu, and it comes and goes with the engine.
+    private static func headerCrowded(_ root: URL, _ folder: String) async throws {
+        let engine = FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .offline, engine: "Custom Endpoint") })
+        let state = PickerState(store: Store(root.appendingPathComponent("crowded")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .offline, engine: "Custom Endpoint") }, services: inert, engines: { _, _ in engine })
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        let ready = Catalog(state: .ready, engine: "Custom Endpoint")
+        state.catalog = ready
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let away = OllamaEngine(base: URL(string: "http://192.168.1.20:11434")!, helper: "/opt/Shellstar", folder: root)
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running,
+                                  title: "Move the prices to cents everywhere and round once at the very end of the checkout", engine: away)
+        terminals.add(chat)
+        state.show(chat)
+        terminals.keepAwake(chat, true)
+        state.network.blocked.insert(chat.id)
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())), size: LauncherLayout.minimum)
+        defer { window.contentViewController = nil; window.close(); terminals.close(chat) }
+        var out: [String] = []
+        for trouble in [Catalog.State.offline, .auth, .timeout, .ready, .auth] {
+            for hidden in [false, true] {
+                state.catalog = Catalog(state: trouble, engine: "Custom Endpoint")
+                state.columns = hidden ? .detailOnly : .all
+                try await settle(window)
+                for _ in 0 ..< 100 where !barInView(window) { try await Task.sleep(for: .milliseconds(50)); window.contentView?.superview?.layoutSubtreeIfNeeded() }
+                let found = elements(window), facts = ChatHeader.Facts(state), name = ToolbarMarker.item(window, .title)?.view?.frame.width ?? 0
+                let whole = HeaderFact.allCases.allSatisfy { fact in found.contains { $0.text == fact.words } }
+                    && (trouble == .ready || found.contains { $0.text == "Custom Endpoint status" && $0.value == facts.status })
+                if !barInView(window) || !whole || name < 44 { out.append("\(facts.words)\(hidden ? ", sidebar hidden" : ""): name \(Int(name)), \(HeaderRoom.Probe.hidden(window).count) in the menu, all said \(whole), \(barSays(window))") }
+            }
+        }
+        check(out.isEmpty, "In the narrowest window the longest engine's name, in every trouble, with every fact and a long name, leaves every item in view" + out.map { " · " + $0 }.joined())
     }
 
     /// The chat's name is the first of the bar's own items and the side pane's button the last, and none of them, nor the bell
@@ -516,6 +576,19 @@ extension Tests {
         let items = toolbar.items[first...].filter { $0.view != nil && $0.itemIdentifier != .flexibleSpace }
         return HeaderRoom.Probe.hidden(window).isEmpty && items.allSatisfy(visible.contains) && items.last == pane
             && HeaderRoom.Probe.corner(window).allSatisfy(visible.contains)
+    }
+    /// What the bar has, for a check that fails: every item with its width, whether it is in view, and what VoiceOver finds there.
+    static func barSays(_ window: NSWindow) -> String {
+        let items = (window.toolbar?.items ?? []).map { item in
+            guard let view = item.view else { return "[\(item.itemIdentifier.rawValue.suffix(12))]" }
+            let kind = [ToolbarMarker.Kind.title, .engine, .tools, .sidebar].first { ToolbarMarker.marks(view, $0) }.map { "\($0)" } ?? (item.label.isEmpty ? "_" : item.label)
+            let place = view.convert(view.bounds, to: nil)
+            return "\(kind) \(Int(place.minX))+\(Int(place.width)) wants \(Int(view.fittingSize.width))\(view.window === window ? "" : " NO WINDOW")\(window.toolbar?.visibleItems?.contains(item) == true ? "" : " NOT VISIBLE")"
+        }
+        let words = elements(window).filter { $0.frame.minY > window.frame.maxY - 60 && !$0.text.isEmpty }.map { "\($0.role) \($0.text)" }
+        func split(_ view: NSView?) -> NSSplitView? { view.flatMap { view in view as? NSSplitView ?? view.subviews.lazy.compactMap { split($0) }.first } }
+        let columns = (split(window.contentView?.superview)?.arrangedSubviews ?? []).map { "\(Int($0.convert($0.bounds, to: nil).minX))+\(Int($0.frame.width))" }
+        return "window \(Int(window.frame.width)), columns \(columns.joined(separator: " ")): " + items.joined(separator: " | ") + " · says " + words.joined(separator: ", ")
     }
     /// Chat | Terminal's item: right before the side pane's button, and no capsule of the engine's. Nil where there is none.
     static func surfaceItem(_ window: NSWindow) -> NSToolbarItem? {

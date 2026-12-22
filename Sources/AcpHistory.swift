@@ -122,9 +122,12 @@ enum AcpHistory {
         mutating func call(_ id: String, name: String, input: Any?) {
             guard !id.isEmpty, !calls.contains(id), began() else { return }
             let arguments = input as? [String: Any] ?? (input as? String).flatMap(AcpHistory.object)
-            let kind = Acp.kind(named: name)
+            // A program that the model wrote, as the running chat shows it (`AcpEngine.program`).
+            let program = Acp.kind(named: name) == .other && arguments?["command"] == nil && arguments?["cmd"] == nil
+                && (arguments?["code"] as? String)?.isEmpty == false
             let key = "\(tag)-tool-\(id)"
-            events.append(.toolStarted(id: key, name: name, kind: kind, title: AcpHistory.title(name: name, arguments)))
+            events.append(.toolStarted(id: key, name: name, kind: program ? .execute : Acp.kind(named: name),
+                                       title: program ? "a program" : AcpHistory.title(name: name, arguments)))
             events.append(.toolInput(id: key, arguments.flatMap(AcpHistory.json) ?? (input as? String)))
             calls.append(id)
         }

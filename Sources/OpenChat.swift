@@ -77,6 +77,11 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Chats off.
     private(set) var stuck: StuckFinding?
     @ObservationIgnored private var watch = StuckWatch()
+    /// What it may be going in circles with, whether or not the person has Notice Stuck Chats on: a task of Run Later ends
+    /// by it.
+    var circles: StuckFinding? { watch.shown }
+    /// A task of Run Later that is at work: nobody waits for it, so it calls nobody. The list says in the morning how it went.
+    @ObservationIgnored var unattended = false
     /// Notice Stuck Chats. `OpenChats` sets it.
     @ObservationIgnored var noticesStuck = true {
         didSet { if noticesStuck != oldValue { refreshStuck() } }
@@ -406,15 +411,19 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard holding == nil else { beginsHeld = true; return }
         self.launch = nil
         // The fork passes on every descriptor that is not close-on-exec: none of a Chat view's pipes, which would stay open.
+        let command = FileMask.handing([launch.executable] + launch.arguments)
         ChatPipe.forking {
-            view.startProcess(executable: launch.executable, args: launch.arguments,
+            view.startProcess(executable: command[0], args: Array(command.dropFirst()),
                               environment: launch.environment, currentDirectory: launch.start)
         }
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
         began = Date()
-        if let leader { shellNetwork?.begin(chat: id, leader: leader) }
+        if let leader {
+            shellNetwork?.begin(chat: id, leader: leader)
+            ProcessKin.shared.follow(leader, chat: id, folder: folder, mark: shellNetwork?.mark)
+        }
         phase = .running
     }
     private func fail() {

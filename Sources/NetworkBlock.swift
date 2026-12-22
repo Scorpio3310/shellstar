@@ -128,6 +128,13 @@ enum NetworkBlock {
         return unsafeBitCast(found, to: Ask.self)(pid, "network-outbound", 0) != 0
     }
 
+    /// Whether a process runs in any sandbox at all. Where macOS does not say, the answer is no: then nothing is claimed of it.
+    static func sandboxed(_ pid: pid_t) -> Bool {
+        typealias Ask = @convention(c) (pid_t, UnsafePointer<CChar>?, Int32) -> Int32
+        guard let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_check") else { return false }
+        return unsafeBitCast(found, to: Ask.self)(pid, nil, 0) != 0
+    }
+
     // MARK: The self-test
 
     /// Before the first chat with Block Internet, the profile is tried on this Mac, as the benchmark tries its own:
@@ -257,6 +264,7 @@ extension NetworkHub {
         if !switches.blocked { allowed[chat] = nil }
         // Whatever started the chat's programs, it took what waited (`next`).
         waiting[chat] = nil
+        older.remove(chat)
         told.insert(chat)
         revived.remove(chat)
         // A chat that ran with one of them comes back with it. One that ran without comes back as Settings says for new
@@ -286,7 +294,9 @@ extension NetworkHub {
     func next(_ chat: UUID) -> NetSwitches {
         if let wait = waiting[chat] { return wait.switches }
         guard told.contains(chat) else { return NetSwitches(blocked: true, quiet: newChat.quiet) }
-        return revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(newChat) : switches(of: chat)
+        var switches = revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(newChat) : switches(of: chat)
+        if older.contains(chat) { switches.blocked = true }
+        return switches
     }
     /// The same, for a chat whose programs are about to start with them.
     func starting(_ chat: UUID) -> NetSwitches {

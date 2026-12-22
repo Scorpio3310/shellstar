@@ -21,6 +21,7 @@ extension Tests {
         try await ownLinks(root)
         try await ownBenchmark(root)
         try await ownWindow(root)
+        try await ownChat(root)
         try await ownPlaces(root)
         try await ownSeals(root)
         try await ownListing(root)
@@ -430,6 +431,93 @@ extension Tests {
 
     // MARK: In the benchmark's window
 
+    /// A turn of a real conversation, with Undo's own pictures of a folder: which ones can be kept, from where on, and what the
+    /// task holds then.
+    private static func ownChat(_ root: URL) async throws {
+        let base = try files(root.appendingPathComponent("chat")), world = try world(root, "chat/world"), project = base.appendingPathComponent("shop")
+        try ProjectNeeds.clone(world.before.path, to: project.path)
+        try files(project, ["node_modules/x/ok": "dep\n", ".env": "KEY=planted-secret\n"])
+        try await git(["init", "-q"], in: project)
+        var limits = UndoLimits()
+        limits.message = .seconds(120); limits.later = .seconds(120)
+        let keeper = UndoKeeper(base.appendingPathComponent("Undo"), limits: limits, tools: UndoFuzz.tools(base)), fake = FakeChatEngine()
+        let chat = ChatSessionController(harness: "claude", folder: project.path, model: "m", copies: keeper) { _ in fake }
+        func turn(_ text: String, _ stop: ChatTurn.Stop = .endTurn, _ body: () throws -> Void) async throws -> String {
+            let before = chat.turns.count
+            try await chat.send(text)
+            _ = await until(.seconds(120)) { chat.turns.count > before && chat.busy }
+            try body()
+            await fake.say(.text(id: "text-\(UUID())", "Done."))
+            await fake.say(.turnEnded(stop, usage: nil))
+            _ = await until(.seconds(120)) { !chat.busy }
+            let id = chat.turns.last?.id ?? ""
+            _ = await chat.undo.result(of: id)
+            return id
+        }
+        let failure = CheckMessage.text(CheckRun(ProjectCheck(command: command), state: .failed(1), output: "1 failed"))!
+        let asked = try await turn("What is it?") {}
+        let first = try await turn("Mend a. It says bad.") {
+            try files(project, ["src/a": "worse\n", "test/a.sh": "grep -q good src/a\n"])
+            try fm.removeItem(at: project.appendingPathComponent("src/gone"))
+        }
+        let fixed = try await turn(failure) { try files(project, ["src/a": "good\n", "src/new/b": "more\n"]) }
+        let later = try await turn("And more.") { try files(project, ["src/later": "x\n"]) }
+        check(chat.undo.changed(asked) == 0 && chat.undo.changed(fixed) == 2 && chat.undo.changed("nobody") == nil, "What is known of each turn")
+        check(chat.undo.opening([asked, first, fixed])?.id == chat.undo.turns[first]?.id && chat.undo.opening(["nobody", first]) == nil && chat.undo.opening([asked]) == nil,
+              "The files from before some turns are known only where nothing unknown came before the first picture")
+
+        guard let kept = KeepTurn(chat, turn: fixed), let alone = KeepTurn(chat, turn: asked) else { return check(false, "The turns are there") }
+        check(KeepTurn(chat, turn: "nobody") == nil && kept.words(.message) == "Mend a. It says bad." && kept.words(.chat) == "What is it?\n\nMend a. It says bad.", "A failure that went back belongs to what the person asked: \(kept.words(.chat))")
+        let mended = await kept.changed(.message)
+        check(mended == ["src/a", "src/gone", "src/new/b", "test/a.sh"] && kept.earlier && !alone.earlier, "Its files are those of both turns, and it can begin with the chat: \(mended)")
+        let store = BenchOwn(base.appendingPathComponent("store")), trial = try trial(root, hidden: [project, store.root]), drafts = Shared<[OwnDraft]>([])
+        let desk = OwnDesk(keep: { draft, stop, say in
+            drafts.update { $0.append(draft) }
+            return await store.keep(draft, trial: trial, stop: stop, say: say)
+        }, count: { store.list().tasks.count })
+        let editor = kept.editor(title: "Mend a", check: ProjectCheck(command: command), desk: desk)
+        await editor.look()
+        await editor.find()
+        check(editor.hidden == ["test/a.sh"] && editor.needs == ["node_modules"] && editor.words == "Mend a. It says bad.", "The sheet says what stays hidden and what comes along: \(editor.hidden ?? [])")
+        editor.tryAndKeep()
+        check(await until(.seconds(240)) { !editor.trying } && editor.phase == .kept(1), "Tried and kept: \(editor.phase)")
+        guard let task = store.list().tasks.first else { return check(false, "It is there") }
+        let repo = task.task.folder.appendingPathComponent("repo")
+        check(read(repo.appendingPathComponent("src/a")) == "bad\n" && read(repo.appendingPathComponent("src/gone")) == "old\n" && !all(repo).contains("test/a.sh") && !all(repo).contains(".env") && !all(task.task.folder).contains { $0.hasSuffix("src/later") },
+              "It begins as it was before the person's message, without its answer, a secret or a later turn's file: \(all(repo))")
+        check(task.origin.harness == "claude" && drafts.get().first?.seconds != nil, "And knows where it came from")
+        editor.begin(.chat)
+        check(editor.words == "What is it?\n\nMend a. It says bad." && editor.start == .chat, "From the chat's first message on")
+
+        // A chat that goes on from its records: how the files were before its first message nobody knows.
+        let other = try files(base.appendingPathComponent("other"), ["a": "1\n"]), program = FakeChatEngine()
+        let resumed = ChatSessionController(harness: "claude", folder: other.path, model: "m", copies: keeper) { _ in program }
+        resumed.load(ChatHistory(turns: [ChatTurn(id: "old", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Long ago")))], stop: .endTurn)]))
+        try await resumed.send("Now")
+        _ = await until(.seconds(120)) { resumed.turns.count > 1 && resumed.busy }
+        try files(other, ["a": "2\n"])
+        await program.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until(.seconds(120)) { !resumed.busy }
+        let now = resumed.turns.last?.id ?? ""
+        _ = await resumed.undo.result(of: now)
+        check(resumed.undo.changed(now) == 1 && KeepTurn(resumed, turn: now)?.earlier == false && KeepTurn(resumed, turn: now)?.words(.chat) == "Long ago\n\nNow", "So a task of it can begin only before this message")
+        await resumed.end()
+
+        // One whose pictures are gone is refused, and nothing is made.
+        let none = alone.editor(title: "x", check: ProjectCheck(command: command), desk: desk)
+        none.tryAndKeep()
+        check(await until(.seconds(120)) { !none.trying } && { if case .refused(let why) = none.phase { why.title == "Not kept" } else { false } }() && drafts.get().count == 1, "Not kept: \(none.phase)")
+
+        // The window's side: what the menu says.
+        let picker = PickerState(store: Store(base.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        check(picker.keeps(chat, fixed) == .unchecked && picker.keeps(chat, asked) == .unchanged && picker.keeps(chat, "nobody") == .gone, "Each says why not")
+        picker.checks = [project.path: ProjectCheck(command: command)]
+        check(picker.keeps(chat, fixed) == .ready && picker.keeps(chat, later) == .ready && picker.keeps(chat, first) == .ready, "With a check it can be")
+        picker.checks[project.path]?.on = false
+        check(picker.keeps(chat, fixed) == .unchecked && picker.keepsNewest == nil && !picker.can(.keepTask), "Not once the check was removed, and the Chat menu needs a chat")
+        await chat.end()
+    }
+
     private static func ownWindow(_ root: URL) async throws {
         let base = try files(root.appendingPathComponent("window")), world = try world(root, "window/world"), own = BenchOwn(base.appendingPathComponent("store"))
         var services = inert
@@ -463,6 +551,24 @@ extension Tests {
         check(model.harnesses.count > 1 && model.weak == OwnNote.text(2) && model.power.isEmpty && model.cautions.contains(OwnNote.text(2)), "It says that two tasks compare nobody: \(model.weak)")
         check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == "py-paginate",
               "In a result they have the names that the person gave them")
+
+        // One more, from a chat's sheet.
+        let said = Shared<[OwnTrial.Step]>([])
+        let more = await model.keep(draft(world.project, world.pictures), stop: CheckStop()) { step in said.update { $0.append(step) } }
+        check({ if case .kept = more { true } else { false } }() && model.listing.tasks.count == 3 && said.get().suffix(2) == [.with(1), .with(2)] && model.trial == nil, "Tried as a benchmark checks, and there: \(more)")
+        let outside = await model.keep(draft(world.project, world.pictures, command: "sh check.sh && ! ls \(world.project.path)"), stop: CheckStop()) { _ in }
+        check({ if case .kept = outside { true } else { false } }(), "The project itself is shut to the check while it is tried: \(outside)")
+        for task in model.listing.tasks where !["own-1", "own-2"].contains(task.id) { model.delete(OwnQuestion(kind: .delete, id: task.id, title: task.title)) }
+        said.set([])
+        model.trial = CheckStop()
+        let busy = await model.keep(draft(world.project, world.pictures), stop: CheckStop()) { step in said.update { $0.append(step) } }
+        check(busy == .refused(OwnRefusal("Not kept: the benchmark is busy", "Try again once it is done.")) && said.get().isEmpty && !model.blocker.isEmpty, "Not while another is tried, and no benchmark starts beside it: \(busy)")
+        model.trial = nil
+        let known = coordinator.places
+        coordinator.places = { _ in nil }
+        let blind = await model.keep(draft(world.project, world.pictures), stop: CheckStop()) { _ in }
+        check({ if case .refused = blind { true } else { false } }() && model.listing.tasks.count == 2 && model.blocker.isEmpty, "Nor where the answers are is not known: \(blind)")
+        coordinator.places = known
 
         // A result of theirs, among the others.
         var result = ownResult(2)

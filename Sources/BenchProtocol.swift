@@ -722,8 +722,8 @@ extension BenchExport {
     static func files(_ result: BenchResult, as kind: Kind, installed: [String: String] = [:]) -> [String: Data] {
         if result.suite.own { return [:] }
         return switch kind {
-        case .harbor: harbor(result)
-        case .swebench: ["results.json": swebench(result)]
+        case .harbor: harbor(result).mapValues { Data(nameless(String(decoding: $0, as: UTF8.self)).utf8) }
+        case .swebench: ["results.json": Data(text(result, as: kind).utf8)]
         default: ["result." + kind.fileExtension: Data(text(result, as: kind, installed: installed).utf8)]
         }
     }

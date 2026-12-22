@@ -88,6 +88,7 @@ enum SettingsCatalog {
         SettingsSection(pane: .general, title: "Startup", footer: "In the Terminal menu, press comma to come back to the window."),
         SettingsSection(pane: .general, title: "Appearance"),
         SettingsSection(pane: .general, title: "Menu Bar", footer: "Without it, closing the window ends the chats and quits \(appName)."),
+        SettingsSection(pane: .general, title: ShortcutRow.text.section),
         SettingsSection(pane: .engine, title: "Engine", footer: "Each engine keeps its own model for each project."),
         SettingsSection(pane: .engine, title: "Custom Endpoint",
                         footer: "An address on another computer asks first: chats on it leave this Mac."),
@@ -138,6 +139,7 @@ enum SettingsCatalog {
                     detail: "Shows chats at work. Closing the window then keeps them running.",
                     help: "Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.",
                     keywords: ["Dock", "status item", "background", "close window", "quit"]),
+        ShortcutRow.text,
 
         SettingText(id: Store.engine, pane: .engine, section: "Engine", title: "Default Engine",
                     detail: "What runs the models of a new project. A project can choose its own.",

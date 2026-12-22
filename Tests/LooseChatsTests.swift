@@ -39,6 +39,10 @@ extension Tests {
         try looseKeeper(root)
         try await looseWindow(root)
         try await looseKeys(root)
+        try await looseWired(root)
+        try looseBrings(root)
+        try await looseAdds(root)
+        try looseKept(root)
     }
 
     // MARK: The checks' own safety
@@ -486,8 +490,9 @@ extension Tests {
         let sent = await soon { await engine?.asked.contains("send " + words.text) == true }
         let users = chat?.conversation?.transcript.turns.flatMap(\.items).compactMap { if case .user(let message) = $0.content { message } else { nil } } ?? []
         check(took && sent && chat?.surface == .chat && chat?.conversation?.draft == "", "The small window's words are the new chat's first message, in the Chat view wherever new chats begin")
-        let whole = await soon { chat?.conversation?.transcript.turns.flatMap(\.items).contains { if case .user(let message) = $0.content { message.attachments.map(\.path) == [file.path] } else { false } } == true }
-        check(whole && users.count <= 1 && mac.engines.count == 1, "with its files, once")
+        let whole = await soon { chat?.conversation?.transcript.turns.flatMap(\.items).contains { if case .user(let message) = $0.content { message.attachments.map(\.path) == [mac.folder + "/beans.txt"] } else { false } } == true }
+        check(whole && users.count <= 1 && mac.engines.count == 1 && text(file) == "Yirgacheffe" && text(URL(fileURLWithPath: mac.folder + "/beans.txt")) == "Yirgacheffe",
+              "with its files, once: the chats are kept to their folder, so the file is copied into it")
         await mac.end()
         // Two at once, while the engine is still being asked: one has its words, and the other keeps them.
         let working = mac.state.catalog, count = mac.engines.count
@@ -527,7 +532,8 @@ extension Tests {
         await mac.ready()
         let (started, _) = await mac.start(LooseWords(text: "Plan a tasting night"))
         guard let chat = started, let conversation = chat.conversation, let engine = mac.engines.last else { return check(false, "A chat to go on from") }
-        _ = await soon { conversation.busy }
+        // At work, and with the person's message in it: before that there is nothing to sum up.
+        _ = await soon { conversation.busy && conversation.turns.contains { !$0.items.isEmpty } }
         check(mac.state.goOnRefusal(chat) == "Go On in a Project works when the chat is idle.", "While it works the chat can't go on elsewhere")
         try "the plan".write(toFile: mac.folder + "/tasting-plan.md", atomically: true, encoding: .utf8)
         try "new".write(toFile: mac.folder + "/notes.md", atomically: true, encoding: .utf8)
@@ -687,6 +693,15 @@ extension Tests {
         later.retry()
         check(later.live && later.value == "⌃⌥Č" && later.fault == nil, "Once the other program has gone it is taken")
 
+        // ⌥ with a letter is taken, with a word about the sign it types.
+        let at = QuickShortcut(code: 9, modifiers: .option)
+        later.set(at)
+        let sign = at.types(keys.layout!) ?? ""
+        check(later.live && later.fault == nil && !sign.isEmpty && later.detail == "⌥V types \(sign) on this keyboard. As the shortcut it no longer does, in any app.", "⌥ with a letter is taken, and the row says which sign it types: \(later.detail)")
+        check([QuickShortcut(code: 49, modifiers: .option), QuickShortcut(code: 9, modifiers: [.option, .control]), QuickShortcut(code: 96, modifiers: .option)].allSatisfy { $0.types(keys.layout!) == nil },
+              "⌥Space, ⌥F5 and ⌃⌥V type nothing that would be missed")
+        later.set(QuickShortcut(code: 41, modifiers: [.control, .option]))
+
         // A settings folder that can't be written.
         chmod(folder.path, 0o500)
         later.set(usual)
@@ -787,6 +802,183 @@ extension Tests {
         window.close()
         await mac.end()
     }
+    // MARK: Files from elsewhere
+
+    private static func looseBrings(_ root: URL) throws {
+        let base = root.appendingPathComponent("brings"), chats = base.appendingPathComponent("Chats"), desk = base.appendingPathComponent("Desktop"), secret = base.appendingPathComponent("secret")
+        for folder in [chats, desk, secret] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        func bring(_ name: String, known: LooseFiles.Copy? = nil) -> Result<LooseFiles.Copy, LooseFiles.Refusal> {
+            do { return .success(try LooseFiles.bring(desk.appendingPathComponent(name).path, named: name, into: chats.path, known: known)) } catch { return .failure(error) }
+        }
+        func made(_ name: String, known: LooseFiles.Copy? = nil) -> String? { if case .success(let copy) = bring(name, known: known) { copy.name } else { nil } }
+        func refused(_ name: String) -> String? { if case .failure(let why) = bring(name) { why.words } else { nil } }
+        try put("mine", desk.appendingPathComponent("beans.txt"))
+        setxattr(desk.path + "/beans.txt", "com.apple.quarantine", "0081;0;Safari;", 14, 0, 0)
+        guard case .success(let first) = bring("beans.txt") else { return check(false, "A file is copied") }
+        check(first.name == "beans.txt" && text(chats.appendingPathComponent("beans.txt")) == "mine" && text(desk.appendingPathComponent("beans.txt")) == "mine" && mode(first.path) == 0o644,
+              "A file is copied into the folder, and the person's own stays")
+        check(getxattr(first.path, "com.apple.quarantine", nil, 0, 0, 0) > 0, "That it came from the internet stays with the copy")
+        check(made("beans.txt", known: first) == "beans.txt" && picture(chats).count == 1, "Sent again unchanged, the same copy goes")
+        try put("another", chats.appendingPathComponent("beans.txt"))
+        check(made("beans.txt", known: first) == "beans 2.txt" && text(chats.appendingPathComponent("beans.txt")) == "another", "A copy the harness has changed is not written over: the next has a name of its own")
+        symlink(secret.path + "/not-there", chats.path + "/plan.md")
+        try put("plan", desk.appendingPathComponent("plan.md"))
+        check(made("plan.md") == "plan 2.md" && picture(secret).isEmpty, "A link in the way is not written through")
+        try put("BEANS", desk.appendingPathComponent("more/BEANS.TXT"))
+        check((try? LooseFiles.bring(desk.path + "/more/BEANS.TXT", named: "BEANS.TXT", into: chats.path))?.name == "BEANS 3.TXT", "A name is taken whatever its case")
+
+        // Names that a harness, git or a shell would make something of.
+        for (name, copy) in [(".mcp.json", "mcp.json"), (".envrc", "envrc"), ("opencode.json", "opencode 2.json"), ("CLAUDE.md", "CLAUDE 2.md"), ("AGENTS.md", "AGENTS 2.md"), (".env", "env")] {
+            try put("read me", desk.appendingPathComponent(name))
+            let name2 = made(name)
+            check(name2 == copy, "\(name) is there to be read, not to be run or followed: \(name2 ?? "-")")
+        }
+        check(LooseFiles.names("a/b:c\n.txt").first == "a-b-c-.txt" && LooseFiles.names("...").first == "File" && LooseFiles.names("a.tar.gz")[1] == "a.tar 2.gz"
+              && LooseFiles.names(String(repeating: "č", count: 300) + ".md").allSatisfy { $0.utf8.count < 256 && $0.hasSuffix(".md") }, "Every name is one the disk and Finder show")
+
+        // What can't be copied.
+        try fm.createDirectory(at: desk.appendingPathComponent("src"), withIntermediateDirectories: true)
+        mkfifo(desk.path + "/pipe", 0o600)
+        try put("closed", desk.appendingPathComponent("closed.txt"))
+        chmod(desk.path + "/closed.txt", 0)
+        check(refused("src")?.contains("is a folder") == true && refused("gone.txt") == "gone.txt is no longer there." && refused("pipe") == "Can't read pipe." && refused("closed.txt") == "Can't read closed.txt.",
+              "A folder, a pipe, a file that is gone and one that is closed say why")
+        chmod(chats.path, 0o500)
+        let before = picture(chats)
+        check(refused("beans.txt")?.contains("could not be copied into this chat's folder. \(appName) may not write") == true && picture(chats) == before, "So does a folder that can't be written in")
+        chmod(chats.path, 0o700)
+        try put("locked", desk.appendingPathComponent("locked.txt"))
+        chflags(desk.path + "/locked.txt", UInt32(UF_IMMUTABLE))
+        let locked = made("locked.txt")
+        chflags(desk.path + "/locked.txt", 0)
+        check(locked == "locked.txt" && (try? "changed".write(toFile: chats.path + "/locked.txt", atomically: false, encoding: .utf8)) != nil, "The copy of a locked file can be changed")
+        check(LooseFiles.words([("a.txt", "a.txt")]) == "a.txt was copied into this chat's folder." && LooseFiles.words([("a.txt", "a 2.txt")]) == "a.txt was copied into this chat's folder as “a 2.txt”."
+              && LooseFiles.words([("a.txt", "a.txt"), ("b.txt", "b 2.txt")]) == "Copied into this chat's folder: a.txt, b.txt as “b 2.txt”.", "The chat says which name each has")
+    }
+
+    /// The same in a conversation: what the harness is given, and what the chat says.
+    private static func looseAdds(_ root: URL) async throws {
+        let base = root.appendingPathComponent("adds"), chats = base.appendingPathComponent("Chats"), desk = base.appendingPathComponent("Desktop")
+        for folder in [chats, desk] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try put("mine", desk.appendingPathComponent("beans.txt"))
+        try put("theirs", chats.appendingPathComponent("beans.txt"))
+        try put("here", chats.appendingPathComponent("here.txt"))
+        try put("png", desk.appendingPathComponent("label.png"))
+        func file(_ name: String, in folder: URL) -> ChatAttachment { ChatAttachment(path: folder.appendingPathComponent(name).path, kind: name.hasSuffix("png") ? .image : .file) }
+        func talk(_ harness: String, kept: Bool = true, tells: Bool = true, vision: ChatVision = .sees) -> (ChatSessionController, FakeChatEngine) {
+            let engine = FakeChatEngine(harness: harness)
+            let conversation = ChatSessionController(harness: harness, folder: chats.path, model: "m") { _ in engine }
+            conversation.vision = vision
+            conversation.keptTo = { kept ? KeptFiles(readable: [chats.path], into: chats.path, tells: tells) : nil }
+            return (conversation, engine)
+        }
+        func sent(_ conversation: ChatSessionController) -> [[String]] {
+            conversation.transcript.turns.flatMap(\.items).compactMap { if case .user(let message) = $0.content { message.attachments.map(\.path) } else { nil } }
+        }
+        func names(_ conversation: ChatSessionController) -> [[String]] { sent(conversation).map { $0.map { ($0 as NSString).lastPathComponent } } }
+        func notes(_ conversation: ChatSessionController) -> [String] { conversation.transcript.turns.flatMap(\.items).compactMap { if case .notice(let note) = $0.content { note.text } else { nil } } }
+        let (claude, engine) = talk("claude")
+        try await claude.send("Read these", attachments: [file("beans.txt", in: desk), file("here.txt", in: chats), file("label.png", in: desk)])
+        check(await soon { notes(claude).count == 1 } && names(claude) == [["beans 2.txt", "here.txt", "label.png"]] && notes(claude) == ["beans.txt was copied into this chat's folder as “beans 2.txt”."],
+              "In a kept chat a file from elsewhere goes by its copy, one that is there and a picture in the message as they are, and the chat says so: \(names(claude)) \(notes(claude))")
+        check(text(chats.appendingPathComponent("beans 2.txt")) == "mine" && text(chats.appendingPathComponent("beans.txt")) == "theirs" && text(desk.appendingPathComponent("beans.txt")) == "mine" && !fm.fileExists(atPath: chats.path + "/label.png"),
+              "Nothing is moved or written over")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await soon { claude.status == .idle }
+        try await claude.send("Again", attachments: [file("beans.txt", in: desk)])
+        check(await soon { names(claude).count == 2 } && names(claude).last == ["beans 2.txt"] && notes(claude).count == 1 && !fm.fileExists(atPath: chats.path + "/beans 3.txt"), "The second time the same copy goes, and nothing is said again")
+        await claude.end()
+
+        let (codex, _) = talk("codex"), (blind, _) = talk("pi", vision: .blind), (free, _) = talk("claude", kept: false), (quiet, _) = talk("claude", tells: false)
+        try await codex.send("Look", attachments: [file("label.png", in: desk)])
+        try await blind.send("Look", attachments: [file("label.png", in: desk)])
+        try await free.send("Read", attachments: [file("beans.txt", in: desk)])
+        try await quiet.send("Read", attachments: [file("beans.txt", in: desk)])
+        _ = await soon { [codex, blind, free, quiet].allSatisfy { names($0).count == 1 } }
+        check(names(codex) == [["label.png"]] && codex.copies.count == 1 && names(blind) == [["label 2.png"]], "A picture that the harness opens itself is copied: Codex's, and one the model can't see: \(names(codex)) \(names(blind))")
+        check(free.copies.isEmpty && notes(free).isEmpty && sent(free) == [[desk.path + "/beans.txt"]], "A chat that is not kept reads the person's own file")
+        check(names(quiet) == [["beans 3.txt"]] && notes(quiet).isEmpty, "Copies that go where the person doesn't look are not told of")
+        for one in [codex, blind, free, quiet] { await one.end() }
+
+        // A folder: the message comes back, with the reason.
+        let (dropped, asked) = talk("pi")
+        try fm.createDirectory(at: desk.appendingPathComponent("src"), withIntermediateDirectories: true)
+        dropped.draft = "What is in here?"
+        dropped.attachments = [ChatAttachment(path: desk.path + "/src", kind: .file)]
+        var why = ""
+        do { try await dropped.enter() } catch { why = chatWords(error) }
+        check(why == "src is a folder, and this chat can read only its own. Open it as a project instead." && dropped.draft == "What is in here?" && dropped.attachments.count == 1, "A folder from elsewhere is not copied, and the message is back in the composer: \(why)")
+        check(await !asked.asked.contains { $0.hasPrefix("send") }, "Nothing of it went")
+        await dropped.end()
+    }
+
+    /// Keep to This Folder is on for the chats without a project, until the person says otherwise.
+    private static func looseKept(_ root: URL) throws {
+        let folder = root.appendingPathComponent("kept/Chats").path, other = root.appendingPathComponent("kept/shop").path
+        setenv(LooseChats.variable, folder, 1)
+        try LooseChats.prepare()
+        try fm.createDirectory(atPath: other, withIntermediateDirectories: true)
+        let store = Store(root.appendingPathComponent("kept/settings"))
+        // One that needs no first start outside the fence, so that the answer is the same on every Mac.
+        guard let able = Harness.known.map(\.id).first(where: { Fence.harnesses[$0]?.started.isEmpty == true && Fence.availability($0).ok }) else { return check(false, "A harness that can be kept") }
+        try store.assign(folder, harness: able)
+        check(store.fence(for: folder) == Fence.Setting(on: true) && !store.fence(for: other).on, "The chats without a project are kept to their folder from the start, asking as ever; a project is not (\(able))")
+        try store.setFence(folder, Fence.Setting(on: false))
+        check(!store.fence(for: folder).on && store.fenceSettings()?.count == 1, "Off is kept as a choice")
+        try store.setFence(folder, Fence.Setting(on: true, unasked: true))
+        check(store.fence(for: folder).unasked, "and so is not asking")
+        try fm.removeItem(at: store.file(Store.fence))
+        try store.assign(folder, harness: "openclaw")
+        check(!store.fence(for: folder).on, "With a harness that can't be kept it is off, so that the chat starts")
+        try store.assign(folder, harness: able)
+        try store.setChatPlace(.terminal)
+        check(!store.fence(for: folder).on, "and with chats in Terminal")
+    }
+
+    /// Where the window has them: the sidebar, the menus, the header and the trust question.
+    private static func looseWired(_ root: URL) async throws {
+        let names = (1 ... 8).map { "project-\($0)" }
+        let mac = try LooseMac(root, "wired", installed: ["pi"], projects: names)
+        for (index, name) in names.enumerated() { try mac.state.store.record(mac.path(name), time: 100 + index, limit: 40) }
+        try mac.state.store.edit(mac.path("project-1"), operation: "toggle")
+        mac.state.reload()
+        await mac.ready()
+        func listed() -> [String] { mac.state.sidebar.map(\.project.name) }
+        let without = listed()
+        check(without.first == "project-1" && without.count == 1 + PickerState.idleProjects && !without.contains("Chats"), "Before the first chat the sidebar has no Chats: \(without)")
+        let (chat, _) = await mac.start()
+        check(listed() == ["Chats"] + without, "Chats comes first, above the pinned project, and takes no other's place: \(listed())")
+        if let chat { mac.state.requestClose(chat); mac.state.confirmClose() }
+        await mac.end()
+        for chat in mac.state.terminals.chats { mac.state.requestClose(chat); mac.state.confirmClose() }
+        mac.state.select(Project(path: mac.path("project-8")))
+        check(await soon { mac.state.terminals.chats.isEmpty } && listed() == ["Chats"] + without, "and stays there without an open chat: \(listed())")
+        // Read anew, as at the next start, with the other projects all worked in since.
+        try mac.state.store.record(mac.folder, time: 50, limit: 40)
+        let next = try LooseMac(root, "wired", installed: ["pi"], projects: names)
+        next.state.reload()
+        next.state.select(Project(path: next.path("project-8")))
+        check(next.state.sidebar.map(\.project.name) == ["Chats"] + without, "The next start lists it too, beside as many projects without chats as before: \(next.state.sidebar.map(\.project.name))")
+        check(!OpenRecentMenu.items(mac.state).contains { $0.title == "Chats" } && OpenRecentMenu.items(mac.state).count == names.count, "Open Recent has the folders the person opened")
+        mac.state.select(Project(path: mac.folder))
+        check(!mac.state.can(.pin) && !mac.state.can(.worktreeChat) && mac.state.can(.looseChat) && !mac.state.can(.goOn) && mac.state.can(.newChat), "Its place needs no pin, and it has no worktree")
+        try fm.removeItem(atPath: mac.folder)
+        mac.state.reload()
+        await mac.state.settled()
+        mac.state.perform(.newChat)
+        await mac.state.settled()
+        check(await soon { mac.state.terminals.shown?.folder == mac.folder } && fm.fileExists(atPath: mac.folder) && mac.state.available(mac.folder), "New Chat on its page makes a deleted folder again: \(mac.state.notice)")
+        check(ChatHeader.subtitle(mac.state) == "Pi", "The header names the harness alone: \(ChatHeader.subtitle(mac.state))")
+        let menu = MenuBarItem(state: mac.state, place: { nil })
+        var asked = 0
+        menu.actions.newChat = { asked += 1 }
+        let entry = menu.entries().first { $0.title == "New Chat" }
+        if let entry, let action = entry.action { _ = (entry.target as? NSObject)?.perform(action, with: entry) }
+        check(asked == 1, "New Chat is in the menu bar's menu")
+        check(SettingsCatalog.sections.last { $0.pane == .general }?.rows == [ShortcutRow.text] && mac.state.shortcut.value == "None", "Settings › General ends with the shortcut, which is None")
+        await mac.end()
+    }
+
     /// Real key presses in the small window, which is on no screen.
     private static func looseKeys(_ root: URL) async throws {
         let mac = try LooseMac(root, "keys", installed: ["pi"], projects: ["shop"])

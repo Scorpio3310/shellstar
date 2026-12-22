@@ -188,19 +188,14 @@ enum LooseChats {
     /// The first message of the chat that goes on in a project: what this one came to (`ChatSummary`), with a first
     /// sentence of its own, as the chat had no project and its context need not be full, and the files as they are there.
     static func summary(turns: [ChatTurn], plan: [ChatTodo]?, title: String, harness: String, copied: [String], left: [String]) -> String {
-        // The parts of a summary are apart by an empty line, and none has one in it: the replies are quoted.
-        var parts = ChatSummary.text(turns: turns, plan: plan, files: [], title: "", harness: harness).components(separatedBy: "\n\n")
         let name = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        parts[0] = "This goes on from an earlier \(harness) chat without a project" + (name.isEmpty ? "" : ", “\(name)”") + ". What it came to:"
-        func list(_ names: [String]) -> String {
-            names.prefix(ChatSummary.fileCount).joined(separator: ", ") + (names.count > ChatSummary.fileCount ? ", and \(names.count - ChatSummary.fileCount) more" : "")
-        }
         var files: [String] = []
-        if !copied.isEmpty { files.append("Its files, copied into this folder: \(list(copied)).") }
+        if !copied.isEmpty { files.append("Its files, copied into this folder: \(ChatSummary.list(copied)).") }
         // Said, as a file of the same name here is another one.
-        if !left.isEmpty { files.append("Not copied: \(list(left)).") }
-        if !files.isEmpty { parts.insert(files.joined(separator: "\n"), at: parts.firstIndex { $0.hasPrefix("Where it left off") } ?? parts.count - 1) }
-        return parts.joined(separator: "\n\n")
+        if !left.isEmpty { files.append("Not copied: \(ChatSummary.list(left)).") }
+        return ChatSummary.text(turns: turns, plan: plan, files: [], title: "", harness: harness,
+                                opening: "This goes on from an earlier \(harness) chat without a project" + (name.isEmpty ? "" : ", “\(name)”") + ". What it came to:",
+                                copied: files.isEmpty ? nil : files.joined(separator: "\n"))
     }
 }
 
@@ -411,6 +406,8 @@ enum LooseCopy {
         note(copy, parts, folder: false, &made)
         var info = stat()
         let runs = fstat(file, &info) == 0 && info.st_mode & 0o111 != 0
+        // That a file came from the internet stays with it, where the disk can keep that.
+        fcopyfile(file, copy, nil, copyfile_flags_t(COPYFILE_XATTR))
         guard fcopyfile(file, copy, nil, copyfile_flags_t(COPYFILE_DATA)) == 0, fchmod(copy, runs ? 0o755 : 0o644) == 0 else {
             let code = errno
             close(copy)

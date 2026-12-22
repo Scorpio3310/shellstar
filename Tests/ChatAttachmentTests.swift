@@ -175,6 +175,8 @@ private final class ClaudeTape: Sendable {
     private func take(_ data: Data) -> Bool {
         state.withLock { state in
             let wrote = String(decoding: data, as: UTF8.self)
+            // The question about the effort is newer than the recordings, and goes unanswered here.
+            if ClaudeStreamJSON.parse(wrote)?["request"]?["subtype"]?.string == "get_settings" { return true }
             guard state.next < state.steps.count, state.steps[state.next].app, let line = ClaudeStreamJSON.parse(wrote),
                   let wanted = ClaudeStreamJSON.parse(state.steps[state.next].line) else {
                 state.mismatches.append("not in the recording: " + wrote.prefix(300))

@@ -111,8 +111,17 @@ final class ChatSessionController {
     var attachmentNote: String?
     /// Whether the model takes pictures, as the engine's model list says. Pictures go to one that does not as their paths.
     var vision = ChatVision.unknown
-    /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
-    var queued: [ChatQueuedMessage] = []
+    /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`), and what waits
+    /// for the engine once it is the chat's turn (see ChatTurns.swift).
+    var queued: [ChatQueuedMessage] = [] {
+        didSet { if queued.isEmpty { waitsNoMore() } }
+    }
+    /// What the queue waits for while another chat, or the benchmark, has the engine. Nil while it does not.
+    var held: ChatHeld?
+    /// The chat's place in its engine's line. Nil for a chat whose messages never wait.
+    @ObservationIgnored var line: ChatLinePlace?
+    /// How long a command that waited has to begin a turn, before what stood behind it goes.
+    @ObservationIgnored var commandLull = Duration.seconds(3)
     /// The message sent last, until the model has answered it or its turn has ended. A program that goes before then
     /// gives it back to the composer (see `giveBack`).
     @ObservationIgnored var unanswered: ChatUserMessage?
@@ -219,7 +228,7 @@ final class ChatSessionController {
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
     /// When the engine last said anything.
-    @ObservationIgnored private var heardAt = ContinuousClock.now
+    @ObservationIgnored private(set) var heardAt = ContinuousClock.now
     /// The ended runs' newest tokens, or the records'.
     @ObservationIgnored private var before: ChatUsage?
     @ObservationIgnored private var stopping = false
@@ -592,20 +601,30 @@ final class ChatSessionController {
         }
     }
 
-    /// Sends the person's message. A chat with nothing running starts its harness first.
+    /// Sends the person's message. A chat with nothing running starts its harness first. While another chat has the engine
+    /// the message goes into the queue instead, and by itself once it is the chat's turn (see `mayGo`).
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        let engine = try await ready()
+        guard mayGo(text, attachments) else { return }
         let files = untold
-        try await ready().send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
+        do {
+            try await engine.send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
+        } catch {
+            line?.leave()
+            throw error
+        }
         untold.removeAll { files.contains($0) }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
         // The program was lost as the message went to it.
-        if engine == nil, unfollowed != nil { giveBack() }
+        if self.engine == nil, unfollowed != nil { giveBack() }
         if transcript.title == nil { heard(.prompted(text)) }
     }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
-    /// (see `ChatEngine.run`). A chat with nothing running starts its harness first.
+    /// (see `ChatEngine.run`). A chat with nothing running starts its harness first. It waits for the engine as a message does.
     func run(_ command: ChatCommand, arguments: String = "") async throws {
-        try await ready().run(command, arguments: arguments)
+        let engine = try await ready()
+        guard mayGo(command.line(arguments), command: true) else { return }
+        try await engine.run(command, arguments: arguments)
     }
     /// The engine, once its program has started and taken what it says as it starts. A chat with nothing running
     /// starts its harness.
@@ -642,6 +661,7 @@ final class ChatSessionController {
         guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
         guard !busy else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
         let engine = try await ready()
+        guard mayGo("/compact", command: true) else { return }
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
         if let command = transcript.commands.first(where: { $0.name == "compact" }) {
             try await engine.run(command, arguments: "")
@@ -691,8 +711,12 @@ final class ChatSessionController {
         }
     }
 
-    /// Stops the turn that runs. The program stays, for the next message.
-    func stop() async { await engine?.interrupt() }
+    /// Stops the turn that runs. The program stays, for the next message. What waits for the engine goes back into the
+    /// composer.
+    func stop() async {
+        if held != nil { return unqueue() }
+        await engine?.interrupt()
+    }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
     /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
     func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }
@@ -1087,7 +1111,9 @@ final class ChatSessionController {
         turnBegan = nil
         hookTrust = nil
         phase = .ended(error: error)
-        unqueue()
+        line?.leave()
+        // What waits for the engine waits on while the program only starts again.
+        if held == nil || restarting == nil { unqueue() }
         // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
         if error != nil || unfollowed != nil || !stopping { giveBack() } else { unanswered = nil }
         settleLoss()

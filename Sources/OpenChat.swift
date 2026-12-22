@@ -42,6 +42,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The context window of the model the chat runs on, where the engine says: as it was when the chat started, and
     /// as the line under the chat last found it. The hooks' counts are held against it.
     @ObservationIgnored var limit: Int?
+    /// When its program last said something of itself, through the terminal or its hooks (see `ChatTurns`).
+    @ObservationIgnored private(set) var spoke = Date.distantPast
     /// The chat moves to its other mode once the reply that is being written has ended (see `PickerState.requestMove`).
     var movesLater = false
     /// What waits for that end.
@@ -261,6 +263,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
         // Seen, but not over: the bar over its terminal still says why, and so does its row.
         if running, let trouble { return trouble.line }
+        if let held = conversation?.held { return held.line }
         if let stuck { return StuckWords.line(stuck) }
         if crowded && running && activity != .working { return OpenChat.crowdedLine }
         if !title.isEmpty && !OpenChat.namesOnly(name, title) { return title }
@@ -307,7 +310,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var status: String {
         stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended"
             : conversation?.folderTrust != nil ? "Waiting for you" : phase == .starting ? "Starting"
-            : asks ? "Waiting" : stuck != nil ? "May be stuck" : activity == .working ? "Working" : "Running"
+            : asks ? "Waiting" : conversation?.held?.line ?? (stuck != nil ? "May be stuck" : activity == .working ? "Working" : "Running")
     }
     /// Its program says that it waits for the person.
     private var asks: Bool { if case .waiting = activity { true } else { false } }
@@ -871,6 +874,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         guard source === view, running else { return }
         speaks = true
+        spoke = Date()
         let reports = records.map {
             ChatActivity.Report(id: $0.id, state: $0.state.rawValue, kind: $0.kind?.rawValue, message: $0.message ?? $0.title)
         }
@@ -898,6 +902,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     func hookReported(_ report: HookReport, started: UInt64? = nil) {
         guard running else { return }
+        spoke = Date()
         if let step = report.step {
             watch.record(step, at: Date())
             refreshStuck()

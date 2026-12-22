@@ -16,6 +16,8 @@ struct FenceRow: View {
         FenceRowContent(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: state.path),
                         terminal: state.chatPlace == .terminal) { editing = true }
             .sheet(isPresented: $editing) { FenceSheet(state: state) }
+            // Read again for another project or harness: the file may have changed since, by another window or by hand.
+            .task(id: state.path + "\n" + state.tool) { state.setFence(state.path) }
     }
 }
 

@@ -193,10 +193,10 @@ extension Tests {
         reply = await bench.send(.network, BrowserArguments(url: "cart", failed: true))
         check(reply.ok && reply.text == "No failed requests whose URL contains \"cart\" since the last time.", "With nothing that matches it says what was asked")
 
-        page.requests.done = (100 ..< 700).map { entry(UInt64($0), "/item/\($0)", "image") }
+        page.requests.done = (100 ..< 700).map { entry(UInt64($0), "/item/\($0)", "fetch") }
         page.requests.dropped = 3
         reply = await bench.send(.network)
-        check(reply.ok && reply.text.hasPrefix("500 requests since the last time: none failed.\n") && reply.text.contains("GET 200 image \(site)/item/699 12 ms")
+        check(reply.ok && reply.text.hasPrefix("500 requests since the last time: none failed.\n") && reply.text.contains("GET 200 fetch \(site)/item/699 12 ms")
               && !reply.text.contains("/item/649 ") && reply.text.contains("450 older requests are not shown.")
               && reply.text.hasSuffix("103 more came in, too many to keep."),
               "network shows the newest 50, counts the older ones, and says how many were let go before they were read")

@@ -19,7 +19,8 @@ extension OpenChat {
     /// Whether a reply is being written, or waits for the person: ending the program now loses it.
     var replying: Bool {
         guard !over else { return false }
-        if let conversation { return conversation.busy || conversation.opening }
+        // A first message that waits for the engine has begun no reply (see ChatTurns.swift).
+        if let conversation { return conversation.busy || conversation.opening && conversation.held == nil }
         return running && ContextPanel.busy(activity)
     }
     /// Whether one may be, as far as anyone can tell: the person has written to a harness that says nothing of its turns
@@ -158,6 +159,7 @@ extension OpenChat {
         }
         controller.gate = chatMode.trust
         if let keeping = chatMode.keeping { controller.keeping = keeping(self) }
+        controller.line = chatMode.turns.map { ChatLinePlace(turns: $0, chat: self.id) }
         controller.lost = { [weak self] loss in
             guard let self else { return }
             self.chatMode.lost?(self, loss)

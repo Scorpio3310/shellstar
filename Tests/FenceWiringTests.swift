@@ -357,9 +357,7 @@ extension Tests {
         // The folder's trust, which Codex can't write down in the fence.
         let base = root.appendingPathComponent("codex"), folder = base.appendingPathComponent("shop"), home = base.appendingPathComponent("home")
         for url in [folder, home] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
-        let suite = "si.shellstar.check.fence.\(ProcessInfo.processInfo.processIdentifier)", defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let record = ChatFolderTrust.Record(defaults: defaults), place = ChatFolderTrust.spellings(folder.path).last!
+        let record = ChatFolderTrust.Record(defaults: LooseDefaults()), place = ChatFolderTrust.spellings(folder.path).last!
         func trust() -> String? { FenceWiring.codex([], folder: folder.path, record: record, home: home).first { $0.hasPrefix("projects=") } }
         check(trust() == "projects={\"\(place)\"={trust_level=\"untrusted\"}}", "A folder nobody has trusted is said to be none: \(trust() ?? "nothing")")
         record.keep(ChatFolderTrust(harness: "codex", folder: folder.path, found: []))

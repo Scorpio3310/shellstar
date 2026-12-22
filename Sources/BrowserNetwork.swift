@@ -26,6 +26,10 @@ struct BrowserRequestLine: Sendable, Equatable {
     var done: Bool { took != nil }
     /// Did not get what it asked for: no answer, or an answer of 400 and up.
     var failed: Bool { failure != nil || (status ?? 0) >= 400 }
+    /// What a page is made of, and it came as it should: a script, a style sheet, a picture or a font.
+    var plain: Bool { ["script", "stylesheet", "image", "font"].contains(kind) && done && !failed && !cancelled && moved == nil }
+    /// The document of a page that came in: from its request on, the requests are that page's.
+    var opened: Bool { kind == "document" && done && !cancelled && failure == nil && status.map { $0 != 204 && $0 != 205 } ?? false }
 }
 
 /// The requests of one tab: those under way, and those done since the hub last took them.

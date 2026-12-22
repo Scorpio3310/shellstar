@@ -233,8 +233,9 @@ struct SidebarProjectRow: View {
     }
 }
 
-/// An open chat, under its project: its mark and title, the harness on the right, and only for a chat that waits, that
-/// stopped or that is in a worktree, a second line that says what it waits for, why it stopped, or its branch.
+/// An open chat, under its project: its mark and title, the harness on the right, and only for a chat that waits, for the
+/// person or for the engine, that stopped or that is in a worktree, a second line that says what it waits for, why it
+/// stopped, or its branch.
 struct SidebarChatRow: View {
     let chat: OpenChat
     let close: () -> Void
@@ -306,10 +307,12 @@ struct SidebarChatRow: View {
         return parts.joined(separator: " · ")
     }
 
-    /// What it waits for or repeats in orange, why it stopped in red, or for a chat in a worktree its branch in grey.
-    /// Nothing for the others: a sidebar's rows are one line.
+    /// What it waits for or repeats in orange, why it stopped in red, and in grey for whom its message waits, or for a chat
+    /// in a worktree its branch. Nothing for the others: a sidebar's rows are one line.
     private func second(_ mood: SidebarMood, branch: String?) -> Text? {
         if mood.needs || mood == .stuck { return Text(SidebarWords.line(chat)).foregroundStyle(SidebarTone.text(mood)) }
+        // Grey: nothing is needed from the person.
+        if mood == .held { return Text(SidebarWords.line(chat)).foregroundStyle(.secondary) }
         if let branch { return Text("\(Image(systemName: "arrow.triangle.branch")) \(branch)").foregroundStyle(.secondary) }
         return nil
     }
@@ -343,7 +346,7 @@ enum SidebarText {
 /// A chat's mark. Each state has a shape of its own, so that the colour is not the only thing that tells them apart: a
 /// green dot that runs, with a ring while it works; an orange bell that waits; orange arrows in a circle that may be
 /// going in circles; a red exclamation mark that stopped, filled until it is seen; a blue check that finished while
-/// nobody looked.
+/// nobody looked; a grey clock whose message waits for the engine.
 struct SidebarMark: View {
     let chat: OpenChat
 
@@ -365,6 +368,8 @@ struct SidebarMark: View {
         case .running:
             // As wide as the other marks, so that the titles line up: only what it draws is smaller.
             Image(systemName: "circle.fill").scaleEffect(0.5).foregroundStyle(SidebarTone.green)
+        case .held:
+            Image(systemName: "clock").foregroundStyle(SidebarTone.grey)
         case .starting:
             Image(systemName: "circle.dotted").foregroundStyle(SidebarTone.grey)
         case .ended:

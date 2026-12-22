@@ -86,11 +86,14 @@ struct BenchPlan: Equatable, Sendable {
     /// Seconds the whole run should take. Each run is what earlier runs of the same model, harness and task took;
     /// else the task's `minutes` at the model's measured speed (`speeds`, else earlier runs); else, for a task that
     /// gives no minutes, a third of its time limit. Warm-ups, scoring and the engine's bookkeeping are added, and the
-    /// loading of every model after the first.
-    func estimate(history: [BenchResult] = [], skipping skipped: Set<String> = [], speeds: [String: Speed] = [:]) -> Double {
-        let all = cells(run: "estimate", skipping: skipped)
+    /// loading of every model after the first. `made`: a result under way, whose runs and warm-ups are behind it.
+    func estimate(history: [BenchResult] = [], skipping skipped: Set<String> = [], speeds: [String: Speed] = [:],
+                  after made: BenchResult? = nil) -> Double {
+        let done = made.map { made in Set(made.counted.map(made.cell(of:))) } ?? []
+        let all = cells(run: "estimate", skipping: skipped).filter { !done.contains(BenchCoordinator.key($0)) }
         var total = 0.0
         for (place, chosen) in lineup.enumerated() {
+            if made != nil, !all.contains(where: { $0.model == chosen.id }) { continue }
             let earlier = history.filter { $0.models.contains(chosen.id) }
             // A crash says nothing of how long the next run takes: OpenCode's ended in a second, where it could not
             // write `~/.opencode`, and would have made the next estimate far too short. Nor does a warm-up that failed.
@@ -107,7 +110,7 @@ struct BenchPlan: Equatable, Sendable {
                 let limit = Double(task.timeout) * patience
                 total += min(past(task.id, cell.harness.id) ?? task.minutes.map { $0 * 60 * slow } ?? limit / 3, limit) + 15
             }
-            for harness in harnesses {
+            for harness in harnesses where made?.coldStart(of: harness.id, model: chosen.id)?.ok != true {
                 total += BenchStats.median(earlier.compactMap { $0.coldStart(of: harness.id, model: chosen.id) }.filter(\.ok).compactMap(\.seconds)) ?? 120
             }
             // oMLX's own estimate of a load is about 2.5 s a gigabyte.
@@ -220,6 +223,9 @@ final class BenchCoordinator {
     @ObservationIgnored let archive: BenchArchive
     /// Whether one of the app's chats is working: the engine would then serve two masters.
     @ObservationIgnored var chatsBusy: @MainActor () -> Bool = { false }
+    /// Whether one of them works on the benchmark's own engine: one in its terminal, or one sent all the same while it
+    /// runs. The next run waits for it, also while its model is idle for a moment (see `ChatTurns`).
+    @ObservationIgnored var chatWorks: @MainActor () -> Bool = { false }
     @ObservationIgnored var toolchains: @Sendable () async -> BenchToolchains = { await BenchToolchains.look() }
     @ObservationIgnored var versions: @Sendable (String) async -> String? = { _ in nil }
     /// Where the self-test tries to connect, which must fail.
@@ -234,6 +240,8 @@ final class BenchCoordinator {
     @ObservationIgnored private let stopping = BenchSwitch()
     @ObservationIgnored private let awake = KeepAwake(reason: "Shellstar: a harness benchmark is running")
     @ObservationIgnored private var work: Task<Void, Never>?
+    /// What the rest was reckoned to take, at which run, and when.
+    @ObservationIgnored private var rest: (of: String, seconds: Double, at: Date)?
 
     init(runner: BenchRunner, archive: BenchArchive = BenchArchive()) {
         self.runner = runner
@@ -244,8 +252,9 @@ final class BenchCoordinator {
 
     #if TESTING
     /// For the pictures: a run under way as the window shows it, with nothing running.
-    func pretend(_ result: BenchResult, phase: Phase, current: BenchRunner.Cell?, live: BenchLive, model: String? = nil) {
+    func pretend(_ result: BenchResult, phase: Phase, current: BenchRunner.Cell?, live: BenchLive, model: String? = nil, plan: BenchPlan? = nil) {
         self.result = result
+        self.plan = plan
         self.phase = phase
         self.current = current
         self.live = live
@@ -257,6 +266,17 @@ final class BenchCoordinator {
     /// engine's port here may be another program's.
     static func remote(_ engine: String) -> String {
         "\(engine) is on another computer. The benchmark runs harnesses only against an engine on this Mac."
+    }
+    /// About how many seconds the run still takes, for the chats that wait for it. Nil while none is under way. Reckoned
+    /// once for each run done, and less with the time that passes since.
+    func left(history: [BenchResult], speeds: [String: Speed], now: Date = Date()) -> Double? {
+        guard phase.busy, let plan, let result else { return nil }
+        let of = "\(result.id) \(result.runs.count) \(result.harnesses.count { $0.coldStart != nil })"
+        if rest?.of != of {
+            let skipped = Set(result.skipped.map(\.task))
+            rest = (of, plan.estimate(history: history.filter { $0.id != result.id } + [result], skipping: skipped, speeds: speeds, after: result), now)
+        }
+        return rest.map { max($0.seconds - now.timeIntervalSince($0.at), 0) }
     }
     /// Starts a new benchmark. Nothing happens while one runs.
     func start(_ plan: BenchPlan) {
@@ -355,7 +375,7 @@ final class BenchCoordinator {
     }
 
     /// A cell's name with its model, as `BenchResult.cell(of:)` names a run's.
-    private static func key(_ cell: BenchRunner.Cell) -> String { "\(cell.model)|\(cell.task.id)/\(cell.harness.id)/\(cell.repeat)" }
+    fileprivate nonisolated static func key(_ cell: BenchRunner.Cell) -> String { "\(cell.model)|\(cell.task.id)/\(cell.harness.id)/\(cell.repeat)" }
     /// What is another version now than in the last runs of a result: harnesses update themselves, and the engine may
     /// have been updated since. A version that was not known then, or is not now, says nothing.
     static func versions(since earlier: BenchResult, harnesses: [String: String], engine: String?) -> [BenchChange.Version] {
@@ -550,12 +570,13 @@ final class BenchCoordinator {
         finish(value, state: .finished)
     }
 
-    /// Waits until the engine answers nothing else, for a while. Another client's requests would slow the run and
+    /// Waits until the engine answers nothing else and no chat of the app works on it, for a while. Another client's requests would slow the run and
     /// count against it; a run that met them anyway is marked contended.
     private func idle(_ engine: BenchEngine) async {
         let clock = SuspendingClock(), began = clock.now
         while clock.now - began < idlePatience, !stopping.on {
-            guard let busy = await engine.busy(), busy > 0 else { return }
+            let busy = await engine.busy() ?? 0
+            guard busy > 0 || chatWorks() else { return }
             try? await Task.sleep(for: idleStep)
         }
     }

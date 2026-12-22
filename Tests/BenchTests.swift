@@ -560,7 +560,7 @@ extension Tests {
               + "/private/tmp, its git repository, another run's files, another copy of the suites, an app, an Apple event, another port or macOS's own services"
               + (fenced.ok ? "" : ": " + fenced.problem + " " + String(describing: fenced.checks)))
         let helped = await answered { await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, with: []) }
-        check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
+        check(helped.problem == "The sandbox did not hold: " + openHelpers.joined(separator: ", ") + ".",
               "Without the lines for macOS's own services the self-test finds each of them open: " + helped.problem)
         let rushed = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, patience: .milliseconds(1))
         check(!rushed.ok && rushed.unknown && rushed.problem == "This Mac took too long to find out whether the sandbox holds. Try again in a moment.",
@@ -1735,6 +1735,13 @@ extension Tests {
         coordinator.versions = { $0 == "pi" ? "1.10.0" : "1.19.6" }
         coordinator.outside = ("127.0.0.1", outside.port)
         coordinator.idleStep = .milliseconds(50)
+        // A chat sent all the same works on the engine for a while, and its model is idle as it runs a tool.
+        let looks = Shared(0), early = Shared(false)
+        coordinator.chatWorks = { [weak coordinator] in
+            looks.set(looks.get() + 1)
+            if looks.get() == 4 { early.set(coordinator?.result?.harnesses.allSatisfy { $0.coldStart == nil } == true) }
+            return looks.get() < 4
+        }
         let plan = BenchPlan(suite: suite, harnesses: [BenchHarness.named("pi")!, BenchHarness.named("opencode")!], model: "m",
                              window: 32768, repeats: 2, others: ["other"], unloadOthers: true)
         let order = plan.cells(run: "x").map { "\($0.task.id) \($0.repeat) \($0.harness.id)" }
@@ -1764,6 +1771,8 @@ extension Tests {
               && paused.setup.missing == ["the model's memory"] && asked.withLock { $0 } == ["unload other", "load m"],
               "A benchmark checks the Mac, unloads the other models, loads its own, warms each harness up, and pauses after a run"
               + (paused.state == .paused ? "" : ": \(paused.problem ?? "")"))
+
+        check(early.get(), "Nothing of it runs while a chat works on its engine, also when that answers nobody at the moment")
 
         let again = BenchPlan.resuming(paused, suites: [suite])
         check(again?.harnesses.map(\.id) == ["pi", "opencode"] && again?.repeats == 2 && again?.unloadOthers == false

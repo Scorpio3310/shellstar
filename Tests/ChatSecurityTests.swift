@@ -273,6 +273,9 @@ extension Tests {
         check(key(answers.once, seen: false) == ChatCardKey.none && key(answers.remembered, seen: false) == ChatCardKey.none && key(answers.deny, seen: false) == .escape
               && key(answers.once, seen: true) == .command && key(answers.remembered, seen: true) == .optionCommand,
               "No key allows a command whose end has not been in view; Esc still denies")
+        // An animated scroll doesn't move while the Mac's display is off.
+        ChatMotion.still = true
+        defer { ChatMotion.still = false }
         // The keys themselves: how many times ⌘↩ is pressed until the command is allowed.
         func presses(_ card: (window: NSWindow, height: CGFloat, scroll: NSScrollView?, engine: FakeChatEngine)) async throws -> (count: Int, end: CGFloat) {
             for count in 1 ... 12 {

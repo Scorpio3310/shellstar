@@ -286,7 +286,7 @@ extension Tests {
             guard let toolbar = window.toolbar, let visible = toolbar.visibleItems else { return false }
             let tools = toolbar.items.filter { ["Keep Mac Awake", "Network", "Browser"].contains($0.label) }
             // Chat | Terminal before them, where a Claude Code chat has room for it.
-            let picker = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+            let picker = toolbar.items.filter { $0.label.isEmpty && Tests.besideSidebar($0) }
             return tools.count == 3 && picker.count == 1 && (tools + picker).allSatisfy(visible.contains)
         }
         check(inView(), "Chat | Terminal and every tool are in view")

@@ -9,6 +9,9 @@ struct PickerView: View {
     @State private var sidebarGaveWay = false
     @Environment(\.browserHub) private var browserHub
     @Environment(\.networkHub) private var networkHub
+    @Environment(\.sidebarWidth) private var sidebarWidth
+    /// How wide the sidebar is now, for what stands over it.
+    @State private var sidebarSeen: CGFloat?
 
     private var selection: Binding<String?> {
         Binding(get: { state.sidebarSelection }, set: { tag in
@@ -33,7 +36,12 @@ struct PickerView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $state.columns) {
             sidebar
-                .navigationSplitViewColumnWidth(min: SidebarRoom.sidebar.least, ideal: SidebarRoom.sidebar.ideal, max: SidebarRoom.sidebar.most)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarSeen = $0 }
+                // Over the list, beside the button that hides it.
+                .toolbar { SidebarTools(state: state, width: sidebarSeen) }
+                // The last: a column takes its width from the outermost view alone.
+                .navigationSplitViewColumnWidth(min: sidebarWidth ?? SidebarRoom.sidebar.least, ideal: sidebarWidth ?? SidebarRoom.sidebar.ideal,
+                                              max: sidebarWidth ?? SidebarRoom.sidebar.most)
         } detail: {
             // An open chat brings its own terminal. Nothing here makes one or keeps one.
             Group {
@@ -75,7 +83,7 @@ struct PickerView: View {
                 }
         }
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
-                               placement: .sidebar, prompt: "Search Projects"))
+                               placement: .sidebar, prompt: "Search"))
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }

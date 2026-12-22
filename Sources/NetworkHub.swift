@@ -207,6 +207,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored var own: [UUID: OwnSwitches] = [:]
     /// The chats from the app's last run, and of conversations opened again, that have started nothing yet.
     @ObservationIgnored var revived: Set<UUID> = []
+    /// The chats that an older version left, of which only the person knows whether Block Internet was on (`PickerState.olderChat`).
+    /// Until they have said it, one that starts all the same starts with it.
+    var older: Set<UUID> = []
     /// The switches that wait for a running chat's reply to end (see `NetworkWait`). Its programs run on as `blocked` and
     /// `quiet` say, which is what every view shows of it.
     var waiting: [UUID: NetworkWait] = [:]
@@ -319,6 +322,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         waiting[chat] = nil
         allowed[chat] = nil
         told.remove(chat)
+        older.remove(chat)
         own[chat] = nil
         revived.remove(chat)
         tabs.remove(chat)

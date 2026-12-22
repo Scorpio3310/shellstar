@@ -137,6 +137,9 @@ final class ChatSessionController {
     /// The files the person took changes back from since the last message, by their paths in the project: the next
     /// message tells the harness, which would otherwise go on from the files as it left them (see `ChatRevert.told`).
     var untold: [String] = []
+    /// The servers that ended with its programs as something was switched on, and what that was. The harness is told with the
+    /// next message (`EndedServers`).
+    @ObservationIgnored var endedServers: (ports: [Int], what: String)?
     /// Which of the turns can be undone, and what their cards say of it (ChatUndo.swift).
     @ObservationIgnored let undo: ChatUndo
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
@@ -145,6 +148,8 @@ final class ChatSessionController {
     /// end for each. A turn that begins by itself, as a queued message's at a turn's end, leaves the column where the
     /// person reads, unless it keeps to its end.
     var sends = 0
+    /// How many of those were a message that waited already, sent on with Send Anyway: no words of the person's own.
+    @ObservationIgnored var passes = 0
     /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
     /// for it in the queue (see `submit`).
     @ObservationIgnored var opening = false
@@ -671,14 +676,15 @@ final class ChatSessionController {
         let engine = try await ready()
         guard mayGo(text, attachments) else { return }
         wrote(text)
-        let files = untold
+        let files = untold, servers = endedServers
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
             let given = Self.seen(try await brought(attachments), by: sight)
             try await pictured {
                 // What was undone until now: an undo made while the picture is taken is told with the next message.
                 let undone = undo.untold
-                let words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
+                var words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
+                if let servers { words = EndedServers.told(words, servers.ports, for: servers.what) }
                 try await engine.send(ChatUserMessage(text: words, attachments: given))
                 undo.told(undone.ids)
             }
@@ -687,6 +693,7 @@ final class ChatSessionController {
             throw error
         }
         untold.removeAll { files.contains($0) }
+        if servers != nil { endedServers = nil }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
         // The program was lost as the message went to it.
         if self.engine == nil, unfollowed != nil { giveBack() }

@@ -108,9 +108,13 @@ extension Tests {
         try draw("settings-letter", form(ShortcutRow(keeper: letter), 92))
         try draw("copied", page(ChatNoteView(note: ChatNote(level: .info, text: LooseFiles.words([("beans.txt", "beans 2.txt")])))))
 
-        // A new chat before its first message.
+        // A new chat before its first message, as the window has it: the question over the composer, and nothing under it, as
+        // a folder that is no project has no tasks to begin with (`ChatOpening`).
         let asking = OpenChat.still(folder: LooseChats.folder, model: "m", tool: "pi", mode: .new, phase: .running)
-        try draw("opening", page(ChatOpening(state: state, chat: asking, conversation: ChatSessionController(harness: "pi", folder: asking.folder, model: "m") { _ in FakeChatEngine(harness: "pi") })))
+        let empty = ChatSessionController(harness: "pi", folder: asking.folder, model: "m") { _ in FakeChatEngine(harness: "pi") }
+        empty.load(nil)
+        check(ChatDock.opens(empty, empty: true) && ChatOpening.question("Pi", folder: asking.folder) == "What do you want to ask?", "A new chat without a project begins with a question")
+        try draw("opening", page(ChatDock(state: state, chat: asking, conversation: empty, opens: true)))
 
         // The sheet.
         func sheeted(_ editor: GoOnEditor) -> some View {

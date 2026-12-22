@@ -1,10 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// Marks an item of the toolbar, so that it is known among the others: the chat's name, the engine's capsule, and the side
-/// pane's button, which is the last.
+/// Marks an item of the toolbar, so that it is known among the others: the chat's name, the engine's capsule, the side
+/// pane's button, which is the last, and what stands over the sidebar (`SidebarTools`).
 struct ToolbarMarker: NSViewRepresentable {
-    enum Kind { case title, engine, tools }
+    enum Kind { case title, engine, tools, sidebar }
     let kind: Kind
 
     final class Mark: NSView {
@@ -145,10 +145,10 @@ struct HeaderRoom: NSViewRepresentable {
             report(found)
             if !hidden.isEmpty { later() }
         }
-        /// The items that the toolbar has put into its menu.
+        /// The bar's own items, from the name on, that the toolbar has put into its menu. The sidebar's are its own affair.
         static func hidden(_ window: NSWindow) -> [NSToolbarItem] {
-            guard let toolbar = window.toolbar else { return [] }
-            return toolbar.items.filter { item in item.view.map { $0.window !== window } ?? false }
+            guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let first = toolbar.items.firstIndex(of: name) else { return [] }
+            return toolbar.items[first...].filter { item in item.view.map { $0.window !== window } ?? false }
         }
     }
 }

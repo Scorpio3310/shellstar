@@ -13,6 +13,9 @@ struct PickerView: View {
     @State private var sidebarGaveWay = false
     @Environment(\.browserHub) private var browserHub
     @Environment(\.networkHub) private var networkHub
+    @Environment(\.sidebarWidth) private var sidebarWidth
+    /// How wide the sidebar is now, for what stands over it.
+    @State private var sidebarSeen: CGFloat?
 
     private var selection: Binding<String?> {
         Binding(get: { state.listSelection }, set: { tag in
@@ -45,7 +48,12 @@ struct PickerView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $state.columns) {
             sidebar
-                .navigationSplitViewColumnWidth(min: SidebarRoom.sidebar.least, ideal: SidebarRoom.sidebar.ideal, max: SidebarRoom.sidebar.most)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarSeen = $0 }
+                // Over the list, beside the button that hides it.
+                .toolbar { if state.columns != .detailOnly { SidebarTools(state: state, width: sidebarSeen) } }
+                // The last: a column takes its width from the outermost view alone.
+                .navigationSplitViewColumnWidth(min: sidebarWidth ?? SidebarRoom.sidebar.least, ideal: sidebarWidth ?? SidebarRoom.sidebar.ideal,
+                                              max: sidebarWidth ?? SidebarRoom.sidebar.most)
         } detail: {
             // An open chat brings its own terminal. Nothing here makes one or keeps one.
             Group {
@@ -72,6 +80,8 @@ struct PickerView: View {
                 .navigationTitle(state.terminals.shown.map(SidebarWords.title) ?? state.selected?.name ?? "Projects")
                 .navigationSubtitle(ChatHeader.subtitle(state))
                 .toolbar {
+                    // The sidebar's bell and New Chat stand before the name while it is hidden.
+                    SidebarCorner(state: state)
                     if let chat = state.terminals.shown {
                         let hub = networkHub ?? state.network
                         HeaderToolbar(state: state, chat: chat,
@@ -85,7 +95,7 @@ struct PickerView: View {
                 .task(id: placeKey) { if let chat = state.terminals.shown { await state.places.look(chat.folder, state.services) } }
         }
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
-                               placement: .sidebar, prompt: "Search Projects"))
+                               placement: .sidebar, prompt: "Search"))
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
@@ -125,7 +135,7 @@ struct PickerView: View {
     private func headerRoom(_ chat: OpenChat) -> some View {
         // The name and what stands beside it change what there is to lay out.
         HeaderRoom(found: $found,
-                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly)")
+                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly ? state.callers : -1)")
     }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.

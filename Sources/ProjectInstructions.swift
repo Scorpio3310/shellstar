@@ -137,7 +137,7 @@ enum ProjectInstructions {
         let target = try written(path)
         let mode = (try? fm.attributesOfItem(atPath: target))?[.posixPermissions] as? NSNumber
         try Data(text.utf8).write(to: URL(fileURLWithPath: target), options: .atomic)
-        if let mode { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target) }
+        if let mode { try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target) } else { FileMask.open(URL(fileURLWithPath: target)) }
     }
     /// The file a write of `path` goes to: the path, or the file a link there leads to.
     static func written(_ path: String) throws -> String {

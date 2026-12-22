@@ -9,6 +9,7 @@ extension AcpHistory {
     static func opencode(_ session: String, at url: URL) -> [ChatEvent]? {
         guard OpenCodeStore.names(session) else { return nil }
         return Usage.consult(url) { database -> [ChatEvent]? in
+            if OpenCodeStore.holds(session, in: database) { return opencodeSecond(session, in: database) }
             let message = Histories.columns(of: "message", in: database), part = Histories.columns(of: "part", in: database)
             guard message.isSuperset(of: ["id", "session_id", "time_created", "data"]),
                   part.isSuperset(of: ["id", "message_id", "data"]) else { return nil }
@@ -61,5 +62,61 @@ extension AcpHistory {
             said()
             return built.end()
         }
+    }
+
+    /// The same from version 2's tables (OpenCode 2.6.6): `session_message` rows by their `seq`, a "user" one with its text,
+    /// an "assistant" one for each request to the model, with its parts in `session_part` by their `ordinal`, or in itself
+    /// where it was brought over from version 1; and an "idle" one as the turn ends, which says how.
+    private static func opencodeSecond(_ session: String, in database: OpaquePointer) -> [ChatEvent]? {
+        let parted = Histories.columns(of: "session_part", in: database).isSuperset(of: ["message_id", "ordinal", "data"])
+        let query = """
+            SELECT m.id, m.type, m.data, \(parted ? "p.data" : "NULL") FROM session_message m
+            \(parted ? "LEFT JOIN session_part p ON p.message_id = m.id" : "")
+            WHERE m.id IN (SELECT id FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT \(rows))
+            ORDER BY m.seq\(parted ? ", p.ordinal" : "")
+            """
+        guard let found = Histories.rows(database, query, [session], { row -> (id: String, type: String, data: String?, part: String?)? in
+            guard let id = Histories.text(row, 0), let type = Histories.text(row, 1) else { return nil }
+            return (id, type, Histories.text(row, 2), Histories.text(row, 3))
+        }) else { return nil }
+        var built = Builder("opencode"), current: String?, info: [String: Any]?
+        func add(_ piece: [String: Any]) {
+            switch piece["type"] as? String {
+            case "text": built.text(piece["text"] as? String)
+            case "reasoning": built.thinking(piece["text"] as? String)
+            case "tool":
+                guard let call = piece["id"] as? String, let name = piece["name"] as? String else { return }
+                let state = piece["state"] as? [String: Any], status = state?["status"] as? String
+                built.call(call, name: name, input: state?["input"])
+                let words = (state?["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+                if status == "completed" { built.result(call, output: words, failed: false) }
+                if status == "error" {
+                    built.result(call, output: (state?["error"] as? [String: Any])?["message"] as? String ?? words, failed: true)
+                }
+            default: break
+            }
+        }
+        for row in found {
+            if row.id != current {
+                current = row.id
+                info = row.data.flatMap(object)
+                switch row.type {
+                case "user":
+                    if info?["synthetic"] as? Bool != true { built.prompt(info?["text"] as? String ?? "") }
+                case "assistant":
+                    if let model = (info?["model"] as? [String: Any])?["id"] as? String, !model.isEmpty { built.model = model }
+                    for piece in info?["content"] as? [[String: Any]] ?? [] { add(piece) }
+                case "idle":
+                    // As the running chat has it, which version 2 also ends so when the person refuses a call.
+                    if info?["outcome"] as? String == "interrupted" { built.stopped() }
+                default: break
+                }
+                let time = info?["time"] as? [String: Any]
+                built.at(epoch: time?["created"] as? Double)
+                built.at(epoch: time?["completed"] as? Double)
+            }
+            if row.type == "assistant", let piece = row.part.flatMap(object) { add(piece) }
+        }
+        return built.end()
     }
 }

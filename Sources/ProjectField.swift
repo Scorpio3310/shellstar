@@ -8,6 +8,9 @@ import SwiftUI
 struct ProjectField {
     /// The chats without a project have no folder of the person's.
     var loose = false
+    /// The chat opens in a terminal, with what is written as the harness's first message. Its commands and its mode are
+    /// the harness's own there.
+    var terminal = false
     /// The panel of harness, model and engine is open.
     @Binding var choosing: Bool
     /// Return: the chat begins.
@@ -15,6 +18,10 @@ struct ProjectField {
 
     /// How many lines an empty field is tall, here and in a chat without a message.
     static let lines = 3
+    static func terminalHint(_ harness: String, _ fits: (String) -> Bool = { _ in true }) -> String {
+        let whole = "Write a task. \(harness) opens in its terminal with it"
+        return fits(whole) ? whole : "Write a task…"
+    }
 }
 
 /// The row under the text: Add Files, what the chat runs on, its mode, where it works, and Send.
@@ -40,7 +47,7 @@ struct ProjectFieldFoot: View {
     }
 
     var body: some View {
-        let mode = conversation.capabilities.modes ? conversation.permissionMode : nil
+        let mode = conversation.capabilities.modes && !field.terminal ? conversation.permissionMode : nil
         let branch = field.loose ? nil : state.repository.map(\.branch)
         let names = ProjectRunsButton.names(state)
         let room = width.map {

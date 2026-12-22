@@ -470,7 +470,7 @@ extension Tests {
         check(back?.help == "Show the chat beside the browser (⇧⌥⌘B)" && back?.press() == true && hub.expanded.isEmpty,
               "Then it is Show Chat Beside Browser, which gives the terminal its share back")
 
-        // The window's toolbar keeps the Browser button, and no longer has Expand Browser beside it.
+        // The window's toolbar keeps the side pane's button, and has no Expand Browser beside it.
         state.terminals.add(chat)
         state.show(chat)
         state.browsers.shown.insert(chat.id)
@@ -484,8 +484,8 @@ extension Tests {
         launcher.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
         let items = (launcher.toolbar?.items ?? []).map { [$0.label, $0.paletteLabel, $0.itemIdentifier.rawValue].joined(separator: " ") }
-        check(state.browserShown && items.contains { $0.contains("Browser") } && !items.contains { $0.contains("Expand") || $0.contains("Beside") },
-              "With the browser shown, the window's toolbar has the Browser button and not Expand Browser: \(items)")
+        check(state.browserShown && items.contains { $0.contains(SidePane.title) } && !items.contains { $0.contains("Expand") || $0.contains("Beside") },
+              "With the browser shown, the window's toolbar has the side pane's button and not Expand Browser: \(items)")
     }
 
     // MARK: Pictures
@@ -633,7 +633,7 @@ extension Tests {
             }
             NSGraphicsContext.restoreGraphicsState()
             let data = rep.representation(using: .png, properties: [:])!
-            precondition(data.count > 9000, "Blank preview")
+            if data.count <= 9000 { check(false, "The picture " + name + " is not blank: \(data.count) bytes") }
             try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
         }
 

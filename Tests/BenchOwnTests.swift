@@ -463,6 +463,8 @@ extension Tests {
         let fixed = try await turn(failure) { try files(project, ["src/a": "good\n", "src/new/b": "more\n"]) }
         let later = try await turn("And more.") { try files(project, ["src/later": "x\n"]) }
         check(chat.undo.changed(asked) == 0 && chat.undo.changed(fixed) == 2 && chat.undo.changed("nobody") == nil, "What is known of each turn")
+        check(chat.undo.opening([asked, first, fixed])?.id == chat.undo.turns[first]?.id && chat.undo.opening(["nobody", first]) == nil && chat.undo.opening([asked]) == nil,
+              "The files from before some turns are known only where nothing unknown came before the first picture")
 
         guard let kept = KeepTurn(chat, turn: fixed), let alone = KeepTurn(chat, turn: asked) else { return check(false, "The turns are there") }
         check(KeepTurn(chat, turn: "nobody") == nil && kept.words(.message) == "Mend a. It says bad." && kept.words(.chat) == "What is it?\n\nMend a. It says bad.", "A failure that went back belongs to what the person asked: \(kept.words(.chat))")
@@ -486,6 +488,20 @@ extension Tests {
         check(task.origin.harness == "claude" && drafts.get().first?.seconds != nil, "And knows where it came from")
         editor.begin(.chat)
         check(editor.words == "What is it?\n\nMend a. It says bad." && editor.start == .chat, "From the chat's first message on")
+
+        // A chat that goes on from its records: how the files were before its first message nobody knows.
+        let other = try files(base.appendingPathComponent("other"), ["a": "1\n"]), program = FakeChatEngine()
+        let resumed = ChatSessionController(harness: "claude", folder: other.path, model: "m", copies: keeper) { _ in program }
+        resumed.load(ChatHistory(turns: [ChatTurn(id: "old", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Long ago")))], stop: .endTurn)]))
+        try await resumed.send("Now")
+        _ = await until(.seconds(120)) { resumed.turns.count > 1 && resumed.busy }
+        try files(other, ["a": "2\n"])
+        await program.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until(.seconds(120)) { !resumed.busy }
+        let now = resumed.turns.last?.id ?? ""
+        _ = await resumed.undo.result(of: now)
+        check(resumed.undo.changed(now) == 1 && KeepTurn(resumed, turn: now)?.earlier == false && KeepTurn(resumed, turn: now)?.words(.chat) == "Long ago\n\nNow", "So a task of it can begin only before this message")
+        await resumed.end()
 
         // One whose pictures are gone is refused, and nothing is made.
         let none = alone.editor(title: "x", check: ProjectCheck(command: command), desk: desk)

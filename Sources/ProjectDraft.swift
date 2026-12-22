@@ -13,6 +13,10 @@ import Foundation
     /// The project that the arrow keys went to in the sidebar, by its folder: they go on through the list, and its field
     /// leaves them there. Every other way to a page is to write on it.
     @ObservationIgnored var passing: String?
+    /// The panel of harness, model and engine is open on the page.
+    var choosing = false { didSet { if choosing != oldValue { spot = nil } } }
+    /// Where the arrow keys are in it.
+    var spot: ProjectRuns.Spot?
     /// What the composers held when the app quit, until their projects' pages show.
     @ObservationIgnored fileprivate var before: [String: KeptComposer] = [:]
     /// What the settings folder has.
@@ -78,6 +82,26 @@ extension PickerState {
     }
     /// Whether a new chat of the selected project opens in a terminal, the window's or Terminal's.
     var opensInTerminal: Bool { chatPlace == .terminal || place(of: tool) == .terminal }
+
+    /// Whether the page's field can be written in: in the Chat view always, and for a chat that opens in a terminal where
+    /// the harness takes its first message as it starts.
+    var takesWords: Bool { ChatSurface.offered(tool) && (!opensInTerminal || !harness.first.isEmpty && !endsOptions) }
+    /// The project's launch options have a "--" of their own: what follows it may be a message already, and one more behind
+    /// it would be a second.
+    private var endsOptions: Bool { (try? LaunchOptions.words(optionsText))?.contains("--") == true }
+    /// Why what is written can't go along to a terminal. The words stay in the field.
+    var unsendable: String? {
+        guard let first = draft?.conversation?.firstMessage else { return nil }
+        if !takesWords { return "\(harness.name) takes no first message as it starts. What you wrote is still in the field." }
+        return ChatLaunch.first(first, for: tool) == nil ? "This message is too long to start \(harness.name) in its terminal with. Begin the chat and paste it there." : nil
+    }
+    /// What was written went along with the start of a chat in a terminal: the page's field is empty again, and the chat
+    /// has its name from it, as something was said there from the first moment.
+    func wentToTerminal(_ first: String, from draft: OpenChat, as started: OpenChat? = nil) {
+        draft.conversation?.draft = ""
+        draft.conversation?.attachments = []
+        if let started, let line = OpenChat.firstLine(first) { started.name(topic: line) }
+    }
 
     /// Return on the page: the chat begins with what its composer holds. With nothing written it begins empty, as New Chat
     /// does. What stands in the way is said, and the words stay in the field.
@@ -147,5 +171,22 @@ extension PickerState {
             // Not there yet. The next look finds the difference again.
             catch { if drafts.kept == next { drafts.kept = before } }
         }
+    }
+}
+
+extension ChatSessionController {
+    /// What the composer holds, as the first message of a chat in a terminal: a word of a command holds no picture and no
+    /// file, so they go as their paths, as a model that can't see gets them. Nil with nothing written.
+    var firstMessage: String? {
+        let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty || !attachments.isEmpty else { return nil }
+        var said = "", files: [String] = []
+        for part in ChatUserMessage(text: words, attachments: Self.seen(attachments, by: .blind)).parts {
+            switch part {
+            case .text(let text): said = text
+            case .image(let path), .file(let path): files.append(path)
+            }
+        }
+        return ClaudeStreamEngine.prompt(said, mentioning: files)
     }
 }

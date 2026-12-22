@@ -130,7 +130,7 @@ struct ChatConversationView: View {
                 }
                 // Where a chat without a project went on, at its end.
                 GoneOnLine(state: state, chat: chat).id("went")
-                if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
+                if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty, state.available(chat.folder) { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
             .padding(.horizontal, ChatColumn.margin).padding(.top, 20).padding(.bottom, 12)

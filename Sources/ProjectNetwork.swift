@@ -82,6 +82,9 @@ struct NetworkKeychain: NetworkVault {
     static var vault: (any NetworkVault)?
 
     enum Reading: Equatable { case reading, read, refused }
+    /// Whether what was said of a project is in the vault: it is, it is on its way there (macOS may be asking the person), or the
+    /// vault did not take it and it counts until the app quits.
+    enum Keeping: Equatable { case kept, waiting, unkept }
     private(set) var reading = Reading.reading
     private var sure: [String: ProjectNetwork] = [:]
     private var copy: [String: ProjectNetwork] = [:]
@@ -94,7 +97,15 @@ struct NetworkKeychain: NetworkVault {
     @ObservationIgnored private var pending: [(String, (inout ProjectNetwork) -> Void)] = []
     @ObservationIgnored private var early: [String: ProjectNetwork] = [:]
     /// The vault refused to take a list. macOS may have asked the person, and would at each change, so it isn't tried again.
-    @ObservationIgnored private var refuses = false
+    private var refuses = false
+    /// What the vault is known to hold.
+    private var stored: [String: ProjectNetwork] = [:]
+    /// The vault's calls wait as long as a dialog of macOS's stays open: not on the main thread, and not on one that other work
+    /// is short of meanwhile.
+    @ObservationIgnored private let queue = DispatchQueue(label: "Projects' network vault", qos: .userInitiated)
+    private nonisolated static func away<T: Sendable>(_ queue: DispatchQueue, _ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { done in queue.async { done.resume(returning: work()) } }
+    }
     @ObservationIgnored private var writing: Task<Void, Never>?
 
     init(_ store: Store, vault: (any NetworkVault)? = NetworkBook.vault) {
@@ -102,8 +113,8 @@ struct NetworkKeychain: NetworkVault {
         self.vault = vault
         copy = Self.read(store.file(Self.file))
         guard let vault else { reading = .read; return }
-        first = Task { [weak self] in
-            let word = await Task.detached { vault.read() }.value
+        first = Task { [weak self, queue] in
+            let word = await Self.away(queue) { vault.read() }
             self?.heard(word)
         }
     }
@@ -115,6 +126,7 @@ struct NetworkKeychain: NetworkVault {
         case .refused: reading = .refused
         case .holds(let data):
             guard let found = Self.decode(data) else { reading = .refused; return }
+            stored = found
             sure = found.merging(early) { there, _ in there }
             reading = .read
             // What the person said meanwhile is said of what was there.
@@ -140,6 +152,13 @@ struct NetworkKeychain: NetworkVault {
         if let sure = sure[path] { return (sure, false) }
         guard let copy = copy[path], !copy.isEmpty else { return nil }
         return (copy.closing, reading != .reading)
+    }
+    /// Whether what counts for a site in a folder's project is stored.
+    func keeping(_ site: String, in folder: String) -> Keeping {
+        let path = sure[folder] == nil ? ProjectInstructions.owner(folder) : folder
+        func word(_ all: [String: ProjectNetwork]) -> OwnSite? { all[path]?.list.first { $0.name == site } }
+        guard let said = word(sure), said != word(stored) else { return .kept }
+        return refuses ? .unkept : .waiting
     }
     /// The whole of a doubted one, to be looked at: nothing goes by it.
     func doubted(_ folder: String) -> ProjectNetwork? {
@@ -191,15 +210,17 @@ struct NetworkKeychain: NetworkVault {
 
     private func write() {
         let vault = vault, store = store, before = writing, first = first
-        writing = Task { [weak self] in
+        writing = Task { [weak self, queue] in
             await before?.value
             // The other projects' in the vault are to stay in it, so they are read first.
             await first?.value
             guard let (sure, copy, refused) = self.map({ ($0.sure, $0.copy, $0.refuses) }) else { return }
-            let (kept, filed) = await Task.detached {
-                (refused || (vault.map { $0.write(sure.isEmpty ? nil : Self.encode(sure)) } ?? true),
-                 (try? store.keep(networkSites: copy.isEmpty ? nil : Self.encode(copy))) != nil)
-            }.value
+            let (kept, filed) = await Self.away(queue) {
+                // The copy first: when the app quits while the vault still waits for the person, what it closes isn't lost.
+                let filed = (try? store.keep(networkSites: copy.isEmpty ? nil : Self.encode(copy))) != nil
+                return (refused || (vault.map { $0.write(sure.isEmpty ? nil : Self.encode(sure)) } ?? true), filed)
+            }
+            if kept, !refused { self?.stored = sure }
             if !kept {
                 self?.refuses = true
                 self?.trouble("The Keychain did not take this project’s network settings. They count until \(appName) quits.")

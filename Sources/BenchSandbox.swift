@@ -266,8 +266,9 @@ enum BenchSandbox {
     /// The profile a harness runs under. It reads anything but the benchmark's other copies and the suites' hidden
     /// tests and solutions; it writes only to its copy, its temporary folder, its own home folders and `outside`, the
     /// files the engine's launcher writes for it; it opens no app, sends no Apple event, and reaches only the engine's
-    /// port on this Mac. Without a port it reaches nothing.
-    static func agentProfile(cell: Cell, port: Int?, hidden: [URL], outside: [String] = [], root: URL = BenchSandbox.root,
+    /// port on this Mac. Without a port it reaches nothing. `own` is the port of a server that the harness works through
+    /// and the run starts itself (see `BenchHarness.served`), which it reaches too.
+    static func agentProfile(cell: Cell, port: Int?, own server: Int? = nil, hidden: [URL], outside: [String] = [], root: URL = BenchSandbox.root,
                              personal: [String] = personal, with helpers: [String] = helpers) throws -> String {
         let work = try quoted(real(cell.work.path)), temporary = try quoted(real(cell.temporary.path)), own = try quoted(real(cell.home.path))
         // A file that is not there yet is named by where it will be: its folder resolved, as the sandbox resolves it.
@@ -279,7 +280,7 @@ enum BenchSandbox {
             "; Written by \(appName)'s Harness Benchmark for one run. Reads are allowed, but for the other runs' copies and",
             "; the hidden tests; writes only to this run's copy, its temporary folder and its own home folders, and to the",
             "; files the engine's launcher writes for the harness; no app is opened and no Apple event sent; the network",
-            "; only to the engine's port on this Mac.",
+            "; only to the engine's port on this Mac" + (server == nil ? "." : ", and to the port of the harness's own server."),
             "(allow default)",
             "(deny file-write*)",
             "(allow file-write*",
@@ -306,7 +307,9 @@ enum BenchSandbox {
             "(deny appleevent-send)",
             "(deny network*)",
         ] + helpers
-        if let port, (1 ... 65535).contains(port) { lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))") }
+        for port in [port, server].compactMap(\.self) where (1 ... 65535).contains(port) {
+            lines.append("(allow network-outbound (remote ip \"localhost:\(port)\"))")
+        }
         lines += ["(allow network-bind (local ip \"localhost:*\"))", "(allow network-inbound (local ip \"localhost:*\"))"]
         return lines.joined(separator: "\n") + "\n"
     }

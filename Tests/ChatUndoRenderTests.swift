@@ -111,7 +111,24 @@ extension Tests {
         let mixed = undoTurn(same(three) + [lock, made]), lots = undoTurn((1 ... 60).map { (number: Int) in undoFile("dist/chunk-\(number).js", number, 0) })
         let never = undoTurn([], aside: [UndoAside(shown: ".env", why: .secret), UndoAside(shown: "vendor/lib", why: .repository)])
         let both = ChatUndo.told(ChatRevert.told("Go on.", files: ["src/lib/codes.ts"]), undone: ["a"], redone: ["b", "c"])
+        // A turn that can't be undone, and one whose last picture is still being taken.
+        var late = undoTurn((1 ... 200).map { undoFile("src/generated/f\($0).ts", 1, 1) })
+        (late.missing, late.count, late.added, late.removed) = (.late, 2_001, 2_001, 2_001)
+        var unknown = undoTurn([])
+        unknown.missing = .space
+        var cut = ask
+        cut.plan.files = same(three) + [lock, made]
+        cut.plan.turn.cut = true
+        func preparing(_ files: [DiffModel]) -> ChatTurnChanges { ChatTurnChanges(files, nil, folder: folder, preparing: true) }
         states += [
+            ("cant-many", 460, page { card(changes([], late), review: false) }),
+            ("cant-unknown", 460, page { card(changes([], unknown), review: false) }),
+            ("cant-edited", 460, page { card(changes(three, unknown)) }),
+            ("cant-narrow", 300, page { card(changes(one, unknown)) }),
+            ("preparing", 460, page { card(preparing(three)) }),
+            ("preparing-one", 460, page { card(preparing(one)) }),
+            ("preparing-narrow", 300, page { card(preparing(three)) }),
+            ("sheet-after-a-cut", nil, sheet(cut)),
             ("more-turn-at-work", 460, page { card(changes(one, undoTurn(same(one)), busy: true)) }),
             ("more-switched-branch", 460, page { card(changes(three, switched)) }),
             ("more-refused", 460, page { card(changes(three, turn, trouble: UndoReason.elsewhere.words)) }),

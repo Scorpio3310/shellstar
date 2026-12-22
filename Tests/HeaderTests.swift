@@ -312,8 +312,12 @@ extension Tests {
         // Pressed while the engine stays as it is: "Checking…" with a spinner while it is asked again, and a moment after.
         answers.set([Catalog(state: .auth)])
         check(button("Reload")?.press() == true, "Reload can be pressed")
-        try await settled()
-        found = elements(window)
+        // Looked for at once and again, as on a slow Mac that moment is over before the window has settled.
+        for _ in 0 ..< 100 {
+            found = elements(window)
+            if button("Checking…") != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let checking = button("Checking…")
         check(checking?.enabled == false && button("Reload") == nil && checking?.help == "Asking oMLX again…",
               "Pressed, Reload says that the engine is being asked again, and cannot be pressed meanwhile")

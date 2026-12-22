@@ -176,7 +176,7 @@ struct BenchTasksView: View {
                 if result.suite.own {
                     OwnResultNote(result: result)
                     if let origins { quiet(origins) }
-                } else if let best = BenchBest.of(result) {
+                } else if let best = BenchBest.kept(result) {
                     Text(best.line).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                     if !best.note.isEmpty, !tight { quiet(best.note) }
                 }

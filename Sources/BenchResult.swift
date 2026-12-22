@@ -736,6 +736,8 @@ enum BenchStats {
     static func wordsOnly(_ run: BenchRun) -> Bool { run.outcome == .failed && run.tools.calls == 0 && run.diff?.files == 0 }
     /// Whether the engine broke the reply off at a tool call that nobody could read, as oMLX says it.
     static func unread(_ run: BenchRun) -> Bool { run.error?.lowercased().contains("unrecoverable tool call") == true }
+    /// How a run's error begins where the engine broke the reply off, for whatever reason. The engine's own words follow.
+    static let brokenOff = "The engine broke off the model's reply: "
 
     /// Why a run did not pass, in the words a person choosing a harness uses. In the order they are told.
     enum Failure: String, CaseIterable, Sendable {
@@ -746,6 +748,7 @@ enum BenchStats {
         case broke = "broke what worked"
         case words = "never used a tool"
         case unread = "unreadable tool call"
+        case brokenOff = "reply broken off by the engine"
         case gaveUp = "changed nothing"
         case tools = "tool errors"
         case wrong = "wrong fix"
@@ -756,6 +759,7 @@ enum BenchStats {
         if [.failed, .crashed].contains(run.outcome) {
             if cutOff(run).is { return .cut }
             if unread(run) { return .unread }
+            if run.error?.hasPrefix(brokenOff) == true { return .brokenOff }
         }
         switch run.outcome {
         case .passed, .infra: return nil
@@ -1892,7 +1896,7 @@ enum BenchAdvisor {
             + [advice(result.setup.engine, result.engineVersions, "The")].compactMap { $0 }
     }
 
-    private static func stale(_ result: BenchResult, installed: [String: String]) -> [BenchAdvice] {
+    static func stale(_ result: BenchResult, installed: [String: String]) -> [BenchAdvice] {
         var advice: [BenchAdvice] = []
         for harness in result.harnesses {
             guard let then = result.versions(of: harness.id).last?.version ?? harness.version, let now = installed[harness.id], now != then else { continue }

@@ -538,7 +538,7 @@ final class BenchWindowModel {
     }
     /// What changed since a result, for its row in the history: nil when nothing did.
     func changed(_ result: BenchResult) -> String? {
-        let stale = BenchAdvisor.advise(result, installed: installed).filter { $0.kind == .stale }
+        let stale = (BenchAdvisor.stale(result, installed: installed) + BenchAdvisor.comparability(result, installed: installed)).filter { $0.kind == .stale }
         return stale.isEmpty ? nil : stale.map(\.text).joined(separator: " ")
     }
     static func savePanel(_ text: String, _ name: String, _ type: UTType) {
@@ -1056,7 +1056,7 @@ struct BenchResultView: View {
     }
 
     var body: some View {
-        let advice = BenchAdvisor.advise(result, installed: installed)
+        let advice = BenchReading.keep("advice", of: result, installed: installed) { BenchAdvisor.advise(result, installed: installed) }
         let rows = BenchSummary.make(result, model: model).map(BenchRow.init).sorted(using: order)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {

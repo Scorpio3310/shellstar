@@ -306,6 +306,17 @@ extension Tests {
               && said["py-stockroom-group-by pi"] == "The engine ran out of memory." && said["py-stockroom-transfer-drift opencode"] == "Changed 2 files, and none of the 11 hidden tests for it pass."
               && said["ts-ledger-yen opencode"]?.hasSuffix("hanged nothing.") == true,
               "A real 4B's eight failed runs each say why: \(said.sorted { $0.key < $1.key }.map(\.value).joined(separator: " "))")
+        // And two easy tasks, with the build that keeps what a run leaves: out of time, broken off by the engine twice, and a wrong fix.
+        let easy = try BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-classic-4b.json")))
+        let why = Dictionary(easy.runs.map { ("\($0.task) \($0.harness)", $0) }, uniquingKeysWith: { $1 })
+        check(why["sh-pipeline claude"].flatMap(BenchWhy.line) == "Ran out of time after 10 min, with nothing changed."
+              && why["py-paginate pi"].flatMap(BenchWhy.line) == "It wrote a tool call that nobody could read, and the engine broke it off." && why["py-paginate pi"].flatMap(BenchWhy.beside) == nil
+              && why["py-paginate claude"].flatMap(BenchWhy.line) == "The engine broke off its reply, before it changed anything."
+              && why["py-paginate claude"].flatMap(BenchWhy.beside)?.hasPrefix("It said: API Error: Server error mid-response.") == true
+              && why["sh-pipeline pi"].flatMap(BenchWhy.line) != nil && why["sh-pipeline pi"].flatMap(BenchWhy.failing)?.0.isEmpty == false,
+              "What really went wrong in four runs of a 4B is told apart: \(why.sorted { $0.key < $1.key }.map { (BenchWhy.line($0.value) ?? "") + " " + (BenchWhy.beside($0.value) ?? "") }.joined(separator: " | "))")
+        check(BenchStats.failures(easy.runs).map(\.0).contains(.brokenOff) && BenchStats.failures(easy.runs).map(\.0).contains(.unread) && BenchStats.failures(easy.runs).map(\.0).contains(.limit),
+              "Each has a reason of its own: \(BenchStats.failures(easy.runs).map { "\($0.1) \($0.0.rawValue)" }.joined(separator: ", "))")
     }
 
     /// A result with one letter for each run, by model, task and harness: P solved, F failed, C the harness crashed.
@@ -430,6 +441,12 @@ extension Tests {
         let level = BenchBest.of(pairs)
         pairs.runs.removeAll { $0.task == "t11" && $0.model == "b-35B" }
         let partial = BenchBest.of(pairs)
+        // What a view reads is worked out once, and anew when the result has changed.
+        let before = BenchReading.made, again = (BenchBest.kept(pairs), BenchBest.kept(pairs)), once = BenchReading.made - before
+        var fewer = pairs
+        fewer.runs.removeLast()
+        let changed = BenchBest.kept(fewer)
+        check(again.0 == partial && again.1 == partial && once == 1 && changed == BenchBest.of(fewer) && BenchReading.made - before == 2, "The best line is worked out once for each state of a result")
         var own = pairs
         own.suite = .init(id: "own", version: 1, title: "My Tasks", tasks: tasks)
         check(level?.line == "Three pairs of model and harness solved all 11 tasks." && level?.note == "a-4B with Pi, a-4B with Codex and b-35B with Codex. b-35B with Pi is too close to call."

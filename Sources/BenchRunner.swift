@@ -1109,7 +1109,7 @@ struct BenchRunner: Sendable {
         // The engine broke off the last reply, most often as it couldn't read a tool call the model wrote. The harness ended
         // on that, and did not crash.
         if trace.failed, requests?.last(where: { BenchProxy.generating.contains($0.path) })?.broken == true {
-            return (.failed, "The engine broke off the model's reply: " + (said ?? "it gave no reason."))
+            return (.failed, BenchStats.brokenOff + (said ?? "it gave no reason."))
         }
         if trace.failed || !trace.finished || ending.status != 0 {
             // What the harness said last, where its trace says nothing: most often why it stopped.

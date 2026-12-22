@@ -234,9 +234,43 @@ struct BenchTasksLayout: Equatable {
     func width(columns: Int) -> CGFloat { name + cell * CGFloat(columns) }
 }
 
+/// What a result says, worked out once for as long as it stays as it is. The tests for chance behind it deal the runs out
+/// thousands of times, and a view is drawn at every key and every move of the mouse.
+@MainActor
+enum BenchReading {
+    private static var readings: [String: (mark: Int, value: Any)] = [:]
+    /// How often something was worked out anew, for the checks.
+    private(set) static var made = 0
+
+    static func keep<Value>(_ what: String, of result: BenchResult, installed: [String: String] = [:], _ make: () -> Value) -> Value {
+        var hasher = Hasher()
+        hasher.combine(result.state)
+        hasher.combine(installed)
+        for run in result.runs {
+            hasher.combine(run.task)
+            hasher.combine(run.harness)
+            hasher.combine(run.model)
+            hasher.combine(run.repeat)
+            hasher.combine(run.outcome)
+            hasher.combine(run.wall)
+        }
+        let key = what + "|" + result.id, mark = hasher.finalize()
+        if let kept = readings[key], kept.mark == mark, let value = kept.value as? Value { return value }
+        // A window shows one result at a time: a few are enough to go back and forth.
+        if readings.count > 12 { readings = [:] }
+        let value = make()
+        made += 1
+        readings[key] = (mark, value)
+        return value
+    }
+}
+
 /// Who did best, in a line that is true: of the pairs that ran every task, ties named, and nobody called the best that the
 /// tasks can't tell from the others.
 struct BenchBest: Equatable {
+    /// The line for a view, worked out once: see `BenchReading`.
+    @MainActor static func kept(_ result: BenchResult) -> BenchBest? { BenchReading.keep("best", of: result) { of(result) } }
+
     var line: String
     var note: String
 

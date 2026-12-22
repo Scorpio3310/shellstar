@@ -313,7 +313,7 @@ struct NetworkPage: View {
                 Divider().padding(.leading, 12)
             }
             control(NetworkWords.skip,
-                    NetworkWords.skip(on: runs.quiet, wait: wanted.quiet == runs.quiet ? nil : wait, blocked: wanted.blocked && place == nil, harness: chat.tool, name: chat.harness.name),
+                    NetworkWords.skip(on: runs.quiet, wait: wanted.quiet == runs.quiet ? nil : wait, blocked: runs.blocked && place == nil, harness: chat.tool, name: chat.harness.name),
                     help: NetworkWords.skipHelp, on: wanted.quiet, waits: wanted.quiet != runs.quiet) {
                 hub.change(id, blocked: wanted.blocked, quiet: $0)
             }

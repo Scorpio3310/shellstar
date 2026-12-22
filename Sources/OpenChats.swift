@@ -229,7 +229,7 @@ final class OpenChats {
         mix(chat)
         if notifies { effects.prepare() }
         // One that moves once its reply has ended leaves the person where they are by then.
-        if chat.moving == nil || shownID == chat.id { show(chat, focus: true) }
+        if chat.moving == nil && !chat.aside || shownID == chat.id { show(chat, focus: true) }
         startSoon(chat)
     }
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown

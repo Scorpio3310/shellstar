@@ -145,6 +145,8 @@ extension PickerState {
             _ = await finished(within: .seconds(5))
             guard network.waiting[id] == wait, !replies() else { return }
             let place = path, aside = terminals.shownID != id
+            chat.aside = aside
+            defer { chat.aside = false }
             startAgain(chat, with: wait.switches)
             if aside { goBack(to: place) }
             _ = await finished(within: .seconds(5))

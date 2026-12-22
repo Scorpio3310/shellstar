@@ -1645,7 +1645,8 @@ struct Tests {
         for item in fleeting { try fm.removeItem(at: item) }
         check(fading.path == fleeting[1].path && fading.available(fading.path) && fading.enabled(.newChat) && fading.enabled(.showInFinder),
               "A folder that has just gone is not known to be missing yet")
-        await send("o", to: fading)
+        fading.perform(.showInFinder)
+        await fading.settled()
         check(fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path) && !fading.enabled(.showInFinder),
               "Show in Finder for a folder that has vanished says so and marks the folder")
         fading.select(Project(path: fleeting[0].path))
@@ -1653,8 +1654,8 @@ struct Tests {
         check(started == 0 && left == 0 && fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path)
               && !fading.enabled(.newChat), "A launch for a folder that has vanished starts nothing, says so and marks the folder")
         fading.notice = ""
-        let ignored = [await send("c", to: fading), await send("o", to: fading)]
-        check(ignored == [true, true] && started == 0 && left == 0 && fading.notice.isEmpty,
+        for command in [Command.continueChat, .showInFinder] { fading.perform(command); await fading.settled() }
+        check(started == 0 && left == 0 && fading.notice.isEmpty,
               "Continue and Show in Finder are not tried on a folder that is marked as missing")
 
         // The Terminal menu changes the shared files through its own helper process.
@@ -1804,9 +1805,9 @@ struct Tests {
         check(!([.newChat, .continueChat, .resume] as [Command]).contains(where: picker.enabled) && picker.enabled(.changeModel)
               && picker.enabled(.openFolder), "Without oMLX no chat can start")
         picker.notice = ""
-        let offline = [await send("r"), await send("c")]
-        check(offline == [true, true] && picker.screen == .projects && commands.count == 7 && picker.catalog.state == .offline
-              && picker.notice.isEmpty, "R and C do nothing without oMLX, like the menu commands they stand for")
+        for command in [Command.resume, .continueChat] { await menu(command) }
+        check(picker.screen == .projects && commands.count == 7 && picker.catalog.state == .offline
+              && picker.notice.isEmpty, "Resume and Continue do nothing without oMLX")
         picker.apply(result)
         picker.fallbackTool = "openclaw"
         check(picker.enabled(.newChat) && !picker.enabled(.continueChat) && picker.enabled(.resume) && !picker.chats.isEmpty
@@ -1840,8 +1841,7 @@ struct Tests {
         var settingsOpened = 0
         picker.openSettings = { settingsOpened += 1 }
         picker.perform(.settings)
-        await send(",")
-        check(settingsOpened == 2, "Settings opens from the menu and from the comma key")
+        check(settingsOpened == 1, "Settings opens from the menu")
         picker.perform(.newChat)
         picker.perform(.continueChat)
         await picker.settled()
@@ -1850,7 +1850,7 @@ struct Tests {
         check(picker.screen == .chats, "Resume from the menu lists the chats")
         picker.show(.projects)
 
-        // Removing a project can be undone from Edit > Undo, the Undo link and U.
+        // Removing a project can be undone from Edit > Undo and the Undo link.
         picker.select(Project(path: other.path))
         picker.perform(.remove)
         await picker.settled()
@@ -1862,9 +1862,10 @@ struct Tests {
               && !picker.undoManager.canUndo, "Edit > Undo restores the project and its pin")
         picker.perform(.remove)
         await picker.settled()
-        await send("u")
+        picker.undo()
+        await picker.settled()
         check(picker.projects.contains { $0.path == other.path } && !picker.undoManager.canUndo && picker.notice.isEmpty,
-              "U restores it too, and leaves nothing to undo twice")
+              "The Undo link restores it too, and leaves nothing to undo twice")
 
         // Open in an editor: the one named in the config, else the first that is installed.
         check(Editor.choose("Nova", installed: { _ in false }) == "Nova" && Editor.choose("/Apps/My Editor.app", installed: { _ in true })
@@ -1878,14 +1879,13 @@ struct Tests {
               && Editor.name(".app") == ".app", "The command is titled with the editor's name, not its path")
         picker.select(Project(path: project.path))
         check(picker.editor == "Zed" && picker.title(.editor) == "Open in Zed" && picker.enabled(.editor), "The one installed editor is offered")
-        picker.perform(.editor)
-        await send("e")
-        check(opened.get() == [[project.path, "Zed"], [project.path, "Zed"]] && picker.notice.isEmpty && commands.count == 8,
-              "The menu and the E key open the project in the editor, and start no chat")
+        await menu(.editor)
+        check(opened.get() == [[project.path, "Zed"]] && picker.notice.isEmpty && commands.count == 8,
+              "The menu opens the project in the editor, and starts no chat")
         try "TOOL=\"claude\"\nEDITOR_APP=\"Visual Studio Code\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
         await picker.sync()
         editorWorks.set(false)
-        await send("e")
+        await menu(.editor)
         check(picker.title(.editor) == "Open in Visual Studio Code" && opened.get().last == [project.path, "Visual Studio Code"]
               && picker.notice.contains("Visual Studio Code") && picker.notice.contains("EDITOR_APP"),
               "EDITOR_APP is read from the config, and an editor that does not open is named")
@@ -1896,13 +1896,8 @@ struct Tests {
             .write(to: quoted.file("config"), atomically: true, encoding: .utf8)
         check(quoted.config == ["TOOL": "codex", "MODEL": "plain", "EDITOR_APP": "My $HOME/Editor", "OMLX_CLI": home + "/bin/omlx-cli"],
               "A value in single quotes is read as the shell reads it: without the quotes, and with $HOME left as written")
-        picker.searching = true
         await send("e")
-        picker.searching = false
-        picker.show(.models)
-        await send("e")
-        picker.show(.projects)
-        check(opened.get().count == 3, "E typed into a search or over a sheet opens nothing")
+        check(opened.get().count == 2, "An E that is typed opens nothing")
         let bare = PickerState(store: Store(temp.appendingPathComponent("bare")), handoff: { _ in }, chats: { _ in [] },
                                fetch: { _, _ in result }, services: inert)
         bare.catalog = result

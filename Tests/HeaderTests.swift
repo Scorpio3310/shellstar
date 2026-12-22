@@ -363,9 +363,18 @@ extension Tests {
         state.select(state.projects[0])
         try await settled()
         found = elements(window)
-        check(window.title == name && window.subtitle.isEmpty && !tools.contains(where: labels().contains)
-              && part("oMLX status")?.value == "Not running" && button("Start oMLX") != nil,
-              "With no chat shown the title and subtitle are as before, no tools, and the capsule while the engine is stopped")
+        check(window.title == name && window.subtitle == "The folder isn’t there" && !tools.contains(where: labels().contains)
+              && button("Look Again") != nil && button("Start oMLX") == nil,
+              "With no chat shown there are no tools, and a project whose folder is gone says so in the subtitle and on its page: \(window.subtitle)")
+        let there = root.appendingPathComponent("shop")
+        try fm.createDirectory(at: there, withIntermediateDirectories: true)
+        state.projects = [Project(path: there.path, time: 1_700_000_000)]
+        state.select(state.projects[0])
+        try await settled()
+        found = elements(window)
+        check(window.title == "shop" && window.subtitle == shortened(there.path) && !tools.contains(where: labels().contains)
+              && part("oMLX status") == nil && button("Start oMLX") != nil,
+              "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }
 

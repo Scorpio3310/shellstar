@@ -54,6 +54,9 @@ extension Tests {
               "A model that is too small for the harness is grey and says who needs what")
         check(claude.models[2].cloud && claude.models[2].note == "in the cloud" && !claude.models[2].loaded, "A model in the cloud says so in the list")
 
+        catalog.models[0].traits.vision = false
+        let blind = ProjectRuns(harnesses: known, chosen: "claude", used: [], model: catalog.models[0], catalog: catalog, engine: "oMLX")
+        check(blind.models[0].blind && blind.models[0].about.contains("Can't see pictures") && !claude.models[0].blind, "A model that can't see pictures has the sign for it")
         catalog.models[1].blocked = false
         let pi = ProjectRuns(harnesses: known, chosen: "pi", used: [], model: catalog.models[1], catalog: catalog, engine: "oMLX")
         let rows = pi.harnesses.flatMap(\.rows)
@@ -119,6 +122,8 @@ extension Tests {
     private static func pageRoom() {
         func room(_ width: CGFloat) -> ProjectFieldFoot.Room { .of(width, runs: 240, mode: 110, symbol: 42, branch: 70) }
         check(room(700) == .whole && room(480) == .short && room(380) == .least, "In a narrow field the mode gives up its name first, then the engine its own")
+        check(ChatSlashMenuView.tall(900, in: .infinity) == ChatSlashMenuView.tallest && ChatSlashMenuView.tall(100, in: .infinity) == 100
+              && ChatSlashMenuView.tall(900, in: 270) == 238 && ChatSlashMenuView.tall(900, in: 40) == 90, "A list that hangs down from the field ends with the page, and shows three rows at least")
         let ages: [(TimeInterval, String)] = [(30, "now"), (240, "4 min"), (10_800, "3 h"), (172_800, "2 d"), (3_456_000, "5 wk"), (69_120_000, "2 y")]
         for (ago, words) in ages {
             check(ProjectAge.words(now.addingTimeInterval(-ago), now: now) == words, "How long ago a chat was used is a number and a word: \(words)")
@@ -262,6 +267,17 @@ extension Tests {
         state.begin(empty)
         await state.settled()
         check(state.terminals.chats.count == 2 && state.terminals.shown === empty && empty.conversation?.turns.isEmpty == true, "Return with nothing written begins one empty chat, also when it is pressed twice")
+        // A chat without a message has the page's things to begin with, once its folder was read.
+        try #"{"scripts":{"test":"vitest"}}"#.write(toFile: mac.path("shop") + "/package.json", atomically: true, encoding: .utf8)
+        _ = await soon { empty.conversation?.active == true }
+        check(ChatDock.opens(empty.conversation!, empty: true) && !ChatDock.opens(conversation, empty: false), "A new chat looks as the page does, until something stands in it")
+        let host = NSHostingView(rootView: ChatOpening(state: state, chat: empty, conversation: empty.conversation!).frame(width: 600))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        check(await soon { host.layoutSubtreeIfNeeded(); return host.fittingSize.height >= 60 }, "and shows what one can begin with there: \(host.fittingSize.height)")
+        window.contentView = nil
+        window.close()
         // New Chat leaves the words where they are.
         mac.open("site")
         state.perform(.newChat)
@@ -342,6 +358,18 @@ extension Tests {
         check(left.state.terminals.chats.isEmpty && left.engines.isEmpty, "Whoever goes to another project meanwhile takes that back")
         left.open("shop")
         check(left.words == "Run the tests", "and the words are still there")
+        // Another folder that is dropped on the app to start a chat takes the place of the one that waits.
+        left.answers.set(.checking)
+        left.state.catalog = Catalog(state: .checking)
+        left.state.begin(left.state.draft!)
+        left.state.open([URL(fileURLWithPath: left.path("site"))], launch: true)
+        left.answers.set(.ready)
+        await left.state.refresh()
+        await left.state.settled()
+        check(await soon { left.state.terminals.chats.count == 1 } && left.state.terminals.shown?.folder == left.path("site")
+              && left.state.terminals.shown?.conversation?.draft.isEmpty == true, "A folder dropped on the app begins its own chat, not the one that waited")
+        left.open("shop")
+        check(left.words == "Run the tests", "whose words stay in their project")
         await left.end()
 
         // Nothing that would start the program starts it outside the window.

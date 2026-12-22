@@ -705,7 +705,7 @@ struct Tests {
                 NSGraphicsContext.restoreGraphicsState()
             }
             let data = rep.representation(using: .png, properties: [:])!
-            precondition(data.count > 9000, "Blank preview")
+            if data.count <= 9000 { check(false, "The picture " + name + " is not blank: \(data.count) bytes") }
             try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
             if name.hasPrefix("Projects") {
                 func visibleRows() -> Int? { children(output).compactMap { $0 as? NSOutlineView }.first?.numberOfRows }

@@ -21,7 +21,8 @@ extension OpenChat {
         guard !over else { return false }
         // A first message that waits for the engine has begun no reply (see ChatTurns.swift).
         if let conversation { return conversation.busy || conversation.opening && conversation.held == nil }
-        return running && ContextPanel.busy(activity)
+        // One that has not worked on a turn in this run writes none: it may ask whether the folder is trusted.
+        return running && ContextPanel.busy(activity) && worked
     }
     /// Whether one may be, as far as anyone can tell: the person has written to a harness that says nothing of its turns
     /// in its terminal.
@@ -149,7 +150,7 @@ extension OpenChat {
     /// is shown: it says them again, and nothing is sent (see `ChatSessionController.asleep`). Not while another program
     /// has the conversation open: the chat says where instead, and stays as it is.
     func wakeInChat() {
-        guard let controller = conversation, controller.asleep, let id = controller.session else { return }
+        guard let controller = conversation, controller.asleep, let id = controller.session, chatMode.asksFirst?(self) != true else { return }
         if let writer = chatMode.writing?(self, id) { return controller.note(writer) }
         controller.wake()
     }

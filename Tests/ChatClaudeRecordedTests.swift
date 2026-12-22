@@ -739,6 +739,13 @@ extension Tests {
         try await engine.respond(to: asked?.id ?? "", with: .once)
         await log.settle(.milliseconds(200))
         check(log.chat.session.status == .idle && !log.chat.turns.contains { $0.stop == nil }, "And once it is answered nothing holds the chat: \(how(log))")
+        claude.say(#"{"type":"control_request","request_id":"which","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"c3","agent_id":"a","input":{"questions":[{"question":"Which?","header":"Which","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}}}"#)
+        await log.settle(.milliseconds(200))
+        let question = log.chat.recordedItems.last { if case .question = $0.content { true } else { false } }
+        check(log.chat.session.status == .waitingQuestion, "Its question waits too: \(how(log))")
+        _ = try await engine.answer(question?.id ?? "", saying: ChatUserMessage(text: "Neither"), with: [])
+        await log.settle(.milliseconds(200))
+        check(log.chat.session.status == .idle && !log.chat.turns.contains { $0.stop == nil }, "And the person's own words end that wait as well: \(how(log))")
         await engine.stop()
 
         // A command alone in the background is most often a server.

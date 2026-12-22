@@ -441,6 +441,7 @@ actor ClaudeStreamEngine: ChatEngine {
         asked[question] = nil
         say(.questionResolved(id: question, .said(with: ticked)))
         if !beside { say(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true))) }
+        answered()
         return true
     }
 

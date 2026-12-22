@@ -366,6 +366,10 @@ private final class LiveLaunch: Sendable {
         let folder = out + "/server/bodies"
         return ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).contains { (try? String(contentsOfFile: folder + "/" + $0, encoding: .utf8))?.contains(text) == true }
     }
+    /// All the words of the last turn.
+    func all(_ chat: ChatSessionController) -> String {
+        chat.turns.last?.items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined(separator: " ") ?? ""
+    }
     /// What the last turn's calls put out.
     func output(_ chat: ChatSessionController) -> String {
         chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call.output } else { nil } }.joined(separator: "\n") ?? ""
@@ -425,6 +429,10 @@ extension Tests {
         guard let run = try LiveRun(given) else { print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed"); exit(2) }
         if given["SHELLSTAR_LIVE_STEPS"] == "shared" {
             await liveShared(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "search" {
+            await liveSearch(run, given)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "more" {
@@ -537,9 +545,7 @@ extension Tests {
     /// program that an open chat of the same home started. The open ones go on meanwhile, one in each view.
     @MainActor private static func liveShared(_ run: LiveRun, _ given: [String: String]) async {
         let harness = run.harness, project = run.project, command = harness == "claude" ? "bash" : "cmd", home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
-        var values = given.filter { ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR"].contains($0.key) }
-        values.merge(["SHELLSTAR_CONFIG_DIR": home + "/.config/shellstar", "LANG": "en_US.UTF-8", "NO_UPDATE_NOTIFIER": "1", "DISABLE_AUTOUPDATER": "1",
-                      "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_AUTO_UPDATE": "false", "OPENCODE_DISABLE_AUTOUPDATE": "1"]) { $1 }
+        let values = surroundings(given, home: home)
         /// The processes of this home, by its name in their environment, but for what was there before the first chat.
         func ours() -> [(pid: pid_t, parent: pid_t, words: String)] {
             let ps = Process(), output = Pipe()
@@ -640,6 +646,55 @@ extension Tests {
         for one in left { print("LIVE \(harness) left running \(one.pid) under \(one.parent) internet \(NetworkBlock.fenced(one.pid) ? "shut" : "open") \(plain(one.words))") }
         if left.isEmpty { print("LIVE \(harness) left running nothing") }
         for one in left { kill(one.pid, SIGTERM) }
+    }
+
+    /// What the app would have in its environment, in a home of this run's.
+    private static func surroundings(_ given: [String: String], home: String) -> [String: String] {
+        given.filter { ["PATH", "USER", "LOGNAME", "SHELL", "TMPDIR"].contains($0.key) }
+            .merging(["HOME": home, "SHELLSTAR_CONFIG_DIR": home + "/.config/shellstar", "LANG": "en_US.UTF-8", "NO_UPDATE_NOTIFIER": "1", "DISABLE_AUTOUPDATER": "1",
+                      "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_AUTO_UPDATE": "false", "OPENCODE_DISABLE_AUTOUPDATE": "1"]) { $1 }
+    }
+
+    // MARK: A harness's own search
+
+    /// The harness's own tools find a word in a file and a file by its name, in each kind of chat, in a home where it never
+    /// ran: one that fetches its search program first can't in a chat with Block Internet. What was found is in the model's
+    /// next request, and nowhere in the question.
+    @MainActor private static func liveSearch(_ run: LiveRun, _ given: [String: String]) async {
+        let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        guard !NetworkGateway.harnesses.contains(harness) else {
+            let chat = run.chat()
+            await search(run, chat, "open")
+            return await run.end(chat)
+        }
+        let homes = ["open", "blocked", "kept"].map { ($0, home + "-" + $0) }
+        for (_, own) in homes { try? fm.copyItem(atPath: home, toPath: own) }
+        for (kind, own) in homes {
+            let values = surroundings(given, home: own)
+            func chat(_ kind: String) -> ChatSessionController { run.chat(trusted: true, launched: LiveLaunch(kind, harness: harness, project: project, app: app, environment: values)) }
+            if kind == "kept", !Fence.availability(harness, home: own).ok {
+                // It sets up files of its own first, which the app says on its card.
+                let first = chat("open")
+                _ = await run.turn(first, "Say hello")
+                await run.end(first)
+            }
+            let one = chat(kind)
+            await search(run, one, kind)
+            await run.end(one)
+        }
+    }
+    @MainActor private static func search(_ run: LiveRun, _ chat: ChatSessionController, _ kind: String) async {
+        let folder = run.project + "/deep/er"
+        try? fm.removeItem(atPath: run.project + "/deep")
+        try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try? "nothing\nneedle QUARTZ-\(kind)\n".write(toFile: folder + "/words.txt", atomically: true, encoding: .utf8)
+        try? "x\n".write(toFile: folder + "/violin-\(kind).lantern", atomically: true, encoding: .utf8)
+        for (tool, said, found) in [("grep", "[grep needle]", "QUARTZ-\(kind)"), ("glob", "[glob **/*.lantern]", "violin-\(kind)")] {
+            let went = await run.turn(chat, said + " Look for it"), words = run.output(chat).trimmingCharacters(in: .whitespacesAndNewlines)
+            let none = run.all(chat).contains("No search tool among")
+            run.say("search, \(kind), \(tool == "grep" ? "a word" : "a name")", none || went.ended && run.told(found),
+                    none ? "it has no tool for it" : "asked \(went.asked) found \(run.told(found)) \(run.told(found) ? "" : "its words: \(words.prefix(500).debugDescription)") \(run.last(chat))")
+        }
     }
 
     // MARK: What Claude Code alone has

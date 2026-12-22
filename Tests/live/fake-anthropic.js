@@ -11,6 +11,7 @@
 //   [think]          a thinking block, then text
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   [tool <name> <text>]  a call of the tool by that name, an MCP server's too, with the text as its words, then text
+//   [grep <word>], [glob <pattern>]  a call of Grep or Glob, then text
 //   [late]           one line of text after 10 seconds of nothing, as a local model reading a long prompt
 //   anything else    one line of text
 // Every request's body goes to bodies/ in its folder, one line each to requests.log.
@@ -57,7 +58,7 @@ const checks = { question: 'Which checks should run?', header: 'Checks', multiSe
 function plan(body) {
   const { prompt, results, lastResult, lastError } = scene(body);
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  const word = hasTools ? (prompt.match(/\[(bash|write|edit|ask|todo|think|slow|late|tool)(?:\s+([^\]]+))?\]/) || []) : [];
+  const word = hasTools ? (prompt.match(/\[(bash|write|edit|ask|todo|think|slow|late|tool|grep|glob)(?:\s+([^\]]+))?\]/) || []) : [];
   const arg = (word[2] || '').trim();
   const id = 'toolu_fake' + String(count).padStart(4, '0');
   const tool = (name, input) => ({ type: 'tool_use', id, name, input });
@@ -80,6 +81,12 @@ function plan(body) {
         { content: 'Write the summary', status: 'pending', activeForm: 'Writing the summary' }] })] : [text('The plan is set.')];
     case 'think':
       return [{ type: 'thinking', thinking: 'The person wants a greeting. A short one will do.', signature: 'fake-signature-' + count }, text('Hi! I thought about it first.')];
+    case 'grep': case 'glob': {
+      if (results) return [text('The search said: ' + lastResult.trim().slice(0, 160))];
+      const name = word[1] === 'grep' ? 'Grep' : 'Glob';
+      if (!body.tools.some((t) => t.name === name)) return [text('No search tool among: ' + body.tools.map((t) => t.name).join(', '))];
+      return [tool(name, name === 'Grep' ? { pattern: arg, output_mode: 'content' } : { pattern: arg })];
+    }
     case 'tool': {
       const [, name, words] = arg.match(/^(\S+)\s*(.*)$/) || [0, arg, ''], t = body.tools.find((t) => t.name === name || (t.name || '').endsWith('__' + name));
       const called = body.messages.flatMap((m) => m.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((b) => b.type === 'tool_use') : []).pop();

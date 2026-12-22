@@ -52,7 +52,7 @@ function plan(body) {
   const schema = body.text && body.text.format && body.text.format.schema;
   if (schema && schema.properties && schema.properties.title) return [{ kind: 'text', text: JSON.stringify({ title: 'Canned title' }) }];
   const { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|patch|think|slow|ask|tool|agent)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|patch|think|slow|ask|tool|agent|grep|glob)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), tools = toolNames(body), call = 'call_fake' + String(count).padStart(4, '0');
   switch (m[1]) {
     case 'cmd': {
@@ -89,6 +89,7 @@ function plan(body) {
       if (!t) return [{ kind: 'text', text: 'There is no tool ' + name + ' among: ' + allTools(body).map((t) => (t.namespace ? t.namespace + '/' : '') + (t.name || t.type)).join(', ') }];
       return [{ kind: 'call', name: t.name, namespace: t.namespace, call, arguments: filled(t, text) }];
     }
+    case 'grep': case 'glob': return [{ kind: 'text', text: 'No search tool among: ' + allTools(body).map((t) => t.name || t.type).join(', ') }];
     case 'think': return [{ kind: 'reasoning', text: '**Greeting**\n\nThe person wants a short greeting.' }, { kind: 'text', text: 'Hi! I thought about it first.' }];
     case 'slow': return [{ kind: 'text', text: Array.from({ length: 50 }, (_, i) => 'word' + i).join(' ') + '.', slow: true }];
     default: return [{ kind: 'text', text: 'Hello from the canned model.' }];

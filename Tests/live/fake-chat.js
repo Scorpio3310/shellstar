@@ -10,6 +10,7 @@
 //   [ask]            a call of its question tool, if it has one, then text that repeats the answer
 //   [todo]           a call of its plan/todo tool, if it has one, then text
 //   [tool <name> <text>]  a call of the tool by that name, an MCP server's or an extension's, with the text as its words, then text
+//   [grep <word>], [glob <pattern>]  a call of the harness's own search in files, or for files by name, then text
 //   [think]          reasoning_content, then text
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   anything else    one line of text. A request without tools (a title, a summary) gets a short line.
@@ -35,7 +36,7 @@ function scene(body) {
       const parts = Array.isArray(m.content) ? m.content.filter((p) => !/^\s*<system-reminder>/.test((p && p.text) || '')) : [];
       const t = textOf(parts.length ? parts : m.content);
       // Harness-made user messages (reminders, environment) are passed over unless they carry a keyword.
-      if (!/\[(cmd|write|edit|ask|todo|think|slow|tool)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
+      if (!/\[(cmd|write|edit|ask|todo|think|slow|tool|grep|glob)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
       prompt = t; break;
     }
     if (m.role === 'assistant' && results === 0 && i === messages.length - 1) break;
@@ -110,7 +111,7 @@ const args = (tool, ctx) => value('', tool.parameters || tool.input_schema || { 
 const EDIT_FILL = ['old_str', 'new_str', 'old_string', 'new_string', 'old_text', 'new_text', 'oldtext', 'newtext', 'before', 'after'];
 function plan(body) {
   const list = tools(body), { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|write|edit|ask|todo|think|slow|tool)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|write|edit|ask|todo|think|slow|tool|grep|glob)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), call = 'call_fake' + String(count).padStart(4, '0');
   if (!list.length) return [{ kind: 'text', text: m[1] ? 'Canned title' : 'Hello from the canned model.' }];
   const done = (what) => [{ kind: 'text', text: what + (last ? ': ' + short(last).slice(0, 160) : '.') }];
@@ -160,6 +161,16 @@ function plan(body) {
       const t = find(list, TODO) || findLike(list, /todo|plan/i);
       if (!t) return [{ kind: 'text', text: 'There is no plan tool among: ' + list.map((t) => t.name).join(', ') }];
       return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { todoText: 'Write the tests', enumPick: ['in_progress', 'pending'] })) }];
+    }
+    case 'grep': case 'glob': {
+      if (results) return done('The search said');
+      const t = find(list, m[1] === 'grep' ? ['grep', 'grep_search', 'search_file_content', 'ripgrep', 'rg', 'search_files', 'search'] : ['glob', 'find', 'find_files', 'file_search', 'list_files', 'search_files']);
+      if (!t) return [{ kind: 'text', text: 'No search tool among: ' + list.map((t) => t.name).join(', ') }];
+      const args = { pattern: arg }, props = (t.parameters || {}).properties || {};
+      if (props.target) args.target = m[1] === 'grep' ? 'content' : 'files';
+      if (props.output_mode) args.output_mode = 'content';
+      for (const key of (t.parameters || {}).required || []) if (!(key in args)) args[key] = value(key, props[key], { file: PROJECT, default: arg });
+      return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args) }];
     }
     case 'tool': {
       const [, name, words] = arg.match(/^(\S+)\s*(.*)$/) || [0, arg, ''], given = JSON.stringify({ text: words });

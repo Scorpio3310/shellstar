@@ -267,7 +267,7 @@ struct ChatConversationView: View {
     }
     /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
     private func shown(without plan: String?) -> Shown {
-        let undoable = Set(conversation.undo.turns.keys), checked = conversation.checker.map { Set($0.runs.keys) } ?? []
+        let undoable = conversation.undo.carded, checked = conversation.checker.map { Set($0.runs.keys) } ?? []
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
             let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted,
                                          undoable: undoable, checked: checked, kept: conversation.blocks, work: work)

@@ -64,6 +64,25 @@ extension Tests {
         switched.headAfter = UndoHead(branch: "refs/heads/other", commit: "2")
         check(ChatTurnChanges(edited, switched, folder: folder).blocked == "This turn switched to another branch, so its files can’t be put back here.", "A turn that switched branches says why it can't be undone")
 
+        // One that can't be undone says so, whatever is known of it.
+        var missing = undoTurn([undoFile("many/f1.txt"), undoFile("many/f2.txt")])
+        (missing.missing, missing.count, missing.added, missing.removed) = (.late, 2_001, 2_001, 3)
+        let cant = ChatTurnChanges([], missing, folder: folder)
+        check(cant.undo == .none && cant.heading == "2001 files changed" && cant.added == 2_001 && cant.removed == 3
+              && cant.foot == "Can’t be undone: its files changed before they could be copied. By a command it ran, or by you meanwhile.", "A turn without Undo says why on its card: \(cant.foot ?? "nothing")")
+        (missing.files, missing.count, missing.added, missing.removed) = ([], 0, nil, nil)
+        let unknown = ChatTurnChanges([], missing, folder: folder), said = ChatTurnChanges(edited, missing, folder: folder)
+        check(unknown.heading == "Files may have changed" && unknown.rows.isEmpty && unknown.foot == "Can’t be undone: its files changed before they could be copied.", "Also when nobody knows what a command changed")
+        check(said.undo == .none && said.count == 2 && said.foot == unknown.foot, "And under the files the harness said it edited")
+        check(ChatTurnChanges(edited, nil, folder: folder, off: .files(50_000)).foot == "Can’t be undone: the project has more than 50,000 files that git does not ignore." && ChatTurnChanges(edited, nil, folder: folder, preparing: true).undo == .preparing,
+              "In a folder without Undo the card says it too, and one whose picture is still being taken says that")
+        var many = undoTurn((0 ..< 200).map { undoFile("f\($0)") })
+        (many.count, many.added, many.removed) = (400, 400, 0)
+        check(ChatTurnChanges([], many, folder: folder).added == 400 && ChatTurnChanges([], many, folder: folder).more == 380, "The lines of all files are counted, not only of the ones with a name")
+        many.undone = Undone(picture: "", files: (0 ..< 400).map { UndoPath("f\($0)") }, stayed: (1 ..< 400).map { UndoPath("f\($0)") }, mark: "", finished: true, at: Date())
+        let half = ChatTurnChanges([], many, folder: folder)
+        check(half.heading == "Undone, except 399 files" && half.rows.count == 20 && half.rows[0].path == "f1" && half.more == 379 && many.undoneFiles == ["f0"], "An undo that was cut short names what stayed")
+
         var undone = turn
         undone.undone = Undone(picture: "", files: turn.files.map(\.path), stayed: [], mark: "", finished: true, at: Date())
         let all = ChatTurnChanges(edited, undone, folder: folder)

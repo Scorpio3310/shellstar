@@ -49,10 +49,10 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
         let step = NSFont.systemFont(ofSize: type.step), gap: CGFloat = 8
         // The mark, the chevron, and what stands between the words and the buttons.
         let fixed = ChatStep.mark + gap + gap + 10 + gap + 4 + gap + (changes.slow ? 16 + gap : 0)
-        let counted = changes.undo == .none || changes.undo == .can ? [changes.added > 0 || changes.removed == 0 ? "+\(changes.added)" : nil, changes.removed > 0 ? "−\(changes.removed)" : nil].compactMap(\.self) : []
+        let counted = changes.counts ? [changes.added > 0 || changes.removed == 0 ? "+\(changes.added)" : nil, changes.removed > 0 ? "−\(changes.removed)" : nil].compactMap(\.self) : []
         let counts = changes.added + changes.removed > 0 ? counted.reduce(gap) { $0 + wide($1, .monospacedDigitSystemFont(ofSize: type.step, weight: .regular)) + 5 } : 0
         func buttons(_ titles: [String]) -> CGFloat { titles.reduce(0) { $0 + wide($1, .systemFont(ofSize: NSFont.smallSystemFontSize)) + 23 + gap } }
-        let reviews = review != nil && changes.undo != .undone ? ["Review"] : [], undoes = changes.undo == .none ? [] : [changes.undo == .can ? "Undo" : "Redo"]
+        let reviews = review != nil && changes.undo != .undone ? ["Review"] : [], undoes = changes.undo == .none ? [] : [changes.undo == .preparing ? ChatTurnChanges.prepares : changes.undo == .can ? "Undo" : "Redo"]
         let all = buttons(reviews + undoes + (changes.undo == .undone ? [] : extras)), short = buttons(reviews) + 34 + gap
         let bold = NSFont.systemFont(ofSize: type.step, weight: .medium), left = width - 24 - fixed
         if let one {
@@ -126,7 +126,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
                     } else {
                         Text(changes.heading).fontWeight(.medium).lineLimit(menu ? 2 : 1).multilineTextAlignment(.leading)
                     }
-                    if counts, changes.undo == .none || changes.undo == .can, changes.added + changes.removed > 0 {
+                    if counts, changes.counts, changes.added + changes.removed > 0 {
                         ChatCounts(added: changes.added, removed: changes.removed)
                     }
                     Image(systemName: "chevron.right")
@@ -162,6 +162,8 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
     @ViewBuilder private var undoing: some View {
         switch changes.undo {
         case .none: EmptyView()
+        // No button that is only grey: it says what it waits for. In the menu it is a line like the others.
+        case .preparing: Text(ChatTurnChanges.prepares).foregroundStyle(ChatInk.secondary).help("The files as they are after this turn are still being copied")
         case .can: Button("Undo", action: undo).disabled(changes.blocked != nil).help(help ?? "Put the files this turn changed back as they were before it")
         case .undone, .partly: Button("Redo", action: redo).disabled(changes.blocked != nil).help(help ?? "Put this turn’s changes back")
         }

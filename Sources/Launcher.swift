@@ -429,6 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // The copies kept for Undo, and those of files that went with messages: at the start and once a day, what is too old
         // or too much goes.
         state.undoKeeper = .shared
+        Task { await UndoKeeper.shared.resume() }
         Task(priority: .background) { [state] in
             while !Task.isCancelled {
                 await UndoKeeper.shared.tidy()

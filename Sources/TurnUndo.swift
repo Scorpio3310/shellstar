@@ -14,6 +14,8 @@ import Synchronization
 //   begins, and once more of the file itself as it is swapped.
 // - A file is taken away as new only when it is sure that it was not there before the turn. A file that was there but
 //   not copied, as git ignored it, is not new when the turn changes what git ignores.
+// - A message waits a second for its picture, and the picture goes on after it. It is the one from before the turn only
+//   where the disk says that nothing in the folder was touched since the message went (`untouched`).
 // - What an undo takes from its place is in the store before it does (`Undone.picture`), so that it can be redone, also
 //   once the app was quit half way through.
 //
@@ -81,6 +83,23 @@ enum UndoReason: Error, Equatable, Sendable, Codable {
         default: false
         }
     }
+    /// Why a turn can't be undone, on its card after "Can’t be undone: ".
+    var because: String {
+        switch self {
+        case .off: "Keep Copies for Undo is off in Settings › Chats."
+        case .home: "the home folder and whole disks have no Undo."
+        case .files(let most): "the project has more than \(most.formatted(.number.locale(Self.english))) files that git does not ignore."
+        case .bytes(let most): "the project has more than \(Self.size(most)) of files that git does not ignore."
+        case .slow: "the project takes too long to look through."
+        case .space: "there is too little space left on this Mac to keep copies."
+        case .git: "Undo needs git, which is not on this Mac."
+        case .late: "its files changed before they could be copied."
+        case .failed: "the project’s folder could not be looked through."
+        case .switched, .elsewhere: "the project is on another branch now."
+        case .gone: "the copies are gone."
+        case .away: "the project’s folder isn’t there now."
+        }
+    }
     /// Numbers are written as the words around them are, whatever the Mac's own language.
     private static let english = Locale(identifier: "en_US")
     static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file).locale(english)) }
@@ -92,9 +111,12 @@ struct UndoLimits: Sendable {
     var bytes: Int64 = 2_000_000_000
     /// A file larger than this is never copied.
     var file: Int64 = 20_000_000
-    /// The first picture of a folder, which nobody waits for, and any later one.
+    /// The first picture of a folder, and any later one. Nobody waits for them, and a Mac that runs a model is a busy one:
+    /// this only ends a git that hangs.
     var first: Duration = .seconds(180)
-    var later: Duration = .seconds(5)
+    var later: Duration = .seconds(120)
+    /// How long a quit waits for the picture after a turn it cut short. The next start takes the one that did not come.
+    var quit: Duration = .seconds(6)
     /// The picture an undo begins with, which the person waits for.
     var undo: Duration = .seconds(30)
     /// How long a message waits for its picture.
@@ -287,8 +309,17 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     /// What it changed, up to `UndoLimits.shown` of it, and how many there are.
     var files: [UndoFile] = []
     var count = 0
+    /// The lines of all of them together. Nil in a turn from before these were counted.
+    var added: Int?
+    var removed: Int?
     /// What it changed that is never copied, and so never undone.
     var aside: [UndoAside] = []
+    /// Why it can't be undone, though it changed files or may have: `files` are then what changed since the last picture
+    /// there was before it, if there was one.
+    var missing: UndoReason?
+    /// The app was gone before the turn's end, and the picture after it is of the next start: what the person changed until
+    /// then is in it too.
+    var cut: Bool?
     var undone: Undone?
     /// The files the harness was told of as undone, while it takes them for that; and those of them that were redone,
     /// which it has not been told of yet.
@@ -308,7 +339,12 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
         return UndoPath(path.bytes.dropFirst(prefix.bytes.count + 1)).text
     }
     /// What was put back, and what stayed though the turn changed it.
-    var undoneFiles: [String] { undone?.files.map(shown) ?? [] }
+    var undoneFiles: [String] {
+        guard let undone else { return [] }
+        // An undo that was cut short names what it had not come to in both.
+        let stayed = Set(undone.stayed)
+        return undone.files.filter { !stayed.contains($0) }.map(shown)
+    }
     var stayedFiles: [String] { undone?.stayed.map(shown) ?? [] }
 }
 
@@ -329,11 +365,12 @@ struct UndoPlan: Equatable, Identifiable, Sendable {
     }
     var repositories: [String] { aside.filter { $0.why == .repository }.map(\.shown) }
     /// Whether it is not sure whose changes all of these are, or the person has to know of something first.
-    var asks: Bool { files.contains { $0.group != .said } || turn.committed || !turn.others.isEmpty || !repositories.isEmpty }
-    /// What is ticked at first: all that can go back, but for what another chat may have changed. One that hangs
+    var asks: Bool { files.contains { $0.group != .said } || turn.committed || !turn.others.isEmpty || turn.cut == true || !repositories.isEmpty }
+    /// What is ticked at first: all that can go back, but for what another chat may have changed, or the person while the
+    /// app was closed. One that hangs
     /// together with another goes with it or not at all.
     var ticked: Set<UndoPath> {
-        let sure = Set(files.filter { $0.group == .said || $0.group == .unsaid && turn.others.isEmpty }.map(\.path))
+        let sure = Set(files.filter { $0.group == .said || $0.group == .unsaid && turn.others.isEmpty && turn.cut != true }.map(\.path))
         return Set(files.filter { sure.contains($0.path) && $0.tied.allSatisfy(sure.contains) }.map(\.path))
     }
 }
@@ -372,9 +409,9 @@ actor TurnUndo {
     nonisolated let place: URL
     nonisolated let limits: UndoLimits
     nonisolated let tools: UndoTools
-    /// Counts the messages that went before their picture was done: a turn's last picture that was being taken as one
-    /// went may have what the next turn did in it, and is not used. And the messages that wait for theirs.
-    nonisolated private let hurried = Mutex(0)
+    /// When messages went before their picture was done, one after another: a turn's last picture that was being taken as
+    /// one went may have what the next turn did in it (`untouched`). And how many messages wait for theirs.
+    nonisolated private let hurried = Mutex<[UndoMoment]>([])
     nonisolated private let asked = Mutex(0)
 
     /// What is written down beside the pictures.
@@ -395,8 +432,28 @@ actor TurnUndo {
     }
     private var book: Book?
     private var tool: String?
-    /// The pictures that turns under way begin at, by the message.
-    private var waiting: [UUID: String] = [:]
+    /// What turns under way begin at, by the message.
+    private struct Start {
+        /// The project before the turn, and nil with the reason when that is not known. `last` is then the newest picture
+        /// from before.
+        var picture: String?
+        var head: UndoHead?
+        var last: String?
+        var missing: UndoReason?
+    }
+    private var starts: [UUID: Start] = [:]
+    /// The turns under way as they are written down beside the copies, for the next start should the app go before they
+    /// end. `running` are the ones of this store.
+    private struct Running: Codable {
+        var ticket: UUID
+        var pid: pid_t
+        var started: Int64
+        var name: String
+        var turn: UndoTurn
+    }
+    private var running: [UUID: Running] = [:]
+    /// What the newest picture was taken of: its folders, its files, and what was in the one before and is not there now.
+    private var seen: (folders: [UndoPath], files: Set<UndoPath>, gone: Set<UndoPath>)?
     /// How many messages each chat has begun, and how many it had as a turn ended (see `extend`).
     private var begun: [String: Int] = [:]
     private var closed: [UUID: (chat: String, count: Int)] = [:]
@@ -432,75 +489,195 @@ actor TurnUndo {
         } catch { return error }
     }
 
-    /// A message of `chat` is about to go: the picture before it begins at once.
-    nonisolated func ask(_ chat: String) -> UndoTicket {
+    /// A message of `chat` is about to go: the picture before it begins at once. `turn` is the turn it will begin, as far as
+    /// it is known, of the chat called `name`.
+    nonisolated func ask(_ chat: String, _ turn: UndoTurn? = nil, name: String = "") -> UndoTicket {
         let ticket = UndoTicket(chat: chat)
         asked.withLock { $0 += 1 }
         schedule { store in
             store.asked.withLock { $0 -= 1 }
-            store.begin(ticket)
+            store.begin(ticket, turn, name)
         }
         return ticket
     }
     /// A turn of `chat` began that no message began. It goes on from the last picture there is by now: one that is taken
     /// from here on, as before another chat's message, may have some of what this turn does in it.
-    nonisolated func mark(_ chat: String) -> UndoTicket {
+    nonisolated func mark(_ chat: String, _ turn: UndoTurn? = nil, name: String = "") -> UndoTicket {
         let ticket = UndoTicket(chat: chat)
         schedule { store in
             store.begun[ticket.chat, default: 0] += 1
-            guard let book = try? store.opened(), let last = book.last else { ticket.settle(.refused(.late)); return }
-            store.waiting[ticket.id] = last
-            ticket.settle(.taken(picture: last, head: book.head))
+            let book = try? store.opened()
+            let start = Start(picture: book?.last, head: book?.head, missing: book?.last == nil ? .late : nil)
+            store.starts[ticket.id] = start
+            ticket.settle(start.picture.map { .taken(picture: $0, head: start.head) } ?? .refused(.late))
+            store.note(ticket, start, turn, name)
         }
         return ticket
     }
-    /// Waits for the picture, and no longer than a message may. False when the message goes without one.
+    /// Waits for the picture, and no longer than a message may. False when the message goes before it is there.
     @discardableResult nonisolated func wait(for ticket: UndoTicket) async -> Bool {
         await ticket.wait(limits.message)
         switch ticket.state {
         case .taken: return true
-        case .late: hurried.withLock { $0 += 1 }; return false
+        case .late(let gone): hurried.withLock { $0.append(gone) }; return false
         case .refused, .waiting: return false
         }
     }
-    private func begin(_ ticket: UndoTicket) {
+    private func begin(_ ticket: UndoTicket, _ turn: UndoTurn?, _ name: String) {
         begun[ticket.chat, default: 0] += 1
-        // The message has gone already, and a picture of what it set off is no use to anyone.
-        guard ticket.state == .waiting else { update { $0.last = nil }; return }
+        let last = (try? opened())?.last
+        var start: Start
         do throws(UndoReason) {
-            let picture = try held { () throws(UndoReason) in try take(.message) }
-            waiting[ticket.id] = picture
-            if !ticket.settle(.taken(picture: picture, head: book?.head)) {
-                waiting[ticket.id] = nil
-                update { $0.last = nil }
+            start = try held { () throws(UndoReason) in
+                let picture = try take(.message), head = book?.head
+                // The message has gone meanwhile. What the folder was before it is still to be seen, if nothing was touched since.
+                if !ticket.settle(.taken(picture: picture, head: head)), case .late(let gone) = ticket.state, try !untouched(since: gone) { throw .late }
+                return Start(picture: picture, head: head)
             }
-        } catch { ticket.settle(.refused(error)) }
+        } catch {
+            start = Start(head: book?.head, last: last, missing: error)
+            // Whatever the message set off is in no picture yet.
+            if !ticket.settle(.refused(error)) { update { $0.last = nil } }
+        }
+        starts[ticket.id] = start
+        note(ticket, start, turn, name)
     }
     /// The message did not go, or nothing came of it.
-    func drop(_ ticket: UndoTicket) { waiting[ticket.id] = nil }
-    nonisolated var hurries: Int { hurried.withLock { $0 } }
+    func drop(_ ticket: UndoTicket) {
+        starts[ticket.id] = nil
+        forget(ticket.id)
+    }
+    nonisolated var hurries: Int { hurried.withLock { $0.count } }
+    /// Whether the picture that was just taken has nothing in it of what messages set off that went without waiting for
+    /// theirs, after there had been `hurries` of them.
+    private func calm(_ hurries: Int) throws(UndoReason) -> Bool {
+        guard let first = hurried.withLock({ $0.count > hurries ? $0[hurries] : nil }) else { return true }
+        return try untouched(since: first)
+    }
+    /// Whether nothing the newest picture shows was made, changed, moved or taken away since `moment`: so the picture shows
+    /// the folder as it was then, though it was taken later. By the times that the system alone writes.
+    private func untouched(since moment: UndoMoment) throws(UndoReason) -> Bool {
+        guard let seen, let disk = try? UndoFolder(top) else { throw .failed }
+        // Some disks write down a moment that is a little old already.
+        let before = moment.ns - 100_000_000
+        func old(_ info: stat?) -> Bool { info.map { UndoMoment($0.st_ctimespec).ns < before } ?? false }
+        func old(at path: String) -> Bool? {
+            var info = stat()
+            return lstat(path, &info) == 0 ? old(info) : nil
+        }
+        // A commit alone changes no file, and the turn is to be known for it.
+        for name in ["HEAD", "logs/HEAD"] { if let data, old(at: data.appendingPathComponent(name).path) == false { return false } }
+        for folder in (prefix == nil ? [nil] : []) + seen.folders.map(Optional.some) {
+            guard folder.map({ old(disk.look($0)) }) ?? (old(at: top) == true), let listed = try? disk.list(folder) else { return false }
+            for entry in listed where entry.touched >= before && entry.kind != .folder {
+                if seen.files.contains(folder?.adding(entry.name) ?? UndoPath(entry.name)) { return false }
+            }
+        }
+        // What went took its place in the folder with it, and that folder may have gone too.
+        for path in seen.gone {
+            var end = path.bytes.count, known = false
+            while !known, let slash = path.bytes[..<end].lastIndex(of: 0x2F) {
+                end = slash
+                if let info = disk.look(UndoPath(path.bytes[..<slash])) {
+                    guard old(info) else { return false }
+                    known = true
+                }
+            }
+        }
+        return true
+    }
+
+    // MARK: A turn under way, for the next start
+
+    /// Writes down that a turn has begun, and where.
+    private func note(_ ticket: UndoTicket, _ start: Start, _ turn: UndoTurn?, _ name: String) {
+        guard var turn, let before = start.picture ?? start.last, start.missing.map({ !$0.lasts && $0 != .off }) ?? true else { return }
+        turn.before = before
+        turn.headBefore = start.head
+        turn.missing = start.missing
+        running[ticket.id] = Running(ticket: ticket.id, pid: Self.own.pid, started: Self.own.started, name: name, turn: turn)
+        keep()
+    }
+    private func forget(_ ticket: UUID) { if running.removeValue(forKey: ticket) != nil { keep() } }
+    private static let own = ProcessTree.entry(getpid()) ?? ProcessEntry(pid: getpid(), parent: 0, group: 0)
+    private var notes: URL { place.appendingPathComponent("running.json") }
+    private func noted() -> [Running] { (try? Data(contentsOf: notes)).flatMap { try? JSONDecoder().decode([Running].self, from: $0) } ?? [] }
+    /// Writes this store's turns down beside those of others: another copy of the app, or one that has gone.
+    private func keep(but over: Set<UUID> = []) {
+        _ = try? held { () throws(UndoReason) in
+            let own = Self.own, others = noted().filter { ($0.pid != own.pid || $0.started != own.started) && !over.contains($0.ticket) }
+            let all = others + running.values.sorted { $0.turn.began < $1.turn.began }
+            if all.isEmpty { unlink(notes.path) } else if let data = try? JSONEncoder().encode(all) { _ = write(Array(data), to: notes) }
+        }
+    }
+    /// The turns that were under way as the app went, without a word or by a quit that could not wait: they end now, and what
+    /// has changed since they began is theirs or the person's. One whose folder is away waits for it.
+    private func pickUp() throws(UndoReason) {
+        let left = noted().filter { one in ProcessTree.entry(one.pid).map { $0.started != one.started } ?? true }
+        guard !left.isEmpty else { return }
+        let known = Set(try opened().turns.map(\.id)), now = tools.now()
+        let open = left.filter { !known.contains($0.turn.id) && now.timeIntervalSince($0.turn.began) < limits.age }
+        var after: String?, trouble: UndoReason?
+        if !open.isEmpty {
+            do throws(UndoReason) { after = try take(.end) } catch {
+                // It is tried again the next time somebody asks.
+                if [.away, .late, .space, .git].contains(error) { throw error }
+                trouble = error
+            }
+        }
+        for one in open {
+            var turn = one.turn
+            turn.cut = true
+            turn.ended = now
+            turn.others = open.filter { $0.ticket != one.ticket && !$0.name.isEmpty }.map(\.name)
+            var why = trouble
+            if let after {
+                do throws(UndoReason) { guard try finish(&turn, after) else { continue } } catch { why = error }
+            }
+            if let why { turn = Self.unknown(turn, why) }
+            update { $0.turns.append(turn) }
+        }
+        keep(but: Set(left.map(\.ticket)))
+    }
+    /// Looks at them now, whoever asks later.
+    func resume() {
+        guard fm.fileExists(atPath: notes.path) else { return }
+        do throws(UndoReason) { try held { () throws(UndoReason) in try pickUp() } } catch {}
+    }
+    /// A turn waits still for the look at what it changed: its folder was away, or another program had the copies.
+    var owes: Bool { noted().contains { one in ProcessTree.entry(one.pid).map { $0.started != one.started } ?? true } }
+    /// A turn of which only the reason is known why it can't be undone.
+    private static func unknown(_ turn: UndoTurn, _ reason: UndoReason) -> UndoTurn {
+        var turn = turn
+        turn.missing = reason
+        (turn.before, turn.after, turn.files, turn.count, turn.added, turn.removed, turn.aside) = ("", "", [], 0, nil, nil, [])
+        return turn
+    }
 
     /// The picture at a turn's end, and what the turn changed. `ticket` is that of the message that began it (`ask`), or of
     /// the turn no message began (`mark`); `hurries` is their count as it ended. Nil when it changed nothing. A failure when
-    /// there is no saying what.
-    func end(_ ticket: UndoTicket, _ turn: UndoTurn, chat: String, hurries: Int) -> Result<UndoTurn?, UndoReason> {
-        defer { waiting[ticket.id] = nil }
-        var began: (picture: String, head: UndoHead?)?, reason = UndoReason.late
-        switch ticket.state {
-        case .taken(let picture, let head): began = (picture, head)
-        case .refused(let why):
-            if why.lasts || why == .off { return .failure(why) }
-            reason = why
-        case .waiting, .late: break
+    /// there is no saying what. `ran` and `edited`: the harness ran a command in it, and said that it edited files. Such a
+    /// turn is written down also when it can't be undone, with the reason (`UndoTurn.missing`).
+    func end(_ ticket: UndoTicket, _ turn: UndoTurn, chat: String, hurries: Int, ran: Bool = false, edited: Bool = false) -> Result<UndoTurn?, UndoReason> {
+        // A turn whose copies were deleted meanwhile has no start any more.
+        let start = starts[ticket.id] ?? Start(missing: .gone)
+        defer {
+            starts[ticket.id] = nil
+            forget(ticket.id)
         }
-        var turn = turn
+        if let why = start.missing, why.lasts || why == .off { return .failure(why) }
+        var turn = turn, last: String?
         do throws(UndoReason) {
             return .success(try held { () throws(UndoReason) -> UndoTurn? in
                 let after = try take(.end)
-                guard self.hurries == hurries else { throw .late }
-                guard let began else { throw reason }
-                turn.before = began.picture
-                turn.headBefore = began.head
+                guard try calm(hurries) else {
+                    update { $0.last = nil }
+                    throw .late
+                }
+                last = after
+                guard let picture = start.picture else { throw start.missing ?? .gone }
+                turn.before = picture
+                turn.headBefore = start.head
                 turn.ended = tools.now()
                 do throws(UndoReason) { guard try finish(&turn, after) else { return nil } } catch {
                     // A picture that can't be read: this turn has no undo, and the next one is not to go the same way.
@@ -512,9 +689,29 @@ actor TurnUndo {
                 return turn
             })
         } catch {
-            if self.hurries != hurries { update { $0.last = nil } }
-            return .failure(error)
+            guard ran || edited, !error.lasts, error != .off else { return .failure(error) }
+            return .success(missed(turn, error, start, last, ran: ran))
         }
+    }
+    /// A turn that changed files, or may have, and can't be undone is written down as well: its card says so and why, now and
+    /// at the next start. What a command changed is told by the newest picture from before, if there is one; what the
+    /// person changed after that one is in it too. Nil when nothing has changed since.
+    private func missed(_ turn: UndoTurn, _ reason: UndoReason, _ start: Start, _ after: String?, ran: Bool) -> UndoTurn? {
+        var made = Self.unknown(turn, reason)
+        made.ended = tools.now()
+        if ran, let before = start.picture ?? start.last, let after {
+            var told = made
+            (told.before, told.headBefore) = (before, start.head)
+            if let changed = try? held({ () throws(UndoReason) in try finish(&told, after) }) {
+                guard changed else { return nil }
+                made = told
+            }
+        }
+        _ = try? held { () throws(UndoReason) in
+            _ = try opened()
+            update { $0.turns.append(made) }
+        }
+        return made
     }
     /// Writes down what lies between the turn's first picture and `after`. False when nothing does.
     private func finish(_ turn: inout UndoTurn, _ after: String) throws(UndoReason) -> Bool {
@@ -535,29 +732,35 @@ actor TurnUndo {
                 var turn = try opened().turns[try index(of: id)]
                 guard turn.undone == nil else { throw .gone }
                 guard let closed = closed[id], begun[closed.chat] ?? 0 == closed.count else { throw .late }
+                guard turn.missing == nil else { throw turn.missing! }
                 let after = try take(.end)
-                guard self.hurries == hurries else { throw .late }
+                guard try calm(hurries) else {
+                    update { $0.last = nil }
+                    throw .late
+                }
                 for other in others where !turn.others.contains(other) { turn.others.append(other) }
                 let changed = try finish(&turn, after), index = try index(of: id)
                 update { if changed { $0.turns[index] = turn } else { $0.turns.remove(at: index) } }
                 return changed ? turn : nil
             })
-        } catch {
-            if self.hurries != hurries { update { $0.last = nil } }
-            return .failure(error)
-        }
+        } catch { return .failure(error) }
     }
 
-    /// The turns of a conversation that are kept, oldest first. An undo that was cut short is looked at first.
+    /// The turns of a conversation that are kept, oldest first. An undo that was cut short is looked at first, and so are the
+    /// turns that the app did not see the end of.
     func turns(harness: String, session: String?) -> [UndoTurn] {
         guard fm.fileExists(atPath: place.appendingPathComponent("turns.json").path) else { return [] }
         do throws(UndoReason) { try held { () throws(UndoReason) in try recover() } } catch {}
+        do throws(UndoReason) { try held { () throws(UndoReason) in try pickUp() } } catch {}
         guard let session else { return [] }
         return book?.turns.filter { $0.harness == harness && $0.session == session } ?? []
     }
     /// The harness has said what the conversation is called since.
     func named(_ ids: [UUID], session: String) {
         update { book in for index in book.turns.indices where ids.contains(book.turns[index].id) { book.turns[index].session = session } }
+        let under = running.filter { ids.contains($0.value.turn.id) }.keys
+        for ticket in under { running[ticket]?.turn.session = session }
+        if !under.isEmpty { keep() }
     }
     /// The harness was told what was undone, and what was redone.
     func told(_ ids: [UUID]) {
@@ -631,7 +834,7 @@ actor TurnUndo {
     func compare(_ paths: [String], harness: String, session: String?) -> Result<[String: UndoStill], UndoReason> {
         do throws(UndoReason) {
             return .success(try held { () throws(UndoReason) in
-                let turns = try opened().turns.filter { $0.harness == harness && $0.session == session && session != nil }
+                let turns = try opened().turns.filter { $0.harness == harness && $0.session == session && session != nil && $0.missing == nil }
                 guard let last = turns.last else { throw .gone }
                 guard there, let disk = try? UndoFolder(top) else { throw .away }
                 let after = try scene(last.after)
@@ -749,6 +952,7 @@ actor TurnUndo {
         do throws(UndoReason) {
             return .success(try held { () throws(UndoReason) in
                 let turn = try opened().turns[try index(of: id)]
+                guard turn.missing == nil else { throw turn.missing! }
                 guard var undone = turn.undone else { throw .gone }
                 let from = try scene(turn.before), to = try scene(undone.picture)
                 clean(undone, from)
@@ -816,6 +1020,7 @@ actor TurnUndo {
     /// Everything there is to know before an undo: the turn's pictures, one of now, and what each file would do.
     private func prepare(_ id: UUID, said: [String]) throws(UndoReason) -> Work {
         let turn = try opened().turns[try index(of: id)]
+        guard turn.missing == nil else { throw turn.missing! }
         guard turn.undone == nil else { throw .gone }
         guard !turn.switched else { throw .switched }
         let before = try scene(turn.before), after = try scene(turn.after), folds = try folds()
@@ -1332,6 +1537,7 @@ actor TurnUndo {
             }
         }
         look.finish()
+        seen = (look.visited + look.notes.bare, look.files.union(look.notes.marks.map(\.path)), gone)
         if gone.isEmpty, come.isEmpty, look.notes == lastNotes, let last = book?.last { return last }
 
         let firmly = purpose == .message ? [] : Self.firmly
@@ -1491,7 +1697,9 @@ actor TurnUndo {
         let found = changes(from: after, to: before, folds: try folds())
         turn.count = found.moves.count
         let counts = found.moves.isEmpty ? [:] : (try? counts(turn.before, turn.after)) ?? [:], named = turn
-        turn.files = found.moves.prefix(most ?? limits.shown).map { Self.file($0, named, counts) }
+        let files = found.moves.map { Self.file($0, named, counts) }
+        turn.files = Array(files.prefix(most ?? limits.shown))
+        (turn.added, turn.removed) = (files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.removed ?? 0) })
         let old = Dictionary(before.notes.marks.map { ($0.path, $0) }) { $1 }, new = Dictionary(after.notes.marks.map { ($0.path, $0) }) { $1 }
         turn.aside = Set(old.keys).union(new.keys).sorted().compactMap { path in
             guard let mark = new[path] ?? old[path], old[path] != new[path] || mark.unsure == true else { return nil }
@@ -1865,17 +2073,25 @@ actor TurnUndo {
         return true
     }
 
+    /// The project whose copies are at `place`, as they say themselves.
+    static func folder(at place: URL) -> String? {
+        guard let data = try? Data(contentsOf: place.appendingPathComponent("turns.json")), let book = try? JSONDecoder().decode(Book.self, from: data) else { return nil }
+        return book.prefix.map { book.top + "/" + $0.text } ?? book.top
+    }
+
     /// Forgets all of it. The project's files stay as they are.
     func erase() {
         // Out of the way in one step, so that nothing half deleted is ever read.
         let old = place.deletingLastPathComponent().appendingPathComponent(".old-" + UUID().uuidString)
         if (try? fm.createDirectory(at: old, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil {
-            for name in ["turns.json", "store.git"] { rename(place.appendingPathComponent(name).path, old.appendingPathComponent(name).path) }
+            for name in ["turns.json", "running.json", "store.git"] { rename(place.appendingPathComponent(name).path, old.appendingPathComponent(name).path) }
             try? fm.removeItem(at: old)
         }
         book = nil
         lastNotes = nil
-        waiting = [:]
+        seen = nil
+        starts = [:]
+        running = [:]
         closed = [:]
     }
 
@@ -1883,16 +2099,18 @@ actor TurnUndo {
     /// that comes meanwhile does not wait for that. What is left of the store, in bytes.
     @discardableResult func tidy(keeping most: Int? = nil) -> Int64 {
         guard fm.fileExists(atPath: place.appendingPathComponent("turns.json").path) else { return 0 }
+        resume()
         do throws(UndoReason) {
             return try held { () throws(UndoReason) in
                 let book = try opened(), now = tools.now()
                 let turns = Array(book.turns.filter { now.timeIntervalSince($0.ended) < limits.age }.suffix(min(limits.turns, most ?? limits.turns)))
-                if turns.isEmpty, waiting.isEmpty, now.timeIntervalSince(book.used) >= limits.age || most == 0 {
+                let under = noted()
+                if turns.isEmpty, starts.isEmpty, under.isEmpty, now.timeIntervalSince(book.used) >= limits.age || most == 0 {
                     erase()
                     return 0
                 }
                 if turns.count != book.turns.count { update { $0.turns = turns } }
-                let needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) } + waiting.values + (book.last.map { [$0] } ?? []))
+                let needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) } + starts.values.flatMap { [$0.picture, $0.last].compactMap(\.self) } + under.map(\.turn.before) + (book.last.map { [$0] } ?? []))
                 let names = store.appendingPathComponent("refs/pictures")
                 var dropped = false
                 for name in (try? fm.contentsOfDirectory(atPath: names.path)) ?? [] where !needed.contains(name) {
@@ -1923,13 +2141,25 @@ actor TurnUndo {
     }
 }
 
+/// A moment by the clock that the disk's times are written by.
+struct UndoMoment: Equatable, Sendable {
+    /// Nanoseconds since 1970.
+    var ns: Int64
+    init(_ time: timespec) { ns = Int64(time.tv_sec) * 1_000_000_000 + Int64(time.tv_nsec) }
+    static var now: UndoMoment {
+        var time = timespec()
+        clock_gettime(CLOCK_REALTIME, &time)
+        return UndoMoment(time)
+    }
+}
+
 /// A message on its way, and the picture that is taken before it goes.
 final class UndoTicket: Sendable {
     enum State: Equatable, Sendable {
         case waiting
         case taken(picture: String, head: UndoHead?)
-        /// The message went first.
-        case late
+        /// The message went first, at this moment.
+        case late(UndoMoment)
         /// There is none, and the message does not wait for it.
         case refused(UndoReason)
     }
@@ -1957,7 +2187,7 @@ final class UndoTicket: Sendable {
     /// Waits for the picture, and no longer than `limit`: then it is late. For one waiter.
     func wait(_ limit: Duration) async {
         let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
-        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + seconds) { self.settle(.late) }
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + seconds) { self.settle(.late(.now)) }
         await withCheckedContinuation { waiter in
             let done = inside.withLock { inside in
                 guard inside.state == .waiting else { return true }
@@ -2053,10 +2283,10 @@ final class UndoKeeper: Sendable {
     }
     /// The picture after a turn is still being taken, somewhere.
     var isEnding: Bool { ending.withLock { $0 > 0 } }
-    /// Waits for those pictures as the app quits, or a turn that was at work then would have no Undo at the next start. No
-    /// longer than such a picture may take: one that waits behind a big folder's first look keeps nobody.
+    /// Waits for those pictures as the app quits, for what the person changes after it is not to be in them. Not for long:
+    /// the next start takes the ones that did not come.
     @concurrent func settled(within limit: Duration? = nil) async {
-        let end = ContinuousClock.now + (limit ?? limits.later + .seconds(1))
+        let end = ContinuousClock.now + (limit ?? limits.quit)
         while isEnding, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(20)) }
     }
     static func name(_ folder: String) -> String { SHA256.hash(data: Data(folder.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() }
@@ -2074,8 +2304,15 @@ final class UndoKeeper: Sendable {
     private func all() -> [TurnUndo] {
         let open = stores.withLock { Array($0.values) }, places = Set(open.map(\.place.lastPathComponent))
         let others = ((try? fm.contentsOfDirectory(atPath: base.path)) ?? []).filter { !places.contains($0) && $0.count == 32 && $0.allSatisfy(\.isHexDigit) }
-        return open + others.map { TurnUndo(folder: "/nowhere/" + $0, place: base.appendingPathComponent($0), limits: limits, tools: tools) }
+        return open + others.map { name in
+            let place = base.appendingPathComponent(name)
+            // One with a turn that the app did not see the end of looks at its folder.
+            if fm.fileExists(atPath: place.appendingPathComponent("running.json").path), let folder = TurnUndo.folder(at: place), Self.name(folder) == name { return store(folder) }
+            return TurnUndo(folder: "/nowhere/" + name, place: place, limits: limits, tools: tools)
+        }
     }
+    /// At the app's start, before the person changes more: the turns that were under way as the app went.
+    @concurrent func resume() async { for store in all() where fm.fileExists(atPath: store.place.appendingPathComponent("running.json").path) { await store.resume() } }
     /// At the app's start, and once a day: what is too old goes, then the oldest turns until all of it is small enough.
     @concurrent func tidy() async {
         guard fm.fileExists(atPath: base.path) else { return }

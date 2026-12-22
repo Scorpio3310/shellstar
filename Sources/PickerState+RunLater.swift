@@ -194,12 +194,14 @@ extension PickerState {
             all[chat.id] = result
         }
     }
-    /// Where the window opens: at the project used last. A task's worktree was used last after a night, and nobody has been
-    /// there: then it is the project the task is of.
-    func opening(_ project: Project?) -> String {
-        guard let path = project?.path else { return "" }
-        guard let branch = SidebarWorktree.of(path)?.branch, branch.hasPrefix("later/") || branch.hasPrefix("later-") else { return path }
-        return sidebarPlace(of: path)
+    /// Where the window opens: at the project the person used last. After a night the tasks' worktrees were used last, and
+    /// nobody has been there.
+    func opening(_ projects: [Project]) -> String {
+        func ofTask(_ project: Project) -> Bool {
+            guard let branch = SidebarWorktree.of(project.path)?.branch else { return false }
+            return branch.hasPrefix("later/") || branch.hasPrefix("later-")
+        }
+        return projects.first { !ofTask($0) }?.path ?? projects.first.map { sidebarPlace(of: $0.path) } ?? ""
     }
     /// The project's check was asked for by a task that has none: the list comes back once its sheet has closed.
     func laterBack() {

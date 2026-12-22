@@ -236,7 +236,7 @@ struct ChatUndoSheet: View {
                 Spacer()
                 if slow { ProgressView().controlSize(.small).accessibilityLabel("At work") }
                 if over {
-                    Button("Done", action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    Button("Done", action: close).buttonStyle(.borderedProminent).closesSheet(close)
                 } else {
                     Button("Cancel", action: close).keyboardShortcut(.cancelAction).disabled(working)
                     Button("Undo") { undo(ticked) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(working || ticked.isEmpty)

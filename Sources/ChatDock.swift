@@ -62,14 +62,12 @@ struct ChatDock: View {
     static func opens(_ conversation: ChatSessionController, empty: Bool) -> Bool {
         empty && conversation.queued.isEmpty && ChatOpening.shows(conversation)
     }
-    /// How full the context was when the person put its strip away.
-    @State private var putAway: Double?
 
     var body: some View {
         let todos = conversation.pinnedPlan?.todos
         // What the turn that runs has changed so far. Once it is over, its card in the column says it instead.
         let changed = ChatChangesStrip.files(of: conversation)
-        let notice = Self.notice(state, chat, conversation, putAway: putAway)
+        let notice = Self.notice(state, chat, conversation, putAway: conversation.contextPutAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
             if opens { ChatOpening.Question(chat: chat).padding(.bottom, 4) }
@@ -131,7 +129,7 @@ struct ChatDock: View {
             if let checker = conversation.checker, let banner = checker.banner {
                 ChatCheckBanner(banner: banner, stop: { checker.stopLoop() }, sendBack: { checker.sendBack() }, close: { checker.putAway() })
             }
-        case .context: ChatContextStrip(state: state, chat: chat, conversation: conversation) { putAway = $0 }
+        case .context: ChatContextStrip(state: state, chat: chat, conversation: conversation) { conversation.contextPutAway = $0 }
         case .note: ChatBanner(symbol: "info.circle", text: conversation.notice, close: { conversation.note(nil) })
         case .undo: if let reason = conversation.undo.off { ChatUndoOff(reason: reason) { conversation.undo.hidden = true } }
         }

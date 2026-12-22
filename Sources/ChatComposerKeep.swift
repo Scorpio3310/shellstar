@@ -80,7 +80,8 @@ extension ChatSessionController {
 }
 
 /// What a chat's composer held when the app quit: the words not sent yet, the files with them, and the messages that
-/// waited for a turn's end. Kept with the chat (`KeptChat.composer`) and put back when it opens again.
+/// waited for a turn's end. Kept with the chat (`KeptChat.composer`) and put back when it opens again. The words also of
+/// a question's card that waited.
 struct KeptComposer: Codable, Equatable, Sendable {
     /// A file, a picture, or an element of the browser's page the person pointed at (its picture's path, or none).
     struct File: Codable, Equatable, Sendable {
@@ -121,7 +122,9 @@ struct KeptComposer: Codable, Equatable, Sendable {
     /// What the conversation's composer holds, or nil when it holds nothing.
     @MainActor init?(_ conversation: ChatSessionController?) {
         guard let conversation else { return nil }
-        let held = conversation.unsent, draft = Message(Self.prefix(held.text, bytes: Self.budget), held.files)
+        // A question that waits ends with the app: what the person wrote on its card goes on in the composer.
+        let held = conversation.unsent, text = ([held.text] + conversation.answerWords).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let draft = Message(Self.prefix(text, bytes: Self.budget), held.files)
         var room = Self.budget - draft.text.utf8.count, queued: [Message] = []
         // A failure that the project's check was to send back goes with the check, which a quit ends.
         for message in conversation.queued.filter({ !$0.returned }).prefix(Self.most) {

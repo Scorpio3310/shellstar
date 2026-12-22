@@ -510,8 +510,8 @@ final class PickerState {
     private var keepSaves = 0
     /// Which pane the Settings window shows, and its search.
     let settingsNavigation = SettingsNavigation()
-    /// Leaves the launcher: once a launch has gone to Terminal, and on Escape. The app delegate provides
-    /// it, and decides whether the app ends or only its window goes.
+    /// Leaves the launcher once a launch has gone to Terminal. The app delegate provides it, and decides whether the app
+    /// ends or only its window goes.
     var quit: () -> Void = {}
     var notice = ""
     /// Shown in the Settings window, which has no part in what the main window reports.
@@ -637,7 +637,7 @@ final class PickerState {
     private var looking = false
     private var work: Task<Void, Never>?
     private var pending = 0
-    private var launching = false
+    private(set) var launching = false
     /// A chat is about to start, or the conversation to go on with is being looked for.
     var launchPending: Bool { launching || seeking != nil }
     /// The chats whose program ends for a switch that was turned on, until they have gone on (see `shut`).
@@ -1117,7 +1117,7 @@ final class PickerState {
         if selected == nil {
             // A sheet was opened for a project. If that project is gone, it must not act on the next one.
             if screen != .projects && !path.isEmpty { show(.projects) }
-            path = opening(matches.first)
+            path = opening(matches)
         }
         look()
         loadChats()
@@ -3871,13 +3871,17 @@ final class PickerState {
             // projects it finds.
             if let shown = terminals.shownID {
                 guard !filter.isEmpty, !sidebarRows.contains(where: { $0.id == SidebarRow.tag(shown) }) else { return }
+                // The person goes on typing in the search: the page that comes leaves the keyboard there.
+                (drafts.passing, drafts.focus) = (path, nil)
                 terminals.show(nil)
             }
             // A search finds projects by their chats too. The first project in the list is selected when it is not there.
             let listed = sidebar.filter { !$0.unlisted }.map(\.project.path)
             if !listed.contains(path) {
                 touched &+= 1
-                path = listed.first ?? matches.first?.path ?? ""
+                let found = listed.first ?? matches.first?.path ?? ""
+                (drafts.passing, drafts.focus) = (found, nil)
+                path = found
             }
         }
     }
@@ -3907,9 +3911,10 @@ final class PickerState {
     }
     /// Shows the chat or the project of a row of the sidebar.
     private func go(to row: String) {
-        if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat) }
+        // The keyboard stays in the list, or in the search.
+        if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat); drafts.passing = row }
         else if let task = later.list.waiting.first(where: { SidebarRow.tag(later: $0.id) == row }) { show(task) }
-        else { laterShown = nil; drafts.passing = row; terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
+        else { laterShown = nil; (drafts.passing, drafts.focus) = (row, nil); terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
     }
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
@@ -3969,9 +3974,8 @@ final class PickerState {
             } else if screen == .projects && (inSearch || !search.isEmpty) {
                 searching = false; search = ""
             } else if screen != .projects { show(.projects) }
-            // Escape leaves the launcher. With chats open in the window, or something written, the app is more than that.
-            else if terminals.chats.isEmpty && !drafted(path) { quit() }
-            else { return false }
+            // Nothing is open, and the window stays: ⌘W closes it. Over a chat a card or a reply may have a use for the key.
+            else { return terminals.shown == nil }
             return true
         }
         // A sheet with a field and buttons of its own takes every other key itself.
@@ -4008,8 +4012,9 @@ final class PickerState {
             } else if let hit = inside.hit { open(found: hit) }
             else if laterTask != nil { show(.later) }
             else if !matches.isEmpty || search.isEmpty {
-                // Beside words in the page's field an empty chat is not what is meant: the keyboard goes to them.
-                if drafted(path), takesWords { drafts.focus = path } else { launch("new") }
+                // The list only chooses. A chat begins in the page's field, which gets the keyboard, or where there is none
+                // to write in, with the page's own button.
+                if takesWords, selected != nil { drafts.focus = path } else { launch("new") }
             }
             return true
         default: break

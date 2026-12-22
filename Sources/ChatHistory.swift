@@ -221,7 +221,9 @@ enum ClaudeHistory {
             case "user": user(record, line)
             case "assistant": assistant(record, line)
             case "system": system(record)
-            default: break
+            // What the program notes beside the conversation is no part of a turn: it writes down that the next message was
+            // queued before that message, minutes after the turn ended.
+            default: return
             }
             if open { times.saw(record["timestamp"]?.string) }
         }
@@ -605,7 +607,7 @@ enum CodexHistory {
                 default: break
                 }
             case "task_complete", "turn_complete":
-                close(.endTurn)
+                close(CodexAppServerEngine.cut(payload["error"]?["message"]?.string) ? .maxTokens : .endTurn)
             case "turn_aborted":
                 close(payload["reason"]?.string == "interrupted" ? .cancelled : .error(payload["reason"]?.string))
             case "token_count":

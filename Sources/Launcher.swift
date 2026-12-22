@@ -532,8 +532,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, let main = self.window, let source = event.window else { return event }
+            // Escape is the innermost popover's before it is a terminal's, a field's or the window's.
+            if PopoverEscape.takes(event, in: source) { return nil }
             if source === main, main.attachedSheet == nil,
                self.state.terminals.intercept(event, responder: main.firstResponder) { return nil }
+            // What is written goes to the field on show, not to the list beside it.
+            if source === main, WritingField.takes(event, in: main, self.state) { return nil }
             // Once something in the panel of a project's page was clicked, its popover has the keyboard.
             if source.parent === main, self.state.runsKey(event.keyCode) { return nil }
             // Settings and panels keep their own keys. A sheet takes them while it is up.
@@ -831,12 +835,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Whether the app stays when its window goes: it has an item in the menu bar to come back from.
     private var lingers: Bool { state.menuBar && window != nil }
-    /// Escape and a launch that went to Terminal leave the launcher. With the item in the menu bar
-    /// only the window goes, and the chats in it run on.
+    /// A launch that went to Terminal leaves the launcher. With the item in the menu bar only the window goes, and the chats
+    /// in it run on.
     private func dismiss() {
         if lingers { window?.close() } else if benchmarkAgreed() { leave() }
     }
-    /// How the app ends itself: after a launch, on Escape, when its window closes or another copy has one.
+    /// How the app ends itself: after a launch, when its window closes or another copy has one.
     /// The windows go at once. Chats in the window end with it, and a pin or a model that is still being
     /// saved gets a moment to land first.
     private func leave() {
@@ -900,7 +904,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers }
+    /// AppKit asks this too when the small window closes while this one is hidden or in the Dock, as it counts only windows
+    /// that are in sight. This one is there all the same: only once it goes, with `leave`, does the app.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers && (window == nil || leaving) }
     /// The chats are gone with the app, and so is what was said about them.
     func applicationWillTerminate(_ notification: Notification) {
         // After Install and Relaunch the worker takes over from here: it waits for this process to end.

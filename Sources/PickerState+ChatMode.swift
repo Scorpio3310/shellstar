@@ -38,6 +38,7 @@ extension PickerState {
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
         host.checker = { [weak self] chat, conversation in self?.checker(for: chat, conversation) }
+        host.naming = { [browsers] chat, ref in browsers.name(ref, in: chat.id) }
         host.keptTo = { [weak self] chat in
             // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
             // chat that was started without it.
@@ -273,7 +274,7 @@ extension PickerState {
             // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.
             return PiRpcEngine(files: files, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
-                                                 switches: switches, fence: fence(), setup: setup)
+                                                 switches: switches, fence: fence().going(on: start.resume), setup: setup)
                 return .pipe(try run.start(launch, words: words), unasked: setup.browser()?.unasked == true)
             })
         default:

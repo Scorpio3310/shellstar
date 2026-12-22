@@ -560,7 +560,7 @@ extension Tests {
               + "/private/tmp, its git repository, another run's files, another copy of the suites, an app, an Apple event, another port or macOS's own services"
               + (fenced.ok ? "" : ": " + fenced.problem + " " + String(describing: fenced.checks)))
         let helped = await answered { await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, with: []) }
-        check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
+        check(helped.problem == "The sandbox did not hold: " + openHelpers.joined(separator: ", ") + ".",
               "Without the lines for macOS's own services the self-test finds each of them open: " + helped.problem)
         let rushed = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, patience: .milliseconds(1))
         check(!rushed.ok && rushed.unknown && rushed.problem == "This Mac took too long to find out whether the sandbox holds. Try again in a moment.",

@@ -58,6 +58,13 @@ extension Tests {
         for _ in 0 ..< 2 where found.checks.contains(where: { $0.actual == nil }) { found = await test() }
         return found
     }
+    /// What the self-tests find open without the lines for macOS's own services: all of it, but SMB only on a Mac that has
+    /// its device. macOS makes that once a shared folder was connected to, which on a new Mac or in a virtual machine
+    /// may never have been.
+    static var openHelpers: [String] {
+        BenchSandbox.Helpers.checks([:]).map(\.name)
+            .filter { $0 != "connect to an SMB folder" || FileManager.default.fileExists(atPath: "/dev/nsmb0") }.map { "could " + $0 }
+    }
     static func blockSelfTest() async {
         let clock = ContinuousClock(), began = clock.now
         let test = await answered { await NetworkBlock.selfTest() }
@@ -67,7 +74,7 @@ extension Tests {
               + "apps, Apple events and macOS's own services not" + (test.ok ? "" : ": " + test.problem))
         // Without the lines for macOS's own services each of them is found open, so each row tells one from the other.
         let helped = await answered { await NetworkBlock.selfTest(with: []) }
-        check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
+        check(helped.problem == "The sandbox did not hold: " + openHelpers.joined(separator: ", ") + ".",
               "The self-test's rows for downloads, names, proxy scripts, web pages, shortcuts and mounts each notice a sandbox that lets them through: " + helped.problem)
         // Out of time is not refused: what was not seen is not known, and neither self-test takes it for a sandbox that holds.
         let rushed = await NetworkBlock.selfTest(patience: .milliseconds(1))

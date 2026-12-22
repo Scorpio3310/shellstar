@@ -324,6 +324,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Puts a window up among the app's own without bringing the app forward or taking the keyboard: what the daily
     /// update check shows when it may not notify. The checks replace it, because they must never show one.
     var raise: (_ window: NSWindow) -> Void = { $0.orderFront(nil) }
+    /// Lets another copy come forward in this one's place. The checks replace it: there the other copy is the checks themselves.
+    var yield: (_ other: NSRunningApplication) -> Void = { other in
+        NSApp.yieldActivation(to: other)
+        other.activate(from: .current)
+    }
     /// Asks before a benchmark under way is cut off. The checks replace it, because they must never show an alert.
     var confirmBenchmark: () -> Bool = {
         let alert = NSAlert()
@@ -594,8 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let store = state.store
         if let pid = WindowClaim.owner(store), let other = NSRunningApplication(processIdentifier: pid),
            other.bundleIdentifier == Bundle.main.bundleIdentifier {
-            NSApp.yieldActivation(to: other)
-            other.activate(from: .current)
+            yield(other)
         }
         DistributedNotificationCenter.default().postNotificationName(
             Self.show, object: WindowClaim.key(store), userInfo: asked.isEmpty ? nil : ["folders": asked],

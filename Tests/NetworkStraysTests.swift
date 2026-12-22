@@ -6,11 +6,13 @@ extension Tests {
     static func networkStrays(_ root: URL) async throws {
         ProcessKin.shared.start()
         defer { ProcessKin.shared.stop() }
-        // Each is started by a shell that ends after a second, so that it is in the chat's tree no more. Two minutes at most.
+        // Each has a session of its own, as a daemon has, so that it is in the chat's tree no more once what started it has ended.
+        // Two minutes at most.
         let loop = "echo $$ > \"$0\"; i=0; while [ $i -lt 400 ]; do sleep 0.3; i=$((i+1)); done"
         let (state, folder, _) = try await networkWaitWindow(root, "strays", plan: """
-            ( /bin/sh -c '\(loop)' "$3/gentle" >/dev/null 2>&1 & sleep 1 )
-            ( /bin/sh -c 'trap "" TERM; \(loop)' "$3/stubborn" >/dev/null 2>&1 & sleep 1 )
+            leave() { /usr/bin/perl -MPOSIX -e 'if (fork) { sleep 1; exit } setsid(); exec @ARGV' /bin/sh -c "$1" "$2" </dev/null >/dev/null 2>&1; }
+            leave '\(loop)' "$3/gentle"
+            leave 'trap "" TERM; \(loop)' "$3/stubborn"
             \(console)
             """, watched: true)
         let hub = state.network
@@ -20,7 +22,7 @@ extension Tests {
         }
         state.launch("new")
         await state.settled()
-        guard await until({ program("gentle") != nil && program("stubborn") != nil && state.terminals.chats.first.map { screen($0).contains("READY") } == true }),
+        guard await until(.seconds(20), { program("gentle") != nil && program("stubborn") != nil && state.terminals.chats.first.map { screen($0).contains("READY") } == true }),
               let chat = state.terminals.chats.first, let gentle = program("gentle"), let stubborn = program("stubborn") else { return check(false, "A chat runs, with two programs it left: \(state.notice)") }
         defer { for entry in [gentle, stubborn] where ProcessTree.alive(entry) { kill(entry.pid, SIGKILL) } }
         let id = chat.id, one = NetStray.id(gentle), other = NetStray.id(stubborn)

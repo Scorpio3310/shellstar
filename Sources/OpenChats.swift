@@ -93,6 +93,8 @@ final class OpenChats {
     @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
     /// What a chat in Chat mode needs of the app: each chat gets it as it is listed.
     @ObservationIgnored var chatMode = ChatModeHost()
+    /// Since when each chat has needed the person.
+    @ObservationIgnored let waits = ChatWaits()
     /// The chats on one engine take turns.
     @ObservationIgnored let turns = ChatTurns()
     /// The engine a chat's model runs on. Nil for one that needs none here: an update, or a model on another computer.
@@ -116,6 +118,7 @@ final class OpenChats {
     init() {
         turns.facts = { [weak self] in self?.facts() ?? [] }
         turns.shown = { [weak self] in self?.shownID }
+        waits.follow(self)
     }
     /// How the chats are at this moment, for the engines' lines. A turn whose end the app may have missed holds nobody.
     private func facts() -> [ChatTurns.Fact] {

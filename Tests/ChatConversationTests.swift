@@ -1029,7 +1029,10 @@ extension Tests {
         let edit = DiffModel.replacing("a\nb\nc\n", with: "a\nB\nc\n", path: path, line: 1)
         try await turn(1, [edit])
         guard let file = conversation.standing.first else { return check(false, "Review shows the file the chat changed") }
+        var moved = 0
+        conversation.undo.moved = { moved += 1 }
         try conversation.revert([], of: file, whole: true)
+        check(moved == 1, "A file taken back says that files moved, for the header's count")
         check(held() == "a\nb\nc\n" && conversation.standing.isEmpty, "Revert File takes the file back, and Review no longer shows it")
 
         // The same change again, asked for again.

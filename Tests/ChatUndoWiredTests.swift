@@ -44,10 +44,18 @@ extension Tests {
               "A turn whose commands alone changed files has a card, and is the conversation's")
         let quiet = try await turn("What is it?") {}
         check(undo.turns[quiet] == nil && cards() == [first], "One that changed nothing has none")
+        // What the header's count goes by.
+        var moved = 0
+        undo.moved = { moved += 1 }
         await undo.undo(first, edits: ChatUndo.edits(chat.turns[0]))
-        check(undo.asking?.id == first, "Undo asks, as a command changed the files")
+        check(undo.asking?.id == first && moved == 0, "Undo asks, as a command changed the files")
         await undo.confirm(Set(undo.asking?.plan.files.map(\.path) ?? []))
-        check(read("a.txt") == "1\n" && read("new.txt") == nil && undo.card(first, files: [], busy: chat.busy).undo == .undone, "And puts them back")
+        check(read("a.txt") == "1\n" && read("new.txt") == nil && undo.card(first, files: [], busy: chat.busy).undo == .undone && moved == 1, "And puts them back, and says that files moved")
+        await undo.redo(first)
+        check(read("a.txt") == "2\n" && moved == 2, "So does Redo")
+        await undo.undo(first, edits: [])
+        await undo.confirm(Set(undo.asking?.plan.files.map(\.path) ?? []))
+        check(read("a.txt") == "1\n" && read("new.txt") == nil && moved == 3, "and Undo once more")
 
         // The next message says so to the harness, once, and the person's bubble does not.
         let next = try await turn("Try it without.") { try write("a.txt", "3\n") }

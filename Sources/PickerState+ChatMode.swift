@@ -65,6 +65,7 @@ extension PickerState {
         }
         host.asksFirst = { [weak self] chat in self?.network.older.contains(chat.id) == true }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
+        host.moved = { [weak self] _ in self?.filesMoved() }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
             // Another chat that starts at this moment comes first: a launch is not asked for twice.

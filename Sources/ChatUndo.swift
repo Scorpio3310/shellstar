@@ -43,6 +43,8 @@ final class ChatUndo {
     /// Why the last try at a turn did nothing, under its card.
     private(set) var refused: [String: String] = [:]
 
+    /// The app has put files of the chat back, or back again: Undo, Redo, and Review.
+    @ObservationIgnored var moved: @MainActor () -> Void = {}
     @ObservationIgnored private let keeper: UndoKeeper
     @ObservationIgnored private let chat = UUID().uuidString
     @ObservationIgnored private(set) lazy var store = keeper.store(folder)
@@ -426,6 +428,7 @@ final class ChatUndo {
                 keeper.company.changed(store.folder, chat: chat, name: name())
                 undone()
                 look()
+                moved()
             }
             // What could not be put back is said in the sheet, which opens for it.
             if outcome.failed.isEmpty { asking = nil } else {
@@ -445,6 +448,7 @@ final class ChatUndo {
             if !outcome.done.isEmpty {
                 keeper.company.changed(store.folder, chat: chat, name: name())
                 look()
+                moved()
             }
             let left = outcome.failed.map { "\($0.shown) could not be put back: \($0.reason)." }
                 + (outcome.stayed.isEmpty ? [] : [ChatUndo.list(outcome.stayed) + (outcome.stayed.count == 1 ? " has changed since and stays as it is." : " have changed since and stay as they are.")])

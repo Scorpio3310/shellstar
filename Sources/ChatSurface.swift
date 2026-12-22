@@ -185,6 +185,8 @@ struct ChatModeHost {
     var keeping: (@MainActor (_ chat: OpenChat) -> ChatKeeping)?
     /// Whether the chat begins in Don't Ask in This Folder, as its project says.
     var unasked: (@MainActor (_ chat: OpenChat) -> Bool)?
+    /// The app has put files of the chat back, or back again (`ChatUndo.moved`).
+    var moved: (@MainActor (_ chat: OpenChat) -> Void)?
     /// The Chat view could not follow the chat's harness, for the app to remember (see `HarnessUnread`).
     var lost: (@MainActor (_ chat: OpenChat, ChatUnread.Loss) -> Void)?
 }

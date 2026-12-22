@@ -1,25 +1,49 @@
 import Foundation
 
 /// The branch and the uncommitted changes of the folders chats work in, for the line under the shown chat's name. The
-/// project's page reads its own (`PickerState.inspect`). Read when a chat is shown, when a reply of its begins or ends
-/// and when the window comes in use; not in between: git takes its time in a large repository.
+/// project's page reads its own (`PickerState.inspect`). Read when a chat is shown, when a reply of its begins or ends,
+/// when the window comes in use, and at once after the app itself changed files (`PickerState.filesMoved`); not in between:
+/// git takes its time in a large repository.
 @MainActor @Observable final class ChatPlaces {
     private(set) var found: [String: Repository] = [:]
     /// Goes up when the window reads everything again, as with Look Again and ⌘R: the shown chat's folder is read then too.
     private(set) var round = 0
     func again() { round += 1 }
+    /// The newest look at each folder, and git at work for it. What an older one finds may be from before a commit.
+    @ObservationIgnored private var newest: [String: Int] = [:]
+    @ObservationIgnored private var counting: [String: Task<Int?, Never>] = [:]
+
+    /// The counts from before are true no more, of a folder or of all: none is said until git has looked again, nor what a
+    /// look finds that began before.
+    func forget(_ folder: String? = nil) {
+        for known in folder.map({ [$0] }) ?? Array(found.keys) {
+            newest[known, default: 0] += 1
+            if found[known]?.changes != nil { found[known]?.changes = nil }
+        }
+    }
 
     /// The branch comes from two small files and shows at once. The count needs git and follows, or never comes.
     func look(_ folder: String, _ services: Services) async {
-        guard var repository = await Task.detached(priority: .userInitiated, operation: { services.repository(folder) }).value else {
+        let mine = (newest[folder] ?? 0) + 1
+        newest[folder] = mine
+        let place = await Task.detached(priority: .userInitiated, operation: { services.repository(folder) }).value
+        guard newest[folder] == mine else { return }
+        guard var repository = place else {
             if found[folder] != nil { found[folder] = nil }
             return
         }
         // The last count stands while git looks again, unless the branch is another one now.
         if found[folder]?.branch == repository.branch { repository.changes = found[folder]?.changes }
         keep(repository, folder)
-        let count = await services.changes(folder)
-        guard !Task.isCancelled, found[folder]?.branch == repository.branch else { return }
+        // To its end, also when another chat is shown meanwhile and nobody waits for it any more: the next one in this folder
+        // says what it finds. Only a newer look stops it.
+        counting[folder]?.cancel()
+        let git = Task { await services.changes(folder) }
+        counting[folder] = git
+        let count = await git.value
+        guard newest[folder] == mine else { return }
+        counting[folder] = nil
+        guard found[folder]?.branch == repository.branch else { return }
         repository.changes = count
         keep(repository, folder)
     }

@@ -11,6 +11,7 @@ extension Tests {
         headerWords()
         headerPlan()
         await headerPlaces()
+        try await headerMoved(temp)
         headerPane()
         headerMenus()
         try await headerWindow(temp)
@@ -125,9 +126,95 @@ extension Tests {
         services.changes = { _ in await places.found["/p"]?.changes == nil ? 7 : -1 }
         await places.look("/p", services)
         check(places.found["/p"] == Repository(branch: "other", changes: 7), "On another branch the count of the last one is not shown meanwhile")
+        // Another chat is shown before git has answered: the view gives its look up, and the count is kept all the same.
+        branch.set("main")
+        services.changes = { _ in try? await Task.sleep(for: .milliseconds(80)); return Task.isCancelled ? nil : 9 }
+        let given = Task { await places.look("/p", services) }
+        try? await Task.sleep(for: .milliseconds(30))
+        given.cancel()
+        await given.value
+        check(places.found["/p"]?.changes == 9, "A look that its view gave up still says what git found: \(String(describing: places.found["/p"]?.changes))")
+        // A look that began before the files moved finds what was true then.
+        let old = Task { await places.look("/p", services) }
+        try? await Task.sleep(for: .milliseconds(30))
+        places.forget()
+        check(places.found["/p"] == Repository(branch: "main"), "What is known to be wrong is not said, and the branch is")
+        await old.value
+        check(places.found["/p"]?.changes == nil, "nor what a look finds that began before")
         there.set(false)
         await places.look("/p", services)
         check(places.found["/p"] == nil, "A folder that is no repository any more has no branch")
+    }
+
+    /// What the app does itself, and any chat's turn, shows in the header and on the project's page at once: nobody clicks,
+    /// and the window doesn't come in use again.
+    private static func headerMoved(_ root: URL) async throws {
+        let mac = try await PageMac(root, "moved", projects: ["shop", "notes"]), state = mac.state, shop = mac.path("shop"), notes = mac.path("notes")
+        mac.repositories.set([shop, notes])
+        mac.changes.set(1)
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())), size: LauncherLayout.chat)
+        defer { window.contentViewController = nil; window.close(); for chat in state.terminals.chats { state.terminals.close(chat) } }
+        func until(_ limit: Duration = .seconds(4), _ done: () -> Bool) async -> Bool {
+            let end = ContinuousClock.now + limit
+            while !done() {
+                if ContinuousClock.now >= end { return false }
+                window.contentView?.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
+        func begin(_ project: String, _ words: String) async throws -> OpenChat {
+            mac.open(project)
+            mac.words = words
+            state.begin(state.draft!)
+            guard await until(.seconds(20), { state.terminals.shown?.folder == mac.path(project) && state.terminals.shown?.conversation?.busy == true }), let chat = state.terminals.shown else { fatalError("FAILED: no chat in \(project)") }
+            await mac.engines.last!.say(.turnEnded(.endTurn, usage: nil))
+            _ = await until { chat.conversation?.busy == false }
+            return chat
+        }
+        let first = try await begin("shop", "Fix it")
+        func said() -> Int? { state.headerLine(first).changes }
+        check(await until { said() == 1 }, "The header has what git counts: \(String(describing: said()))")
+        // Lets the looks end that the turn began.
+        _ = await until(.milliseconds(300)) { false }
+
+        mac.changes.set(0)
+        state.gitChat(first).note(.committed("3f2a91c", subject: "Fix it", linked: false))
+        check(await until { said() == 0 && state.repository?.changes == 0 }, "A commit counts at once, in the header and on the project's page: \(String(describing: said())), \(String(describing: state.repository?.changes))")
+        mac.changes.set(2)
+        first.conversation?.undo.moved()
+        check(await until { said() == 2 }, "So do Undo, Redo and a file taken back in Review: \(String(describing: said()))")
+        state.gitChat(first).note(.merged("main"))
+        mac.changes.set(3)
+        state.gitChat(first).note(.merged("main"))
+        check(await until { said() == 3 }, "and Merge Back: \(String(describing: said()))")
+
+        // Commit, and at once a new chat, in a repository where git takes its time: the number from before is never said.
+        state.chatContext[first.id] = ContextReport.total(15_000, window: 131_072, harnessWindow: true, at: Date())
+        _ = await until(.milliseconds(300)) { false }
+        mac.slow.set(.milliseconds(400))
+        mac.changes.set(0)
+        state.gitChat(first).note(.committed("4a1b2c3", subject: "Again", linked: false))
+        state.perform(.newChat)
+        _ = await until { state.terminals.shown !== first && state.terminals.shown != nil }
+        let second = state.terminals.shown!
+        var heard: Set<Int> = []
+        check(await until { if let count = state.headerLine(second).changes { heard.insert(count) }; return heard.contains(0) } && heard == [0],
+              "A new chat right after a commit never has the number from before it: \(heard.sorted())")
+        check(second !== first && state.shownContext(second) == nil && state.status(of: second).allSatisfy { !$0.text.contains("15") },
+              "nor the last chat's context: \(state.status(of: second).map(\.text))")
+        mac.slow.set(.zero)
+
+        // The turn of another chat, in the folder of the one that shows and in another.
+        mac.changes.set(5)
+        state.terminals.turned(first)
+        check(await until { state.headerLine(second).changes == 5 }, "Another chat's turn in the same folder counts in the one that shows: \(String(describing: state.headerLine(second).changes))")
+        let third = try await begin("notes", "Look")
+        check(await until { state.headerLine(third).changes == 5 }, "A chat in another folder has its own")
+        state.show(second)
+        _ = await until { state.headerLine(second).changes == 5 }
+        state.terminals.turned(third)
+        check(state.places.found[notes]?.changes == nil && state.headerLine(second).changes == 5, "A turn somewhere else takes back the count of its folder, and leaves the one that shows")
     }
 
     private static func headerPane() {

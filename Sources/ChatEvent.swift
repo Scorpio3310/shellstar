@@ -143,6 +143,10 @@ struct ChatToolCall: Equatable, Sendable {
         case done, failed
         /// It never finished: its turn was stopped or ended first.
         case cancelled
+        /// Its turn has ended, and it runs on: a server, or a build that takes longer than the model waits for it.
+        case runsOn
+        /// It ran on when its program was last heard of, and nobody knows how it ended.
+        case ranOn
     }
     /// How far its input has come. The input is the program's text and is read only when it is shown, so input that
     /// is not JSON, or JSON that was cut off, makes an incomplete call and never an error.

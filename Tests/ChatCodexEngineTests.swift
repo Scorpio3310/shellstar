@@ -56,6 +56,8 @@ final class CodexScript: Sendable {
         return Array(all[..<(first ?? all.endIndex)])
     }
 
+    /// A line of the server's beyond the session.
+    func say(_ line: String) { continuation.yield(.line(Data(line.utf8))) }
     var connection: CodexAppServerEngine.Connection {
         CodexAppServerEngine.Connection(output: output, send: { self.take($0) }, stop: { self.stop() })
     }
@@ -938,6 +940,33 @@ extension Tests {
                 let ended = await engine.end(command: "call_5"), after = await watch.wait { note($0)?.running == nil }
                 check(ended && note(after) == ChatNote(level: .info, text: "Stopped: npm run dev"), "Codex: and says so once it has ended: \(note(after)?.text ?? "none")")
             }
+            await engine.stop()
+        }
+
+        // A server that runs on when its turn has ended: its line says so until Codex says how it ended, and has a Stop.
+        let handed = all[..<(all.firstIndex { if case .app(let line) = $0 { line.contains("turn/interrupt") } else { false } } ?? all.endIndex)]
+        let done = CodexScript.Step.server(#"{"method":"turn/completed","params":{"threadId":"\#(codexThread)","turn":{"id":"\#(turn)","items":[],"status":"completed"}}}"#)
+        func over(_ status: String, _ exit: Int) -> CodexScript.Step {
+            .server(#"{"method":"item/completed","params":{"threadId":"\#(codexThread)","turnId":"\#(turn)","item":{"type":"commandExecution","id":"call_5","command":"npm run dev","status":"\#(status)","exitCode":\#(exit)}}}"#)
+        }
+        let listed = [CodexScript.Step.app(#"{"id":9,"method":"thread/backgroundTerminals/list","params":{"threadId":"\#(codexThread)"}}"#),
+                      .server(#"{"id":9,"result":{"data":[{"itemId":"call_5","processId":"77","command":"npm run dev","cwd":"/p"}],"nextCursor":null}}"#),
+                      .app(#"{"id":10,"method":"thread/backgroundTerminals/terminate","params":{"threadId":"\#(codexThread)","processId":"77"}}"#), .server(#"{"id":10,"result":{"terminated":true}}"#), over("failed", -1)]
+        for (more, stops, status) in [([over("completed", 0)], false, ChatToolCall.Status.done), ([over("failed", 1)], false, .failed), ([over("failed", 143)], false, .cancelled), (listed, true, .cancelled)] {
+            let script = CodexScript(try CodexScript.handshake() + handed + [done] + (stops ? more : []))
+            let engine = CodexAppServerEngine(messages: "message", patience: .seconds(2)) { _, _ in script.connection }
+            let watch = CodexWatch(engine, model: codexModel)
+            try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .bypass, resume: nil))
+            try await engine.send(ChatUserMessage(text: "Start the dev server"))
+            let chat = await watch.wait { $0.turns.first?.stop != nil }
+            check(chat.turns.first?.stop == .endTurn && codexTool(chat, "call_5")?.status == .runsOn, "Codex: a command that outlives its turn still runs: \(codexTool(chat, "call_5").map { "\($0.status)" } ?? "none")")
+            if stops {
+                let ended = await engine.end(command: "call_5")
+                check(ended && script.mismatches.isEmpty && script.done, "Codex: Stop on its line has Codex end it: \(script.mismatches.prefix(1))")
+            } else { for case .server(let line) in more { script.say(line) } }
+            let after = await watch.wait { codexTool($0, "call_5")?.status != .runsOn }
+            check(codexTool(after, "call_5")?.status == status && !after.turns.flatMap(\.items).contains { if case .notice(let note) = $0.content { note.running != nil } else { false } },
+                  "Codex: and says what came of it: \(codexTool(after, "call_5").map { "\($0.status)" } ?? "none") for \(status)")
             await engine.stop()
         }
 

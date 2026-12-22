@@ -127,6 +127,8 @@ actor CodexAppServerEngine: ChatEngine {
     private var awaited: Set<String> = []
     /// Those that the person's Stop is to end, until they have ended, and those of them that the chat has said still run.
     private var halting: Set<String> = [], surviving: Set<String> = []
+    /// Those that ran on when their turn ended: nobody waits for them, and the chat says that they still run.
+    private var outliving: Set<String> = []
     /// How many turns the app has opened for a subagent that asked when none ran.
     private var asides = 0
     /// The last lines of standard error.
@@ -700,8 +702,10 @@ actor CodexAppServerEngine: ChatEngine {
         // One that had not started ends with the turn, and Codex says so at once.
         if !listed { await over(ids, within: haltPatience / 5) }
         for id in ids where halting.contains(id) && !ended {
-            guard let command = running[id]?.command, await !endProcesses(of: id) else { continue }
+            guard let command = running[id]?.command else { continue }
+            if await endProcesses(of: id) { endedByHand.insert(id); continue }
             surviving.insert(id)
+            emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn)))
             emit(.notice(id: "runs:" + id, ChatNote(level: .warning, text: "Codex ended the turn, but this command still runs: \(Self.brief(command))", running: id)))
         }
     }
@@ -718,25 +722,37 @@ actor CodexAppServerEngine: ChatEngine {
         return await connection.end(Self.shown(command))
     }
 
-    /// Stop on the note that says a command still runs.
+    /// Stop on a command that runs on, on its line or on the note that says so.
     func end(command id: String) async -> Bool {
-        guard let command = running[id]?.command else { return true }
+        guard let one = running[id] else { return true }
         halting.insert(id)
-        guard await endProcesses(of: id) else { return false }
+        await end([id], in: one.thread)
+        guard surviving.contains(id) else { return true }
+        // Codex may not have said yet that it is over.
+        guard running[id] == nil || endedByHand.contains(id) else { return false }
         surviving.remove(id)
-        emit(.notice(id: "runs:" + id, ChatNote(level: .info, text: "Stopped: \(Self.brief(command))")))
+        emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+        emit(.notice(id: "runs:" + id, ChatNote(level: .info, text: "Stopped: \(Self.brief(one.command))")))
         return true
     }
+    /// Commands whose processes the app has ended.
+    private var endedByHand: Set<String> = []
 
     /// A command is over: one that the person's Stop ended reads Stopped, whatever its status, and one that got to its end
     /// all the same, as finished.
     private func over(_ command: CodexAppServer.CommandExecution) {
         running[command.id] = nil
         awaited.remove(command.id)
-        let halted = halting.remove(command.id) != nil
-        if surviving.remove(command.id) != nil { emit(.notice(id: "runs:" + command.id, ChatNote(level: .info, text: "It has ended by now: \(Self.brief(command.command))"))) }
-        if halted, command.status != .completed || (command.exitCode ?? 0) != 0 { emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .cancelled))) }
+        endedByHand.remove(command.id)
+        let halted = halting.remove(command.id) != nil, outlived = outliving.remove(command.id) != nil
+        let stopped = halted ? command.status != .completed || (command.exitCode ?? 0) != 0 : outlived && Self.signalled(command.exitCode)
+        if surviving.remove(command.id) != nil {
+            emit(.notice(id: "runs:" + command.id, ChatNote(level: .info, text: (stopped ? "Stopped: " : "It has ended by now: ") + Self.brief(command.command))))
+        }
+        if stopped { emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .cancelled))) }
     }
+    /// Whether a command was ended from outside, by the number it ended with: Codex says a signal's as a shell does, or -1.
+    static func signalled(_ exit: Int?) -> Bool { exit.map { $0 < 0 || $0 > 128 } ?? false }
     /// A command's first line, short enough for a line in the chat.
     private static func brief(_ command: String) -> String {
         let line = TerminalText.plain(String(shown(command).split(separator: "\n").first ?? ""), limit: 200)
@@ -1097,6 +1113,8 @@ actor CodexAppServerEngine: ChatEngine {
         for (id, asked) in approvals where asked.turn == ended.id { approvals[id] = nil }
         for (id, asked) in questions where asked.turn == ended.id { questions[id] = nil }
         unsaid.remove(ended.id)
+        // What runs still is not over with the turn, but for what the person's Stop is ending.
+        for (id, one) in running where one.thread == thread && !halting.contains(id) && outliving.insert(id).inserted { emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn))) }
         tools = tools.filter { childItems[$0.key] != nil }
         turn = nil
         lingering = (ended.id, Self.stop(ended))
@@ -1169,6 +1187,8 @@ actor CodexAppServerEngine: ChatEngine {
             emit(.thinking(id: whole.id, text: text, summary: summary))
         case .commandExecution(let command):
             describe(command)
+            // A thread that goes on has it so where its program ended first: nobody knows what came of it.
+            if command.status == .inProgress { return emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .ranOn))) }
             let failed = command.status != .completed || (command.exitCode ?? 0) != 0
             emit(.toolFinished(id: command.id, output: command.aggregatedOutput, failed: failed))
         case .fileChange(let change): changed(change, whole: true)
@@ -1438,7 +1458,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func finish(error: String?) {
         guard !ended else { return }
-        (running, awaited, halting, surviving) = ([:], [], [], [])
+        (running, awaited, halting, surviving, outliving, endedByHand) = ([:], [], [], [], [], [])
         ended = true
         reason = error
         _ = correlator.abandon()

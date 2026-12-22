@@ -456,6 +456,7 @@ extension Tests {
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "stops" {
             for round in 1 ... 5 { await liveStop(run, run.harness == "claude" ? "bash" : "cmd", round: round, behind: run.harness == "codex" && round > 3) }
+            if run.harness == "codex" { await liveOutlived(run) }
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "files" {
@@ -528,10 +529,12 @@ extension Tests {
         let harness = run.harness, mark = round == 1 ? "" : " \(round)", begun = "begun\(round).txt", ended = "ended\(round).txt", long = run.chat()
         /// The server is known by its words, which no other process has.
         func serves() -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.hasSuffix("echo down > down\(round).txt") == true } }
+        /// Its line, in the first turn.
+        func server(_ turns: [ChatTurn]? = nil) -> ChatToolCall? { (turns ?? long.turns).first?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last }
         if behind {
             // Codex's model waits ten seconds for it.
             let went = await run.turn(long, "[\(command) echo up > up\(round).txt; sleep 60; echo down > down\(round).txt] Start the server")
-            run.say("a server is started\(mark)", went.ended && serves(), run.last(long))
+            run.say("a server is started\(mark)", went.ended && serves() && server()?.status == .runsOn, "its line says \(server().flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") \(run.last(long))")
         }
         let turning = Task { _ = await run.turn(long, "[\(command) echo begun > \(begun); sleep 8; echo ended > \(ended)] Run this long one") }
         _ = await run.until(.seconds(40)) { run.file(begun) != nil }
@@ -545,7 +548,15 @@ extension Tests {
         let notes = long.turns.last?.items.compactMap { if case .notice(let note) = $0.content { note.text } else { nil } } ?? []
         run.say("stop a command\(mark)", run.file(begun) != nil && run.file(ended) == nil && long.turns.last?.stop == .cancelled && call?.status == .cancelled && call?.denied == false,
                 "began \(run.file(begun) != nil) went on \(run.file(ended) != nil) reads \(call.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(call.map { "\($0.status)" } ?? "-") denied \(call?.denied == true) \(run.last(long)) \(notes.isEmpty ? "" : "notes \(notes)")")
-        if behind { run.say("the server goes on\(mark)", serves(), "") }
+        if behind {
+            run.say("the server goes on\(mark)", serves() && server()?.status == .runsOn, "its line says \(server().flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            // Its own Stop, on that line; the other one goes with the chat.
+            if round % 2 == 1, let id = long.turns.first?.items.last(where: { if case .tool = $0.content { true } else { false } })?.id {
+                await long.end(command: id)
+                _ = await run.until(.seconds(10)) { server()?.status != .runsOn }
+                run.say("the server's own Stop\(mark)", !serves() && server()?.status == .cancelled, "its line says \(server().flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            }
+        }
         let stopped = long.session
         await run.end(long)
         // The same as the app shows it once it was started again. The checks' program leads two of the places away from the person's own.
@@ -556,9 +567,27 @@ extension Tests {
                 : ChatHistory.read(harness: harness, folder: run.project, session: id, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root,
                                    codex: run.codexHome ?? CodexStore.root, pictures: nil)
         }
+        if behind { run.say("the server, read again\(mark)", server(read?.turns)?.status == .cancelled && !serves(), "its line says \(server(read?.turns).flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")") }
         let kept = read?.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
         run.say("a stopped command, read again\(mark)", kept?.status == .cancelled && kept?.denied == false,
                 "reads \(kept.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(kept.map { "\($0.status)" } ?? "-") turn \(read?.turns.last?.stop.map { "\($0)" } ?? "-") its words: \((kept?.output ?? "").suffix(200).debugDescription)")
+    }
+
+    /// A build that takes longer than Codex's model waits for it: it still runs when the turn has ended, says so, and then how
+    /// it ended, in the chat and once the app was started again.
+    @MainActor private static func liveOutlived(_ run: LiveRun) async {
+        for (exit, status) in [(0, ChatToolCall.Status.done), (3, .failed)] {
+            let chat = run.chat()
+            func line(_ turns: [ChatTurn]) -> ChatToolCall? { turns.first?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last }
+            let went = await run.turn(chat, "[cmd sleep 15; echo built > built\(exit).txt; exit \(exit)] Build it"), going = line(chat.turns)
+            run.say("a long build runs on, exit \(exit)", went.ended && run.file("built\(exit).txt") == nil && going?.status == .runsOn, "its line says \(going.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            _ = await run.until(.seconds(20)) { line(chat.turns)?.status != .runsOn }
+            let over = line(chat.turns), session = chat.session
+            run.say("and ends, exit \(exit)", run.file("built\(exit).txt") != nil && over?.status == status, "its line says \(over.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            await run.end(chat)
+            let read = session.flatMap { ChatHistory.read(harness: "codex", folder: run.project, session: $0, codex: run.codexHome ?? CodexStore.root, pictures: nil) }
+            run.say("read again, exit \(exit)", line(read?.turns ?? [])?.status == status, "its line says \(line(read?.turns ?? []).flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+        }
     }
 
     /// A file that a command changed and one that it made, which no harness says it edited: Undo puts both back, and the

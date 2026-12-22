@@ -27,9 +27,7 @@ extension PickerState {
             save: { [store, weak self] list in
                 try LaterFile.write(list, to: store.file(LaterFile.name))
                 // The files of a task go with it. Its chat has copies of its own.
-                let now = Set(list.tasks.map(\.id))
-                for id in (self?.laterListed ?? []).subtracting(now) { ChatCopies(store).forget(id) }
-                self?.laterListed = now
+                ChatCopies(store).keepOnly(Set(list.tasks.map(\.id)).union(self?.laterAdding ?? []))
             },
             tell: { [weak self] title, text in
                 guard let self, self.terminals.notifies else { return }
@@ -119,7 +117,9 @@ extension PickerState {
                              engine: runs.identity, engineName: runs.name)
         guard task.files.contains(where: { !$0.path.isEmpty }) else { _ = add(task, from: conversation); return }
         // Its files are copied first: they must be there in the night (ChatCopies.swift).
+        laterAdding.insert(task.id)
         ChatAdding.add(to: conversation) { [weak self, copies] in
+            defer { self?.laterAdding.remove(task.id) }
             do throws(LooseFiles.Refusal) {
                 let whole = try await copies.keep(task)
                 // The person went on writing meanwhile: the words stay, and nothing was put on the list.

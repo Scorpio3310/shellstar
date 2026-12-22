@@ -131,6 +131,14 @@ extension Tests {
         var why = ""
         do { try await codex.send("Read", attachments: [ChatAttachment(path: shop.path + "/readme.txt", kind: .file)]) } catch { why = chatWords(error) }
         check(why.hasPrefix("readme.txt is a link that leads out") && !fm.fileExists(atPath: aside + "/readme.txt"), "also when it goes another way: \(why)")
+        symlink(desk.path + "/label.png", shop.path + "/shot.png")
+        why = ""
+        do { try await claude.send("Look", attachments: [ChatAttachment(path: shop.path + "/shot.png", kind: .image)]) } catch { why = chatWords(error) }
+        claude.keptTo = { KeptFiles(readable: [shop.path, aside], into: aside, tells: false, aside: true) }
+        let free = why
+        do { try await claude.send("Look", attachments: [ChatAttachment(path: shop.path + "/shot.png", kind: .image)]) } catch { why = chatWords(error) }
+        check(free.isEmpty && why.hasPrefix("shot.png is a link that leads out"), "and for a picture that the app itself would open: \(free) \(why)")
+        unlink(shop.path + "/shot.png")
         why = ""
         do { _ = try LooseFiles.bring(shop.path + "/readme.txt", named: "readme.txt", into: aside, aside: true, inside: shop.path) } catch { why = error.words }
         check(why.hasPrefix("readme.txt is a link that leads out"), "and when it leads there only as it is opened")
@@ -197,8 +205,10 @@ extension Tests {
         check(await LaterWindowChat(picker, new).send("Go", night), "The task's message goes")
         let paths = sent.first?.attachments.map(\.path) ?? []
         check(paths.map { words($0) } == ["mine", "draft"] && paths.allSatisfy { !$0.contains("/later/") }, "with copies where its chat can read them: \(paths)")
+        // One that an earlier run of the app left there goes as well.
+        try put("x", ChatCopies(bench.store).folder(UUID()).appendingPathComponent("a.txt"))
         picker.later.remove(task.id)
-        check(!fm.fileExists(atPath: ChatCopies(bench.store).folder(task.id).path) && paths.allSatisfy(fm.fileExists), "Off the list, the task's are gone, and its chat's stay")
+        check(!fm.fileExists(atPath: bench.store.file(ChatCopies.name).path + "/later") && paths.allSatisfy(fm.fileExists), "Off the list, the task's are gone, and its chat's stay")
         terminals.close(new)
 
         // A folder from elsewhere, for a chat that could read it.

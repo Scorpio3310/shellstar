@@ -374,8 +374,8 @@ final class PickerState {
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
     /// Run Later. Read from its file the first time it is asked for, and nothing in it starts by itself.
-    /// The tasks on the list as it was written last, to know which went (`laterPort`).
-    @ObservationIgnored var laterListed: Set<UUID> = []
+    /// The tasks whose files are being copied, and that are not on the list yet.
+    @ObservationIgnored var laterAdding: Set<UUID> = []
     @ObservationIgnored private(set) lazy var later = RunLater.open(store.file(LaterFile.name), port: laterPort())
     /// Keeps the Mac awake for the list. The checks hand in their own.
     @ObservationIgnored var laterHold: @MainActor (Bool) -> Void = {

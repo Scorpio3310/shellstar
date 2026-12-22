@@ -69,6 +69,12 @@ struct ChatCopies: Sendable {
 
     func folder(_ task: UUID) -> URL { root.appendingPathComponent(Self.later).appendingPathComponent(task.uuidString) }
     func forget(_ task: UUID) { remove(folder(task)) }
+    /// The list was written: what belongs to none of `tasks` goes.
+    func keepOnly(_ tasks: Set<UUID>) {
+        for name in names(root.appendingPathComponent(Self.later)) where !(UUID(uuidString: name).map(tasks.contains) ?? false) {
+            remove(root.appendingPathComponent(Self.later).appendingPathComponent(name))
+        }
+    }
 
     /// Copies what a task takes along as it goes on the list: by the night a file may be gone, or changed, or on a disk that
     /// is no longer there. One of the project's that the worktree has goes from there all the same (`LaterTask.files(in:)`).

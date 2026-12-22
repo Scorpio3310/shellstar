@@ -213,8 +213,9 @@ extension ChatSessionController {
         var given = attachments, told: [(name: String, copy: String)] = []
         for index in given.indices {
             let one = given[index]
+            // A picture that goes in the message is opened by the app, which can read what the link leads to.
+            if !one.path.isEmpty, kept.planted(one.path) { throw LooseFiles.Refusal(words: LooseFiles.planted((one.path as NSString).lastPathComponent)) }
             guard needsCopy(one, kept) else { continue }
-            if kept.planted(one.path) { throw LooseFiles.Refusal(words: LooseFiles.planted((one.path as NSString).lastPathComponent)) }
             // A pasted picture has a made-up name on the disk, and one that says what it is in the message.
             let file = (one.path as NSString).lastPathComponent, kind = (file as NSString).pathExtension
             let name = one.kind == .file || one.name == nil ? file

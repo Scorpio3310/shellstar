@@ -124,7 +124,7 @@ struct ChatBrowser: View {
             HStack {
                 // The harness's own list, for the ones that have one to open.
                 if !state.harness.resumes.isEmpty {
-                    Button("\(state.harness.name) Picker") { state.show(.projects); state.launch("resume") }
+                    Button("\(state.harness.name) Picker") { state.resumeInPicker() }
                         .help("Open \(state.harness.name)'s own list in a chat. It can also show chats from other folders.")
                 }
                 Spacer()

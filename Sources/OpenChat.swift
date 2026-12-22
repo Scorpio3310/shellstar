@@ -123,6 +123,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var fence: ChatFence?
     /// What the person chose of it for this chat alone, in its mode menu. Nil: as its project says.
     var fenceChoice: Fence.Setting?
+    /// What the engine of its Chat view was made with.
+    @ObservationIgnored var madeWith: NetSwitches?
     /// The next run starts without it, and only that one: the card of a chat that could not be kept.
     @ObservationIgnored var unfencedOnce = false
     /// How the program on pipes ended, until the next one starts.
@@ -484,6 +486,18 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             self.beginsHeld = false
             self.begin()
         }
+    }
+    /// What waits to begin once the run before has gone doesn't any more: the chat is over instead, and stays in its row.
+    /// Returns whether there was such a run.
+    func cancelHeld() -> Bool {
+        guard conversation == nil, phase == .starting, leader == nil else { return false }
+        holds &+= 1
+        beginsHeld = false
+        launch = nil
+        dropPass()
+        endNetwork()
+        phase = .ended(nil)
+        return true
     }
     /// Takes the terminal down for good and returns what is left to do about it.
     /// The chat itself is done after this, unless `restart` gives it a new run.

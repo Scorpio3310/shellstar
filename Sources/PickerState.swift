@@ -550,6 +550,8 @@ final class PickerState {
     private var launching = false
     /// A chat is about to start, or the conversation to go on with is being looked for.
     var launchPending: Bool { launching || seeking != nil }
+    /// The chats whose program ends for a switch that was turned on, until they have gone on (see `shut`).
+    @ObservationIgnored var shutting: [UUID: Task<Void, Never>] = [:]
     /// Counts what the person does to the selection and the sheets. A save can land seconds after it was
     /// asked for, and it moves the selection or closes a sheet only if this still reads the same.
     var touched = 0
@@ -2733,7 +2735,11 @@ final class PickerState {
         let runs = engine
         launching = true
         enqueue { [self] in
-            defer { launching = false }
+            defer {
+                launching = false
+                // Whether it started or not: what was asked for this start is of no other.
+                if let replacing { networkRestarts[replacing.id] = nil }
+            }
             guard await Task.detached(operation: { folder(project.path) }).value else {
                 missing.insert(project.path)
                 notice = LauncherError.missing.rawValue
@@ -2745,12 +2751,26 @@ final class PickerState {
             do {
                 if chatPlace == .window {
                     // Block Internet or Quiet switched for the chat this one takes the place of, which it now starts with.
-                    let switched = replacing.flatMap { networkRestarts.removeValue(forKey: $0.id) }
-                    let switches = switched?.switches ?? self.switches(replacing: replacing, tool: harness.id, session: chat)
-                    // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
-                    // Nor does one start whose model it could then not reach.
-                    if switches.blocked, let problem = model.offlineRefusal { notice = problem; return }
-                    if let problem = await startProblem(harness.id, switches, runs, for: replacing) { notice = problem; return }
+                    @MainActor func asked() -> (switched: NetworkRestart?, switches: NetSwitches) {
+                        let switched = replacing.flatMap { networkRestarts[$0.id] }
+                        var switches = switched?.switches ?? self.switches(replacing: replacing, tool: harness.id, session: chat)
+                        // The harness's own list: which conversation is chosen there nobody hears. With one among them that is
+                        // to be kept off the internet, all of them are.
+                        if kind == .resume, chat == nil, keepsOffline(harness.id, in: project.path) { switches.blocked = true }
+                        return (switched, switches)
+                    }
+                    var (switched, switches) = asked()
+                    while true {
+                        // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
+                        // Nor does one start whose model it could then not reach.
+                        var problem = switches.blocked ? model.offlineRefusal : nil
+                        if problem == nil { problem = await startProblem(harness.id, switches, runs, for: replacing) }
+                        if let problem { notice = problem; return }
+                        // Switched meanwhile: it starts with what the person says now, never with what they said before.
+                        let now = asked()
+                        if now.switches == switches { break }
+                        (switched, switches) = now
+                    }
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
@@ -3160,6 +3180,23 @@ final class PickerState {
     static func unnamed(_ words: [String]) -> [String] {
         guard let index = words.firstIndex(of: naming) else { return words }
         return Array(words[..<index] + words[(index + 1)...].dropFirst())
+    }
+    /// The harness's own list of its chats, in the chat that the list was opened for where that has ended, else in a new one.
+    func resumeInPicker() {
+        let row = terminals.chats.first { $0.id == requestedReplacing && $0.over }
+        show(.projects)
+        launch("resume", replacing: row?.tool == tool ? row : nil)
+    }
+    /// Whether nothing was said yet in a new chat whose conversation nobody knows: the person pressed no Return in its
+    /// terminal, or its harness has no conversation in the folder since it began but those of the other chats here. Not
+    /// for one whose harness's records the app can't read.
+    func unsaid(inTerminal chat: OpenChat, since began: Date?) async -> Bool {
+        guard chat.mode == .new, chat.session == nil else { return false }
+        guard chat.wrote else { return true }
+        guard let began, Histories.readable.contains(chat.tool) else { return false }
+        let read = chatSource(for: chat.tool), folder = chat.folder, others = Set(terminals.beside(chat).compactMap(\.conversationID))
+        guard let found = await Histories.reading({ read(folder) }) else { return false }
+        return !found.contains { $0.time > began.addingTimeInterval(-1) && !others.contains($0.id) }
     }
     /// Whether the folder's newest conversation can be taken for the chat's own: no other chat of its harness is open
     /// there, or was since this one began.

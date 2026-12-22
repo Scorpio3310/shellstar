@@ -39,7 +39,9 @@ extension PickerState {
         host.trust = .standard
         host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
-            return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
+            if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }
+            // Switched since its engine was made: that one never starts, and the switch starts another.
+            return self.network.next(chat.id) == chat.madeWith ? nil : "Its switches changed as it was starting. Send the message again."
         }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
@@ -198,6 +200,7 @@ extension PickerState {
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
         let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
+        chat.madeWith = switches
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
         let files = setup.hooks()?.files ?? store.file("hooks").path
         guard ChatSurface.offered(chat.tool) else { throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view") }

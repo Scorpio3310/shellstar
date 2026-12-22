@@ -33,6 +33,9 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// What the cause was in words, when the app knows it: the tool call's command or URL, as the hooks or the
     /// harness's transcript say it. Shown in the row's details.
     var detail: String? = nil
+    /// What the person can let through of a connection that Block Internet stopped, or let through of one that passed
+    /// although it is on. Nil for every other. See `NetAllowance`.
+    var allowance: NetAllowance? = nil
 
     /// The program that opened it.
     var process: String { chain.last ?? "" }
@@ -95,15 +98,25 @@ enum NetCause: Sendable, Equatable, Hashable, Codable {
     var label: String {
         switch self {
         case .model: "Model"
-        case .harness(let what): what.map { "Harness · \($0)" } ?? "Harness"
+        case .harness(let what): what.map { "Harness · " + NetCause.said($0).lowercased() } ?? "Harness"
         case .tool(let name): "Tool · \(name)"
         case .command(let words): "Command · \(words)"
-        case .mcp(let name): "MCP · \(name)"
-        case .unknown: "Unknown"
+        case .mcp(let name): "MCP server · \(name)"
+        case .unknown: "Reason not known"
         }
     }
     /// The chip's words for a model on another computer.
-    static let modelElsewhere = "Model · remote"
+    static let modelElsewhere = "Model · elsewhere"
+    /// What a harness did by itself, in the words the window has for it. The word itself is the history's.
+    static func said(_ what: String) -> String {
+        switch what {
+        case "telemetry": "Usage statistics"
+        case "update": "Looks for updates"
+        case "model list": "Its list of models"
+        case "plugins", "plugin marketplace": "Its plugins"
+        default: what.prefix(1).uppercased() + what.dropFirst()
+        }
+    }
 }
 
 enum NetOutcome: Sendable, Equatable, Codable {
@@ -174,6 +187,18 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored var own: [UUID: OwnSwitches] = [:]
     /// The chats from the app's last run, and of conversations opened again, that have started nothing yet.
     @ObservationIgnored var revived: Set<UUID> = []
+    /// The switches that wait for a running chat's reply to end (see `NetworkWait`). Its programs run on as `blocked` and
+    /// `quiet` say, which is what every view shows of it.
+    var waiting: [UUID: NetworkWait] = [:]
+    /// The sites that the person lets a chat with Block Internet reach (see `NetAllowance`). Only `allow` adds one. They go
+    /// with the chat, and with Block Internet.
+    var allowed: [UUID: Set<NetAllowance>] = [:] {
+        didSet { if allowed != oldValue { allowances?(allowed) } }
+    }
+    /// Told of them at once, for the chats' proxies: what is taken back ends there. Set by the watch.
+    @ObservationIgnored var allowances: (@MainActor ([UUID: Set<NetAllowance>]) -> Void)?
+    /// Whether a site is one that no chat may be let through to: where a cloud model runs. Set by the window.
+    @ObservationIgnored var refuses: (@MainActor (String) -> Bool)?
     /// Why the app cannot watch, when it cannot. Nil while it can.
     var problem: String?
     /// What may be watched and kept, and how new chats start.
@@ -200,9 +225,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// The history on disk, while Keep Network History is on. Set by the app's watch.
     @ObservationIgnored var history: NetworkHistory?
 
-    /// The person switched Block Internet or Quiet for a chat.
+    /// The person switched Block Internet or Quiet for a chat. Asked for what it is to have already, nothing happens.
     func change(_ chat: UUID, blocked: Bool, quiet: Bool) {
-        guard blocked != self.blocked.contains(chat) || quiet != self.quiet.contains(chat) else { return }
+        guard NetSwitches(blocked: blocked, quiet: quiet) != wanted(chat) else { return }
         if let restart { restart(chat, blocked, quiet); return }
         choose(chat, NetSwitches(blocked: blocked, quiet: quiet))
         set(chat, NetSwitches(blocked: blocked, quiet: quiet))
@@ -268,6 +293,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         toolCalls[chat] = nil
         blocked.remove(chat)
         quiet.remove(chat)
+        waiting[chat] = nil
+        allowed[chat] = nil
         told.remove(chat)
         own[chat] = nil
         revived.remove(chat)

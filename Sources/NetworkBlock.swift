@@ -215,13 +215,48 @@ enum NetworkBlock {
     ]
 }
 
+/// Switches of a chat whose reply was being written as the person switched: a program takes them only as it starts, and
+/// ending it would lose the reply. They count from the next message on, or once the person says now.
+struct NetworkWait: Equatable, Sendable {
+    var switches: NetSwitches
+    /// The app hears when the reply ends. Of a harness that says nothing of its turns in its terminal it does not: then
+    /// the person says when, or the chat starts again for another reason.
+    var ends = true
+    /// What the chat had of its own before, for when the person takes the switch back.
+    var before = OwnSwitches()
+}
+
 extension NetworkHub {
+    /// What the chat is to have: what waits for the end of its reply, else what its programs run with.
+    func wanted(_ chat: UUID) -> NetSwitches { waiting[chat]?.switches ?? switches(of: chat) }
+    /// The chat's reply is not cut off for these. What is switched on is the chat's own from now on, so that it has it
+    /// again should the app go before the reply has ended; what is switched off is not said before it is.
+    func wait(_ chat: UUID, _ switches: NetSwitches, ends: Bool) {
+        let before = waiting[chat]?.before ?? own[chat] ?? OwnSwitches(), now = self.switches(of: chat)
+        own[chat] = before
+        choose(chat, NetSwitches(blocked: now.blocked || switches.blocked, quiet: now.quiet || switches.quiet))
+        waiting[chat] = NetworkWait(switches: switches, ends: ends, before: before)
+    }
+    /// The person took back what waited, or it can't be: the chat runs on as it is. One that was to have a switch of its own
+    /// is one the person took it off.
+    func unwait(_ chat: UUID) {
+        guard let wait = waiting.removeValue(forKey: chat) else { return }
+        let now = switches(of: chat)
+        var mine = wait.before
+        if wait.switches.blocked, !now.blocked, mine.blocked == nil { mine.blocked = false }
+        if wait.switches.quiet, !now.quiet, mine.quiet == nil { mine.quiet = false }
+        own[chat] = mine
+    }
     /// What a chat's programs run with, as the window shows it. What they start with is `next`.
     func switches(of chat: UUID) -> NetSwitches { NetSwitches(blocked: blocked.contains(chat), quiet: quiet.contains(chat)) }
     /// The chat's programs started, or will start, with these.
     func set(_ chat: UUID, _ switches: NetSwitches) {
         if switches.blocked { blocked.insert(chat) } else { blocked.remove(chat) }
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
+        // A site let through is so while the rest is blocked. Blocked again, the chat begins with none.
+        if !switches.blocked { allowed[chat] = nil }
+        // Whatever started the chat's programs, it took what waited (`next`).
+        waiting[chat] = nil
         told.insert(chat)
         revived.remove(chat)
         // A chat that ran with one of them comes back with it. One that ran without comes back as Settings says for new
@@ -249,6 +284,7 @@ extension NetworkHub {
     /// Settings says now. A chat that nobody has told the hub of starts blocked: of such a one it is not known whether it
     /// is to be kept off the internet, and one that is must never start without it.
     func next(_ chat: UUID) -> NetSwitches {
+        if let wait = waiting[chat] { return wait.switches }
         guard told.contains(chat) else { return NetSwitches(blocked: true, quiet: newChat.quiet) }
         return revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(newChat) : switches(of: chat)
     }

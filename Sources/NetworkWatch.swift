@@ -11,6 +11,8 @@ enum NetworkWiring {
         var report: @Sendable (NetFlow) -> Void
         /// Whether a chat runs with Block Internet, asked at each request.
         var blocked: @Sendable (UUID) -> Bool = { _ in false }
+        /// Whether the person lets it through to a site all the same, asked at each request.
+        var allowed: @Sendable (UUID, NetAllowance) -> Bool = { _, _ in false }
         /// The person's own proxy, as it is when a chat starts.
         var upstream: @Sendable () -> NetUpstream? = { NetUpstream.current() }
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
@@ -31,8 +33,8 @@ enum NetworkWiring {
         let place = engine.flatMap(NetEngine.of)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
-                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, began: setup.began,
-                                                     ended: setup.ended, apart: setup.apart))
+                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, allowed: setup.allowed,
+                                                     began: setup.began, ended: setup.ended, apart: setup.apart))
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")
             return nil
@@ -56,6 +58,7 @@ enum NetworkWiring {
     final class Shared: Sendable {
         struct State {
             var blocked: Set<UUID> = []
+            var allowed: [UUID: Set<NetAllowance>] = [:]
             var history: NetworkHistory?
             /// The chats whose proxy runs, by their network.
             var live: [ObjectIdentifier: ChatNetwork] = [:]
@@ -107,6 +110,15 @@ enum NetworkWiring {
         sockets = NetworkSockets(scanOnly: scanOnly, report: { shared.send($0) }, trouble: { [weak hub] text in
             Task { @MainActor in hub?.problem = text }
         })
+        // At once, and not at the next look: what is taken back is so from this moment, open connections too.
+        hub.allowances = { [shared] allowed in
+            let live = shared.state.withLock { state -> [ChatNetwork] in
+                state.allowed = allowed
+                return Array(state.live.values)
+            }
+            for network in live { network.cut() }
+        }
+        hub.allowances?(hub.allowed)
         sync()
         observe()
     }
@@ -131,6 +143,7 @@ enum NetworkWiring {
         return NetworkWiring.Setup(
             report: { shared.send($0) },
             blocked: { chat in shared.state.withLock { $0.blocked.contains(chat) } },
+            allowed: { chat, asked in shared.state.withLock { $0.allowed[chat]?.contains(asked) == true } },
             began: { network in
                 guard let chat = network.chat else { return }
                 let history = shared.state.withLock { state -> NetworkHistory? in

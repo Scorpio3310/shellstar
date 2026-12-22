@@ -159,6 +159,11 @@ final class ChatNetwork: Sendable, Equatable {
         /// The chat is kept to its folder with the internet closed to its harness and its commands, as Codex's own sandbox
         /// closes it (`FenceHarness.offline`). Its sandbox lets it reach this Mac, and so this proxy.
         var sealed = false
+        /// Whether the person lets the chat through to a site although it does (see `NetAllowance`), asked at each request.
+        var allowed: @Sendable (UUID, NetAllowance) -> Bool = { _, _ in false }
+        /// Whether an address is on the internet, and how it is connected to. The checks have their own.
+        var global: @Sendable (String) -> Bool = NetAddress.global
+        var connect: @Sendable (String, Int) -> Int32? = { Wire.connect($0, $1, patience: 15) }
         /// The chat's shell started, and the chat ended.
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
         var ended: @Sendable (ChatNetwork) -> Void = { _ in }
@@ -242,6 +247,8 @@ final class ChatNetwork: Sendable, Equatable {
         core.stop()
         if first { setup.ended(self) }
     }
+    /// The person took a site back that the chat was let through to: connections to it that are open end.
+    func cut() { core.cut() }
     var chat: UUID? { core.state.withLock { $0.chat } }
     var leader: ProcessEntry? { core.state.withLock { $0.leader } }
     var stopped: Bool { core.state.withLock { $0.stopped } }
@@ -283,6 +290,8 @@ final class ChatNetwork: Sendable, Equatable {
             var connections = 0
             /// Sockets of connections under way, shut down when the chat ends.
             var sockets: Set<Int32> = []
+            /// Of those, the far ends of the ones that Block Internet lets through at the person's word.
+            var passes: [Int32: NetAllowance] = [:]
             /// Address → the name it was looked up for, the newest at the end of `order`.
             var names: [String: String] = [:]
             var order: [String] = []
@@ -357,16 +366,37 @@ final class ChatNetwork: Sendable, Equatable {
         }
 
         /// A socket of a connection under way, which the chat's end shuts down. False once the chat has ended.
-        private func hold(_ fd: Int32) -> Bool {
+        private func hold(_ fd: Int32, as pass: NetAllowance? = nil) -> Bool {
             state.withLock { state in
                 guard !state.stopped else { return false }
                 state.sockets.insert(fd)
+                state.passes[fd] = pass
                 return true
             }
         }
         private func release(_ fd: Int32) {
-            state.withLock { _ = $0.sockets.remove(fd) }
+            state.withLock { $0.sockets.remove(fd); $0.passes[fd] = nil }
             close(fd)
+        }
+        /// Shuts down what the person no longer lets through. A socket is closed only once it is out of `passes`.
+        func cut() {
+            state.withLock { state in
+                guard let chat = state.chat else { return }
+                for (fd, pass) in state.passes where !setup.allowed(chat, pass) { shutdown(fd, SHUT_RDWR) }
+            }
+        }
+
+        /// What the person could let through of a connection that Block Internet stops. Nil for one that can't be: only a
+        /// tunnel to port 443 of a site by its name is; not to where the chat's model runs, nor to a site that the harness
+        /// is known to use for itself, when it asked itself. Not through the person's own proxy either, which looks the name
+        /// up where nobody here sees it. And not for a harness whose tools run in a gateway: what they ask for does not come
+        /// this way, and letting it through would do nothing.
+        func offer(_ target: Target, _ origin: NetOrigin, _ upstream: NetUpstream?) -> NetAllowance? {
+            guard target.tunnel, target.port == 443, !NetworkGateway.harnesses.contains(setup.tool),
+                  let pass = NetAllowance(host: target.host, commands: origin.command != nil),
+                  setup.engine.map({ NetAllowance.name($0.host) != pass.host }) ?? true, upstream.map({ $0.bypasses(pass.host) }) ?? true,
+                  pass.commands || NetCauses.known(tool: setup.tool, host: pass.host)?.kind != .harness else { return nil }
+            return pass
         }
 
         /// What a name was looked up as, for the socket observer. Not this Mac's own addresses, which many names share.
@@ -487,20 +517,32 @@ final class ChatNetwork: Sendable, Equatable {
             var flow = NetFlow(id: NetworkWatch.newID(), chat: chat, run: run, started: started, host: target.host,
                                address: ChatNetwork.joined(target.host, target.port), port: target.port, seenBy: .proxy, chain: origin.chain,
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
-            if (setup.sealed || setup.blocked(chat)) && !ChatNetwork.here(target.host) {
-                refuse(client, 403, setup.sealed && !setup.blocked(chat)
-                    ? "Keep to This Folder is on for this chat in \(appName), which closes the internet to \(Harness.named(setup.tool).name) and its commands."
-                    : "Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable.")
+            /// The one place where Block Internet lets anything through that is not on this Mac.
+            var pass: NetAllowance?, addresses: [String]?
+            func stop(_ why: String) {
+                refuse(client, 403, why)
                 flow.outcome = .blocked
                 flow.ended = Date()
                 setup.report(flow)
-                return
+            }
+            if setup.blocked(chat) && !ChatNetwork.here(target.host) {
+                flow.allowance = offer(target, origin, upstream)
+                guard let asked = flow.allowance, setup.allowed(chat, asked) else {
+                    return stop("Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable.")
+                }
+                // Looked up once, and connected to what was found: a name that first says one thing and then another leads
+                // nowhere else. One that leads to this Mac or its network, by any of its addresses, is not let through.
+                let found = setup.resolve(asked.host)
+                guard found.allSatisfy(setup.global) else {
+                    return stop("Block Internet is on for this chat in \(appName), and \(asked.host) is on this Mac's own network.")
+                }
+                (pass, addresses) = (asked, found)
             }
 
             // The far end: the person's proxy, or the host itself.
-            let through = upstream.flatMap { $0.bypasses(target.host) ? nil : $0 }
+            let through = pass != nil ? nil : upstream.flatMap { $0.bypasses(target.host) ? nil : $0 }
             let remote: Int32
-            switch open(target, through: through) {
+            switch open(target, through: through, at: addresses) {
             case .connected(let fd, let address):
                 remote = fd
                 flow.address = address
@@ -512,7 +554,11 @@ final class ChatNetwork: Sendable, Equatable {
                 return
             }
             defer { release(remote) }
-            guard hold(remote) else { return }
+            guard hold(remote, as: pass) else { return }
+            // Taken back while it was connecting: from here on `cut` finds it.
+            if let pass, !setup.allowed(chat, pass) || !setup.blocked(chat) {
+                return stop("Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable.")
+            }
             keepAlive(remote)
 
             var leftover: [UInt8] = []
@@ -587,16 +633,17 @@ final class ChatNetwork: Sendable, Equatable {
             case failed(NetOutcome, String)
         }
         /// A connection to the host, or to the person's proxy, trying each address the name has.
-        private func open(_ target: Target, through: NetUpstream?) -> Opened {
+        /// `at`: its addresses, looked up already, and no others.
+        private func open(_ target: Target, through: NetUpstream?, at known: [String]? = nil) -> Opened {
             let host = through?.host ?? target.host, port = through?.port ?? target.port
             // This Mac's own names go to its loopback address, whatever a look-up would say.
-            let addresses = ChatNetwork.numeric(host) ? [host] : ChatNetwork.loopback(host) ? ["127.0.0.1", "::1"] : setup.resolve(host)
+            let addresses = known ?? (ChatNetwork.numeric(host) ? [host] : ChatNetwork.loopback(host) ? ["127.0.0.1", "::1"] : setup.resolve(host))
             guard !addresses.isEmpty else {
                 return .failed(.refused, through == nil ? "No such host: \(host)." : "The proxy this Mac uses (\(host)) could not be found.")
             }
             if through == nil { remember(addresses, for: target.host) }
             for address in addresses {
-                if let fd = Wire.connect(address, port, patience: 15) { return .connected(fd, ChatNetwork.joined(address, port)) }
+                if let fd = setup.connect(address, port) { return .connected(fd, ChatNetwork.joined(address, port)) }
             }
             return .failed(.refused, "\(host) refused the connection, or did not answer.")
         }

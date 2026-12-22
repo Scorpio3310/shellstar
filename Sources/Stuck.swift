@@ -197,11 +197,11 @@ enum StuckWords {
             return (nil, tokens + " It may be reasoning in circles.")
         }
     }
-    /// The row's second line: "Same failing command 5×".
+    /// The row's second line, which has little room: "Same error 5×". The bar over the chat has the whole sentence.
     static func line(_ finding: StuckFinding) -> String {
         switch finding.kind {
-        case .failing: finding.command != nil ? "Same failing command \(finding.count)×" : "Same failing step \(finding.count)×"
-        case .editing: "Edits to one file failed \(finding.count)×"
+        case .failing: "Same error \(finding.count)×"
+        case .editing: "Edits failed \(finding.count)×"
         case .repeating: "Same step \(finding.count)×"
         case .writing: "One reply for \(finding.count) min"
         }

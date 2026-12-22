@@ -201,7 +201,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// models: that host, and the engine's name. Nil for a model that runs where the engine is. Set by the window.
     @ObservationIgnored var modelPlace: (@MainActor (UUID) -> (host: String, engine: String)?)?
     /// What a chat started that runs outside its sandbox now, such as a server from before Block Internet was switched on: it
-    /// can still reach what the chat can't. Only for the chats that are to be kept off something (see `noticeStrays`).
+    /// can still reach what the chat can't. Only for the chats that are to be kept off something, and those whose page is open
+    /// (see `noticeStrays`). Nil for one that nobody has looked for yet.
     var outside: [UUID: [NetStray]] = [:]
     /// The same for the chats that are kept to their folder: what of theirs still runs outside that fence.
     var unkept: [UUID: [NetStray]] = [:]
@@ -209,6 +210,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var outsideCertain = true
     /// Ends one of those, as the person asks. Set by the window.
     @ObservationIgnored var stopOutside: (@MainActor (UUID, NetStray.ID) -> Void)?
+    /// What came of that.
+    var strayStops: [NetStray.ID: NetStray.Stop] = [:]
     /// Told of the chats with Block Internet each time that changes. Set by the window, for the browser beside them.
     @ObservationIgnored var blocks: (@MainActor (Set<UUID>) -> Void)?
     /// The chats that run with Quiet: the harness was told, by its own settings, not to send telemetry or look for

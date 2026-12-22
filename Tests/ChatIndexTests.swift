@@ -191,6 +191,7 @@ extension Tests {
         try await searchState(temp)
         try searchPlace(temp)
         searchShown()
+        try await searchWindow(temp)
     }
 
     // MARK: Words
@@ -1088,5 +1089,117 @@ extension Tests {
         check(ChatSearchSetting.counts(ChatIndex.Standing(chats: 1930, bytes: 107_000_000)) == "1,930 chats, 107 MB." && ChatSearchSetting.counts(ChatIndex.Standing(chats: 1, bytes: 2_400_000)) == "1 chat, 2 MB."
               && ChatSearchSetting.counts(ChatIndex.Standing()) == nil, "search: how much it holds, in words")
         check(ChatHit.tag("claude/x") == "said:claude/x" && !ChatHit.tag("a").hasPrefix("/"), "search: a row's name in the sidebar's list is no project's")
+    }
+
+    // MARK: In the window
+
+    /// The search beside the projects of a window: its keys, a chat opened at the place, a turn's end, and the reset.
+    private static func searchWindow(_ temp: URL) async throws {
+        let world = try SearchWorld(temp, "window"), places = world.places
+        for number in 0 ..< 3 {
+            try world.claude(number, [.person("Look at the door"), .model("Nothing there."), .person("And now?"), .model("The gatewayword of the shop, \(number).")],
+                             time: 1_797_400_000 + Double(number) * 100)
+        }
+        let suite = "shellstar-search-" + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "search: settings for the window's checks") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = Store(world.root.appendingPathComponent("settings"))
+        try fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
+        try store.record(world.shop, time: 1000, limit: 50)
+        try store.record(world.notes, time: 900, limit: 50)
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
+        state.catalog = result
+        state.quit = {}
+        // Every place that a chat's turns are read from is handed in, and nothing can start.
+        let terminals = state.terminals, started = Shared(0)
+        terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
+        terminals.chatMode.engine = { _, _ in started.update { $0 += 1 }; throw ChatEngineError.unsupported("start in a check") }
+        terminals.chatMode.history = { harness, folder, session in
+            harness == "claude" ? ChatHistory.read(harness: harness, folder: folder, session: session, claude: places.claude, codex: places.codex, pictures: nil) : nil
+        }
+        terminals.chatMode.recorded = { harness, folder, session in ChatSurface.recorded(harness: harness, folder: folder, session: session, claude: places.claude) }
+        state.reload()
+        await state.settled()
+        check(!state.inside.available, "search: a window of the checks has no records to look in until they are handed in")
+        state.inside = ChatSearch(folder: world.index, places: places, defaults: defaults, pause: .zero, free: { _ in .max })
+        state.beginSearch()
+        func press(_ code: UInt16) -> Bool {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                               characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code) else { return false }
+            return state.key(event, focus: .text)
+        }
+        let down: UInt16 = 125, up: UInt16 = 126, enter: UInt16 = 36, inside = state.inside
+        state.searching = true
+        state.search = "shop"
+        check(inside.below == .offer && state.listSelection == world.shop && !fm.fileExists(atPath: world.index.path), "search: the window's search offers it, and makes nothing by itself")
+        inside.turnOn()
+        check(await searchUntil { inside.standing.made && inside.hits.count == 3 }, "search: with a yes the chats of the window's projects are found")
+
+        // The arrows. A project has the word in its name, so the keyboard begins there.
+        check(inside.chosen == nil && state.listSelection == world.shop, "search: a project with the word in its name stays selected")
+        let tags = inside.hits.map(\.tag)
+        check(press(down) && state.listSelection == tags[0] && press(down) && state.listSelection == tags[1] && press(up) && state.listSelection == tags[0],
+              "search: down from the last project goes into the rows of In Chats")
+        check(!state.step(left: true, every: false) && state.sidebar.allSatisfy { !$0.folded }, "search: ← on such a row folds no project")
+        check(press(up) && inside.chosen == nil && state.listSelection == world.shop, "search: up from the first goes back to the projects")
+        for _ in 0 ..< 9 { _ = press(down) }
+        check(state.listSelection == tags[2], "search: down stops at the last")
+
+        // Return opens the chat at the place. Nothing starts.
+        state.search = "gatewayword"
+        check(await searchUntil { inside.answer?.typed == "gatewayword" && inside.hits.count == 3 } && inside.chosen == inside.hits[0].id && state.listSelection == inside.hits[0].tag,
+              "search: without such a project the first row is Return's")
+        let hit = inside.hits[0]
+        check(press(enter) && !terminals.chats.contains { $0.running }, "search: Return is taken")
+        check(await searchUntil { terminals.shown?.conversation?.fromSearch == true }, "search: and opens the chat")
+        guard let chat = terminals.shown, let conversation = chat.conversation else { return check(false, "search: a chat that was opened") }
+        check(chat.surface == .chat && chat.tool == "claude" && chat.conversationID == hit.session && chat.folder == world.shop && state.path == world.shop,
+              "search: in the Chat view and in its project")
+        check(await searchUntil { conversation.loaded && !conversation.turns.isEmpty } && conversation.phase == .resting && started.get() == 0 && conversation.find.shown
+              && conversation.find.query == "gatewayword", "search: its turns are read, no harness starts, and the find bar has the words")
+        let blocks = ChatBlock.placed(conversation.turns, folder: chat.folder).map(\.block)
+        let found = conversation.sought.flatMap { ChatFinding.spot($0, in: blocks, matches: ChatFinding.matches(blocks, conversation.find.query)) }
+        let there = blocks.first { $0.id == found?.block }.map { ChatPiece.texts($0).joined() } ?? ""
+        check(found?.match == 0 && there.hasPrefix("The gatewayword of the shop"), "search: the place is the reply with the word, and the find bar's match in it: \(there)")
+        state.open(found: hit)
+        state.open(found: hit)
+        try await Task.sleep(for: .milliseconds(50))
+        check(await searchUntil { terminals.shown === chat } && terminals.chats.count == 1, "search: opened again it is the same chat")
+
+        // A chat that is gone.
+        guard let lost = inside.hits.last else { return check(false, "search: a last row") }
+        try fm.removeItem(at: places.claude.appendingPathComponent(Sessions.folderName(world.shop)).appendingPathComponent(lost.session + ".jsonl"))
+        state.open(found: lost)
+        check(await searchUntil { inside.hits.count == 2 } && terminals.chats.count == 1 && terminals.shown === chat, "search: a chat that is gone does not open, and its row goes")
+
+        // What a turn said is found once it has ended, without a look at all the records.
+        state.search = "afterwardsword"
+        await inside.rested()
+        await inside.settled()
+        check(inside.hits.isEmpty, "search: what was not said yet is not found")
+        let more = SearchWorld.claude(hit.session, [.person("One more"), .model("An afterwardsword.")], from: 4, time: 1_797_500_000)
+        try SearchWorld.add(more.joined(separator: "\n") + "\n", to: places.claude.appendingPathComponent(Sessions.folderName(world.shop)).appendingPathComponent(hit.session + ".jsonl"))
+        terminals.turned(chat)
+        await inside.rested()
+        state.search = ""
+        state.search = "afterwardsword"
+        await inside.settled()
+        check(inside.hits.map(\.session) == [hit.session], "search: a turn's words are found once it has ended")
+
+        // While a chat works nothing is read.
+        let busy = OpenChat.still(folder: world.notes, model: large, phase: .running, activity: .working)
+        terminals.add(busy)
+        check(await searchUntil { inside.working }, "search: the index waits while a chat of the window works")
+        terminals.close(busy)
+        check(await searchUntil { !inside.working }, "search: and goes on when none does")
+
+        // Reset to Defaults.
+        check(inside.on && fm.fileExists(atPath: world.index.path), "search: it is on before the reset")
+        state.resetSettings()
+        check(await searchUntil { !inside.on } && !fm.fileExists(atPath: world.index.path) && state.settingsNotice.isEmpty, "search: Reset to Defaults switches it off and deletes the index")
+        await state.settled()
+        for chat in terminals.chats { terminals.close(chat) }
+        inside.quit()
     }
 }

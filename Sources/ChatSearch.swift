@@ -48,7 +48,7 @@ import Observation
     @ObservationIgnored private var index: ChatIndex?
     @ObservationIgnored private var asking: Task<Void, Never>?
     @ObservationIgnored private var again: Task<Void, Never>?
-    @ObservationIgnored private var working = false
+    @ObservationIgnored private(set) var working = false
     /// The words for which a row was chosen: someone who left the rows is not brought back as more are found.
     @ObservationIgnored private var placed = ""
     /// The folders of the last look, and when it was.

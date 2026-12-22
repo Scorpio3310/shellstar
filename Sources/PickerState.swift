@@ -203,6 +203,9 @@ final class PickerState {
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
+    /// Search Inside Chats: what the sidebar's search finds in what was said. See ChatSearchWindow.swift. The checks give
+    /// one with folders of their own.
+    @ObservationIgnored var inside = ChatSearch.standard()
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
@@ -246,6 +249,7 @@ final class PickerState {
         // A turn that ended in the project on show may have changed its files and saved its conversation. Any chat's
         // context is read again then, and once more a moment later: a harness may write the turn down after it says so.
         terminals.turned = { [weak self] chat in
+            self?.turnSaid(in: chat)
             // After a turn, in either mode, the count carried across a move is out of date (see `terminalCount`).
             if self?.carriedContext[chat.id] != nil { self?.carriedContext[chat.id] = nil }
             self?.measureContext(chat)
@@ -386,8 +390,13 @@ final class PickerState {
     var notice = ""
     /// Shown in the Settings window, which has no part in what the main window reports.
     private(set) var settingsNotice = ""
+    func settingsSay(_ words: String) { settingsNotice = words }
     var search = "" {
-        didSet { if search != oldValue && screen == .projects { filterChanged() } }
+        didSet {
+            guard search != oldValue else { return }
+            inside.type(search)
+            if screen == .projects { filterChanged() }
+        }
     }
     var searching = false
     var modelSearch = "" {
@@ -690,6 +699,7 @@ final class PickerState {
         began = true
         reload()
         restoreChats()
+        beginSearch()
         Task {
             await survey()
             await checkVersion()
@@ -1435,6 +1445,7 @@ final class PickerState {
         policy.anySite = standard.anySite
         if policy != browsers.policy { browsers.update(policy) }
         setNetworkPolicy(NetworkPolicy())
+        endSearch()
     }
     /// Settings › Chats, its Network section: what is watched and kept, and how new chats start.
     func setNetworkPolicy(_ next: NetworkPolicy) {
@@ -3317,6 +3328,7 @@ final class PickerState {
         // The rows of the sidebar as it shows them: the projects, each with its chats under it. As in a list, the
         // arrows stop at its ends.
         case .projects:
+            if stepInside(step, above: { go(to: $0.id) }) { return }
             ids = sidebarRows.filter(\.selectable).map(\.id)
             current = sidebarSelection ?? ""
         case .options, .worktree, .instructions: return
@@ -3328,11 +3340,14 @@ final class PickerState {
         switch screen {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
-        case .projects:
-            if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == ids[i] }) { show(chat) }
-            else { terminals.show(nil); path = ids[i]; pendingPath = nil; touched &+= 1 }
+        case .projects: go(to: ids[i])
         case .options, .worktree, .instructions: break
         }
+    }
+    /// Shows the chat or the project of a row of the sidebar.
+    private func go(to row: String) {
+        if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat) }
+        else { terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
     }
     /// The window's bare letters. Each stands for a menu command and is allowed exactly when that command is.
     private static let letters: [String: Command] = [
@@ -3424,7 +3439,8 @@ final class PickerState {
                 if let item = options.first(where: { $0.id == highlightedModel }) { assign(item) }
             } else if screen == .chats {
                 if let chat = chatOptions.first(where: { $0.key == highlightedChat }) { resume(chat) }
-            } else if !matches.isEmpty || search.isEmpty { launch("new") }
+            } else if let hit = inside.hit { open(found: hit) }
+            else if !matches.isEmpty || search.isEmpty { launch("new") }
             return true
         default: break
         }

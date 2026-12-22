@@ -165,10 +165,11 @@ struct ChatSearchSetting: View {
     let search: ChatSearch
     let text: SettingText
     /// Said at the foot of the window when the index could not be deleted.
-    var failed: (String) -> Void = { _ in }
+    var say: (String) -> Void = { _ in }
     @State private var asking = false
     @State private var removing = false
 
+    static let failed = "Could not delete the search index."
     static let title = "Delete the search index?"
     static let message = "The chats stay where the harnesses keep them. Search Inside Chats is switched off."
 
@@ -185,7 +186,7 @@ struct ChatSearchSetting: View {
             Button("Delete", role: .destructive) {
                 Task {
                     await search.turnOff()
-                    if search.stuck { failed("Could not delete the search index.") }
+                    if search.stuck { say(Self.failed) }
                 }
             }
             Button("Cancel", role: .cancel) {}

@@ -1,0 +1,91 @@
+import SwiftUI
+
+// Search Inside Chats in the window: what the app tells it, how a row is opened, and what the arrows do among its rows.
+// What it finds is `ChatSearch`, and what it draws ChatSearchViews.swift.
+
+extension PickerState {
+    /// Gives the search what it asks of the app, and goes on with an index that is there. Called once the projects have
+    /// been read. The checks' `inside` has no records to look in, and does nothing.
+    func beginSearch() {
+        inside.source = ChatSearch.Source(folders: { [weak self] in self?.projects.map(\.path) ?? [] },
+                                          views: { [weak self] in self?.viewChatRecord() ?? [] },
+                                          named: { [weak self] words in self?.projects.contains { $0.name.localizedCaseInsensitiveContains(words) } ?? false })
+        inside.begin()
+        holdSearch()
+    }
+    /// The index is not made while a chat works: the disk and the memory are the model's then.
+    private func holdSearch() {
+        let working = withObservationTracking { terminals.chats.contains { $0.activity == .working } } onChange: { [weak self] in
+            Task { @MainActor in self?.holdSearch() }
+        }
+        inside.hold(working)
+    }
+    /// A turn ended in a chat of the window: what was said in it can be found a moment later.
+    func turnSaid(in chat: OpenChat) {
+        guard let session = chat.conversationID else { return }
+        inside.ended(harness: chat.tool, session: session, folder: chat.folder, title: SidebarWords.own(chat) ?? "")
+    }
+
+    /// Reset to Defaults: off, as at first, and with it goes the index.
+    func endSearch() {
+        guard inside.on else { return }
+        Task {
+            await inside.turnOff()
+            if inside.stuck { settingsSay(ChatSearchSetting.failed) }
+        }
+    }
+
+    /// Opens a row: the conversation where the words were said, with the find bar on them. One that the window has is
+    /// shown as it is, in its terminal without the place. No harness starts until a message is sent.
+    func open(found hit: ChatHit) {
+        Task {
+            guard await inside.stillThere(hit) else { return }
+            inside.closeAll()
+            if let known = terminals.chats.last(where: { $0.tool == hit.harness && $0.conversationID == hit.session }) {
+                show(known, focus: true)
+            } else {
+                guard let project = projects.first(where: { $0.path == hit.folder }) else { return }
+                select(project)
+                reopen(Chat(id: hit.session, title: hit.title, time: hit.time, harness: hit.harness))
+            }
+            guard let shown = terminals.shown, shown.tool == hit.harness, shown.conversationID == hit.session else { return }
+            shown.conversation?.look(for: hit.snippet.find, at: hit.place)
+        }
+    }
+
+    /// What the sidebar's list has selected: a row of In Chats while the keyboard is there.
+    var listSelection: String? { inside.hits.isEmpty ? sidebarSelection : inside.chosen.map(ChatHit.tag) ?? sidebarSelection }
+    /// The arrows, where the rows of In Chats are under the projects. True when they took the step. Up from the first of
+    /// them is `above`, the last row of the projects and their chats.
+    func stepInside(_ step: Int, above: (SidebarRow) -> Void) -> Bool {
+        let last = sidebarRows.last(where: \.selectable)
+        if inside.chosen != nil {
+            if inside.move(step) { return true }
+            if let last { above(last) } else { _ = inside.move(1) }
+            return true
+        }
+        guard step > 0, !inside.hits.isEmpty, last == nil || last?.id == sidebarSelection else { return false }
+        return inside.move(step)
+    }
+}
+
+extension ChatSessionController {
+    /// Opens the find bar on the words. The column goes to `place` once the turns are there.
+    func look(for words: String, at place: ChatSpot) {
+        sought = place
+        fromSearch = true
+        guard !words.isEmpty else { return }
+        find.query = words
+        find.open()
+    }
+}
+
+/// Under a conversation that a search opened: it is there to be read, and nothing runs.
+struct ChatRestingLine: View {
+    let harness: String
+
+    var body: some View {
+        Label("\(harness) starts when you send a message", systemImage: "clock.arrow.circlepath")
+            .font(.callout).foregroundStyle(ChatInk.secondary)
+    }
+}

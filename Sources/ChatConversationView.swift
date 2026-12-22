@@ -114,6 +114,7 @@ struct ChatConversationView: View {
                 if conversation.running, conversation.turnBegan != nil {
                     ChatPhaseLine(state: state, chat: chat, conversation: conversation).id("progress")
                 }
+                if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty { ChatRestingLine(harness: chat.harness.name) }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
             .padding(.horizontal, ChatColumn.margin).padding(.top, 20).padding(.bottom, 12)
@@ -157,6 +158,10 @@ struct ChatConversationView: View {
             withAnimation(ChatMotion.snappy) { position.scrollTo(id: chosen.block, anchor: .center) }
         }
         .onAppear { toEnd(settled: true) }
+        // Opened from a search inside the chats: to where the words were said, once the turns are there.
+        .onChange(of: blocks.isEmpty ? nil : conversation.sought, initial: true) { _, spot in
+            if let spot { go(to: spot, in: blocks, matches: matches) }
+        }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
         .overlay(alignment: .bottom) {
@@ -224,6 +229,27 @@ struct ChatConversationView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(140))
             if hovers == count, hovered == turn { hovered = nil }
+        }
+    }
+
+    /// To where a search found the words, with the find bar's match there. After the moves to the end that a column makes
+    /// as it appears and as its turns come, and again once what is there has been laid out, as `toEnd` does.
+    private func go(to spot: ChatSpot, in blocks: [ChatBlock], matches: [ChatFindMatch]) {
+        Task { @MainActor in
+            // The find bar begins at its first match when its words change.
+            await Task.yield()
+            conversation.sought = nil
+            guard let found = ChatFinding.spot(spot, in: blocks, matches: matches) else { return }
+            if let match = found.match { conversation.find.current = match }
+            pinned = false
+            follows += 1
+            let count = follows
+            position.scrollTo(id: found.block, anchor: .center)
+            for wait in [50, 250] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard follows == count, !pinned, !scrolling else { return }
+                position.scrollTo(id: found.block, anchor: .center)
+            }
         }
     }
 

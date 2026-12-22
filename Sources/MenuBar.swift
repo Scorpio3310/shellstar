@@ -41,9 +41,16 @@ enum MenuBarMark {
     /// The mark leaves room on the right for the asterisk's arms when they turn sideways.
     private static let mark = CGSize(width: (star.x + ShellstarMark.asteriskRadius(height: tall)).rounded(.up), height: 16)
     /// The asterisk turns this far in a step, and comes back to how it started after `frames` steps:
-    /// with six arms it looks the same every sixth of a turn.
+    /// with six arms it looks the same every sixth of a turn. Ten small steps a second: a calm sixth of a turn each second.
     static let frames = 10
     static let pace: TimeInterval = 0.1
+    /// The part of the item that is the mark, without the badge.
+    static var box: CGSize { mark }
+    private static func turned(_ frame: Int) -> Double { Double(frame % frames) / Double(frames) * 2 * .pi / Double(ShellstarMark.arms) }
+    /// The asterisk after so many steps, where it stands in the mark. y grows downward.
+    static func asterisk(frame: Int) -> CGPath {
+        ShellstarMark.path([ShellstarMark.asterisk(height: tall, center: star, turn: turned(frame))], radius: ShellstarMark.corner * tall)
+    }
     /// Whole points, so that the badge's edges fall on pixels on a display of any scale.
     private static let gap: CGFloat = 4
     private static let badge: CGFloat = 13
@@ -71,15 +78,14 @@ enum MenuBarMark {
     /// `frame` tenths of a sixth of a turn. `still` is for whoever has asked macOS for less motion:
     /// the asterisk stays upright with a hole in its middle, which says the same without moving.
     /// The hole is part of the path, filled even-odd: it lies inside the asterisk, and the chevron and
-    /// the asterisk never overlap, so nothing else changes.
-    static func image(_ tally: ChatTally, frame: Int = 0, still: Bool = false) -> NSImage {
-        let working = tally.working > 0, text = label(tally.waiting)
-        let turn = working && !still ? Double(frame % frames) / Double(frames) * 2 * .pi / Double(ShellstarMark.arms) : 0
+    /// the asterisk never overlap, so nothing else changes. `bare`: without the asterisk, which `MenuBarStar` draws.
+    static func image(_ tally: ChatTally, frame: Int = 0, still: Bool = false, bare: Bool = false) -> NSImage {
+        let working = tally.working > 0, text = label(tally.waiting), turn = working && !still ? turned(frame) : 0
         let image = NSImage(size: size(tally), flipped: true) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             NSColor.black.setFill()
-            let shapes = [ShellstarMark.chevron(height: tall, left: 0, middle: middle),
-                          ShellstarMark.asterisk(height: tall, center: star, turn: turn)]
+            var shapes = [ShellstarMark.chevron(height: tall, left: 0, middle: middle)]
+            if !bare { shapes.append(ShellstarMark.asterisk(height: tall, center: star, turn: turn)) }
             context.addPath(ShellstarMark.path(shapes, radius: ShellstarMark.corner * tall))
             if working && still {
                 let hole = ShellstarMark.arm * tall * 0.55
@@ -101,6 +107,84 @@ enum MenuBarMark {
         image.isTemplate = true
         return image
     }
+
+    /// Shows the mark in the item's button. While a chat works the button's picture is the mark without its asterisk, and stays
+    /// as it is: `MenuBarStar` over it turns.
+    @MainActor static func show(_ tally: ChatTally, still: Bool, in button: NSButton) {
+        let turns = tally.working > 0 && !still, star = button.subviews.lazy.compactMap { $0 as? MenuBarStar }.first
+        button.image = image(tally, still: still, bare: turns)
+        if !turns { star?.removeFromSuperview() } else if let star { star.place() } else { button.addSubview(MenuBarStar()) }
+    }
+}
+
+/// The asterisk in the menu bar while a chat works. Core Animation is given its turning once and does it without the app. A new
+/// picture for the button at each step would have AppKit tell the menu bar's own program of the item anew ten times a second, for
+/// as long as a model is at work. It is a square that macOS tints as it tints the button's picture, cut to the asterisk's shape.
+final class MenuBarStar: NSImageView {
+    /// The animation's name on the shape.
+    static let name = "turn"
+    let shape = CAShapeLayer()
+    private var watcher: NSObjectProtocol?
+
+    init() {
+        super.init(frame: CGRect(origin: .zero, size: MenuBarMark.box))
+        let full = NSImage(size: MenuBarMark.box, flipped: true) { rect in
+            NSColor.black.setFill()
+            rect.fill()
+            return true
+        }
+        full.isTemplate = true
+        image = full
+        imageScaling = .scaleNone
+        setAccessibilityElement(false)
+        wantsLayer = true
+        shape.frame = bounds
+        shape.path = MenuBarMark.asterisk(frame: 0)
+        layer?.mask = shape
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Not from a nib") }
+    override var isFlipped: Bool { true }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if let watcher { NotificationCenter.default.removeObserver(watcher) }
+        watcher = nil
+        guard let superview else { return }
+        // The item grows by the badge a moment after its picture has.
+        superview.postsFrameChangedNotifications = true
+        watcher = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: superview, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.place() }
+        }
+        place()
+    }
+    /// Where the button draws the mark.
+    func place() {
+        guard let button = superview as? NSButton, let picture = button.cell?.imageRect(forBounds: button.bounds) else { return }
+        let origin = CGPoint(x: picture.minX, y: picture.minY)
+        if frame.origin != origin { setFrameOrigin(origin) }
+    }
+
+    // A layer that leaves its window drops its animations.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        sharpen()
+        guard shape.animation(forKey: Self.name) == nil else { return }
+        let turn = CAKeyframeAnimation(keyPath: "path")
+        turn.values = (0 ..< MenuBarMark.frames).map(MenuBarMark.asterisk)
+        turn.calculationMode = .discrete
+        turn.duration = MenuBarMark.pace * Double(MenuBarMark.frames)
+        turn.repeatCount = .infinity
+        turn.isRemovedOnCompletion = false
+        shape.add(turn, forKey: Self.name)
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        sharpen()
+    }
+    private func sharpen() { shape.contentsScale = window?.backingScaleFactor ?? 2 }
+    // Clicks and the pointer go to the item's button.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// The app's item in the menu bar: how the open chats are doing at a glance, and a menu that brings the
@@ -119,27 +203,33 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         var changed: (Bool) -> Void = { _ in }
     }
     var actions = Actions()
+    /// Where the item is: its button, and what gives it a menu and takes it out again.
+    struct Place {
+        let button: NSButton
+        var menu: (NSMenu) -> Void = { _ in }
+        var leave: () -> Void = {}
+    }
     private let state: PickerState
-    private let place: @MainActor () -> NSStatusItem?
-    private var item: NSStatusItem?
-    private var timer: Timer?
-    private var frame = 0
-    /// What makes the item draw itself again besides the chats: the setting for less motion, and
-    /// whether the menu bar can be seen at all.
-    private var watchers: [(NotificationCenter, NSObjectProtocol)] = []
+    private let place: @MainActor () -> Place?
+    private var item: Place?
+    /// What makes the item draw itself again besides the chats: the setting for less motion.
+    private var watcher: NSObjectProtocol?
+    /// What it shows.
+    private var drawn: (tally: ChatTally, still: Bool)?
     private(set) var tally = ChatTally()
     /// Whether the setting is on. The item itself is there only where there is a menu bar to put it in.
     private(set) var shown = false
 
     /// A place in the Mac's menu bar, for the app itself. The checks run outside an app bundle and
     /// get none: they must leave the menu bar of the Mac they run on as it is.
-    static func system() -> NSStatusItem? {
+    static func system() -> Place? {
         guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" else { return nil }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "ShellstarMenuBarItem"
-        return item
+        guard let button = item.button else { return nil }
+        return Place(button: button, menu: { item.menu = $0 }, leave: { NSStatusBar.system.removeStatusItem(item) })
     }
-    init(state: PickerState, place: @escaping @MainActor () -> NSStatusItem? = { MenuBarItem.system() }) {
+    init(state: PickerState, place: @escaping @MainActor () -> Place? = { MenuBarItem.system() }) {
         self.state = state
         self.place = place
         super.init()
@@ -165,64 +255,33 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         guard item == nil, let item = place() else { return }
         let menu = NSMenu()
         menu.delegate = self
-        item.menu = menu
-        item.button?.imagePosition = .imageOnly
+        item.menu(menu)
+        item.button.imagePosition = .imageOnly
         self.item = item
-        let workspace = NSWorkspace.shared.notificationCenter, windows = NotificationCenter.default
-        watchers = [
-            (workspace, workspace.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-                                              object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.draw() }
-            }),
-            // A full-screen app hides the menu bar, and a display that sleeps shows nothing: the
-            // asterisk waits for someone to see it.
-            (windows, windows.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] note in
-                let window = (note.object as? NSWindow).map(ObjectIdentifier.init)
-                MainActor.assumeIsolated {
-                    guard let self, let window, window == self.item?.button?.window.map(ObjectIdentifier.init) else { return }
-                    self.draw()
-                }
-            }),
-        ]
+        watcher = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                                                                    object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.draw() }
+        }
     }
     private func remove() {
-        timer?.invalidate()
-        timer = nil
-        for (center, watcher) in watchers { center.removeObserver(watcher) }
-        watchers = []
-        if let item { NSStatusBar.system.removeStatusItem(item) }
+        if let watcher { NSWorkspace.shared.notificationCenter.removeObserver(watcher) }
+        watcher = nil
+        item?.leave()
         item = nil
+        drawn = nil
     }
     private func draw() {
         guard let button = item?.button else { return }
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let moving = tally.working > 0 && !still
-        let seen = button.window.map { $0.occlusionState.contains(.visible) } ?? true
-        if !moving { frame = 0 }
-        button.image = MenuBarMark.image(tally, frame: frame, still: still)
+        if let drawn, drawn == (tally, still) { return }
+        drawn = (tally, still)
+        MenuBarMark.show(tally, still: still, in: button)
         let summary = appName + ": " + tally.summary
         if button.toolTip != summary {
             button.toolTip = summary
             button.setAccessibilityLabel(appName)
             button.setAccessibilityValue(tally.summary)
         }
-        if moving && seen, timer == nil {
-            // Ten small steps a second: a calm sixth of a turn each second, and only while a chat works.
-            let timer = Timer(timeInterval: MenuBarMark.pace, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.step() }
-            }
-            timer.tolerance = MenuBarMark.pace / 5
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
-        } else if !(moving && seen), let timer {
-            timer.invalidate()
-            self.timer = nil
-        }
-    }
-    /// One step of the turn: only the picture changes, not what the item says.
-    private func step() {
-        frame = (frame + 1) % MenuBarMark.frames
-        item?.button?.image = MenuBarMark.image(tally, frame: frame)
     }
 
     // MARK: The menu

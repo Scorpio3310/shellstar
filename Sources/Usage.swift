@@ -6,8 +6,12 @@ struct Speed: Equatable {
     var generation: Double
     /// Reading a prompt, not counting what the cache already held. Nil when too little was timed.
     var prompt: Double? = nil
+    /// Counted by the app itself, where neither the engine nor the harness tells the tokens: an estimate, which says so
+    /// wherever it shows.
+    var about = false
 
-    var text: String { Speed.rounded(generation) + " tok/s" }
+    /// "58 tok/s", "≈ 24 tok/s". An estimate has no tenths, but for a model so slow that they are most of it.
+    var text: String { (about ? "≈ " + (generation < 3 ? Speed.rounded(generation) : String(Int(generation.rounded()))) : Speed.rounded(generation)) + " tok/s" }
     static func rounded(_ value: Double) -> String {
         value < 10 ? String(format: "%.1f", value) : String(Int(value.rounded()))
     }

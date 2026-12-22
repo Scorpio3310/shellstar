@@ -1025,7 +1025,8 @@ enum Fence {
         guard !within(path, trials) else { return nil }
         let mine = harnesses[harness] ?? FenceHarness()
         for name in mine.read + mine.quiet where !name.hasPrefix("^") && within(path, home + "/" + (name.hasSuffix("/") ? String(name.dropLast()) : name)) { return nil }
-        let program = first[..<deny.lowerBound].dropFirst("Sandbox: ".count).prefix { $0 != "(" }
+        // "1 duplicate report for Sandbox: claude.exe(12) deny(1) …" says the same once more.
+        let program = (first[..<deny.lowerBound].components(separatedBy: "Sandbox: ").last ?? "").prefix { $0 != "(" }
         if housekeeping(String(program), op, path, mine, project: project, home: home) { return nil }
         return Refusal(path: shortened(path), access: op.hasPrefix("file-read") ? .read : .write)
     }

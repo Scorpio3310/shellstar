@@ -174,8 +174,8 @@ enum SidebarWords {
     /// How it is doing, in its program's words: what it waits for, or why it stopped. The tooltip has these.
     @MainActor static func words(_ chat: OpenChat) -> String {
         switch SidebarMood.of(chat) {
-        case .stopped: capitalized(((chat.attention ? chat.call : nil) ?? chat.trouble ?? chat.stop)?.line ?? chat.status)
-        case .waiting: capitalized(((chat.attention ? chat.call : nil) ?? chat.waiting)?.line ?? chat.status)
+        case .stopped: said((chat.attention ? chat.call : nil) ?? chat.trouble ?? chat.stop, of: chat)
+        case .waiting: said((chat.attention ? chat.call : nil) ?? chat.waiting, of: chat)
         case .stuck: chat.stuck.map(StuckWords.line) ?? (chat.call?.line ?? chat.status)
         case .done: "Done"
         case .held: chat.conversation?.held?.line ?? "Running"
@@ -186,6 +186,11 @@ enum SidebarWords {
         case .ended: chat.outcome
         case .dormant: "Not running"
         }
+    }
+    /// "npm test gave no answer" begins with a command, and keeps it as it is typed.
+    @MainActor private static func said(_ call: ChatCall?, of chat: OpenChat) -> String {
+        guard let call else { return capitalized(chat.status) }
+        return call.command && call.text.isEmpty ? call.line : capitalized(call.line)
     }
     /// The second line of a chat that waits or stopped. The harness is named on the right of the row already, so
     /// "Codex stopped (exit code 1)" says "Stopped (exit code 1)" there, and "Pi is waiting for you" "Waiting for you".

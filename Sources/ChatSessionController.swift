@@ -517,8 +517,9 @@ final class ChatSessionController {
     }
 
     /// What the column showed of a turn's calls that the records or the harness say otherwise or not at all: a call the
-    /// person stopped or denied, which comes back failed, as Goose's does; and the note of how the person answered a
-    /// call's question ("Allowed once", "Denied"), which no harness keeps. A call is the same one by its id, else the
+    /// person stopped or denied, which comes back failed, as Goose's does; what a file it wrote whole held before, or that
+    /// it was new; and the note of how the person answered a call's question ("Allowed once", "Denied"), which no harness
+    /// keeps. A call is the same one by its id, else the
     /// next one of the same kind and title.
     private static func carryCalls(from old: ChatTurn, into turn: inout ChatTurn, others: Set<String>) {
         func calls(_ items: [ChatItem]) -> [(id: String, call: ChatToolCall)] {
@@ -542,6 +543,13 @@ final class ChatSessionController {
                   told.status == .failed || call.denied && told.status == .cancelled, !told.denied else { continue }
             told.status = call.status
             told.denied = call.denied
+            turn.items[index].content = .tool(told)
+        }
+        // What a file held before it was written whole is known only as it is written: said again, it reads as written over.
+        for (id, call) in calls(old.items) {
+            guard let place = same[id], let index = turn.items.firstIndex(where: { $0.id == place }), case .tool(var told) = turn.items[index].content,
+                  told.diffs.count == call.diffs.count, zip(told.diffs, call.diffs).contains(where: { $0.knownBetter(by: $1) }) else { continue }
+            told.diffs = zip(told.diffs, call.diffs).map { $0.knownBetter(by: $1) ? $1 : $0 }
             turn.items[index].content = .tool(told)
         }
         let taken = others.union(turn.items.map(\.id))
@@ -1219,6 +1227,8 @@ final class ChatSessionController {
         time(event, at: came)
         if !replaying {
             stamp(event)
+            // Who writes, for the count of what comes; the model may be named only as the program starts.
+            if !event.piece { meter.writer = (harness, model) }
             meter.take(event, turn: transcript.openTurn?.id, at: came)
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }

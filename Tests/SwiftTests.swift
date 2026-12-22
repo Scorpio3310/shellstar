@@ -231,6 +231,8 @@ struct Tests {
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
         // A Mac that says nothing of its load. The checks that need some hand it in.
         sample: { LoadSample() },
+        // Nor does anybody measure a server.
+        server: { _, _ in nil },
         // No transcript and no settings file of Claude Code's is read unless a check hands in its own.
         turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] },
         // The watch over running chats finds oMLX answering and the Mac's memory fine, and does not listen to macOS.
@@ -274,6 +276,8 @@ struct Tests {
             sleep(120)
             exit(0)
         }
+        // A stand-in for a model server, which holds memory and listens (see `modelServer`).
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "server" { modelServer(getenv("SHELLSTAR_TEST_THEN").map { String(cString: $0) } ?? "0 - - 0") }
         // A stand-in for a harness's gateway: it runs the shell words of SHELLSTAR_TEST_THEN as a program of its own.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "run" {
             let process = Process()
@@ -852,8 +856,16 @@ struct Tests {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "server" {
+                try renderServer(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "chatwindow" {
                 try renderChatWindow(Store(store.dir.appendingPathComponent("window-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "writing" {
+                try renderWriting(Store(store.dir.appendingPathComponent("writing-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "slash" {
@@ -1094,10 +1106,13 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=writing runs the checks of how fast a model writes, as the app counts it, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "writing" { try await writingPace(); return }
         // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "scrolling" { try await chatScrolling(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "menubar" { try await menuBarMark(temp); return }
         // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
@@ -1136,6 +1151,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "names" { try await keptNames(temp); return }
         // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sheetroom" { try await sheetRooms(); return }
         // SHELLSTAR_TEST_ONLY=gitwork runs the checks of committing, merging back and removing worktrees alone, and
         // =gitsheets those of their sheets, their question and the draft of a message.
         // =gitcrashes those of a merge that the app is stopped in. =gitcrash is only for them: a merge in a program of its own, which they end by force.
@@ -2009,6 +2025,7 @@ struct Tests {
         try await terminalUse(temp)
         try await sidebarList(temp)
         try await statusBarChecks(temp)
+        try await writingPace()
         try await composerChecks(temp)
         try await chatTurns(temp)
         try await header(temp)
@@ -2041,6 +2058,7 @@ struct Tests {
         try harnessTables(temp)
         try await fence(temp)
         try await projectCheck(temp)
+        try await sheetRooms()
         try await gitWork(temp)
         try await gitSheets(temp)
         try await looseChats(temp)
@@ -7142,6 +7160,7 @@ extension Tests {
 
         // MARK: The item in the menu bar, and a window that closes while chats run
 
+        try await menuBarMark(temp)
         check(ChatTally().summary == "No chat is running" && ChatTally(running: 1).summary == "1 chat running"
               && ChatTally(running: 3, working: 1, waiting: 2).summary == "3 chats running, 1 working, 2 waiting for you"
               && ChatTally(running: 0, waiting: 1).summary == "0 chats running, 1 waiting for you",
@@ -9052,6 +9071,10 @@ extension Tests {
               && SidebarWords.ask(chat("c", "Claude Code asks for permission")) == "Asks for permission"
               && SidebarWords.ask(chat("d", "Claude Code stopped", "approve of nothing", stopped: true)) == "Approve of nothing",
               "Only a permission is turned into a question")
+        // A command at the start of a line is as it is typed.
+        let unanswered = OpenChat.still(folder: shop, model: large, phase: .running, title: "e", attention: true, call: ChatCall(headline: "npm test gave no answer", stopped: true, command: true))
+        check(SidebarWords.ask(unanswered) == "npm test gave no answer" && SidebarWords.words(unanswered) == "npm test gave no answer" && SidebarWords.ask(chat("f", "one more try", stopped: true)) == "One more try",
+              "A command keeps its small letter: \(SidebarWords.ask(unanswered))")
 
         try await sidebarSecondLines(temp)
         try await sidebarFoot(temp)

@@ -83,13 +83,16 @@ with tempfile.TemporaryDirectory() as temp:
 if [ "$*" = "--run omlx launch list" ]; then exec "$SHELLSTAR_TEST_HELPER" "$@"; fi
 # On an engine other than oMLX the helper stands in for omlx-cli. The stand-in notes the engine and hands
 # the rest to the stand-in for omlx-cli, so that what the harness would be given is checked the same way.
-if [ "$1" = --run ]; then printf '%s\n' "$2" >> "$HOME/engine-run"; shift 2; exec "$SHELLSTAR_OMLX_CLI" "$@"; fi
+if [ "$1" = --run ]; then printf '%s\n' "$2" >> "$HOME/engine-run"; shift 2; exec "${SHELLSTAR_TEST_RUNNER:-$SHELLSTAR_OMLX_CLI}" "$@"; fi
 if [ "$1" != --snapshot ]; then exec "$SHELLSTAR_TEST_HELPER" "$@"; fi
 printf '%s\n' "$2" >> "$HOME/asked"
 # What the real helper says of the harnesses and of each folder's own, whatever the server's state.
-harnesses() { "$SHELLSTAR_TEST_HELPER" --snapshot "$1" 2>/dev/null | grep -E '^(tool|own|uses|opt|net)' || true; }
+harnesses() { "$SHELLSTAR_TEST_HELPER" --snapshot "$1" ${2:+"$2"} 2>/dev/null | grep -E '^(engine|on|tool|own|uses|opt|net)' || true; }
 if [ -e "$HOME/loading" ]; then printf 'status\tloading\tLoading models\n'; harnesses "$2"; exit; fi
-if [ -e "$HOME/offline" ]; then printf 'status\toffline\toMLX offline\n'; harnesses "$2"; exit; fi
+# "offline" is a server that is off: every engine's, or the one's that the file names.
+if [ -e "$HOME/offline" ] && { [ ! -s "$HOME/offline" ] || [ "$(cat "$HOME/offline")" = "${3:-omlx}" ]; }; then
+  printf 'status\toffline\toMLX offline\n'; harnesses "$2" "${3:-}"; exit
+fi
 if [ -e "$HOME/refuse" ]; then exit 1; fi
 if [ -e "$HOME/small" ]; then
   printf 'status\tready\tOnline\nissue\tHaiku is set to Tiny (32K) in oMLX settings. Claude Code needs 48K.\n'
@@ -708,8 +711,31 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     stop()
     given = json.loads((root/"probed").read_text())["args"]
     assert (root/"engine-run").read_text() == "ollama\n" and given == ["launch", "claude", "--model", "Qwen3.8"], given
-    (config/"project-engines.json").unlink()
+    # So it does while oMLX is off, or not there at all: nobody asks whether to start an engine that this chat doesn't need.
+    (root/"offline").write_text("omlx")
+    for cli in ("probe", "nowhere"):
+        (root/"engine-run").unlink()
+        (root/"probed").unlink()
+        start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/cli), SHELLSTAR_TEST_RUNNER=str(root/"probe"))
+        wait_for("session ended")
+        press("\r")
+        stop()
+        given = json.loads((root/"probed").read_text())["args"]
+        assert (root/"engine-run").read_text() == "ollama\n" and given == ["launch", "claude", "--model", "Qwen3.8"], (cli, given)
+    # The folder's own engine is asked about when it is off, though the one of new projects runs.
+    (root/"offline").write_text("ollama")
     (root/"engine-run").unlink()
+    (root/"probed").unlink()
+    start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    wait_for("Ollama is offline")
+    press("n")
+    wait_for("Try again when ready")
+    press("\r")
+    stop()
+    assert not (root/"engine-run").exists() and not (root/"probed").exists()
+    (root/"offline").unlink()
+    print("PASS  A project on another engine than new projects' starts while that one is off or not installed, and not while its own is")
+    (config/"project-engines.json").unlink()
     # A harness that oMLX has no integration for starts on oMLX through the app's helper too.
     start("--native", "new", str(two), "Qwen3.8", "qwen", SHELLSTAR_OMLX_CLI=str(root/"probe"))
     wait_for("session ended")

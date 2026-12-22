@@ -365,6 +365,8 @@ struct ChatCall: Equatable, Sendable {
     var stopped = false
     /// The chat may be going in circles (see `StuckWatch`). It needs the person as a waiting chat does.
     var stuck = false
+    /// The headline begins with a command, which is written as it is typed wherever a line begins with it.
+    var command = false
     /// Whose words the headlines are in, until a chat says which program runs in it.
     static let program = "Claude Code"
     private static let waits = " is waiting for you"

@@ -254,6 +254,7 @@ struct ChatUndoSheet: View {
             if let trouble = ask.trouble { ChatUndoTrouble(words: trouble).font(.callout) }
             if !over {
                 let said = ask.plan.files(.said), unsaid = ask.plan.files(.unsaid), since = ask.plan.files(.since)
+                if said.count + unsaid.count > Self.few { every(Set((said + unsaid).map(\.path))) }
                 if !said.isEmpty { box(said) }
                 if !unsaid.isEmpty { group("Changed without \(harness) saying so", company, unsaid) }
                 if !since.isEmpty { group("Changed again since", AttributedString("These stay as they are."), since) }
@@ -262,6 +263,18 @@ struct ChatUndoSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)
+    }
+    /// So many files are ticked one by one soon enough.
+    private static let few = 10
+    /// One box for all that can go back, also the files that are not drawn. Neither on nor off while only some are ticked:
+    /// pressed then, it ticks the rest.
+    private func every(_ files: Set<UndoPath>) -> some View {
+        func all(_ on: Bool) { if on { ticked.formUnion(files) } else { ticked.subtract(files) } }
+        let some = Binding(get: { !ticked.isDisjoint(with: files) }, set: all), whole = Binding(get: { ticked.isSuperset(of: files) }, set: all)
+        return Toggle(sources: [some, whole], isOn: \.self) { Text("All \(ChatCounts.words(files.count)) files").font(.callout).padding(.leading, 2) }
+            .toggleStyle(.checkbox).controlSize(.small).disabled(working)
+            .keyboardShortcut("a").help("Tick all files, or none (⌘A)")
+            .padding(.horizontal, 10)
     }
     /// The names of the other chats in italics.
     private var company: AttributedString {

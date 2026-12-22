@@ -768,7 +768,7 @@ extension Tests {
         chat.draft = "Wait"
         let before = await sent().count
         let held = try await ends { try write("a.ts", "3\n"); try write("check.sh", "echo '1 failed'; exit 1\n") }
-        check(await until(.seconds(120)) { !ends().isEmpty } && checker.loop.end == .typing && checker.banner == nil && ends() == [.checked(.done, reason: nil, ChatCall(headline: "sh check.sh failed", stopped: true))] && checker.runs[held]?.failed == true, "It stays, and the end is told as ever: \(ends())")
+        check(await until(.seconds(120)) { !ends().isEmpty } && checker.loop.end == .typing && checker.banner == nil && ends() == [.checked(.done, reason: nil, ChatCall(headline: "sh check.sh failed", stopped: true, command: true))] && checker.runs[held]?.failed == true, "It stays, and the end is told as ever: \(ends())")
         let after = await sent().count
         check(after == before, "Nothing was sent")
         // Undone: what the check said is about files that are there no more.
@@ -1328,7 +1328,7 @@ extension Tests {
             apart.checker.personSent()
             apart.answer(lost)
             check(await apart.rest() && apart.messages.isEmpty && apart.run?.blocked == [] && apart.checker.banner == none && apart.checker.resting && !apart.checker.opens("t1") && apart.settled == (tries > 0 ? [.blocked] : [])
-                  && apart.checker.call(.blocked) == ChatCall(headline: none.title, stopped: true), "Blocked with \(tries) tries: \(String(describing: apart.run)) \(String(describing: apart.checker.banner)) \(apart.settled)")
+                  && apart.checker.call(.blocked) == ChatCall(headline: none.title, stopped: true, command: true), "Blocked with \(tries) tries: \(String(describing: apart.run)) \(String(describing: apart.checker.banner)) \(apart.settled)")
             apart.checker.putAway()
             check(apart.checker.banner == nil, "It can be put away")
             apart.checker.run(on: "t1")
@@ -1442,7 +1442,7 @@ extension Tests {
         one.answer("echo b.ts is wrong; exit 1")
         check(await until(.seconds(120)) { one.messages.count == 2 } && one.checker.banner?.text == "Try 2 of 3", "Another failure is another try")
         one.answer("exit 0")
-        check(await one.rest() && one.run?.clean == true && one.settled == [.passed] && one.messages.count == 2 && one.checker.banner == .init(title: "sh check.sh passed after 2 tries"),
+        check(await one.rest() && one.run?.clean == true && one.settled == [.passed] && one.messages.count == 2 && one.checker.banner == .init(title: "sh check.sh passed after 2 tries") && one.checker.call(.passed)?.command == true,
               "Told once, at the end: \(one.settled), \(String(describing: one.checker.banner))")
         one.checker.putAway()
         check(one.checker.banner == nil, "Put away")
@@ -1503,7 +1503,7 @@ extension Tests {
         one.held = .typing
         one.answer("exit 1")
         check(await one.rest() && one.messages.isEmpty && one.checker.opens("t1") && one.settled == [.typing] && one.checker.banner == nil, "Nothing goes past a person who is writing")
-        check(one.checker.call(.typing) == ChatCall(headline: "sh check.sh failed", stopped: true) && one.checker.call(.stopped) == nil, "And who isn't looking is not told that it is done")
+        check(one.checker.call(.typing) == ChatCall(headline: "sh check.sh failed", stopped: true, command: true) && one.checker.call(.stopped) == nil, "And who isn't looking is not told that it is done")
 
         // The model answers a failure and changes nothing: the round is over, and says so.
         one = try chat(tries: 3)
@@ -1513,7 +1513,7 @@ extension Tests {
         check(one.checker.turnEnded(.init(id: "idle", stop: .endTurn)) { [] }, "Its end waits until it is known what it changed")
         check(await until(.seconds(120)) { one.checker.resting } && one.settled == [.unchanged] && one.messages.count == 1 && one.checker.runs["idle"] == nil, "Nothing: no check, and no more tries: \(one.settled)")
         check(one.checker.banner == .init(title: "Stopped: the chat changed nothing", text: "The last failure stands. Tell the chat what you know about it.", warning: true, action: .sendBack)
-              && one.checker.call(.unchanged) == ChatCall(headline: "Stopped: the chat changed nothing", stopped: true), "The banner says why: \(String(describing: one.checker.banner))")
+              && one.checker.call(.unchanged) == ChatCall(headline: "Stopped: the chat changed nothing", stopped: true, command: false), "The banner says why: \(String(describing: one.checker.banner))")
         check(!one.checker.sends && one.checker.acts("t1"), "The banner has Send Failure Back, and the line does not say it again")
         one.checker.putAway()
         check(one.checker.sends, "Without the banner the line has it")
@@ -1563,7 +1563,7 @@ extension Tests {
         one = try chat(tries: 3, limit: .milliseconds(300))
         one.checker.personSent()
         one.answer("while :; do sleep 0.1; done")
-        check(await one.rest() && one.run?.state == .late && one.messages.isEmpty && one.settled == [.late] && one.checker.call(.late) == ChatCall(headline: "sh check.sh gave no answer", stopped: true), "Out of time: \(String(describing: one.run))")
+        check(await one.rest() && one.run?.state == .late && one.messages.isEmpty && one.settled == [.late] && one.checker.call(.late) == ChatCall(headline: "sh check.sh gave no answer", stopped: true, command: true), "Out of time: \(String(describing: one.run))")
         one = try chat(tries: 3, command: "no-such-program-here")
         one.checker.personSent()
         one.answer()

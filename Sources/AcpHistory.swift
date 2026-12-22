@@ -75,8 +75,14 @@ enum AcpHistory {
     static func refused(_ output: String) -> Bool {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 1000 else { return false }
+        if text.hasPrefix(host) { return true }
         return text.firstMatch(of: /(?i)\b(user (has )?(rejected|declined|denied)|(rejected|declined|denied) by (the )?(user|approval))\b/) != nil
     }
+
+    /// Copilot CLI 1.0.129's words for a call whose question was taken back. A rule of its own could have the same.
+    static let host = "Permission denied by host policy"
+    /// Oh My Pi's for a call whose question went with the chat.
+    static let unanswered = "Permission request cancelled"
 
     /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong. Qwen Code
     /// says more, after a mark of its own, and Oh My Pi puts one behind what a command had printed, as OpenCode 2 does with
@@ -107,6 +113,8 @@ enum AcpHistory {
         private var stop = ChatTurn.Stop.endTurn
         /// The calls that have begun and not ended, by the harness's ids, in the order they began.
         private var calls: [String] = []
+        /// A call with those words, and how many events there were then.
+        private var unallowed: (key: String, at: Int)?
         /// When the open turn's records were, where they say.
         private var times = ChatRecordTimes()
 
@@ -155,11 +163,19 @@ enum AcpHistory {
             guard let output else { return }
             if !failed {
                 if tag == "history-opencode", AcpHistory.aborted(output) { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
+            } else if output == AcpHistory.unanswered {
+                neverAnswered("\(tag)-tool-\(id)")
             } else if AcpHistory.refused(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(denied: true)))
+                if output.hasPrefix(AcpHistory.host) { unallowed = ("\(tag)-tool-\(id)", events.count) }
             } else if AcpHistory.stopped(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled)))
             }
+        }
+        /// The call's question was open when its turn ended: it never ran, and says that instead of the harness's own error.
+        private mutating func neverAnswered(_ key: String) {
+            events.append(.toolFinished(id: key, output: ChatToolCall.neverAnswered, failed: true))
+            events.append(.toolUpdated(id: key, ChatToolUpdate(status: .cancelled, denied: false, unanswered: true)))
         }
         /// What the harness said beside the conversation, as that a task in the background is over. What comes after it
         /// goes on from it, in a turn of its own, as it was when it ran.
@@ -198,6 +214,9 @@ enum AcpHistory {
 
         mutating func close() {
             guard open else { return }
+            // Where a rule said no the model goes on. After a question that nobody answered nothing comes.
+            if let unallowed, unallowed.at == events.count { neverAnswered(unallowed.key) }
+            unallowed = nil
             for id in calls { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
             calls = []
             events += times.said()

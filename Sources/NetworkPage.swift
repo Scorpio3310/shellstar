@@ -411,7 +411,7 @@ struct NetworkPage: View {
                 if project != nil, state.networks.of(chat.folder).doubted { SitesDoubt { state.networks.settle(chat.folder, trust: $0) } }
                 YourSites(rows: list.all.filter { !blocked || !$0.on }.map { site in
                     .init(site: site, line: NetworkWords.site(site, above: list.above(site.name), blocked: blocked, from: NetworkWords.from(list.given.contains(site.name) ? project : nil, state.networks.keeping(site.name, in: chat.folder))))
-                }, rest: blocked) { site, on in
+                }, rest: blocked, blocked: blocked) { site, on in
                     if on { state.say(site.name, on: true, in: chat, always: false, on: hub) } else { block(site.name, hub) }
                 } choices: { site in
                     let always = project.flatMap { list.given.contains(site.name) ? nil : YourSites.Choice(title: "Always in \($0)") { state.say(site.name, on: site.on, in: chat, always: true, on: hub) } }

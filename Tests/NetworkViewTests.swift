@@ -485,7 +485,16 @@ extension Tests {
         hub.enclosed.remove(chat.id)
         try await settled()
         found = elements(window)
-        check(found.contains { $0.text == NetworkWords.noSites } && found.contains { $0.text == "Block…" }, "With none of them one quiet line stands there, and the first is asked about")
+        check(found.contains { $0.text == NetworkWords.noSites(blocked: false) } && found.contains { $0.text == "Block…" }, "With none of them one quiet line stands there, and the first is asked about")
+        // "While the rest stays open" is not said where nothing is.
+        let shut = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 90), styleMask: .borderless, backing: .buffered, defer: false)
+        shut.isReleasedWhenClosed = false
+        shut.contentView = NSHostingView(rootView: YourSites(rows: [], rest: true, blocked: true) { _, _ in } choices: { _ in [] } sheet: { AddSite(project: nil, costs: nil, blocked: []) { _, _ in } })
+        try await settle(shut)
+        let quiet = elements(shut).map(\.text)
+        check(quiet.contains("A site you block here stays blocked when Block Internet is off.") && !quiet.contains { $0.contains("stays open") }, "With the internet blocked it says what holds then: \(quiet)")
+        shut.contentView = nil
+        shut.close()
         check(found.first { $0.text.hasPrefix("registry.npmjs.org, npm install, ") }?.press() == true, "The row closes")
         try await settled()
         found = elements(window)

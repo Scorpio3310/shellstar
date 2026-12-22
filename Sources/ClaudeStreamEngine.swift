@@ -1200,6 +1200,13 @@ enum ClaudeStreamTools {
     static let stopped = "The person stopped the turn."
     /// What it answers for one that still waited when the turn ended.
     static let unanswered = "The turn ended before the person answered."
+    /// Whether a failed call's result is Claude Code's own error for a question that went with its program: at a quit it
+    /// writes "Tool permission request failed: " and what broke, "AbortError: …" or that a stream closed.
+    static func cutOff(_ text: String) -> Bool {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+        if text.hasPrefix("Error: ") { text = text.dropFirst("Error: ".count) }
+        return text.hasPrefix("Tool permission request failed")
+    }
     /// A failed call's result that says it never ran: refused, by the app's answer (`ClaudeStreamPermission.deny`), by
     /// the mode, or in Claude Code's own terminal, it reads Denied; one whose turn was stopped first reads Stopped.
     ///
@@ -1209,6 +1216,7 @@ enum ClaudeStreamTools {
     static func refused(_ text: String, live: Bool = false) -> ChatToolUpdate? {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("Error: ") { text.removeFirst("Error: ".count) }
+        if cutOff(text) { return ChatToolUpdate(status: .cancelled, unanswered: true) }
         if text == stopped || text == unanswered || text.hasPrefix("[Request interrupted by user") { return ChatToolUpdate(status: .cancelled) }
         if text.hasPrefix("Permission to use "), text.contains(" has been denied") { return ChatToolUpdate(denied: true) }
         if text.hasPrefix("The user doesn't want to proceed with this tool use") || text.hasPrefix("The user doesn't want to take this action") {
@@ -1220,6 +1228,7 @@ enum ClaudeStreamTools {
     /// What a call gave back, for the person. An address that the chat's proxy refused comes from WebFetch as a line of JSON for
     /// the model (`ChatNetwork.Core.answer`): it reads as a sentence that says where to look.
     static func output(_ result: ClaudeStreamToolResult) -> String {
+        if result.isError, cutOff(result.text) { return ChatToolCall.neverAnswered }
         guard result.isError, result.text.count < 2_000, let start = result.text.firstIndex(of: "{"), ["", "Error: "].contains(result.text[..<start]),
               let told = try? JSONSerialization.jsonObject(with: Data(result.text[start...].utf8)) as? [String: Any],
               told["error_type"] as? String == "EGRESS_BLOCKED", let site = told["domain"] as? String, !site.isEmpty, site.count < 254 else { return result.text }

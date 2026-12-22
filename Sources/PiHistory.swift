@@ -111,7 +111,13 @@ struct PiReplay {
             if !diffs.isEmpty { emit(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs))) }
         }
         let output = PiRpc.output(message)
+        // The app's own words to Pi for a call that was never answered, and for one the person denied.
+        if failed, output == PiChat.unanswered {
+            emit(.toolFinished(id: id, output: ChatToolCall.neverAnswered, failed: true))
+            return emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled, unanswered: true)))
+        }
         emit(.toolFinished(id: id, output: output, failed: failed))
+        if failed, output == PiChat.denied { emit(.toolUpdated(id: id, ChatToolUpdate(denied: true))) }
         // One that the person stopped has failed for Pi, and says so at its end.
         if failed, let output, ["Command aborted", "Operation aborted"].contains(where: output.hasSuffix) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
     }

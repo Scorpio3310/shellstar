@@ -437,5 +437,6 @@ extension ChatToolCall {
         if let locations = update.locations { self.locations = locations }
         if let denied = update.denied { self.denied = denied }
         if let stopped = update.stopped { self.stopped = stopped }
+        if let unanswered = update.unanswered { self.unanswered = unanswered }
     }
 }

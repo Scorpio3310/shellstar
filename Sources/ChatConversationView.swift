@@ -99,8 +99,8 @@ struct ChatConversationView: View {
         // While an earlier message is written again, it is marked, and what sending it takes back is dimmed.
         let edited = conversation.editing.flatMap { conversation.target(of: $0)?.item.id }
         let going = edited.flatMap { id in placed.firstIndex { $0.id == id } }.map { Set(placed[$0...].map(\.id)) } ?? []
-        // Where the turns read from the harness's records end.
-        let seam = conversation.restoredTurn.flatMap { turn in placed.last { $0.turn == turn }?.id }
+        // Where the turns from before this start of the app end.
+        let seam = conversation.seam.flatMap { turn in placed.last { $0.turn == turn }?.id }
         let opens = ChatDock.opens(conversation, empty: blocks.isEmpty)
         // Where a turn ends that was kept out of something.
         let keptOut = conversation.keptOut, kept = keptOut.isEmpty ? [:]

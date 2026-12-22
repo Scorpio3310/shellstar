@@ -119,6 +119,7 @@ extension Tests {
         chatViewRefusals()
         chatViewCarried()
         chatViewCarriedCalls()
+        chatViewUnanswered()
         chatViewKeptTurns()
         chatViewAnswers()
         chatViewMarkdown()
@@ -661,6 +662,44 @@ extension Tests {
         // A turn shown that is said again under other words is not matched to another.
         let other = ChatSessionController.carried([shown[1]], into: [said[0]])
         check(other.turns == [said[0]] && other.places.isEmpty, "A turn is the same only by its message")
+    }
+
+    /// A quit while a call's question was open. The programs write an error of their own for it, or the app's words to them, and
+    /// after a start of the app the call has to read as what it was: not run.
+    static func chatViewUnanswered() {
+        // A quit while the question was open: what each program writes down for the call, as its records have it. It never ran.
+        let cut = ["Tool permission request failed: AbortError: The operation was aborted", "Error: Tool permission request failed: Error: Tool permission stream closed before response received"]
+        let claude = cut.map { words in
+            ChatHistory.of(ClaudeHistory.events([
+                #"{"type":"user","uuid":"u1","message":{"role":"user","content":"Make it"}}"#,
+                #"{"type":"assistant","uuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"touch new.txt"}}]}}"#,
+                #"{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,"content":"\#(words)"}]},"toolUseResult":"\#(words)"}"#], folder: "/p"), harness: "claude", folder: "/p")
+        }
+        let asked = [PiChat.unanswered, PiChat.denied].map { words in
+            ChatHistory.of(PiHistory.events([
+                #"{"type":"message","id":"p1","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"Make it"}]}}"#,
+                #"{"type":"message","id":"p2","parentId":"p1","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"touch new.txt"}}],"stopReason":"toolUse"}}"#,
+                #"{"type":"message","id":"p3","parentId":"p2","message":{"role":"toolResult","toolCallId":"call_1","toolName":"bash","content":[{"type":"text","text":"\#(words)"}],"isError":true}}"#], folder: "/p").events, harness: "pi", folder: "/p")
+        }
+        func line(_ history: ChatHistory) -> String {
+            history.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { "\(ChatToolWords.verb(call)) \(call.title), \(ChatToolSummary.of(call)?.text ?? "nothing"): \(call.output)" } else { nil } }.joined(separator: " | ")
+        }
+        let open = (claude + [asked[0]]).map(line), wanted = "Run touch new.txt, Not run: " + ChatToolCall.neverAnswered
+        check(open == [wanted, wanted, wanted], "A question that was open at a quit: the call never ran, and says so without the program's own error: \(open)")
+        check(line(asked[1]) == "Run touch new.txt, Denied: " + PiChat.denied, "One that the person denied Pi reads Denied after a restart too: \(line(asked[1]))")
+        // Copilot CLI has the words of a rule for it, but after a rule's no the model goes on. Oh My Pi has its own.
+        let policy = "Permission denied by host policy. Use an action permitted by the host policy, or ask the policy administrator to change it."
+        func kept(_ harness: String, _ words: String, then reply: String? = nil) -> String {
+            var built = AcpHistory.Builder(harness)
+            built.prompt("Make it")
+            built.call("c1", name: "bash", input: ["command": "touch new.txt"])
+            built.result("c1", output: words, failed: true)
+            built.text(reply)
+            return line(ChatHistory.of(built.end(), harness: harness, folder: "/p"))
+        }
+        let others = [kept("copilot", policy), kept("omp", "Permission request cancelled"), kept("copilot", policy, then: "Then I won't.")]
+        check(others == [wanted, wanted, "Run touch new.txt, Denied: " + policy], "Copilot CLI's and Oh My Pi's records read the same: \(others)")
+        check(ChatFolds.standard(claude[0].turns.flatMap(\.items)).isEmpty, "and is no failure that stands open")
     }
 
     /// QA round 5, R3 and R4: said again by the records or the harness, a turn keeps what the column showed of its calls:

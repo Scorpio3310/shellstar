@@ -21,7 +21,9 @@ extension NetworkWords {
         case .unkept: "\(project), only until \(appName) quits"
         }
     }
-    static let noSites = "Block a site here while the rest stays open."
+    static func noSites(blocked: Bool) -> String {
+        blocked ? "A site you block here stays blocked when Block Internet is off." : "Block a site here while the rest stays open."
+    }
     /// What the first blocked site costs a chat that runs.
     static func costs(_ harness: String) -> String {
         "\(harness) starts again for it, once it isn’t replying. From then on, ssh and a few other programs have no internet in this chat."
@@ -85,6 +87,7 @@ struct YourSites: View {
     let rows: [Row]
     /// The internet is blocked, so that none of them counts.
     var rest = false
+    var blocked = false
     let set: (OwnSite, Bool) -> Void
     let choices: (OwnSite) -> [Choice]
     let sheet: () -> AddSite
@@ -100,7 +103,7 @@ struct YourSites: View {
             }
             .padding(.horizontal, 4)
             if rows.isEmpty {
-                Text(NetworkWords.noSites).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).padding(.horizontal, 4)
+                Text(NetworkWords.noSites(blocked: blocked)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).padding(.horizontal, 4)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
@@ -249,7 +252,7 @@ struct NetworkSheet: View {
             YourSites(rows: network.list.filter { !blocked || !$0.on }.map { site in
                 let above = network.off.first { site.name.hasSuffix("." + $0) }
                 return .init(site: site, line: NetworkWords.site(site, above: above, blocked: blocked))
-            }, rest: blocked || known.doubted) { site, on in
+            }, rest: blocked || known.doubted, blocked: blocked) { site, on in
                 book.save(path) { $0.set(site.name, on: on) }
             } choices: { site in
                 [.init(title: "Remove", destructive: true) { book.save(path) { $0.remove(site.name) } }]

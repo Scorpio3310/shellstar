@@ -89,6 +89,8 @@ enum AcpHistory {
         private(set) var events: [ChatEvent] = []
         private var turns = 0, items = 0
         private var open = false
+        /// The harness goes on by itself after a notice (`notice`).
+        private var goesOn = false
         private var stop = ChatTurn.Stop.endTurn
         /// The calls that have begun and not ended, by the harness's ids, in the order they began.
         private var calls: [String] = []
@@ -102,22 +104,23 @@ enum AcpHistory {
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
             close()
+            goesOn = false
             turns += 1
             events.append(.turnStarted(id: "\(tag)-turn-\(turns)"))
             open = true
             events.append(.user(id: next(), ChatUserMessage.restored(text)))
         }
         mutating func text(_ text: String?) {
-            guard open, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, began() else { return }
             events.append(.text(id: next(), text))
         }
         mutating func thinking(_ text: String?) {
-            guard open, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, began() else { return }
             events.append(.thinking(id: next(), text: text, summary: nil))
         }
         /// A call of a tool, with what it was given: a JSON object, or its text.
         mutating func call(_ id: String, name: String, input: Any?) {
-            guard open, !id.isEmpty, !calls.contains(id) else { return }
+            guard !id.isEmpty, !calls.contains(id), began() else { return }
             let arguments = input as? [String: Any] ?? (input as? String).flatMap(AcpHistory.object)
             let kind = Acp.kind(named: name)
             let key = "\(tag)-tool-\(id)"
@@ -139,6 +142,24 @@ enum AcpHistory {
             } else if AcpHistory.stopped(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled)))
             }
+        }
+        /// What the harness said beside the conversation, as that a task in the background is over. What comes after it
+        /// goes on from it, in a turn of its own, as it was when it ran.
+        mutating func notice(_ text: String, warning: Bool) {
+            guard open || goesOn else { return }
+            events.append(.notice(id: next(), ChatNote(level: warning ? .warning : .info, text: text)))
+            close()
+            goesOn = true
+        }
+        /// A turn that no prompt begins, once something is said in it.
+        private mutating func began() -> Bool {
+            if goesOn, !open {
+                turns += 1
+                events.append(.turnStarted(id: "\(tag)-turn-\(turns)"))
+                open = true
+            }
+            goesOn = false
+            return open
         }
         /// The turn was stopped before it ended.
         mutating func stopped() { if open { stop = .cancelled } }

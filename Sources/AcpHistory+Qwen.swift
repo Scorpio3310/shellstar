@@ -18,6 +18,10 @@ extension AcpHistory {
             guard let record = object(line), let type = record["type"] as? String else { continue }
             if let subtype = record["subtype"] as? String {
                 let payload = record["systemPayload"] as? [String: Any], state = payload?["state"] as? String
+                // The word that a task in the background is over, from which Qwen Code goes on by itself.
+                if subtype == "notification", let told = payload?["displayText"] as? String, !told.isEmpty {
+                    built.notice(told, warning: (payload?["backgroundTask"] as? [String: Any])?["status"] as? String == "failed")
+                }
                 if subtype == "turn_result" {
                     if state == "cancelled" { built.stopped() }
                     // A turn that failed, as the request to the model did: the words where Qwen kept them.

@@ -105,7 +105,7 @@ extension Tests {
         check(state.next(chat)?.activity == .working, "Answered, it works again")
         chat.apply(.turnEnded(.maxTokens, usage: nil))
         let long = state.next(chat)
-        check(long?.activity == .failed && long?.reason == "The reply reached the most the model may write at once",
+        check(long?.activity == .failed && long?.reason == ChatProblem.cut.title("Codex"),
               "A reply cut at the most the model may write stopped the turn")
         chat.apply(.turnStarted(id: "b"))
         _ = state.next(chat)
@@ -1804,7 +1804,7 @@ extension Tests {
         await engine.say(.compaction(id: "c2", ChatCompaction(automatic: false, before: 147_000, done: true)), .turnEnded(.endTurn, usage: nil))
         check(await until { !conversation.busy && !state.contextPanel(chat).crowded } && !ChatContextStrip.shown(state.contextPanel(chat), putAway: nil)
               && conversation.usage?.context == nil && conversation.usage?.window == 131_072 && !chat.crowded
-              && !state.status(of: chat).contains { $0.kind == .context },
+              && !state.status(of: chat).contains { $0.kind == .context && ($0.fraction != nil || $0.said != "Context 128K") },
               "After it no strip shows, and no count from before it: \(state.status(of: chat).map(\.text))")
         await engine.say(.usage(ChatUsage(context: 16_000, window: 131_072)))
         check(await until { state.status(of: chat).contains { $0.text == "16K of 128K" } } && state.contextPanel(chat).total == 16_000,
@@ -1830,7 +1830,7 @@ extension Tests {
             check(ChatContextStrip.shown(state.contextPanel(full), putAway: nil) && full.crowded,
                   "A restored chat whose records end over full has the strip")
             check(!ChatContextStrip.shown(state.contextPanel(small), putAway: nil) && !small.crowded && small.conversation?.usage?.window == 131_072
-                  && !state.status(of: small).contains { $0.kind == .context },
+                  && !state.status(of: small).contains { $0.kind == .context && $0.fraction != nil },
                   "One whose records end in a compaction has none: \(state.contextPanel(small).percent ?? "-")")
         } else {
             check(false, "Two chats from last time come back in the Chat view")
@@ -1908,13 +1908,13 @@ extension Tests {
         chat.note(session: "3c2b1a09-8f7e-4d6c-9b5a-493827160fe2")
         chats.add(chat)
         let moving = Task { await chat.switchToChat() }
-        check(await until { chat.surface == .chat && chat.moving }, "The move to the Chat view begins")
+        check(await until { chat.surface == .chat && chat.moving == .chat }, "The move to the Chat view begins")
         let back = await chat.switchToTerminal()
         let moved = await moving.value
         check(back == .refused("This chat is still moving. Try again in a moment.") && moved == .switched(note: ChatSurface.prefill(chat.harness))
               && log.lines.isEmpty && chat.surface == .chat,
               "Moving back while the terminal still ends is refused, and the first move goes through: \(back) \(moved)")
-        check(await until { chat.running } && log.starts.count == 1 && !chat.moving && chat.refusal(to: .terminal) == nil,
+        check(await until { chat.running } && log.starts.count == 1 && chat.moving == nil && chat.refusal(to: .terminal) == nil,
               "One program runs, in the Chat view, and the chat may move again")
         chats.close(chat)
         _ = await until { !chats.busy }
@@ -2524,9 +2524,7 @@ extension Tests {
                                           codex: base.appendingPathComponent("someone/.codex", isDirectory: true),
                                           copilot: base.appendingPathComponent("someone/.copilot", isDirectory: true),
                                           qwen: base.appendingPathComponent("someone/.qwen", isDirectory: true))
-        let suite = "shellstar-checks-folder-trust-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "A record of the check's own") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return check(false, "A record of the check's own") }
         let kept = ChatFolderTrust.Record(defaults: defaults)
         func needed(_ harness: String, _ folder: String) -> ChatFolderTrust? {
             ChatFolderTrust.needed(harness: harness, folder: folder, homes: homes, record: kept)
@@ -2720,9 +2718,7 @@ extension Tests {
                                           codex: given["SHELLSTAR_TRUST_CODEX"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere,
                                           copilot: given["SHELLSTAR_TRUST_COPILOT"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere,
                                           qwen: given["SHELLSTAR_TRUST_QWEN"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? nowhere)
-        let suite = "shellstar-trust-live-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { return say("record", false) }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return say("record", false) }
         let record = ChatFolderTrust.Record(defaults: defaults)
         let log = FolderTrustLog()
         let conversation = ChatSessionController(harness: harness, folder: project, model: model) { _ in

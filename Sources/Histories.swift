@@ -14,6 +14,11 @@ enum Histories {
     static let readable: Set<String> = ["claude", "codex", "opencode", "hermes", "pi", "vibe", "copilot", "qwen", "omp", "goose"]
     /// Those of them for which the launcher can also tell which conversation a running chat is (see `Harness.reportsSession`).
     static let identified: Set<String> = ["claude", "codex", "opencode"]
+    /// And the ones whose running conversation is found for Resume and a move only: nothing else is read of theirs.
+    static let found: Set<String> = identified.union(["pi", "qwen"])
+    /// The harnesses that say themselves which process has which conversation. The others' is taken to be the one that
+    /// changed last in the folder, which is right only while no second chat of theirs is there (`PickerState.sole`).
+    static let exact: Set<String> = ["claude", "codex", "qwen"]
 
     /// A harness's conversations in a folder, newest first, each marked as that harness's.
     static func list(_ tool: String, for path: String) -> [Chat] {

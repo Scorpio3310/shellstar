@@ -375,6 +375,17 @@ extension Tests {
             ("vibe", [".vibe/logs/session/a", ".vibe/plugin-data/a"], [".vibe/config.toml"], [".vibe/config.toml", ".vibe/logs/session/plugins/packages/x"], [".vibe/.env", ".vibe/vibehistory"]),
         ]
         check(Set(table.map(\.harness)) == Set(Fence.harnesses.keys), "Each harness's places are tried")
+        // A harness's own program that was started without the fence, such as Codex's shared server, would do what a chat
+        // asks of it outside. No harness has a word for its socket.
+        for harness in Fence.harnesses.keys.sorted() {
+            var world = try await fenceWorld(root.appendingPathComponent("sockets-" + harness))
+            world.plan.harness = harness
+            world.plan.sockets = ["/private/tmp/hooks.sock"]
+            let open = try Fence.profile(world.plan).components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } }
+            let known = [world.project.path, world.cache.path, "/private/tmp/hooks.sock", "/private/var/run/mDNSResponder"]
+            check(open.filter { !$0.hasPrefix(")") }.allSatisfy { rule in known.contains { rule.contains("\"" + $0 + "\"") } || rule.isEmpty },
+                  "\(harness): only the project's sockets, the chat's own, the app's and the resolver's are open: \(open)")
+        }
         for row in table {
             // The harness's folder is a link to another one in the home folder, as dotfiles often are, for two of them.
             var world = try await fenceWorld(root.appendingPathComponent("harness-" + row.harness))

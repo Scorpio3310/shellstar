@@ -19,14 +19,17 @@ actor FakeChatEngine: ChatEngine {
     nonisolated var efforts: [String] { offered.withLock { $0 } }
     /// The harness's own modes, as an engine that has them says them.
     nonisolated let modes: [ChatModeOption]
+    /// The models the harness lists itself, as an ACP agent does.
+    nonisolated let models: [ChatModelOption]
 
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
     /// `restartsFor`: a mode it takes only as it starts, as Claude Code does the one that never asks.
     init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
-         steers: Bool = false, restartsFor: ChatPermission? = nil) {
+         models: [ChatModelOption] = [], steers: Bool = false, restartsFor: ChatPermission? = nil) {
         self.harness = harness
         restarting = restartsFor
         self.modes = modes
+        self.models = models
         self.steers = steers
         levels = efforts
         atStart = offeredAtStart

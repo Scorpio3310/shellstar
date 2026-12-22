@@ -105,7 +105,8 @@ protocol ChatEngine: AnyObject, Sendable {
     var modes: [ChatModeOption] { get }
     /// Puts the harness in one of `modes`, by its id. The chat's permission is then that id.
     func setMode(_ id: String) async throws
-    /// The models the harness offers that run on the chat's engine. Empty when it says none.
+    /// The models the harness offers that run on the chat's engine. Empty when it says none. `setModel` takes any of the
+    /// engine's, offered or not.
     var models: [ChatModelOption] { get }
     /// What the harness can do here. It can change when the program has started.
     var capabilities: ChatCapabilities { get }

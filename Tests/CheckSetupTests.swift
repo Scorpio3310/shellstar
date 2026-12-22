@@ -341,6 +341,7 @@ extension Tests {
         let sent = Shared<[ToolProbe.Request]>([]), answer = Shared<ToolProbe.Result>(.called), loads = Shared<[String]>([])
         let health = Shared<Catalog.State>(.ready), files = Shared<[HarnessFile]>([]), trial = Shared<NetworkBlock.Trial?>(nil)
         var probes = CheckProbes()
+        probes.fence = { .held }
         probes.health = { _ in (health.get(), .milliseconds(3)) }
         probes.version = { _ in "0.9.2" }
         probes.request = { _, tool, model in ToolProbe.Request(base: "http://127.0.0.1:1", key: "", route: ToolProbe.route(for: tool, kind: .omlx), model: model) }
@@ -380,10 +381,10 @@ extension Tests {
         check(sent.get().map(\.route) == [.responses] && sent.get().map(\.model) == [medium] && row("tools")?.verdict == .passed
               && row("engine")?.detail == "On this Mac, in 3 ms." && row("model")?.title == "\(medium) is loaded"
               && row("window")?.title == "Codex knows the model's window" && row("memory")?.verdict == .passed
-              && row("harness-codex")?.title == "Codex is installed" && row("pressure")?.verdict == .passed && row("block") == nil,
+              && row("harness-codex")?.title == "Codex is installed" && row("pressure")?.verdict == .passed && row("block") == nil && row("fence")?.verdict == .passed,
               "Check Setup: a loaded model is sent the test once, through the Responses API Codex uses, and every check passes")
         check(model.report?.headline == "Everything checks out"
-              && model.report?.tally == "7 checks passed · checked for app with Codex on oMLX"
+              && model.report?.tally == "8 checks passed · checked for app with Codex on oMLX"
               && model.report?.sections.map(\.title) == ["Engine", "Model", "Harnesses", "This Mac"],
               "Check Setup: the summary says everything checks out, for what and with what")
 
@@ -513,6 +514,7 @@ extension Tests {
         var fronted: [NSWindow] = []
         delegate.front = { window, _ in fronted.append(window) }
         var probes = CheckProbes()
+        probes.fence = { .held }
         probes.health = { _ in (.offline, .milliseconds(1)) }
         probes.version = { _ in nil }
         probes.toolCall = { _ in fatalError("Unexpected test request") }
@@ -555,6 +557,7 @@ extension Tests {
         let saved = Date().addingTimeInterval(5)
         while state.extras["codex:" + project] == nil && Date() < saved { turn(0.05) }
         var probes = CheckProbes()
+        probes.fence = { .held }
         probes.health = { _ in (.ready, .milliseconds(3)) }
         probes.version = { _ in "0.9.2" }
         probes.request = { _, tool, model in ToolProbe.Request(base: "http://127.0.0.1:1", key: "", route: ToolProbe.route(for: tool, kind: .omlx), model: model) }

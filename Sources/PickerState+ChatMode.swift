@@ -1,5 +1,26 @@
 import Foundation
 
+/// A chat that is to move while a reply is being written: where to, and what the question says.
+struct MoveRequest: Equatable {
+    let chat: OpenChat.ID
+    let surface: ChatSurface
+    let harness: String
+    /// The app knows that a reply is being written, and will know when it has ended.
+    let known: Bool
+    /// It waits for an answer of the person's.
+    let asks: Bool
+    /// The messages that wait in the Chat view for the reply's end.
+    var queued = 0
+
+    var title: String { known ? "Move when the reply ends?" : "Move this chat now?" }
+    var words: String {
+        (known ? "\(harness) is " + (asks ? "waiting for your answer" : "still replying") + ". Moving now stops the reply, and what it has written so far may be lost."
+            : "\(harness) does not say when it is replying. If it is, moving stops the reply, and what it has written so far may be lost.")
+            + (queued == 0 ? "" : " \(queued == 1 ? "Your queued message is" : "Your \(queued) queued messages are") not sent then: "
+               + "\(queued == 1 ? "it waits" : "they wait") in the Chat view until the chat is back.")
+    }
+}
+
 /// Chat mode for the chats in the window (see `ChatSurface`): the engines their conversations run on, and the terminal
 /// they go back to.
 extension PickerState {
@@ -18,11 +39,25 @@ extension PickerState {
         host.trust = .standard
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.resume = { [weak self] chat, id, words in
-            // A chat closed while its program ended is not opened again.
-            guard let self, self.terminals.chats.contains(where: { $0 === chat }), self.adopt(chat) else { return }
-            guard let id else { self.launch("new", tool: chat.tool, words: words, replacing: chat); return }
-            // The row keeps the conversation's title until the terminal gives it one of its own.
-            self.launch("resume", chat: id, tool: chat.tool, topic: SidebarWords.own(chat) ?? "", words: words, replacing: chat)
+            // Another chat that starts at this moment comes first: a launch is not asked for twice.
+            _ = await self?.finished(within: .seconds(5))
+            // A chat closed while its program ended is not opened again, nor one that something else runs in by now.
+            guard let self, self.terminals.chats.contains(where: { $0 === chat }), chat.over else { return }
+            // One that moves once its reply has ended leaves the person on the project and the chat they went on to.
+            let place = self.path, aside = self.terminals.shownID != chat.id
+            guard self.adopt(chat) else { return }
+            if let id {
+                // The row keeps the conversation's title until the terminal gives it one of its own.
+                self.launch("resume", chat: id, tool: chat.tool, topic: SidebarWords.own(chat) ?? "", words: words, replacing: chat)
+            } else {
+                self.launch("new", tool: chat.tool, words: words, replacing: chat)
+            }
+            if aside, self.path != place {
+                if let shown = self.terminals.shown, shown.folder == place { _ = self.adopt(shown) }
+                else if self.projects.contains(where: { $0.path == place }) { self.path = place }
+            }
+            // The chat says that it moves until its terminal is there, or the window has said why it is not.
+            _ = await self.finished(within: .seconds(5))
         }
         return host
     }
@@ -37,7 +72,47 @@ extension PickerState {
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
         switch outcome {
         case .refused(let reason): notice = reason
-        case .switched(let note): if let note, surface == .terminal { notice = note }
+        case .switched(let note): if let note, surface == .terminal, terminals.shown === chat { notice = note }
+        }
+    }
+
+    /// Chat | Terminal and ⌘J. A move ends the program that runs, and with it a reply that is being written, which is
+    /// lost: the person is asked first. While a move waits for the reply's end, the next press takes it back.
+    func requestMove(_ chat: OpenChat, to surface: ChatSurface) {
+        if chat.movesLater { return chat.stay() }
+        guard surface != chat.surface else { return }
+        guard chat.refusal(to: surface) == nil, chat.replying || chat.mayReply else {
+            Task { await move(chat, to: surface) }
+            return
+        }
+        moveRequest = MoveRequest(chat: chat.id, surface: surface, harness: chat.harness.name, known: chat.replying,
+                                  asks: SidebarMood.of(chat) == .waiting, queued: chat.conversation?.queued.count ?? 0)
+    }
+    /// The answer names its request, because the question may have been taken down a moment before it arrives.
+    func confirmMove(_ request: MoveRequest, now: Bool) {
+        moveRequest = nil
+        guard let chat = terminals.chats.first(where: { $0.id == request.chat }), chat.surface != request.surface else { return }
+        if now { Task { await move(chat, to: request.surface) } } else { moveLater(chat, to: request.surface) }
+    }
+    func cancelMove() { moveRequest = nil }
+    /// Moves the chat once its reply has ended, well or not, and no message that waited has begun another.
+    private func moveLater(_ chat: OpenChat, to surface: ChatSurface) {
+        chat.stay()
+        chat.movesLater = true
+        let wait = terminals.settling
+        chat.leaving = Task { [weak self, weak chat] in
+            while true {
+                for await replying in Observations({ [weak chat] in chat?.replying ?? false }) where !replying { break }
+                // A message that waited goes a moment later, and a harness may write its reply down after it says that it ended.
+                try? await Task.sleep(for: wait)
+                guard !Task.isCancelled, let self, let chat, self.terminals.chats.contains(where: { $0 === chat }) else { return }
+                if chat.replying { continue }
+                chat.leaving = nil
+                chat.movesLater = false
+                // One that ended by itself meanwhile stays where it is and says so.
+                if !chat.over { await self.move(chat, to: surface) }
+                return
+            }
         }
     }
 
@@ -72,6 +147,14 @@ extension PickerState {
         return chat
     }
 
+    /// The ids of an engine's models by their aliases, which an agent may have them by, as Copilot CLI has oMLX's. The
+    /// window's list is the selected project's engine's, and may not have come yet as a chat goes on: then the chat's own
+    /// engine is asked.
+    func aliases(on engine: any Engine, for tool: String) async -> [String: String] {
+        let listed = engine.identity == self.engine.identity && catalog.state == .ready ? catalog : await fetch(engine, tool)
+        return Dictionary(listed.models.filter { !$0.alias.isEmpty }.map { ($0.alias, $0.id) }) { first, _ in first }
+    }
+
     /// A new engine for a run of the chat's conversation. Its program starts as a terminal chat's does, through the
     /// launcher script, only on pipes, and gets what a terminal chat gets: the harness's hooks, the browser for agents
     /// and the chat's own proxy, with Block Internet and Quiet. The chat knows its processes by the program on pipes, as
@@ -103,13 +186,11 @@ extension PickerState {
         case let tool where AcpHarness.harnesses.contains(tool):
             // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
-            return AcpEngine(harness: tool, aliases: { @MainActor [weak self] in
-                // The agent may have a model by its alias, as Copilot CLI has oMLX's.
-                Dictionary((self?.catalog.models ?? []).filter { !$0.alias.isEmpty }.map { ($0.alias, $0.id) }) { first, _ in first }
-            }, connect: { start, words in
+            return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, fence: fence(), setup: setup)
-                return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder)))
+                return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder,
+                                                                                                     session: start.resume)))
             })
         case "pi":
             // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.

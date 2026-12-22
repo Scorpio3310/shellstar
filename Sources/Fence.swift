@@ -1045,11 +1045,14 @@ extension Fence {
             mode: [#"^\.qwen/extension-store(/(staging|transactions|rollback))?"#],
             make: [".qwen/extension-store/staging/", ".qwen/extension-store/transactions/", ".qwen/extension-store/rollback/", ".qwen/extensions/"],
             started: [".qwen/extension-store"]),
-        // Its data in the fence: with the shared one, a background program of the account's would run its commands outside.
+        // Its data in the fence: with the shared one, a background program of the account's would run its commands outside. The
+        // chat's own has a short folder for its socket: where the whole path would be longer than 103 bytes, Oh My Pi puts the
+        // socket in /tmp, which the fence shuts, and then it goes on with no conversation.
         "omp": FenceHarness(
             read: [".omp/"], hide: [#"^\.omp/agent/(agent|history)\.db"# + journal, ".omp/agent/sessions/"],
-            folders: ["{state}/omp", "cache/omp", "data/omp"],
-            env: ["XDG_STATE_HOME": "{fence}/{state}", "XDG_CACHE_HOME": "{fence}/cache", "XDG_DATA_HOME": "{fence}/data"], ownChats: true),
+            folders: ["{state}/omp", "{state}/d", "cache/omp", "data/omp"],
+            env: ["XDG_STATE_HOME": "{fence}/{state}", "XDG_CACHE_HOME": "{fence}/cache", "XDG_DATA_HOME": "{fence}/data", "OMP_DAEMON_DIR": "{fence}/{state}/d"],
+            ownChats: true),
         "goose": FenceHarness(
             read: [".config/goose/", ".local/share/goose/"], write: [".local/share/goose/sessions/", ".local/state/goose/"],
             make: [".config/goose/", ".local/share/goose/apps/"], started: [".local/share/goose/apps"], sharedChats: true),

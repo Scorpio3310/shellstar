@@ -7240,16 +7240,16 @@ extension Tests {
         let barReturns = barForward.count
         barState.setMenuBar(false)
         await barState.settled()
-        check(await until { !barItem.shown && barForward.count == barReturns + 1 } && !barState.menuBar && !barStore.menuBar && barState.attended
-              && barDelegate.applicationShouldTerminateAfterLastWindowClosed(app),
+        check(await until { !barItem.shown && barForward.count == barReturns + 1 } && !barState.menuBar && !barStore.menuBar && barState.attended,
               "Switching the item off while the window is closed brings the window back: the app is its window again")
+        check(!barDelegate.applicationShouldTerminateAfterLastWindowClosed(app), "The small window that closes while this one is hidden doesn't end the app, with the item or without")
         try barStore.setMenuBar(true)
         barState.reload()
         check(await until { barItem.shown } && barState.menuBar, "An item that was switched on elsewhere is taken up when the settings are read again")
         barState.setMenuBar(false)
         await barState.settled()
         barDelegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: barWindow))
-        check(await until { app.quits == barQuits + 2 }, "Without the item, closing the window ends the app as before")
+        check(await until { app.quits == barQuits + 2 } && barDelegate.applicationShouldTerminateAfterLastWindowClosed(app), "Without the item, closing the window ends the app as before")
 
         // MARK: What the app says about itself
 

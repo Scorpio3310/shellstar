@@ -27,6 +27,7 @@ struct SidebarList: View {
                     switch row {
                     case .project(let group):
                         SidebarProjectRow(group: group, available: state.available(group.project.path), chosen: row.id == chosen,
+                                          again: { state.visit(group.project, click: true) },
                                           newChat: group.unlisted ? nil : { state.newChat(in: group.project) },
                                           fold: { every in state.fold(group.project.path, !group.folded, every: every) })
                             .background(SidebarWatchSpot(watch: watch))
@@ -230,6 +231,8 @@ struct SidebarProjectRow: View {
     let available: Bool
     /// It is the row the list has selected.
     var chosen = false
+    /// A click on it while it is chosen already, of which the list says nothing.
+    var again: () -> Void = {}
     /// Nil for a folder that is not listed: it is there for its chats.
     let newChat: (() -> Void)?
     /// Folds the project, or opens it. True: every project, as an Option-click asks.
@@ -277,6 +280,9 @@ struct SidebarProjectRow: View {
                     .help("New Chat in \(project.name)")
             }
         }
+        // As far as the row goes, which is a little taller and wider than what stands in it.
+        .contentShape(Rectangle().inset(by: -14))
+        .gesture(TapGesture().onEnded(again), isEnabled: chosen && !group.unlisted)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(project.name)

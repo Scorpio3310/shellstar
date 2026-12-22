@@ -1437,7 +1437,11 @@ struct Tests {
             await state.settled()
             return handled
         }
-        await send("\r",36)
+        await send("\r", 36)
+        check(picker.drafts.focus == project.path && !picker.pendingLaunch && picker.screen == .projects && commands.isEmpty,
+              "Return in the list starts nothing: the project's field gets the keyboard")
+        picker.launch("new")
+        await picker.settled()
         check(picker.pendingLaunch && picker.screen == .models && commands.isEmpty && quits == 0, "First launch waits for model choice")
         await send("\r",36)
         check(commands.last == ["--native","new",project.path,large, "claude"] && quits == 1,
@@ -1587,8 +1591,12 @@ struct Tests {
         check(escapes == [true, true, true] && picker.search.isEmpty && quits == 0, "A held Escape clears the search and goes no further")
         await send("", 53)
         check(quits == 1, "Escape with nothing left to close quits")
+        picker.drafts.focus = nil
         await send("\r", 36, voiceOver: true)
-        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 5, "Return still starts a chat with VoiceOver on")
+        check(picker.drafts.focus == project.path && commands.count == 4, "Return is the list's with VoiceOver on too")
+        picker.launch("new")
+        await picker.settled()
+        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 5, "and New Chat starts one")
         picker.launch("new")
         picker.launch("new")
         await picker.settled()
@@ -1641,7 +1649,7 @@ struct Tests {
               "One item dropped on the icon goes on to launch")
         picker.show(.projects)
 
-        // A digit selects. Return starts.
+        // A digit selects.
         let other = temp.appendingPathComponent("Other")
         try fm.createDirectory(at: other, withIntermediateDirectories: false)
         picker.open([project, other])
@@ -1653,7 +1661,8 @@ struct Tests {
         check(listed.filter { !$0.project.pinned }.prefix(2).map(\.project.path) == [project.path, other.path] && place > 1
               && picker.path == other.path && commands.count == 6 && picker.screen == .projects,
               "A digit selects that project of the sidebar and starts nothing")
-        await send("\r", 36)
+        picker.launch("new")
+        await picker.settled()
         await send("2")
         check(picker.screen == .models && picker.highlightedModel == medium && picker.modelID.isEmpty && commands.count == 6,
               "A digit highlights that model and picks nothing")
@@ -1686,7 +1695,8 @@ struct Tests {
         check(fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path) && !fading.enabled(.showInFinder),
               "Show in Finder for a folder that has vanished says so and marks the folder")
         fading.select(Project(path: fleeting[0].path))
-        await send("\r", 36, to: fading)
+        fading.launch("new")
+        await fading.settled()
         check(started == 0 && left == 0 && fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path)
               && !fading.enabled(.newChat), "A launch for a folder that has vanished starts nothing, says so and marks the folder")
         fading.notice = ""
@@ -4063,10 +4073,10 @@ struct Tests {
               "A model that is saved after the chat list opened does not close it")
         window.show(.projects)
 
-        // Another model for A, then C and Return before it is saved. C has no model, so its sheet opens with a launch pending.
+        // Another model for A, then C and New Chat before it is saved. C has no model, so its sheet opens with a launch pending.
         window.pickModel(large)
         window.select(project(c))
-        press("\r", 36)
+        window.launch("new")
         await window.settled()
         check(window.screen == .models && window.pendingLaunch && window.path == c && store.assignments()[a] == large && commands.isEmpty,
               "Nor does it close the model sheet of another project, or drop the launch that sheet is for")
@@ -4075,7 +4085,7 @@ struct Tests {
         check(commands == [["--native", "new", c, large, "claude"]] && window.screen == .projects && store.assignments()[c] == large,
               "That launch then goes on with the model picked in the sheet")
         window.saved[c] = "removed-model"
-        press("\r", 36)
+        window.launch("new")
         press("", 125)
         press("\r", 36)
         press("", 53)
@@ -8684,6 +8694,47 @@ extension Tests {
         list.selectRowIndexes([its], byExtendingSelection: false)
         check(await until(.seconds(5)) { state.path == at("alpha") } && stood && state.terminals.shownID == nil && list.selectedRow == its,
               "A click on a project's row brings its page while a worktree without a row is on show: \(state.path)")
+
+        // The row is chosen now, so that the list has nothing new to say of a click on it: the row says it itself.
+        func press(_ row: Int, x: CGFloat, y: CGFloat) async {
+            let place = list.rect(ofRow: row), spot = list.convert(NSPoint(x: place.minX + x, y: place.minY + y), to: nil)
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: spot, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: framed.windowNumber,
+                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            // The list follows the mouse in a loop of its own: the button's release waits for it.
+            NSApp.postEvent(event(.leftMouseUp), atStart: false)
+            framed.sendEvent(event(.leftMouseDown))
+            while let next = NSApp.nextEvent(matching: [.leftMouseUp, .leftMouseDragged], until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) { framed.sendEvent(next) }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        let asked = Shared(0), listening = NotificationCenter.default.addObserver(forName: ChatAttachments.focusing, object: nil, queue: nil) { _ in asked.update { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(listening) }
+        state.settleDraft()
+        try? await Task.sleep(for: .milliseconds(300))
+        var heard: [Int] = []
+        for (x, y) in [(CGFloat(70), CGFloat(12)), (70, 2), (150, 12), (14, 12)] {
+            asked.set(0)
+            await press(its, x: x, y: y)
+            heard.append(asked.get())
+        }
+        check(heard.allSatisfy { $0 > 0 } && state.path == at("alpha") && state.terminals.shownID == nil,
+              "A click anywhere on the row of the project on show puts the cursor into its field: \(heard)")
+        // Typing in the search may choose another project, or bring a project's page in a chat's place: neither takes the cursor.
+        asked.set(0)
+        state.search = "bravo"
+        let went = await until(.seconds(5)) { state.path == at("bravo") }
+        state.settleDraft()
+        try? await Task.sleep(for: .milliseconds(400))
+        let passed = state.drafts.passing == at("bravo") && state.drafts.focus == nil && asked.get() == 0
+        state.search = ""
+        state.show(lower)
+        state.search = "charlie"
+        try? await Task.sleep(for: .milliseconds(400))
+        check(went && passed && state.terminals.shownID == nil && state.drafts.passing == at("charlie") && asked.get() == 0,
+              "A page that comes while one types in the search leaves the cursor there: \(asked.get())")
+        state.search = ""
+        state.visit(Project(path: at("alpha")), click: false)
 
         // The bell and New Chat stand over the sidebar, and while it is hidden at the start of the window's bar: one item, in view.
         func tops() -> [NSToolbarItem] { framed.toolbar?.items.filter { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false } ?? [] }

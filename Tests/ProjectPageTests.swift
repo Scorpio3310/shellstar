@@ -414,9 +414,9 @@ extension Tests {
         check(state.terminals.chats.isEmpty && state.drafts.focus == mac.path("shop"), "Return in the list gives the keyboard to the field when something is written there")
         _ = await press(53)
         check(quits == 0, "Escape does not quit the app while something is written")
-        mac.words = ""
+        (mac.words, state.drafts.focus) = ("", nil)
         _ = await press(36, "\r")
-        check(state.terminals.chats.count == 1, "With nothing written Return begins a chat, as ever")
+        check(state.terminals.chats.isEmpty && state.drafts.focus == mac.path("shop"), "and when nothing is: an empty chat begins from the field or with New Chat alone")
         mac.open("shop")
         state.perform(.changeRuns)
         check(state.drafts.choosing && state.drafts.spot == nil, "The panel of harness, model and engine has a key as well")

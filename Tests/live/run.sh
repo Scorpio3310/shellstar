@@ -1,8 +1,8 @@
 #!/bin/bash
 # The live check of one harness: installs it into a throwaway folder with a throwaway home, starts a canned model server,
 # and has the app's own engine go through what every chat does: start, words, a command allowed once, one denied, one
-# outside the project, a tool the app does not know, an edit, Stop, going on with the conversation, Undo of what a command
-# changed, and Keep to This Folder.
+# outside the project, a tool the app does not know, an edit, Stop of a reply and of a command that runs, going on with the
+# conversation, Undo of what a command changed, and Keep to This Folder.
 #
 #   Tests/live/run.sh <harness> [newest | installed | <version>] [more]
 #
@@ -12,8 +12,10 @@
 #   approval, a subagent's, and a review after the mode changed. "shared", for each, asks whether a chat with Block Internet
 #   or Keep to This Folder has its commands run outside its sandbox, by a background program that an open chat of the same
 #   home started: in the Chat view and in the terminal, both by the app's launcher. "search", for each, has the harness's own
-#   tools look for a word and for a file in such chats, each in a home where the harness never ran before. Both need the
-#   app, in SHELLSTAR_LIVE_APP.
+#   tools look for a word and for a file in such chats, each in a home where the harness never ran before. "history", for each,
+#   has one turn in an open and in a kept chat, in both views, in a folder called "my_app v1.0 š", and then another process
+#   find each of them by the app's own readers: in the list, with its turns and title, and by the search inside the chats.
+#   All three need the app, in SHELLSTAR_LIVE_APP.
 #
 # The last line says how it ended, and so does the exit status:
 #   0 green    every step went, and the harness speaks as it did when it was recorded
@@ -34,7 +36,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search") ;; *) fail "the third word is more, for claude and codex, shared or search" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history") ;; *) fail "the third word is more, for claude and codex, shared, search or history" ;; esac
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
 [ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"
@@ -104,6 +106,8 @@ echo "LIVE $harness version ${said:-unknown}"
 
 # MARK: The project and the model server
 project=$work/project
+# A name with more than letters, which each harness writes in its own way where it names a folder of its records after it.
+[ "$steps" = history ] && project="$work/my_app v1.0 š" && mv "$work/project" "$project"
 git -C "$project" init -q
 printf 'canned line\nsecond line\n' > "$project/edit-me.txt"
 git -C "$project" -c user.name=check -c user.email=check@example.invalid add -A
@@ -193,7 +197,7 @@ JS
     set -- "$program" '{words}' ;;
 esac
 
-if [ "$steps" = shared ] || [ "$steps" = search ]; then
+if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
   node - "$given" "$project" "$harness" "$base" "$HOME" <<'JS'
@@ -242,6 +246,17 @@ export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LI
 [ -f "$shape" ] && export SHELLSTAR_LIVE_SHAPE=$shape
 "$checks" < /dev/null > "$work/out/steps.log" 2>&1
 status=$?
+if [ "$steps" = history ]; then
+  # The app started again: another process, with nothing in its environment but what the app has.
+  (
+    for name in $(compgen -e); do
+      case "$name" in PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|SHELLSTAR_TEST_ONLY|SHELLSTAR_LIVE|SHELLSTAR_LIVE_PROJECT|SHELLSTAR_LIVE_OUT) ;; *) unset "$name" ;; esac
+    done
+    export SHELLSTAR_LIVE_STEPS=history-read
+    exec "$checks" < /dev/null >> "$work/out/steps.log" 2>&1
+  )
+  read=$?; [ "$status" != 0 ] || status=$read
+fi
 grep '^LIVE' "$work/out/steps.log" || tail -5 "$work/out/steps.log"
 case $status in 0) word=green ;; 1) word=red ;; 4) word=yellow ;; *) word="red, the checks ended with status $status"; status=1 ;; esac
 echo "$harness ${said:-unknown}: $word (all of it in $work/out)"

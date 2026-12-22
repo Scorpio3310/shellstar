@@ -431,6 +431,7 @@ extension Tests {
     @MainActor static func harnessLive() async throws {
         let given = ProcessInfo.processInfo.environment
         guard virtual else { print("LIVE: real harnesses run only in a virtual machine"); exit(2) }
+        if given["SHELLSTAR_LIVE_STEPS"] == "history-read" { try await liveHistoryRead(given) }
         guard let run = try LiveRun(given) else { print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed"); exit(2) }
         if given["SHELLSTAR_LIVE_STEPS"] == "shared" {
             await liveShared(run, given)
@@ -438,6 +439,10 @@ extension Tests {
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "search" {
             await liveSearch(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "history" {
+            try await liveHistory(run, given)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "more" {
@@ -707,6 +712,84 @@ extension Tests {
         given.filter { ["PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHELLSTAR_LIVE_VERSION"].contains($0.key) }
             .merging(["HOME": home, "SHELLSTAR_CONFIG_DIR": home + "/.config/shellstar", "LANG": "en_US.UTF-8", "NO_UPDATE_NOTIFIER": "1", "DISABLE_AUTOUPDATER": "1",
                       "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_AUTO_UPDATE": "false", "OPENCODE_DISABLE_AUTOUPDATE": "1"]) { $1 }
+    }
+
+    // MARK: What is read after the app started again
+
+    /// A chat of the step before, for the process that reads it: a word that only its prompt has, and its id where the
+    /// Chat view knows it, as the app's own record does.
+    private struct LiveChat: Codable { var kind: String, view: String, word: String, session: String? }
+
+    /// One turn in an open chat and in one kept to the project, in the Chat view and in the terminal, in a folder whose
+    /// name has a space, a dot, an underscore and a letter that ASCII has not.
+    @MainActor private static func liveHistory(_ run: LiveRun, _ given: [String: String]) async throws {
+        let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        let values = surroundings(given, home: home)
+        var made: [LiveChat] = []
+        for kind in ["open", "kept"] {
+            guard kind == "open" || Fence.availability(harness, home: home).ok else { print("LIVE \(harness) history, kept: not offered"); continue }
+            func launch() -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
+            var word = "quince\(kind)chat"
+            let chat = run.chat(trusted: true, launched: launch())
+            let went = await run.turn(chat, "Please greet \(word)")
+            run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
+            made.append(LiveChat(kind: kind, view: "Chat view", word: word, session: chat.session))
+            await run.end(chat)
+
+            word = "quince\(kind)terminal"
+            let terminal = Process(), output = Pipe()
+            do {
+                let start = try launch().launch(folder: project, terminal: true)
+                terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "Please greet \(word)", "key:return",
+                                      "sleep:6", "still:", "sleep:3", "--", start.executable] + start.arguments
+                terminal.environment = start.values
+                terminal.currentDirectoryURL = URL(fileURLWithPath: start.start)
+                terminal.standardInput = FileHandle.nullDevice
+                terminal.standardOutput = output
+                terminal.standardError = output
+                try terminal.run()
+            } catch { run.say("history, \(kind), terminal, one turn", false, "not started: \(error)"); continue }
+            let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
+            terminal.waitUntilExit()
+            run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
+            made.append(LiveChat(kind: kind, view: "terminal", word: word, session: nil))
+        }
+        try JSONEncoder().encode(made).write(to: URL(fileURLWithPath: run.out + "/history.json"))
+    }
+
+    /// The app's own readers find each of them, in a process that knows nothing but the app's own record: the list of
+    /// earlier chats, the turns, a title, and the search inside the chats.
+    private static func liveHistoryRead(_ given: [String: String]) async throws -> Never {
+        guard let harness = given["SHELLSTAR_LIVE"], let project = given["SHELLSTAR_LIVE_PROJECT"], let out = given["SHELLSTAR_LIVE_OUT"] else { exit(2) }
+        let made = try JSONDecoder().decode([LiveChat].self, from: Data(contentsOf: URL(fileURLWithPath: out + "/history.json")))
+        let listed = Histories.list(harness, for: project)
+        func turns(_ session: String) -> ChatHistory? { ChatHistory.read(harness: harness, folder: project, session: session, pictures: nil) }
+        /// Whether the turns have the prompt, and an answer to it.
+        func said(_ history: ChatHistory?, _ word: String) -> (asked: Bool, answered: Bool) {
+            guard let turn = history?.turns.first(where: { $0.items.contains { if case .user(let words) = $0.content { words.text.contains(word) } else { false } } }) else { return (false, false) }
+            return (true, turn.items.contains { if case .assistant(let words) = $0.content { !words.text.isEmpty } else { false } })
+        }
+        let views = made.compactMap { one in one.session.map { ViewChat(folder: project, harness: harness, session: $0, title: "A chat", time: Date()) } }
+        let places = ChatRecords.Places(claude: Sessions.root, codex: CodexStore.root, pi: PiStore.pi.single ?? PiStore.pi.root, piTogether: PiStore.pi.single != nil,
+                                        acp: AcpHistory.Places(), home: home)
+        let index = ChatIndex(folder: URL(fileURLWithPath: out + "/index"), places: places, free: { _ in .max })
+        index.look([project], views: views, make: true)
+        await index.settled()
+        var failed = 0
+        for one in made {
+            let session = one.session ?? listed.first { said(turns($0.id), one.word).asked }?.id, row = listed.first { $0.id == session }
+            let (asked, answered) = said(session.flatMap(turns), one.word)
+            let hits = await index.find(one.word, in: [project], most: 20)?.hits ?? [], hit = hits.first { $0.session == session }
+            let there = views.first { $0.session == session }.map(ViewChatPresence.of)
+            // The Chat view's own are listed by the app's record as well: some harnesses' lists leave them out.
+            let fine = session != nil && asked && answered && hit != nil && (row != nil || there == .there) && row?.title.isEmpty != true && there != .gone
+            if !fine { failed += 1 }
+            print("LIVE \(harness) read again, \(one.kind), \(one.view) \(fine ? "ok" : "FAIL") in the list \(row != nil) title \(row?.title.debugDescription ?? "none")"
+                  + " prompt \(asked) answer \(answered) found by the search \(hit != nil)" + (there.map { " the app's record: \($0)" } ?? ""))
+        }
+        print("LIVE \(harness) read again: \(listed.count) in the list, \(failed) of \(made.count) not whole")
+        exit(failed == 0 && !made.isEmpty ? 0 : 1)
     }
 
     // MARK: A harness's own search

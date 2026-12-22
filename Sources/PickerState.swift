@@ -233,6 +233,7 @@ final class PickerState {
         // The watch asks each engine that a running chat is on, whichever project is selected.
         watch = ChatWatch(ask: { [health = services.health] in await health($0) }, level: services.pressure, listens: services.listens)
         watch.engines = { [weak self] in self?.watchedEngines ?? [] }
+        watch.changed = { [weak self] in self?.enginesFound = $0 }
         watch.tell = { [weak self] in await self?.tell($0) ?? false }
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
         terminals.unanswered = { [weak self] in self?.unanswered($0) }
@@ -671,15 +672,30 @@ final class PickerState {
     /// is from before that.
     var doubted: Bool { doubt?.engine == engine.identity }
     private var doubt: (engine: String, asked: Int)?
+    /// How each engine that a running chat is on answered last, by its identity: what the watch over them found.
+    private(set) var enginesFound: [String: Catalog.State] = [:]
+    /// The engine a chat runs on, where that is another one than the window's. Nil for a chat on the window's, and for one
+    /// from last time, which goes on on the window's.
+    func otherEngine(of chat: OpenChat) -> (any Engine)? { chat.engine.flatMap { $0.identity == engine.identity ? nil : $0 } }
+    /// Whether an engine's own program is on this Mac.
+    func present(_ target: any Engine) -> Bool { services.present(target) }
+    /// Asks an engine other than the window's how it is, now rather than with the watch's next round.
+    private func ask(_ target: any Engine) async -> Catalog.State {
+        let state = await services.health(target)
+        // One that no running chat is on any more is not followed.
+        if watchedEngines.contains(where: { $0.identity == target.identity }) { watch.find(state, of: target.identity) }
+        return state
+    }
     /// A chat's turn stopped because its engine did not answer: the engine is asked at once, and not only with the next
     /// round. One that has stopped is offered for starting in the chat's own notification, which has said it already.
     private func unanswered(_ chat: OpenChat) {
         guard let engine = chat.engine else { return }
         let shown = engine.identity == self.engine.identity
-        if shown { doubt = (engine.identity, retrievals) }
+        // Neither is called running before it has answered again.
+        if shown { doubt = (engine.identity, retrievals) } else { watch.find(nil, of: engine.identity) }
         Task {
             let found: Catalog.State
-            if shown { await renew(); found = catalog.state } else { found = await services.health(engine) }
+            if shown { await renew(); found = catalog.state } else { found = await ask(engine) }
             guard found == .offline, startable(engine), let start = NoticeAction.start(engine.kind), terminals.notifies,
                   chat.attention, let call = chat.call, call.unanswered else { return }
             terminals.effects.notify(ChatNotice(id: chat.id, project: chat.name, call: call, sound: false, action: start))
@@ -2646,9 +2662,12 @@ final class PickerState {
     func startServer(_ kind: EngineKind) {
         startServer(watchedEngines.first { $0.kind == kind } ?? (engine.kind == kind ? engine : engines(kind, store)))
     }
-    /// Engines other than the window's that are being started from a notice. The window's own says Starting….
-    @ObservationIgnored private var startingElsewhere: Set<String> = []
-    private func startServer(_ target: any Engine) {
+    /// Start under a chat: the engine the chat runs on.
+    func startServer(of chat: OpenChat) { startServer(chat.engine ?? engine, asked: true) }
+    /// Engines other than the window's that are being started, from a notice or under a chat that runs on one.
+    private(set) var startingElsewhere: Set<String> = []
+    /// `asked`: from the window, which then says when it did not work, also of another engine than its own.
+    private func startServer(_ target: any Engine, asked: Bool = false) {
         guard target.has(.start) else { return }
         let own = target.identity == engine.identity, id = target.identity
         if own {
@@ -2679,8 +2698,13 @@ final class PickerState {
             let failed = task.terminationStatus != 0
             Task { @MainActor in
                 guard let self else { return }
-                // Another engine is not the window's to tell about: the watch's next round says whether it answers.
-                guard own else { self.startingElsewhere.remove(id); return }
+                // Another engine is asked by itself. From a notice it is not the window's to tell about.
+                guard own else {
+                    let state = await self.ask(target)
+                    self.startingElsewhere.remove(id)
+                    if asked, failed, state == .offline { self.notice = "Start \(name) in Applications, then retry." }
+                    return
+                }
                 self.starting = false
                 await self.refresh()
                 if failed && self.catalog.state == .offline { self.notice = "Start \(name) in Applications, then retry." }
@@ -2688,7 +2712,8 @@ final class PickerState {
         }
         do { try process.run() }
         catch {
-            if own { starting = false; notice = "Open \(name) in Applications." } else { startingElsewhere.remove(id) }
+            if own { starting = false } else { startingElsewhere.remove(id) }
+            if own || asked { notice = "Open \(name) in Applications." }
         }
     }
 

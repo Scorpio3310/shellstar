@@ -289,7 +289,8 @@ struct ChatUndoOff: View {
     }
 }
 
-/// Settings › Chats › Undo: whether copies are kept, how much they take, and the way to be rid of them.
+/// The row under Undo in the Chats pane of Settings: whether copies are kept, how much they take, and the way to be rid of
+/// them.
 struct UndoCopiesLine: View {
     let text: SettingText
     @Binding var keeps: Bool

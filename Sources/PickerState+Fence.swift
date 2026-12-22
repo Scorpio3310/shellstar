@@ -70,6 +70,8 @@ extension PickerState {
         }
         fences[path] = store.fence(for: path)
         var setting = chat?.fenceChoice ?? fences[path] ?? .fallback
+        // A conversation it was switched on for alone, opened again by its id.
+        if chat?.fenceChoice == nil, let session, ownSwitches(tool, session).kept == true { setting.on = true }
         // A conversation of a harness that keeps those of kept chats apart goes on where it was begun, or not at all.
         if let session, let inside = Fence.began(session, harness: tool, in: path) {
             if inside {
@@ -157,7 +159,7 @@ extension PickerState {
         guard !chat.over else { return }
         if chat.conversation != nil { Task { await chat.restartChat() }; return }
         // In its terminal, as with Block Internet.
-        if !startAgain(chat, with: network.switches(of: chat.id)) { chat.fenceChoice = before }
+        if !startAgain(chat, with: network.next(chat.id)) { chat.fenceChoice = before }
     }
     /// Start Without It and Start Once Without It on a card of the fence: the chat starts this once as if it were off.
     func startUnfenced(_ chat: OpenChat) {

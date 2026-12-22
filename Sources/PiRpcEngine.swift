@@ -26,9 +26,11 @@ actor PiRpcEngine: ChatEngine {
         var stop: @Sendable () async -> Void
         /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
         var ready: @Sendable () async throws -> Void = {}
+        /// Use Browser Tools Without Asking: a command that is one step in the app's browser is let through without a card.
+        var unasked = false
 
-        static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
+        static func pipe(_ pipe: ChatPipe, unasked: Bool = false) -> Connection {
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, unasked: unasked)
         }
     }
 
@@ -966,8 +968,15 @@ actor PiRpcEngine: ChatEngine {
         if tools[call] == nil { self.call(call, name: tool, input: nil, parent: parent) }
         let parent = tools[call]?.parent
         let input = tools[call]?.input
+        // A step in the app's browser comes as a command of the skill's. Its card says the step, with the command under it.
+        let given = tool == "bash" ? input.flatMap { ChatToolCall.object($0.text) } : nil
+        let step = given.flatMap { ChatMCPTool.step(tool, input: $0) }
+        if step != nil, connection?.unasked == true, ChatMCPTool.certain(tool, input: given), write(PiRpc.answer(request, value: ChatApprovalChoice.Kind.allowOnce.rawValue)) {
+            if tools[call]?.done == false { emit(.toolUpdated(id: call, ChatToolUpdate(status: .running)), under: parent) }
+            return
+        }
         let (summary, detail) = PiRpc.describe(tool, input: input, folder: folder)
-        let approval = ChatApproval(tool: call, kind: PiRpc.kind(tool), summary: summary, detail: detail,
+        let approval = ChatApproval(tool: call, kind: PiRpc.kind(tool), summary: step ?? summary, detail: detail,
                                     options: ChatApprovalChoice.options(PiChat.choices), choices: PiChat.choices)
         asking += 1
         let id = unique("approval:" + call)

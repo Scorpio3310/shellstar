@@ -325,12 +325,12 @@ extension Tests {
         check(block?.value == "0" && quiet?.value == "0" && block?.help == NetworkHeader.blockWords(chat.tool) && quiet?.help == NetworkHeader.quietWords(chat.tool),
               "Block Internet and Quiet are in the tab's header, off at first, each with a tooltip that says what it does")
         check(NetworkHeader.quietWords("codex").hasSuffix("Codex still checks GitHub.")
-              && NetworkHeader.blockWords("hermes").contains("gateway outside this chat")
+              && NetworkHeader.blockWords("hermes").contains("runs its tools in a gateway of its own")
               && NetworkHeader.quietWords("pi") == NetworkHeader.quietLine,
               "Each tooltip says what it leaves on for the chat's harness, and nothing more where it leaves nothing")
         check(NetworkHeader.line(blocked: false, quiet: false, harness: "claude", name: "Claude Code") == nil
               && NetworkHeader.line(blocked: true, quiet: false, harness: "codex", name: "Codex")?
-                .hasPrefix("Only this Mac and the local model can be reached. Codex's own command sandbox") == true
+                .hasPrefix("Only this Mac and the local model can be reached. Codex's own sandbox can't run inside") == true
               && NetworkHeader.line(blocked: false, quiet: true, harness: "claude", name: "Claude Code")
                 == "Claude Code is asked not to send telemetry or look for updates. Claude Code's WebFetch still asks api.anthropic.com about each site.",
               "Under the buttons, what being on means for the harness, and no line while both are off")

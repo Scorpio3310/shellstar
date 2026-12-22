@@ -11,7 +11,10 @@ struct PickerView: View {
     @Environment(\.networkHub) private var networkHub
 
     private var selection: Binding<String?> {
-        Binding(get: { state.sidebarSelection }, set: { tag in
+        Binding(get: { state.listSelection }, set: { tag in
+            // A row of In Chats is only chosen here: the click that opens it is the row's own.
+            if let hit = state.inside.hits.first(where: { $0.tag == tag }) { state.inside.chosen = hit.id; return }
+            state.inside.chosen = nil
             if let chat = state.terminals.chats.first(where: { SidebarRow.tag($0.id) == tag }) {
                 // A click on a chat is to use it, so the keyboard goes with it.
                 state.show(chat, focus: [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type))

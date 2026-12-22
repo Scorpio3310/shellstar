@@ -2,7 +2,8 @@ import Foundation
 import Synchronization
 
 /// How a chat's harness is told of the browser: the MCP server or instructions it is started with, in
-/// each harness's own words, without changing any of its configuration files. Hermes Agent is the exception,
+/// each harness's own words, without changing any of its configuration files. Goose, Oh My Pi and Hermes Agent get the
+/// server with their session in the Chat view (`Session`). Hermes Agent's terminal is the exception,
 /// with a skill the person adds to its folder from Settings (see `HermesBrowser`).
 ///
 /// Every MCP server is started with the socket in its arguments. Codex passes none of its environment to
@@ -40,18 +41,47 @@ enum BrowserWiring {
         current.withLock { $0 = setup }
     }
 
+    /// The browser for a session in the Chat view, where the harness takes MCP servers with a session.
+    struct Session: Sendable {
+        /// As ACP's `session/new` and `session/load` take them, beside the ones of the person's own settings.
+        var servers: [AcpJSON] = []
+        /// Use Browser Tools Without Asking: the app itself answers what the agent asks about them (see `answered`).
+        var unasked = false
+    }
+    /// The ACP agents that get the server with their session: they have no word for it as they start (`goose acp`), or
+    /// read servers from their own files alone. The words for their terminals are left out then.
+    static let sessions: Set<String> = ["goose", "omp", HermesBrowser.tool]
+    /// The harnesses whose questions about the browser the app answers in the Chat view with Use Browser Tools Without
+    /// Asking on, as nothing told at their start does: those, and Pi, whose steps are commands that the app's own
+    /// extension asks about. Hermes Agent asks about no step.
+    static let answered: Set<String> = ["goose", "omp", "pi"]
+    /// The browser for a session of the chat that `launch` starts. Hermes's gateway starts the helper, outside every
+    /// chat, so the server carries the chat's pass.
+    static func session(_ tool: String, launch: ChatLaunch, setup: Setup?) -> Session {
+        let values = launch.values
+        guard let setup, sessions.contains(tool), values[BrowserWire.helperVariable] == setup.helper,
+              values[BrowserWire.socketVariable] == setup.socket else { return Session() }
+        let pass = launch.browserPass.map { [AcpJSON.object(["name": .string(BrowserWire.passVariable), "value": .string($0.code)])] }
+        let entry = AcpJSON.object(["name": .string(server), "command": .string(setup.helper),
+                                    "args": .array(arguments(setup).map(AcpJSON.string)), "env": .array(pass ?? [])])
+        return Session(servers: [entry], unasked: setup.unasked && answered.contains(tool))
+    }
+
     /// The server's name where a name may have a dash in it.
     static let server = "shellstar-browser"
     /// The same where it is a TOML key or an identifier: Codex and Mistral Vibe.
     static let identifier = "shellstar_browser"
-    /// Seconds Codex gives one call: an approval waits 2 minutes for the person, then the page loads. The helper
-    /// waits 200 for the app, so its own answer comes before Codex gives up.
+    /// Seconds Codex and Qwen Code give one call: an approval waits 2 minutes for the person, then the page loads. The
+    /// helper waits 200 for the app, so its own answer comes before they give up.
     static let timeout = 210
     /// The Agent Skill for harnesses that learn the command-line helper instead, in the app's Resources.
     static let skill = "BrowserSkill"
     static let claudeFile = "claude-mcp.json", copilotFile = "copilot-mcp.json"
     /// Where OpenCode and Mistral Vibe read servers from beside their own configuration.
     static let opencodeVariable = "OPENCODE_CONFIG_CONTENT", vibeVariable = "VIBE_MCP_SERVERS"
+    /// The servers for Qwen Code, for its recipe, which writes them into the settings of the run (see `Recipe.qwen`). Its
+    /// `--mcp-config` would do, but Qwen Code does not start with two, and one may be among the folder's Launch Options.
+    static let qwenVariable = "SHELLSTAR_BROWSER_SERVERS"
 
     // The browser's tools without asking, in each harness's own words, and nothing broader.
 
@@ -93,8 +123,14 @@ enum BrowserWiring {
             if let file = save(copilot(setup), as: copilotFile, in: setup.files) {
                 words = ["--additional-mcp-config", "@" + file] + (setup.unasked ? [copilotAllowed] : [])
             }
-        case "pi":
-            // Pi does not ask before a command.
+        case "qwen":
+            if let servers = json(qwen(setup)) { result[qwenVariable] = String(decoding: servers, as: UTF8.self) }
+        case "goose":
+            // Beside the ones of the person's own configuration, which stays as it is. Goose keeps it with the conversation,
+            // though, so the recipe leaves it out where it is there already (see `Recipe.gooseWords`).
+            words = ["--with-extension", server + ":" + ([setup.helper] + arguments(setup)).map(HermesBrowser.quoted).joined(separator: " ")]
+        case "pi", "omp":
+            // In their terminals neither asks before a command, unless the person's own settings for Oh My Pi say so.
             if let folder = skillFolder(setup) { words = ["--skill", folder] }
         case HermesBrowser.tool:
             // Its skill is in its own folder, where the person put it, so no word names it here.
@@ -154,6 +190,11 @@ enum BrowserWiring {
     static func copilot(_ setup: Setup) -> Data? {
         let entry: [String: Any] = ["type": "local", "command": setup.helper, "args": arguments(setup), "tools": ["*"]]
         return json(["mcpServers": [server: entry]])
+    }
+    /// Qwen Code's `mcpServers`. `alwaysLoadTools` keeps the browser's tools in every request, not behind its tool search,
+    /// and `trust` is its word for a server whose tools run without asking.
+    static func qwen(_ setup: Setup) -> [String: Any] {
+        [server: ["command": setup.helper, "args": arguments(setup), "alwaysLoadTools": true, "timeout": timeout * 1000, "trust": setup.unasked]]
     }
     /// Codex's `-c` overrides, each `key=value` with the value in TOML. `approve` is Codex's word for an MCP
     /// server's tools that run without asking.

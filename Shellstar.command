@@ -708,9 +708,17 @@ net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
   NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_BLOCK_PROFILE:-}" ]; then
     if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); NET_BLOCKED=1; else NET_UNFENCED=1; fi
+    # A variable that leads the harness to a background program inside the sandbox, whatever the shell files say.
+    if ((NET_BLOCKED)) && [[ ${SHELLSTAR_BLOCK_SETS:-} == XDG_STATE_HOME=/* ]]; then NET_FENCE+=(/usr/bin/env "$SHELLSTAR_BLOCK_SETS"); fi
   fi
   # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.
-  unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_FENCED
+  unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_BLOCK_SETS SHELLSTAR_FENCED
+}
+
+# Codex's terminals may share a server in the background (codex app-server daemon), which runs their commands outside this
+# chat's sandbox. A chat in one asks for none, with a word that an older Codex would stop at: so Codex is asked first.
+codex_shares() {  # DIR
+  (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" codex --help) 2>/dev/null </dev/null | grep -q -- '--no-daemon'
 }
 
 # Keep to This Folder's word, from the app (see Fence.Ask there): the harness, and everything it starts, may change files
@@ -1780,10 +1788,15 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   if ((ASKS_BLOCK && !EMBEDDED)); then
     printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, with the whole internet?" n || return 1
+  # So does an earlier chat that ran with it, whatever Settings says of new ones.
+  elif ((!EMBEDDED)) && [ "$mode" != new ] && [ "$("$HELPER" --offline "$TOOL" "$session" "$dir" 2>/dev/null)" = offline ]; then
+    printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Go on with it here, with the whole internet?" n || return 1
   fi
   # So is Keep to This Folder. The helper knows it of the folder's repository, as the window does.
-  if ((!EMBEDDED)) && [ "$("$HELPER" --kept "$dir" 2>/dev/null)" = kept ]; then
-    printf '\n  %sKeep to This Folder is on for this project, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+  # An earlier chat may have it of its own.
+  if ((!EMBEDDED)) && [ "$(if [ "$mode" = new ]; then "$HELPER" --kept "$dir"; else "$HELPER" --kept "$dir" "$TOOL" "$session"; fi 2>/dev/null)" = kept ]; then
+    printf '\n  %sKeep to This Folder is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, where it can change whatever you can?" n || return 1
   fi
   while :; do
@@ -1825,6 +1838,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     # An ACP agent, or Pi in its RPC mode, on pipes gets of the folder's words only those it takes.
     ((${#PIPE_WORDS[@]})) && acp_folder_words "$TOOL"
     acp_asks "$TOOL"
+    if [ "$TOOL" = codex ] && ((!PIPED && (NET_BLOCKED || ${#STAND_WRAP[@]}))) && codex_shares "$dir"; then words+=(--no-daemon); fi
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")

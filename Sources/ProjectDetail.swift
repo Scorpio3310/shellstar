@@ -11,7 +11,7 @@ struct Feedback: View {
         if let refusal, refusal != state.notice { line(refusal) }
     }
     private func line(_ words: String, undo: Bool = false) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "info.circle").accessibilityHidden(true)
             // oMLX explains a refused load at some length. The tooltip has what does not fit.
             Text(words).lineLimit(3).help(words)

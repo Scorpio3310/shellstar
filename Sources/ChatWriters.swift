@@ -64,7 +64,9 @@ enum ChatWriters {
 
     /// Why a chat does not open a conversation that another chat here runs.
     @MainActor static func here(_ other: OpenChat) -> String {
-        let name = other.title.isEmpty ? other.name : other.title
+        // As its row says it, and without a full stop of its own in the middle of the sentence.
+        var name = SidebarWords.own(other) ?? other.name
+        while name.hasSuffix(".") { name.removeLast() }
         return "This conversation runs in another chat here, “\(name)”. Close that chat first: two programs writing one "
             + "conversation lose each other's messages."
     }
@@ -76,21 +78,46 @@ enum ChatWriters {
 }
 
 extension OpenChats {
-    /// Why `chat` cannot open the harness's conversation by this id now: another chat here runs it, or a program outside
-    /// the app has it open. Nil when nobody else writes it. `besides`: a chat whose program has ended, whose place the
-    /// one that opens it takes.
-    func writing(_ session: String, tool: String, harness: String, for chat: OpenChat?, besides: OpenChat? = nil) -> String? {
+    /// The chat here that runs the harness's conversation by this id now.
+    func runs(_ session: String, tool: String, but others: [OpenChat] = []) -> OpenChat? {
         let id = session.lowercased()
-        let other = chats.first { other in
-            guard other !== chat, other !== besides, other.tool == tool,
+        return chats.first { other in
+            guard !others.contains(where: { $0 === other }), other.tool == tool,
                   (other.conversation?.session ?? other.session)?.lowercased() == id else { return false }
             if let conversation = other.conversation { return conversation.active }
             return !other.dormant && (other.running || other.phase == .starting)
         }
-        if let other { return ChatWriters.here(other) }
+    }
+    /// Why `chat` cannot open the harness's conversation by this id now: another chat here runs it, or a program outside
+    /// the app has it open. Nil when nobody else writes it. `besides`: a chat whose program has ended, whose place the
+    /// one that opens it takes.
+    func writing(_ session: String, tool: String, harness: String, for chat: OpenChat?, besides: OpenChat? = nil) -> String? {
+        if let other = runs(session, tool: tool, but: [chat, besides].compactMap { $0 }) { return ChatWriters.here(other) }
+        let id = session.lowercased()
         // The app's own programs are the chats': each one's shell or program on pipes, and all they started.
         let table = ProcessTree.table()
         let own = Set(chats.compactMap(\.process).flatMap { [$0] + ProcessTree.members(of: $0.pid, in: table) }.map(\.pid))
         return outside(tool, id, own).map { ChatWriters.elsewhere(harness, pid: $0) }
+    }
+}
+
+/// The conversation that a harness names in the words it quits with, as OpenCode's "opencode -s ses_…" and Pi's "pi
+/// --session …" that go on with it. Said by a terminal, which any program can write in: whoever asks looks it up.
+enum ChatFarewell {
+    static let harnesses: Set<String> = ["opencode", "pi"]
+    /// How far from the end it may stand.
+    static let lines = 12
+
+    static func session(_ screen: String, harness: String) -> String? {
+        let last = screen.split(whereSeparator: \.isNewline).lazy.map { $0.replacing("\0", with: " ") }.filter { !$0.allSatisfy(\.isWhitespace) }.suffix(lines)
+        for line in last.reversed() {
+            let found: Substring? = switch harness {
+            case "opencode": line.firstMatch(of: /\bopencode\s.*?(?:-s|--session)[ =](ses_[A-Za-z0-9]+)/)?.1
+            case "pi": line.firstMatch(of: /\bpi\s.*?--session[ =]([A-Za-z0-9][A-Za-z0-9-]{7,99})/)?.1
+            default: nil
+            }
+            if let found { return String(found) }
+        }
+        return nil
     }
 }

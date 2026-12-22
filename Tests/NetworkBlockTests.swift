@@ -158,7 +158,7 @@ extension Tests {
         check(["docker", "ssh", "jupyter", "editor", "openclaw", "hermes", "harness", "login"].allSatisfy { tagged.contains(run.uuidString + "." + $0 + "\")") } && asked?.ending.status == 1, "macOS takes each rule with its word, and it still holds")
 
         let hub = NetworkHub(), chat = UUID(), why = LocalServices.Kind.docker.words(.internet), when = Date()
-        for id in 1 ... 2 {
+        for id: Int64 in 1 ... 2 {
             hub.record(NetFlow(id: id, chat: chat, run: run, started: when, ended: when, host: "Docker", address: "Docker", port: 0, seenBy: .proxy, chain: ["claude", "docker"],
                                cause: .command("docker"), outcome: .blocked, detail: why, service: .docker))
         }

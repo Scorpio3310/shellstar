@@ -326,6 +326,11 @@ enum MainMenu {
         let clear = view.addItem(withTitle: BrowserDataMenu.title, action: #selector(BrowserDataMenu.clear(_:)), keyEquivalent: "")
         clear.target = clearing
         clear.representedObject = clearing
+        // The page the pane shows, in the person's own browser.
+        let outside = BrowserOutsideMenu(state: browser)
+        let leaving = view.addItem(withTitle: BrowserOutside.title, action: #selector(BrowserOutsideMenu.openOutside(_:)), keyEquivalent: "")
+        leaving.target = outside
+        leaving.representedObject = outside
         // The chat's connections, in the browser's place.
         let networking = NetworkMenu(state: browser)
         let network = view.addItem(withTitle: "Show Network", action: #selector(NetworkMenu.toggleNetwork(_:)), keyEquivalent: "")

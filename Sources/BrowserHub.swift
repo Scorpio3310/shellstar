@@ -160,6 +160,8 @@ struct BrowserDoing: Sendable, Equatable {
     @ObservationIgnored var answers: (@Sendable (URL) async -> Bool)?
     /// The addresses that are being tried, by chat.
     @ObservationIgnored var trying: Set<String> = []
+    /// Opens a page in the person's own browser, and says whether it could. The checks hand in one that only notes it.
+    @ObservationIgnored var outside: @MainActor (URL) -> Bool = BrowserOutside.open
 
     /// False in the checks: every project then gets a store that keeps nothing on disk.
     let persistent: Bool
@@ -1044,7 +1046,9 @@ struct BrowserDoing: Sendable, Equatable {
         guard let raw = arguments.url?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             throw Stop(.badRequest, "\(say.tool(.open)) needs a url, for example http://localhost:5173.")
         }
-        guard let url = Self.address(raw, relativeTo: record?.page.url) else {
+        // A page's name alone is a page of the project, never a site.
+        let named = try await projectPage(raw, chat, on: record?.page.url)
+        guard let url = named ?? Self.address(raw, relativeTo: record?.page.url) else {
             throw Stop(.badRequest, "\"\(Self.clip(Self.line(raw), 80))\" is not an address the browser can open. Give one like http://localhost:5173 or https://example.com.")
         }
         // One word is a page of the project before it is a computer on the network.
@@ -1057,7 +1061,8 @@ struct BrowserDoing: Sendable, Equatable {
         // The person sees the agent's browser from its first page on.
         if fresh { shown.insert(chat.id) }
         let text = try await load(url, in: tab, arguments, say)
-        return Outcome(text, step: "Opened \(Self.clip(Self.display(tab.page.url ?? url), 80))", record: tab)
+        return Outcome((named == nil ? "" : "Took \(Self.quoted(raw, 60)) as \(Self.display(url)).\n") + text,
+                       step: "Opened \(Self.clip(Self.display(tab.page.url ?? url), 80))", record: tab)
     }
     /// The agent's page in a tab, asked about first where the policy says so. The reply lists the page.
     func load(_ url: URL, in tab: Record, _ arguments: BrowserArguments, _ say: Speech, done: String? = nil) async throws -> String {
@@ -2833,6 +2838,69 @@ extension BrowserHub {
         guard web(current), let host = current.host()?.lowercased(), host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".localhost"),
               text.range(of: #"^[A-Za-z][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil, text.lowercased() != "localhost" else { return nil }
         return URL(string: "/" + text, relativeTo: current)?.absoluteURL
+    }
+    /// What a page of the project's is when the agent gives only its name, or its way from the project's folder:
+    /// `index.html`, `./docs/a.html#top`.
+    struct ProjectPage: Equatable {
+        /// The page on the server of this Mac whose page is open.
+        var server: URL?
+        /// The file, when it is there.
+        var file: URL?
+    }
+    /// The endings only a page has: no site's name ends so.
+    nonisolated static let pageEndings: Set<String> = ["html", "htm", "xhtml"]
+    /// Other files the browser shows. `README.md` could be a site's name as well: only one that is there is a file.
+    nonisolated static let fileEndings: Set<String> = ["svg", "pdf", "txt", "md", "json", "xml", "png", "jpg", "jpeg", "gif", "webp"]
+    /// Nil for text that is an address: one with a scheme or a port, one that starts with a host's name
+    /// (`example.com/index.html`, `localhost/a.html`), and `docs/a.html` where the project has no such file and no server of
+    /// this Mac is open, since `docs` may be a computer on the network.
+    nonisolated static func projectPage(_ text: String, project: String, on current: URL?) -> ProjectPage? {
+        let way = String(text.prefix { $0 != "?" && $0 != "#" }), rest = String(text.dropFirst(way.count))
+        guard !way.isEmpty, !way.contains(where: { ":\\\0".contains($0) || $0.isNewline }), let first = way.first, !"/~".contains(first) else { return nil }
+        let ending = (way as NSString).pathExtension.lowercased(), page = pageEndings.contains(ending)
+        guard page || fileEndings.contains(ending) else { return nil }
+        let parts = way.split(separator: "/").map(String.init), relative = [".", ".."].contains(parts[0])
+        guard relative || parts.count == 1 || !(parts[0].contains(".") || parts[0].lowercased() == "localhost") else { return nil }
+        var steps: [String] = []
+        for part in parts where part != "." {
+            if part != ".." { steps.append(part) } else if steps.popLast() == nil { return ProjectPage() }
+        }
+        func file(in folder: String) -> URL? {
+            guard folder.hasPrefix("/") else { return nil }
+            let path = (folder as NSString).appendingPathComponent(steps.joined(separator: "/"))
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), !directory.boolValue else { return nil }
+            return URL(string: URL(fileURLWithPath: path).absoluteString + rest) ?? URL(fileURLWithPath: path)
+        }
+        var found = ProjectPage(file: file(in: project))
+        // On a page that is a file, a name may also be meant from where that page is.
+        if found.file == nil, let current, current.isFileURL { found.file = file(in: current.deletingLastPathComponent().path) }
+        if page, let current, web(current), let host = current.host()?.lowercased(), host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".localhost"),
+           let escaped = steps.joined(separator: "/").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+            found.server = URL(string: "/" + escaped + rest, relativeTo: current)?.absoluteURL
+        }
+        // A name that only a page has is never handed on as a site's, found or not.
+        return found != ProjectPage() || page && (relative || parts.count == 1) ? found : nil
+    }
+    /// The page the agent means by its name alone, or nil when what it gave is an address. The server whose page is open
+    /// comes first; where it has no such page, the file of the project does.
+    func projectPage(_ text: String, _ chat: OpenChat, on current: URL?) async throws -> URL? {
+        guard let page = Self.projectPage(text, project: chat.folder, on: current) else { return nil }
+        if let server = page.server {
+            guard let file = page.file, await Self.missing(server) else { return server }
+            return file
+        }
+        if let file = page.file { return file }
+        throw Stop(.badRequest, "There is no file \(Self.quoted(text, 80)) in the project's folder, and no page of a server on this Mac is open. Give the page's address, such as http://localhost:5173/index.html, or the file's full path.")
+    }
+    /// Whether a server on this Mac says it has no such page. One that is slow or says anything else may have it.
+    nonisolated static func missing(_ url: URL) async -> Bool {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+        request.setValue("text/html", forHTTPHeaderField: "Accept")
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        guard let (_, response) = try? await session.bytes(for: request) else { return false }
+        return [404, 410].contains((response as? HTTPURLResponse)?.statusCode ?? 0)
     }
     /// A host that is likely a server on this Mac or the local network, which seldom has TLS.
     nonisolated static func nearby(_ host: String) -> Bool {

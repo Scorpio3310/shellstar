@@ -17,6 +17,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 
 ### New since the last beta
 
+- **A project's page you write on.** The first thing on it is the field for your next task: Return begins the chat with it. Harness, model and engine are one choice in the field, one line under it says how the chat would begin, and what you wrote is still there after a quit.
 - **The Chat view.** Every harness but OpenClaw now opens as a conversation, and new chats begin there. If you'd rather have the terminal, choose it in **Settings › Chats › Open New Chats In**, or hold ⌥ as you start a chat.
 - **Keep to This Folder.** Turned on for a project, its chats change files only there and can't read your keys or your other projects. Then you can let them work without asking. Not for Hermes Agent and OpenClaw.
 - **Undo a turn.** One click on a turn's card puts back the files it changed, in every harness the Chat view shows, also the ones its commands changed. What you changed since stays, and **Redo** takes it back.

@@ -21,11 +21,9 @@ struct InstructionGlyph: View {
     }
 }
 
-/// The project page's row, under Launch Options: which file the harnesses read, how long it is, a sign when some of
-/// them miss it, and Edit…, which opens the sheet.
-struct InstructionsRow: View {
-    let state: PickerState
-
+/// The line under Project Settings… on the project's page: which file the harnesses read, how long it is, and a sign when
+/// some of them miss it.
+enum InstructionsRow {
     /// What the row says, with the sign before it and the help over it.
     struct Line: Equatable {
         var text: String
@@ -80,38 +78,6 @@ struct InstructionsRow: View {
     static func list(_ names: [String]) -> String {
         guard let last = names.last else { return "" }
         return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " and " + last
-    }
-
-    var body: some View {
-        let summary = state.instructions.summary(state.path)
-        let line = summary.map { Self.line($0) }
-        LabeledContent {
-            HStack(spacing: 8) {
-                if let line {
-                    HStack(spacing: 5) {
-                        if let sign = line.sign { InstructionGlyph(state: sign, size: 12) }
-                        Text(line.text).lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                Button(line?.empty ?? true ? "Add…" : "Edit…") { state.showInstructions() }
-                    .controlSize(.small).padding(.vertical, -2)
-                    .help("Write what every agent should know about this project, once")
-            }
-        } label: {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Instructions")
-                    if let note = line?.note {
-                        Text(note).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            } icon: {
-                Image(systemName: "doc.text")
-            }
-        }
-        .help(line?.help ?? "")
-        // Read again when the project changes, and when the window comes back to it.
-        .task(id: state.path) { state.refreshInstructions(state.path) }
     }
 }
 

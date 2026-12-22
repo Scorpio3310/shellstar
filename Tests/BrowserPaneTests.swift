@@ -402,7 +402,7 @@ extension Tests {
               && BrowserToolbar.fit(479) == BrowserToolbar.Fit(compact: true, folded: true) && BrowserToolbar.fit(380) == BrowserToolbar.Fit(compact: true, folded: true)
               && BrowserToolbar.fit(379) == BrowserToolbar.Fit(compact: true, folded: true, least: true)
               && BrowserToolbar.fit(300) == BrowserToolbar.Fit(compact: true, folded: true, least: true),
-              "Take Over says its words from a pane of 600 points on, Point at Element and the sizes fold into ⋯ under 500, and New Tab and Expand Browser join them under 400")
+              "Take Over says its words from a pane of 600 points on, Point at Element, the sizes and Open in Default Browser fold into ⋯ under 500, and New Tab and Expand Browser join them under 400")
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
         let chat = OpenChat.still(folder: root.path, model: large, tool: "codex", phase: .running, title: "Check the cart")
@@ -437,6 +437,8 @@ extension Tests {
             check(more == fit.folded && point != fit.folded && size != fit.folded,
                   "At a pane of \(Int(pane)) points, Point at Element and Page Size are " + (fit.folded ? "folded into ⋯" : "buttons of their own")
                   + ": \(found.map { $0.text.isEmpty ? $0.help : $0.text }.filter { !$0.isEmpty })")
+            check(found.contains { $0.role == "AXButton" && $0.text == BrowserOutside.title } != fit.folded,
+                  "At a pane of \(Int(pane)) points, Open in Default Browser is " + (fit.folded ? "in ⋯" : "a button of its own"))
             let plus = found.first { $0.role == "AXButton" && $0.text == "New Tab" }, expand = found.first { $0.role == "AXButton" && $0.text == "Expand Browser" }
             if fit.least {
                 check(plus == nil && expand == nil, "At a pane of \(Int(pane)) points, New Tab and Expand Browser are in ⋯ as well")

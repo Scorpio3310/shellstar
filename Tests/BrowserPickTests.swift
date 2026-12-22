@@ -398,8 +398,29 @@ extension Tests {
               "Choosing it starts pointing in the chat's pane, which shows, and the item is checked")
         choose()
         check(state.browsers.picking.isEmpty && !state.pointing && offered() && item.state == .off, "Choosing it again stops")
+        // Open in Default Browser, two items on, for the same page.
+        var gone: [String] = []
+        state.browsers.outside = { gone.append($0.absoluteString); return true }
+        guard let out = viewMenu?.items.first(where: { $0.title == BrowserOutside.title }), let leave = out.target as? BrowserOutsideMenu else {
+            return check(false, "Open in Default Browser is in the View menu")
+        }
+        check(titles.firstIndex(of: BrowserOutside.title) == titles.firstIndex(of: BrowserDataMenu.title).map { $0 + 1 } && out.keyEquivalent == ""
+              && leave.validateMenuItem(out), "View has Open in Default Browser after Clear Website Data…, with no key, for a chat with a page")
+        let owner = state.browsers.owner(of: chat.id), front = page.url
+        leave.openOutside(out)
+        check(gone == ["http://localhost:5173/login"] && state.browsers.owner(of: chat.id) == owner && page.url == front
+              && state.browsers.tabProblems[chat.id] == nil, "It hands the page's address to the person's browser, and the pane stays as it was: \(gone)")
+        for (address, opens) in [("https://example.com/a?b=1#c", true), ("file:///tmp/a.html", true), ("about:blank", false), ("data:text/html,x", false), ("blob:http://localhost/1", false)] {
+            page.url = URL(string: address)
+            check(leave.validateMenuItem(out) == opens, "\(address) \(opens ? "can" : "cannot") be opened in another browser")
+        }
+        page.url = front
+        state.browsers.outside = { _ in false }
+        leave.openOutside(out)
+        check(state.browsers.tabProblems[chat.id] == "Could not open localhost:5173/login in your default browser.", "Where that fails the pane says so")
+        check(BrowserOutside.open(front!) == false, "The checks themselves open nothing on this Mac")
         state.screen = .models
-        check(!offered(), "A sheet leaves the item disabled, as it does the other commands")
+        check(!offered() && !leave.validateMenuItem(out), "A sheet leaves the items disabled, as it does the other commands")
         choose()
         check(state.browsers.picking.isEmpty, "And a disabled item does nothing")
         state.screen = .projects

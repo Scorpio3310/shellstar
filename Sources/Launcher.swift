@@ -807,6 +807,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             state.settingsNavigation.searching = true
             return
         }
+        // Its page is there to be written on: the window comes with it when it is closed, or behind another of the app's.
+        if command == .looseChat, state.enabled(command), let window, keyWindow() !== window { showWindow(forward: true) }
         state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

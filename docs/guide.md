@@ -54,7 +54,7 @@ Below, two things the app does while you work, each with its switch, before eith
 - **Notifications**: whether a chat that waits for you, finishes or stops can say so while you are elsewhere. **Allow…** lets macOS ask now rather than at the first chat; where notifications for Shellstar are off in System Settings, **Open System Settings…** goes there.
 - **Check for Updates Automatically**: the same switch as in **Settings › About**. On a first start the daily question to GitHub waits until the first project is opened, so that this choice comes first.
 
-**Just Chat** starts without a folder: a chat for a question, on the model that is loaded ([Chats without a project](#chats-without-a-project)). It is on once the rows above it are there.
+**Just Chat** asks for no folder: write a question on the page it shows, and Return begins the chat, on the model that is loaded ([Chats without a project](#chats-without-a-project)). It is on once the rows above it are there.
 
 Or choose a folder: **Open Folder…**, or drop one on the window or on the app icon. Its [page](#a-projects-page) opens. Choose the model there the first time, write what you want done, and press **Return**. The folder remembers the model.
 
@@ -121,7 +121,7 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 
 ### Chats without a project
 
-To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. The chat opens in **Chats**, a project that Shellstar keeps itself. It is first in the sidebar once there is a first chat, and its page has a field for the next question, with its harness, model and engine, and the chats under it, like any other. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the names in the page's field say what runs.
+To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. Each shows the page of **Chats**, a project that Shellstar keeps itself, which asks "What do you want to ask?". Write there and press Return: the chat begins with what you wrote, and before that there is none. Chats is first in the sidebar once you have been there, and has its harness, model and engine in the field and its chats under it, like any other project. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the names in the page's field say what runs.
 
 - **The folder** is `~/Library/Application Support/Shellstar/Chats`. All these chats share it, so one can read what another wrote. What they write there is yours: Shellstar never cleans it up, and removing Chats from the history leaves it where it is. **Show in Finder** on the page opens it.
 - **Keep to This Folder** is on for these chats, as their folder starts empty, unless you switch it off under **Settings…** on the page. With a harness that has never run on this Mac it comes on after its first chat, once it has set itself up. While it is on, a file you add from elsewhere is copied into the folder as you send the message, and yours stays where it is. The chat says once which name the copy has.

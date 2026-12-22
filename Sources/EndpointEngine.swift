@@ -526,7 +526,8 @@ struct EndpointEngine: Engine {
                   let list = (try? JSONSerialization.jsonObject(with: answer.1)) as? [[String: Any]] else { continue }
             result[id] = list
         }
-        return result
+        // One started with --no-slots, or whose key doesn't open them, says nothing: that isn't "none under way".
+        return result.isEmpty && !asked.isEmpty ? nil : result
     }
     func activity() async -> Int? {
         guard let all = await slots() else { return nil }

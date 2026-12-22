@@ -245,6 +245,9 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(500))
         let pace = await router.pace()?["Qwen3-0.6B-Q8_0"]?.generation ?? 0
         check(pace > 40 && pace < 200, "Two looks at the slots make a speed, by the model that writes")
+        stub.answers.withLock { $0["GET /slots?model=Qwen3-0.6B-Q8_0"] = (501, #"{"error":{"code":501,"message":"This server does not support slots endpoint.","type":"not_supported_error"}}"#) }
+        let (busy, places, speeds) = await (router.activity(), router.places(), router.pace())
+        check(busy == nil && places == nil && speeds == nil, "A llama-server started with --no-slots doesn't say what is under way, which isn't that nothing is")
         check(await EndpointEngine(settings: here, key: "", helper: "", live: EndpointLive()).pace() == nil,
               "A server that does not say leaves the speed out")
         let live = EndpointLive(), now = Date()

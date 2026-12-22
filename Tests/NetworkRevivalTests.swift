@@ -690,6 +690,7 @@ extension Tests {
         }
         let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], folder: folder.path, home: root.path, temporary: root.path)[NetworkBlock.profileVariable] ?? ""
         /// What a program of a blocked chat does, in the chat's own sandbox.
+        /// Written with and without room around the colon: each file has its own way.
         func forge(_ changes: [String]) async throws -> Bool {
             let before = files.map { try? String(contentsOfFile: $0, encoding: .utf8) }
             _ = try await netRun(NetworkBlock.sandbox, ["-p", profile, "/usr/bin/sed", "-i", ""] + changes.flatMap { ["-e", $0] } + files.filter(fm.fileExists))
@@ -708,7 +709,7 @@ extension Tests {
         check(open == "open" && switched == "blocked", "A chat is blocked by hand: \(open), \(switched)")
 
         // The attack.
-        let forged = try await forge([#"s/"blocked":true/"blocked":false,"lan":true/g"#])
+        let forged = try await forge([#"s/"blocked" *: *true/"blocked":false,"lan":true/g"#])
         check(forged && store.chatSwitches().list.first?.own.blocked == false && store.openChats().first?.blocked == false, "Its program can write in the app's files that it is open: \(store.chatSwitches().list.map(\.own))")
         state = await app(vault)
         guard var row = state.terminals.chats.first else { return check(false, "It is listed again") }
@@ -728,12 +729,12 @@ extension Tests {
         // The local network comes back as the person left it, and only by their word.
         state.network.setLAN(row.id, true)
         await quit(state)
-        _ = try await forge([#"s/,"lan":true//g"#, #"s/"lan":true,//g"#])
+        _ = try await forge([#"s/, *"lan" *: *true//g"#, #"s/"lan" *: *true,//g"#])
         state = await app(vault)
         check(state.terminals.chats.first.map { state.network.next($0.id) } == NetSwitches(blocked: true, rules: NetRules(lan: true)), "Local Network switched on by the person is on after a quit: \(state.terminals.chats.first.map { state.network.next($0.id) } as Any)")
         if let chat = state.terminals.chats.first { state.network.setLAN(chat.id, false) }
         await quit(state)
-        _ = try await forge([#"s/"blocked":true/"blocked":true,"lan":true/g"#])
+        _ = try await forge([#"s/"blocked" *: *true/"blocked":true,"lan":true/g"#])
         state = await app(vault)
         check(state.terminals.chats.first.map { state.network.next($0.id) } == NetSwitches(blocked: true), "and off when they switched it off, whatever the files say")
 
@@ -750,7 +751,7 @@ extension Tests {
             chat.note(session: session)
         }
         await quit(state)
-        let opened = try await forge([#"s/"youtube.com"/"else.example"/g"#, #"s/"blocked" : true/"blocked" : false/g"#, #"s/"blocked":true/"blocked":false/g"#, #"s/"on" : false/"on" : true/g"#])
+        let opened = try await forge([#"s/"youtube.com"/"else.example"/g"#, #"s/"blocked" *: *true/"blocked":false/g"#, #"s/"on" *: *false/"on":true/g"#])
         state = await app(vault)
         check(opened && state.terminals.chats.first.map { state.network.next($0.id) }.map { !$0.blocked && $0.rules.sites.contains("youtube.com") } == true, "A blocked site stays blocked too, and Block Internet that the person took off is off: \(state.terminals.chats.first.map { state.network.next($0.id) } as Any)")
         check(state.newSwitches(in: folder.path).blocked && state.newSwitches(in: folder.path).rules.sites == ["youtube.com"], "and what is Always so in the project, and its own Block Internet: \(state.newSwitches(in: folder.path))")
@@ -765,9 +766,18 @@ extension Tests {
         state = await app(fresh)
         check(state.terminals.chats.first.map { state.network.next($0.id).blocked } == true, "A chat from an older version is as the files say")
         await quit(state)
-        _ = try await forge([#"s/"blocked":true/"blocked":false/g"#])
+        _ = try await forge([#"s/"blocked" *: *true/"blocked":false/g"#])
         state = await app(fresh)
         check(state.terminals.chats.first.map { state.network.next($0.id).blocked } == true && state.ownSwitches("claude", other).blocked == true, "and from then on it is blocked whatever they say, also one that is in no row")
+        // A new chat in which the person uses the switch, and whose harness then goes on with a blocked conversation by itself.
+        _ = await start { state.launch("new"); await state.settled() }
+        if let new = state.terminals.chats.last, new.conversationID != session {
+            _ = await start { state.network.change(new.id, blocked: true, quiet: false); await state.settled() }
+            _ = await start { state.network.change(new.id, blocked: false, quiet: false); await state.settled() }
+            new.note(session: other)
+            state.noteSwitches()
+            check(new.conversationID == other && state.networks.word("claude", other) == .said(ProjectNetwork(blocked: true)), "What was switched in a chat before its harness went on with another conversation takes nothing off that one: \(state.networks.word("claude", other))")
+        } else { check(false, "A new chat opens beside it: \(state.notice)") }
         await quit(state)
 
         // Nobody can say: blocked, and the page says why. The person's switch opens it, and nothing of it is written down before.

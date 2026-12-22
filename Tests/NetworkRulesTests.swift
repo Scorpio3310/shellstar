@@ -114,7 +114,12 @@ extension Tests {
         hub.set(chat, hub.wanted(chat).turned(blocked: true, quiet: false))
         check(hub.lan(chat) == false && hub.canBlock(flow("other.example")) == nil && hub.sites[chat] == ["video.example"], "With Block Internet the local network is off too, and the site stays")
         hub.setLAN(chat, true)
-        check(hub.lan(chat) == true && hub.own[chat]?.lan == nil, "Opened beside Block Internet it is for this run alone: no record brings it back open")
+        let filed = hub.own[chat] ?? OwnSwitches(), yes = ProjectNetwork(blocked: true, lan: true)
+        check(hub.lan(chat) == true && filed.lan == true && PickerState.held(filed, .nothing).lan == nil && PickerState.held(filed, .said(ProjectNetwork(blocked: true))).lan == nil && PickerState.held(filed, .unknown).lan == nil
+              && PickerState.held(OwnSwitches(), .said(yes)) == OwnSwitches(blocked: true, lan: true), "Opened beside Block Internet it comes back by the person's word in the Keychain, and by no record")
+        check(PickerState.held(OwnSwitches(blocked: false), .said(ProjectNetwork(blocked: true, sites: [OwnSite(name: "a.example")]))) == OwnSwitches(blocked: true, sites: ["a.example"]) && PickerState.held(OwnSwitches(blocked: false), .unknown).blocked == true
+              && PickerState.held(OwnSwitches(sites: ["b.example"]), .said(ProjectNetwork(sites: [OwnSite(name: "a.example")]))) == OwnSwitches(sites: ["a.example", "b.example"]) && PickerState.held(OwnSwitches(blocked: false), .nothing).blocked == false,
+              "What closes counts from either, what opens from none that a chat can write in")
         hub.set(chat, hub.wanted(chat).turned(blocked: false, quiet: false))
         hub.set(chat, hub.wanted(chat).turned(blocked: true, quiet: false))
         check(hub.lan(chat) == false, "Block Internet switched off and on again closes it")

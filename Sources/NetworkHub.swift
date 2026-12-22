@@ -213,6 +213,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var untold: [UUID: (own: OwnSwitches, older: Bool)] = [:]
     /// The chats whose switches the person has just used, until that is written down.
     @ObservationIgnored var said: Set<UUID> = []
+    /// The conversation each chat had when that was last written down.
+    @ObservationIgnored var heldAs: [UUID: String] = [:]
     /// The chats that a connection to another computer may have been of, whose program was over before anybody could tell.
     private(set) var untraced: Set<UUID> = []
     /// Not one that runs in the sandbox: nothing of it gets out but through its proxy, which knows who asks.
@@ -374,6 +376,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         untraced.remove(chat)
         untold[chat] = nil
         said.remove(chat)
+        heldAs[chat] = nil
         unkept[chat] = nil
         quiet.remove(chat)
         waiting[chat] = nil

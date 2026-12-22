@@ -529,7 +529,9 @@ extension PickerState {
     private func holdSwitches(_ chat: OpenChat, _ session: String) {
         guard network.untold[chat.id] == nil else { return }
         let now = (network.own[chat.id] ?? OwnSwitches()).vouched
-        if network.said.remove(chat.id) != nil { return networks.hold([(chat.tool, session, HeldChat(folder: chat.folder, network: now))]) }
+        // What was switched in a chat that has gone on with an earlier conversation since was not said of that one.
+        let known = network.heldAs.updateValue(session, forKey: chat.id) == session || networks.word(chat.tool, session) == .nothing
+        if network.said.remove(chat.id) != nil, known { return networks.hold([(chat.tool, session, HeldChat(folder: chat.folder, network: now))]) }
         guard !now.closing.isEmpty else { return }
         var made = now.closing
         if case .said(let before) = networks.word(chat.tool, session) {

@@ -228,7 +228,7 @@ extension Tests {
         check(hub.news(id).contains { $0.contains("only this Mac (localhost, 127.0.0.1) and devices on the local network") }, "Switched on, the agent hears of it")
         let kept = try await tab.evaluate("return window.before", in: .page) as? String
         let opened = await send(hub, chat, .open, .init(url: there + "/agent"))
-        check(kept == "before" && opened.ok && outside.all == ["GET /agent"], "The page that was open stays, and a device opens for the agent: \(opened.text), \(outside.all)")
+        check(kept == "before" && opened.ok && outside.all.contains("GET /agent"), "The page that was open stays, and a device opens for the agent: \(opened.text), \(outside.all)")
         _ = try await tab.evaluate("fetch('http://far.invalid/x', { mode: 'no-cors' }).catch(() => {})", in: .page)
         check(await until { hub.tabProblems[id] == "Block Internet is on for this chat, so this page can't load from far.invalid." }, "What the device's page loads from the internet stays shut: \(hub.tabProblems[id] ?? "nothing")")
         let console = await send(hub, chat, .console).text

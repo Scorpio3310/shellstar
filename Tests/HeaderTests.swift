@@ -109,18 +109,19 @@ extension Tests {
         func awake() -> Element? { found.first { $0.text == "Keep Mac Awake" && ["AXButton", "AXCheckBox"].contains($0.role) } }
         let labels = { window.toolbar?.items.map(\.label) ?? [] }
         let tools = ["Keep Mac Awake", "Network", "Browser"]
+        /// An item with a view that stands beside the sidebar, not over it.
+        func beside(_ item: NSToolbarItem) -> Bool { Tests.besideSidebar(item) }
         /// Every item after the sidebar's is in view, none in the toolbar's menu, and the chat's tools are three, in order.
         func inView(_ other: NSWindow? = nil) -> Bool {
             guard let toolbar = (other ?? window).toolbar, let visible = toolbar.visibleItems else { return false }
-            let items = toolbar.items.dropFirst(3).filter { $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+            let items = toolbar.items.filter(beside)
             let order = tools.compactMap { name in toolbar.items.firstIndex { $0.label == name } }
             return order.count == 3 && order == order.sorted() && items.allSatisfy(visible.contains)
         }
         /// Chat | Terminal's item, unlabelled, before the tools. Nil where the toolbar has none.
         func picker(_ other: NSWindow? = nil) -> NSToolbarItem? {
             guard let toolbar = (other ?? window).toolbar, let first = toolbar.items.firstIndex(where: { $0.label == tools[0] }) else { return nil }
-            return toolbar.items[..<first].dropFirst(3).last { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace
-                && !ToolbarMarker.marks($0.view!, .engine) }
+            return toolbar.items[..<first].last { $0.label.isEmpty && beside($0) && !ToolbarMarker.marks($0.view!, .engine) }
         }
         /// The engine's capsule's item. Nil while it is not there.
         func capsule() -> NSToolbarItem? { window.toolbar?.items.first { $0.view.map { ToolbarMarker.marks($0, .engine) } ?? false } }

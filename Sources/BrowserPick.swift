@@ -64,6 +64,7 @@ extension PickerState {
 struct BrowserPickButton: View {
     let state: PickerState
     let chat: OpenChat
+    var width = BrowserToolbar.button.width
     @Environment(\.browserHub) private var standIn
 
     var body: some View {
@@ -73,7 +74,7 @@ struct BrowserPickButton: View {
         let on = hub.picking.contains(chat.id)
         Button { hub.point(chat, !on) } label: {
             Label(BrowserPickMenu.title, systemImage: "scope").labelStyle(.iconOnly)
-                .frame(width: BrowserToolbar.button.width, height: BrowserToolbar.button.height)
+                .frame(width: width, height: BrowserToolbar.button.height)
         }
         // In the accent colour while on, as a toolbar's chosen tool is; else as the toolbar's other buttons.
         .buttonStyle(BrowserChromeButtonStyle(on: on))

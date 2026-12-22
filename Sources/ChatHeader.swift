@@ -337,9 +337,9 @@ private struct CapsuleButtonStyle: ButtonStyle {
 // MARK: The room in the toolbar
 
 /// Marks a toolbar item among the toolbar's, so that `ToolbarRoom` can tell which is which: the first of the chat's tools
-/// (Keep Mac Awake), after which come the others, and the engine's capsule.
+/// (Keep Mac Awake), after which come the others, the engine's capsule, and what stands over the sidebar (`SidebarTools`).
 struct ToolbarMarker: NSViewRepresentable {
-    enum Kind { case tools, engine }
+    enum Kind { case tools, engine, sidebar }
     let kind: Kind
 
     final class Mark: NSView {

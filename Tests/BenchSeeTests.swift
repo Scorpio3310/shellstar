@@ -13,6 +13,8 @@ extension Tests {
         benchCutOff()
         try benchNoteFiles(root)
         benchNameless()
+        try benchWhy()
+        try benchOldResults()
     }
 
     private static func benchNoteLimits() {
@@ -218,5 +220,88 @@ extension Tests {
         check(read?.runs.allSatisfy { $0.files == BenchFiles(folder: "", events: "", errors: "", verify: "") } == true
               && read?.runs[1].error == "Unknown: FileSystem.writeFile (~/.opencode/.gitignore)" && read?.runs.count == result.runs.count,
               "The JSON leaves out where the runs' folders are, and still reads")
+    }
+
+    /// The sentence for every way a run can fail, and none that its result doesn't bear out.
+    static func benchWhy() throws {
+        func run(_ outcome: BenchOutcome = .failed, target: (Int, Int)? = (0, 11), keep: (Int, Int) = (8, 8), files: Int? = 3, calls: Int = 24, _ change: (inout BenchRun) -> Void = { _ in }) -> BenchRun {
+            var run = benchRun("t1", "pi", outcome, wall: 948)
+            run.verdict = BenchVerdict(passed: outcome == .passed, tests: (target?.0 ?? 0) + keep.0, total: (target?.1 ?? 0) + keep.1)
+            if let target { run.verdict.groups = [.init(name: "target", tests: target.0, total: target.1), .init(name: "keep", tests: keep.0, total: keep.1)]; run.regression = keep.1 - keep.0 }
+            run.diff = files.map { BenchDiff(files: $0, added: 5, removed: 2) }
+            run.tools = BenchTools(calls: calls)
+            run.limit = nil
+            change(&run)
+            return run
+        }
+        let cut: (inout BenchRun) -> Void = { $0.stop = "length"; $0.sampling = [BenchSampling(maxTokens: 32_000, tools: 10)] }
+        let cases: [(String, BenchRun, String?, BenchStats.Failure?)] = [
+            ("solved", run(.passed, target: (11, 11)), nil, nil),
+            ("cut off with nothing changed", run(files: 0) { $0.cut = 32_768 }, "Its last reply was cut off at 32,768 tokens, before it changed anything.", .cut),
+            ("cut off after a change", run { $0.cut = 32_768 }, "Its last reply was cut off at 32,768 tokens.", .cut),
+            ("cut off, in an older result", run(.crashed, files: 0, cut), "Its last reply was cut off at 32,000 tokens, before it changed anything.", .cut),
+            ("words alone", run(files: 0, calls: 0), "Answered in words and never used a tool.", .words),
+            ("read and changed nothing", run(files: 0) { $0.steps = [BenchStep(kind: .read, text: "Read a.py"), BenchStep(kind: .read, text: "Read b.py")] }, "Read 2 files and changed nothing.", .gaveUp),
+            ("changed nothing", run(files: 0), "Changed nothing.", .gaveUp),
+            ("part of it", run(target: (7, 11)), "Did part of it: 7 of 11 hidden tests pass.", .wrong),
+            ("none of it", run(), "Changed 3 files, and none of the 11 hidden tests for it pass.", .wrong),
+            ("none of it, its change not known", run(files: nil), "None of the 11 hidden tests for it passes.", .wrong),
+            ("did it and broke two", run(target: (11, 11), keep: (6, 8)), "Did what was asked, but broke 2 tests that passed before.", .broke),
+            ("broke one", run(keep: (7, 8)), "Broke 1 test that passed before.", .broke),
+            ("nothing works any more", run(keep: (0, 8)), "After its change the project no longer works at all: no hidden test passes.", .broke),
+            ("edits", run { $0.tools.editFailed = 6 }, "6 of its edits did not apply.", .tools),
+            ("calls", run { $0.tools.invalid = 4 }, "4 of its tool calls were malformed.", .tools),
+            ("time", run(.timeout), "Ran out of time after 15 min 48 s.", .limit),
+            ("turns", run { $0.limit = "turns" }, "Used up its turns.", .limit),
+            ("memory", run(.memory), "The engine ran out of memory.", .memory),
+            ("not started", run(.unstarted, files: 0, calls: 0), "The harness didn't start.", .crashed),
+            ("ended by itself", run(.crashed), "The harness ended by itself.", .crashed),
+            ("an unreadable call", run(files: 0) { $0.error = "Model output contains an unrecoverable tool call" }, "It wrote a tool call that nobody could read, and the engine broke it off.", .unread),
+            ("tests without groups", run(target: nil, keep: (5, 13)), "Did part of it: 5 of 13 hidden tests pass.", .wrong),
+            ("the person's own check", run { $0.verdict = BenchVerdict(problem: "The check: 2 of 13 tests failed.") ; $0.regression = nil }, "The check: 2 of 13 tests failed.", .wrong),
+            ("tampered", run { $0.verdict.tampered = "a test said twice" }, "Its tests were tampered with, so none of them counted.", .wrong),
+        ]
+        for (name, run, line, reason) in cases {
+            let said = BenchWhy.line(run)
+            check(said == line && BenchStats.failure(run) == reason, "Why it failed, \(name): \(line ?? "nothing")" + (said == line ? "" : ", and not \(said ?? "nothing")"))
+        }
+        check(BenchWhy.outcome(run(.crashed, files: 0, cut)) == "Crashed · its reply was cut off at 32,000 tokens" && BenchWhy.outcome(run(.crashed)) == "Crashed" && BenchWhy.outcome(run { $0.cut = 9 }) == "Failed",
+              "An older result keeps its outcome, with the reason beside it")
+        let green = run { $0.testUse = BenchTestUse(runs: 2, endedGreen: true) }, red = run { $0.testUse = BenchTestUse(runs: 2, endedGreen: false, doneWhileRed: true) }
+        let never = run { $0.testUse = BenchTestUse() }, idle = run(files: 0) { $0.testUse = BenchTestUse(runs: 2, endedGreen: true) }
+        let aims = run { $0.testUse = BenchTestUse(runs: 2, endedGreen: false, doneWhileRed: true, aimsRed: true) }
+        check(BenchWhy.beside(green) == "The project's own tests passed, so it couldn't tell." && BenchWhy.beside(red) == "It said it was done while the project's own tests failed."
+              && BenchWhy.beside(never) == "It never ran the project's own tests." && BenchWhy.beside(idle) == nil && BenchWhy.beside(aims) == nil && BenchWhy.beside(run()) == nil,
+              "What it could have known stands beside it, and only where that is known")
+        let names = [("test_hidden_target_cancel.CancelTest.test_the_lots_it_sent_go_back", "The lots it sent go back"), ("webhooks.target.test.ts > a 429 with Retry-After as an HTTP date is not tried again before that time", "A 429 with Retry-After as an HTTP date is not tried again before that time"),
+                     ("TestSweeperExpiresOldest", "Sweeper expires oldest"), ("ratelimit/TestHTTPHeaders/burst_of_20", "Burst of 20"), ("tests::carets_on_zero", "Carets on zero"), ("test_", "test_")]
+        for (id, words) in names { check(BenchWhy.test(id) == words, "A hidden test in words: \(words)" + (BenchWhy.test(id) == words ? "" : ", and not \(BenchWhy.test(id))")) }
+        let results: [BenchVerdict.Test] = [.init(group: "target", status: .failed, id: "a.B.test_one_thing"), .init(group: "target", status: .passed, id: "a.B.test_two"), .init(group: "keep", status: .skipped, id: "a.B.test_three"), .init(group: "keep", status: .error, id: "a.B.test_four")]
+        let failing = BenchWhy.failing(run { $0.verdict.results = results }), nothing = BenchWhy.failing(run(files: 0) { $0.verdict.results = results })
+        check(failing == (["One thing"], ["Four"]) && nothing == ([], []) && BenchWhy.failing(run()) == ([], []) && BenchWhy.kept(run()) == true && BenchWhy.kept(run(keep: (7, 8))) == false && BenchWhy.kept(run(files: 0)) == nil,
+              "The tests that say what it didn't do and what it broke, and none where it changed nothing")
+        check(BenchWhy.step(BenchStep(kind: .ran, text: "Ran `cd /Users/x/Library/Caches/Shellstar/Benchmark/2026-12-17T08-07-02Z-7101/ts-l…`")) == "Ran a command, of which only its folder was kept"
+              && BenchWhy.step(BenchStep(kind: .ran, text: "Ran `npm test`")) == "Ran `npm test`",
+              "An older step that kept only its folder says so")
+        // Every task that ships has an ability and its ticket in a sentence, and no task's hash knows of it.
+        let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Benchmark/Suites"), words = BenchWords.load(folder), tasks = Set(BenchSuite.available(in: folder).flatMap(\.tasks).map(\.id))
+        check(Set(words.tasks.keys) == tasks && tasks.count == 30 && words.tasks.values.allSatisfy { $0.ticket.hasSuffix(".") && (30 ... 130).contains($0.ticket.count) }
+              && BenchSuite.available(in: folder).map(\.id) == ["core", "hard", "work"] && BenchWords.load(folder.appendingPathComponent("none")) == BenchWords(),
+              "Every shipped task has an ability and its ticket in a sentence, in a file that is no suite")
+    }
+
+    /// Results from before: what they don't have is not guessed at, and their figures are what they were.
+    static func benchOldResults() throws {
+        let first = try BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-schema-1.json")))
+        let failed = first.runs.first { $0.outcome != .passed }!
+        check(BenchWhy.line(failed) == "Did part of it: 3 of 12 hidden tests pass." && BenchWhy.failing(failed) == ([], []) && BenchWhy.kept(failed) == nil && BenchStats.cutOff(failed) == (false, nil) && failed.cut == nil,
+              "The first schema's failed run says the score it has, and no more" + (BenchWhy.line(failed).map { ": " + $0 } ?? ""))
+        // One of a real 4B's, on the Quick tier in a virtual machine: every run failed, and each has its reason.
+        let real = try BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-quick-4b.json")))
+        let said = Dictionary(real.runs.map { ("\($0.task) \($0.harness)", BenchWhy.line($0) ?? "") }, uniquingKeysWith: { $1 })
+        check(real.runs.count == 8 && said["ts-ledger-yen pi"] == "After its change the project no longer works at all: no hidden test passes."
+              && said["py-stockroom-group-by pi"] == "The engine ran out of memory." && said["py-stockroom-transfer-drift opencode"] == "Changed 2 files, and none of the 11 hidden tests for it pass."
+              && said["ts-ledger-yen opencode"]?.hasSuffix("hanged nothing.") == true,
+              "A real 4B's eight failed runs each say why: \(said.sorted { $0.key < $1.key }.map(\.value).joined(separator: " "))")
     }
 }

@@ -286,6 +286,11 @@ extension Tests {
         await OpenChats().halt(chat)
         check(await wait { known.allSatisfy { !ProcessTree.alive($0) } } && known.count >= 3 && !chat.running,
               "Block Internet stops the chat and what it left in the background: \(known.count) of \(started.count) were seen as they started")
+        check(chat.over && chat.stop == nil && !chat.stopped && SidebarMood.of(chat) == .ended && !chat.attention,
+              "Its row has no red sign: the app stopped it, and no failure did (\(chat.phase), \(SidebarMood.of(chat)))")
+        // What the row said before the app kept its own stops apart.
+        chat.halted = false
+        check(SidebarMood.of(chat) == .stopped, "Had a signal ended it from elsewhere, the row would say so")
     }
 
     // MARK: What it costs

@@ -193,11 +193,13 @@ extension Tests {
         try await chatClaudeSending()
         try await chatClaudeInterrupts()
         try await chatClaudeControls()
+        try await chatClaudeUltracode()
         try await chatClaudeOdd()
         try await chatClaudeLaunch()
         try await chatClaudePlansAndRewinds()
         try await chatClaudeHalves()
         try await chatClaudeStops()
+        try await chatClaudeWrites()
         try await chatClaudeSlowRewind()
         try await chatClaudeLeftWaiting()
         try chatClaudeAllowed()
@@ -206,6 +208,26 @@ extension Tests {
     /// Claude Code's first line in a session, with what it can do.
     private static func begins(_ capabilities: String...) -> String {
         #"{"type":"system","subtype":"init","cwd":"/Users/person/project","session_id":"s","tools":[],"model":"x","permissionMode":"default","capabilities":[\#(capabilities.map { "\"\($0)\"" }.joined(separator: ","))]}"#
+    }
+
+    /// The card of a file that is written says whether it is new: Claude Code asks with the same words for one that is there.
+    static func chatClaudeWrites() async throws {
+        let folder = fm.temporaryDirectory.appendingPathComponent("claude-writes-" + UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        try "before\n".write(to: folder.appendingPathComponent("there.txt"), atomically: true, encoding: .utf8)
+        try fm.createSymbolicLink(atPath: folder.path + "/leads-nowhere.txt", withDestinationPath: folder.path + "/gone/x.txt")
+        let (engine, script, log) = try await scripted()
+        for (index, file) in ["new.txt", "there.txt", "leads-nowhere.txt"].enumerated() {
+            let input = #"{"file_path":"\#(folder.path)/\#(file)","content":"one\ntwo\n"}"#
+            script.play([#"{"type":"assistant","message":{"id":"m\#(index)","role":"assistant","content":[{"type":"tool_use","id":"w\#(index)","name":"Write","input":\#(input)}]}}"#,
+                         asking("r\(index)", tool: "Write", input: input, call: "w\(index)")])
+        }
+        check(await log.wait { $0.items.count { if case .approval = $0.content { true } else { false } } == 3 }, "Claude Code asks about each")
+        let calls = (0 ..< 3).map { log.chat.tool("w\($0)") }, notes = calls.map { ChatToolWords.circumstances($0, harness: "claude", folder: folder.path) }
+        check(calls.map { $0?.diffs.first?.created } == [true, false, false] && notes == [nil, "Writes the whole file, over what it holds now.", "Writes the whole file, over what it holds now."]
+              && calls[0].map(ChatToolWords.verb) == "Add" && calls[1].map(ChatToolWords.verb) == "Edit", "Only a file that was not there is new, and nothing is said to be written over: \(notes)")
+        await engine.stop()
     }
 
     /// Stop is for all the person sent, and holds when Claude Code says yes to it and goes on.
@@ -910,6 +932,35 @@ extension Tests {
         catch { check(error as? ChatEngineError == .notRunning, "What waits when the chat stops is cancelled") }
         do { try await engine.setModel("qwen3-q8:4b"); check(false, "A model is not set for a chat that has ended") }
         catch { check(error as? ChatEngineError == .notRunning, "A model is not set for a chat that has ended") }
+    }
+
+    /// A level alone turns ultracode off in Claude Code, however it was turned on: another effort says it again.
+    static func chatClaudeUltracode() async throws {
+        /// The settings the engine sends for the effort "low", where Claude Code answers `get_settings` with `applied`. Nil: it
+        /// says nothing.
+        func sent(_ applied: String?) async throws -> ClaudeStreamJSON? {
+            let (engine, script, _) = try await scripted(patience: .milliseconds(applied == nil ? 100 : 5000))
+            script.respond(script.request("initialize")?.id ?? "", with: #"{"models":[{"value":"default","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}"#)
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while engine.efforts.isEmpty, clock.now < end { try? await Task.sleep(for: .milliseconds(2)) }
+            let choosing = Task { try await engine.setEffort("low") }
+            if let applied, await script.wait(until: { _ in script.request("get_settings") != nil }) {
+                script.respond(script.request("get_settings")?.id ?? "", with: #"{"effective":{},"applied":\#(applied)}"#)
+            }
+            _ = await script.wait { _ in script.request("apply_flag_settings") != nil }
+            script.respond(script.request("apply_flag_settings")?.id ?? "")
+            try? await choosing.value
+            await engine.stop()
+            return script.request("apply_flag_settings")?.request["settings"]
+        }
+        let level = ClaudeStreamJSON.object(["effortLevel": .string("low")])
+        let on = try await sent(#"{"model":"x","effort":"high","ultracode":true,"ultracodeAvailable":true}"#)
+        check(on == .object(["effortLevel": .string("low"), "ultracode": .bool(true)]), "Another effort leaves ultracode on: \(on?.text ?? "nothing sent")")
+        let off = try await sent(#"{"model":"x","effort":"high","ultracode":false,"ultracodeAvailable":true}"#)
+        // Before 2.1.284 ultracode was a level of its own, and Claude Code says nothing of whether it is to be had.
+        let old = try await sent(#"{"model":"x","effort":"xhigh","ultracode":true}"#), silent = try await sent(nil)
+        check(off == level && old == level && silent == level,
+              "The level goes alone where ultracode is off, is a level itself, or Claude Code doesn't say: \([off, old, silent].map { $0?.text ?? "nothing sent" })")
     }
 
     // MARK: What does not fit

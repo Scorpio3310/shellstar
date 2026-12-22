@@ -648,7 +648,7 @@ enum Fence {
         }
         let cache = cacheFolder(for: ask.project, harness: ask.harness, root: root), git = gitFencing(for: ask.project, home: home, account: account)
         let made = try start(FencePlan(project: ask.project, extra: ask.also, cache: cache.path, short: (short ?? (root == nil ? shortRoot : nil))?.path, tag: tag(ask.chat), harness: ask.harness, common: git.common,
-                                       worktree: git.worktree, sockets: ask.sockets, shut: ask.shut ?? LocalServices.shut(tool: ask.harness, home: home, environment: environment), run: ask.run,
+                                       worktree: git.worktree, sockets: ask.sockets, shut: ask.shut ?? LocalServices.shut(tool: ask.harness, home: home, closed: ask.offline || harnesses[ask.harness]?.offline == true, environment: environment), run: ask.run,
                                        offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
                                        path: (environment["PATH"] ?? "").split(separator: ":").map(String.init), session: ask.session))
         let outside = (root ?? cacheRoot).appendingPathComponent("outside")

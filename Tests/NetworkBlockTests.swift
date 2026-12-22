@@ -10,6 +10,7 @@ extension Tests {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try await blockProfile(root)
         try await blockServices(root)
+        try await blockPorts(root)
         await blockSelfTest()
         try quietSwitches(root)
         toolReports()
@@ -94,6 +95,98 @@ extension Tests {
             return (values, values[NetworkBlock.profileVariable] ?? "")
         }
     }
+    /// Tries every port of a chat's list in its sandbox: by TCP and UDP, over IPv4 and IPv6. The ones that it reaches.
+    static func reached(_ ports: [Int], in profile: String) async -> [String] {
+        let program = #"""
+            use Socket qw(:all); use Errno qw(EPERM);
+            for my $p (@ARGV) { for my $six (0, 1) { for my $kind (SOCK_STREAM, SOCK_DGRAM) {
+                socket(my $s, $six ? AF_INET6 : AF_INET, $kind, 0) or next;
+                my $to = $six ? pack_sockaddr_in6($p, inet_pton(AF_INET6, "::1")) : pack_sockaddr_in($p, inet_aton("127.0.0.1"));
+                my $shut = !connect($s, $to) && $! == EPERM;
+                print "$p " . ($six ? "IPv6" : "IPv4") . ($kind == SOCK_STREAM ? " TCP" : " UDP") . "\n" unless $shut;
+            } } }
+            print "done\n";
+            """#
+        let said = await BenchProcess.run([NetworkBlock.sandbox, "-p", profile, "/usr/bin/perl", "-e", program] + ports.map(String.init), environment: ["PATH": "/usr/bin:/bin"])
+        let lines = (said?.output ?? "").split(separator: "\n").map(String.init)
+        return lines.last == "done" ? Array(lines.dropLast()) : ["no answer"]
+    }
+    /// The ports that are shut are shut, for the chat's harness and for its project's check, which runs without a word for the log.
+    /// Among them are the name servers on this Mac, which would ask the internet.
+    private static func blockPorts(_ root: URL) async throws {
+        let ports = LocalServices.shut(tool: "claude", home: root.path, closed: true), all = ports.keys.sorted()
+        check(ports[53] == .names && ports[5353] == .names && ports[22] == .ssh && LocalServices.shut(tool: "claude", home: root.path)[53] == nil, "With the internet closed the name servers on this Mac are shut too, and only then")
+        let chat = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: root.path, temporary: root.path, tag: UUID().uuidString)[NetworkBlock.profileVariable] ?? ""
+        let program = try NetworkBlock.program(in: root.path, home: root.path, temporary: root.path).command.last ?? ""
+        let sites = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(rules: NetRules(sites: ["video.example"])), sockets: [], home: root.path, temporary: root.path)[NetworkBlock.profileVariable] ?? ""
+        for (what, profile) in [("a blocked chat", chat), ("its project's check", program), ("a chat with a site blocked", sites)] {
+            let open = await reached(all, in: profile)
+            check(open.isEmpty, "Every one of the \(all.count) ports that \(what) has shut is shut, by TCP and UDP, over IPv4 and IPv6: \(open.prefix(8))")
+        }
+        let folder = LocalServices.shut(tool: "claude", home: root.path)
+        for (what, tag) in [("a chat", UUID().uuidString), ("a program of the app's", nil)] as [(String, String?)] {
+            let kept = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: folder, run: tag))
+            let open = await reached(folder.keys.sorted(), in: kept)
+            check(open.isEmpty, "So it is for \(what) that is kept to its folder: \(open.prefix(8))")
+            let both = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: ports, run: tag, offline: true))
+            let left = await reached(all, in: both)
+            check(left.isEmpty, "and with Block Internet beside it: \(left.prefix(8))")
+        }
+        let others = await reached([80, 443, 3000, 5173, 5432, 8000, 8080], in: chat)
+        check(others.count == 28, "Every other port of this Mac is open to it: \(others.count) of 28")
+
+        // A stand-in for a name server that hands questions on, asked in earnest.
+        guard let port = LocalServices.nameServers().sorted().first(where: { port in port > 1024 && port != 5353 && NameStandIn.free(port) }) else { return check(false, "A port for the stand-in is free") }
+        let server = try NameStandIn(port)
+        defer { server.stop() }
+        let ask = "use Socket; for my $kind (SOCK_DGRAM, SOCK_STREAM) { socket(my $s, AF_INET, $kind, 0); if (connect($s, pack_sockaddr_in(\(port), inet_aton('127.0.0.1')))) "
+            + "{ syswrite $s, 'secret.example'; my $r = ''; my $w = ''; vec($w, fileno($s), 1) = 1; if (select($w, undef, undef, 3)) { sysread $s, $r, 99 } print $r } }"
+        let free = try await netRun("/usr/bin/perl", ["-e", ask]).1, held = try await netRun(NetworkBlock.sandbox, ["-p", chat, "/usr/bin/perl", "-e", ask]).1
+        check(free == "answeranswer" && held.isEmpty && server.asked.withLock { $0 } == 2, "No question of a blocked chat gets to a name server on this Mac: \(free), then \(held.isEmpty ? "nothing" : held)")
+    }
+    /// Takes a question by UDP and by TCP, and answers it.
+    final class NameStandIn: Sendable {
+        let asked = Mutex(0)
+        private let sockets: [Int32]
+        private static func bound(_ port: Int, _ kind: Int32) -> Int32? {
+            let made = Darwin.socket(AF_INET, kind, 0)
+            // Not for the programs of a chat that is started meanwhile.
+            _ = fcntl(made, F_SETFD, FD_CLOEXEC)
+            // One that was here a moment ago is no reason to wait a minute.
+            var on: Int32 = 1
+            if kind == SOCK_STREAM { setsockopt(made, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size)) }
+            var place = sockaddr_in()
+            (place.sin_len, place.sin_family, place.sin_port, place.sin_addr.s_addr) = (UInt8(MemoryLayout<sockaddr_in>.size), sa_family_t(AF_INET), in_port_t(port).bigEndian, inet_addr("127.0.0.1"))
+            let took = withUnsafePointer(to: &place) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(made, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+            if took != 0 { close(made); return nil }
+            return made
+        }
+        static func free(_ port: Int) -> Bool { [SOCK_STREAM, SOCK_DGRAM].allSatisfy { bound(port, $0).map { close($0) == 0 } ?? false } }
+        init(_ port: Int) throws {
+            guard let udp = Self.bound(port, SOCK_DGRAM), let tcp = Self.bound(port, SOCK_STREAM), listen(tcp, 4) == 0 else { throw BenchProxy.Fault("The stand-in for a name server did not start.") }
+            sockets = [udp, tcp]
+            Thread.detachNewThread { [weak self] in
+                var bytes = [UInt8](repeating: 0, count: 99), from = sockaddr_storage(), size = socklen_t(MemoryLayout<sockaddr_storage>.size)
+                while true {
+                    let count = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(udp, &bytes, bytes.count, 0, $0, &size) } }
+                    guard count > 0 else { return }
+                    self?.asked.withLock { $0 += 1 }
+                    _ = withUnsafePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(udp, "answer", 6, 0, $0, size) } }
+                }
+            }
+            Thread.detachNewThread { [weak self] in
+                while true {
+                    let one = accept(tcp, nil, nil)
+                    guard one >= 0 else { return }
+                    self?.asked.withLock { $0 += 1 }
+                    _ = Wire.receive(one, patience: 2)
+                    _ = Wire.send(one, Array("answer".utf8), within: 2)
+                    close(one)
+                }
+            }
+        }
+        func stop() { for one in sockets { shutdown(one, SHUT_RDWR); close(one) } }
+    }
     /// The person's services on this Mac that would run a command for a blocked chat, outside its sandbox.
     static func blockServices(_ root: URL) async throws {
         let home = root.appendingPathComponent("services"), server = try StubServer(), other = try StubServer()
@@ -124,19 +217,19 @@ extension Tests {
               "The harness whose own it is has it: \(claw.read.sorted()), \(claw.ports), \(hermes.read.sorted())")
         check(claude.written == ["Library/new.txt"], "Nothing is left for launchd to start at the next sign-in: \(claude.written)")
         let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)[NetworkBlock.profileVariable] ?? ""
-        check(profile.contains(#"(deny network-outbound (remote tcp "localhost:22"))"#) && profile.contains(#"(deny network-outbound (remote tcp "localhost:2375"))"#), "Nor is SSH to this Mac, or Docker's port")
+        check(profile.contains(#"(deny network-outbound (with no-report) (remote ip "localhost:22"))"#) && profile.contains(#"(deny network-outbound (with no-report) (remote ip "localhost:2375"))"#), "Nor is SSH to this Mac, or Docker's port")
         // Another chat's harness that listens for commands: from the pool, or as last looked. The chat's own server, and a dev
         // server that a chat's command started, are reached.
         let mine = HarnessPort.take() ?? 0, theirs = HarnessPort.take() ?? 0
         HarnessPort.others.withLock { $0 = [other.port] }
         defer { HarnessPort.others.withLock { $0 = [] } }
-        let shut = LocalServices.shut(tool: "opencode", home: home.path, own: mine), beside = LocalServices.shut(tool: "claude", home: home.path)
+        let shut = LocalServices.shut(tool: "opencode", home: home.path, own: [mine]), beside = LocalServices.shut(tool: "claude", home: home.path)
         check(mine != theirs && HarnessPort.pool.contains(mine) && shut[mine] == nil && shut[theirs] == .harness && shut[other.port] == .harness && shut[4096] == .harness && beside[mine] == .harness && beside[4096] == .harness && shut[22] == .ssh,
               "Every held chat has the ports of the app's harnesses shut, but for its own")
         let now = try await seen("claude")
         check(now.ports.isEmpty, "The server of another chat's harness is not reached: \(now.ports)")
         let made = try ChatLaunchPorts.launch(root, tool: "opencode"), given = Int(made.values[HarnessPort.variable] ?? "") ?? 0
-        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote tcp \"localhost:\(theirs)\")") && made.profile.contains(".harness\") (remote tcp") && !made.profile.contains("(remote tcp \"localhost:\(given)\")"),
+        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote ip \"localhost:\(theirs)\")") && made.profile.contains(".harness\") (remote ip") && !made.profile.contains("(remote ip \"localhost:\(given)\")"),
               "OpenCode is told its port, and only that one of them is open to it: \(given)")
 
         // Who is refused learns why: the rule puts its word into macOS's log, and the page lists the service with the reason.
@@ -155,7 +248,7 @@ extension Tests {
               && LocalServices.Kind.docker.words(.folder) == "Docker is shut while the chat is kept to its folder: a container would not be.", "A refused service is told by the run, with the program that asked: \(told)")
         let tagged = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path, tag: run.uuidString)[NetworkBlock.profileVariable] ?? ""
         let asked = await BenchProcess.run([NetworkBlock.sandbox, "-p", tagged, "/bin/cat", home.path + "/.openclaw/openclaw.json"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
-        check(["docker", "ssh", "jupyter", "editor", "openclaw", "hermes", "harness", "login"].allSatisfy { tagged.contains(run.uuidString + "." + $0 + "\")") } && asked?.ending.status == 1, "macOS takes each rule with its word, and it still holds")
+        check(["docker", "ssh", "jupyter", "editor", "openclaw", "hermes", "harness", "login", "names"].allSatisfy { tagged.contains(run.uuidString + "." + $0 + "\")") } && asked?.ending.status == 1, "macOS takes each rule with its word, and it still holds")
 
         let hub = NetworkHub(), chat = UUID(), why = LocalServices.Kind.docker.words(.internet), when = Date()
         for id: Int64 in 1 ... 2 {
@@ -168,7 +261,7 @@ extension Tests {
               "The page lists it under This Mac with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line, $0.amount] })")
         // A chat kept to its folder has them shut too, by the same word, and only on this Mac: another computer's port 22 is git's.
         let fence = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: [22: .ssh], run: run.uuidString))
-        check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote tcp \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && fence.contains(run.uuidString + ".docker\") (remote unix-socket")
+        check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote ip \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && fence.contains(run.uuidString + ".docker\") (remote unix-socket")
               // The last rule that fits is the one that macOS goes by, and whose word it writes.
               && (fence.range(of: ".docker\") (remote unix-socket")?.lowerBound).flatMap { at in fence.range(of: "network-outbound", options: .backwards).map { $0.lowerBound < at } } == true && !fence.contains("\"*:22\""),
               "Keep to This Folder shuts them by the same words")

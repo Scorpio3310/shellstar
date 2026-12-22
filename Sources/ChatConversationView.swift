@@ -153,6 +153,9 @@ struct ChatConversationView: View {
         // person where they read.
         .onChange(of: conversation.turns.count) { before, _ in if before == 0 { open() } }
         .onAppear { open() }
+        // What asks the person is never pushed out of view, and the bell and the chat's row lead to it.
+        .onChange(of: conversation.question, initial: true) { _, row in scroll.asks(row, above: placed.first { $0.id == row }?.above ?? 0) }
+        .onChange(of: conversation.leads) { scroll.toQuestion() }
         // A message the person sent, from the composer or with Send Now: to the end, wherever they had scrolled.
         .onChange(of: conversation.sends) { scroll.toEnd() }
         // The chosen match comes into view, in the middle of the column; the column lets go of its end for it.
@@ -186,14 +189,7 @@ struct ChatConversationView: View {
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
         .overlay(alignment: .bottom) {
-            ZStack {
-                if !scroll.pinned {
-                    ChatLatestButton(below: below) { scroll.toEnd() }
-                        .padding(.bottom, 10)
-                        .transition(ChatMotion.chip(reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
-                }
-            }
-            .animation(ChatMotion.snappy, value: scroll.pinned)
+            ChatLatestPlace(scroll: scroll, below: below)
         }
         // The conversation stops cleanly at the toolbar, as a document's does, instead of showing through its title.
         .scrollEdgeEffectStyle(.hard, for: .top)
@@ -240,12 +236,16 @@ struct ChatConversationView: View {
     }
 
     /// The chat has come into the window, or its turns from the records have: it shows what was asked last and the answer
-    /// from its first word. One at work, one that asks and one whose last turn went wrong show their end. An open chat never
-    /// moves by itself.
+    /// from its first word. One that asks shows the question, one at work and one whose last turn went wrong their end. An
+    /// open chat never moves by itself.
     private func open() {
         // One that a search opened goes to where the words were said, once its turns are there.
         guard conversation.sought == nil else { return }
         let placed = shown(without: conversation.pinnedPlan?.id).placed
+        if let row = conversation.question {
+            scroll.asks(row, above: placed.first { $0.id == row }?.above ?? 0)
+            return scroll.toQuestion()
+        }
         guard conversation.transcript.openTurn == nil, let start = ChatBelow.start(placed, of: conversation.turns.last),
               let first = placed.first(where: { $0.id == start }) else { return scroll.toEnd() }
         ended = nil
@@ -350,10 +350,34 @@ struct ChatConversationView: View {
     }
 }
 
+/// Where the button to the latest stands. While the person is asked and the question is out of view, it is the way to that.
+/// A view of its own, so that the column is not made anew when it comes or goes.
+struct ChatLatestPlace: View {
+    let scroll: ChatScroll
+    let below: ChatBelow
+
+    var body: some View {
+        let away = [.above, .below].contains(scroll.standing)
+        ZStack {
+            if away || !scroll.pinned {
+                // With the question before their eyes nothing at the end waits for them.
+                ChatLatestButton(below: away ? .waiting : scroll.standing == .inView ? .plain : below, up: scroll.standing == .above) {
+                    if away { scroll.toQuestion() } else { scroll.toEnd() }
+                }
+                .padding(.bottom, 10)
+                .transition(ChatMotion.chip(reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
+            }
+        }
+        .animation(ChatMotion.snappy, value: away || !scroll.pinned)
+    }
+}
+
 /// The button over the composer while the person is away from the column's end: back to the latest. When something there
 /// is for them, a card that waits or the end of a turn, it says so. Lifted off the page as the composer is (`ChatLift`).
 struct ChatLatestButton: View {
     var below = ChatBelow.plain
+    /// What it goes to is above what shows.
+    var up = false
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.chatType) private var type
@@ -365,7 +389,7 @@ struct ChatLatestButton: View {
                     Image(systemName: below.symbol).imageScale(.small).foregroundStyle(below.ink)
                     Text(words).foregroundStyle(.primary)
                 }
-                Image(systemName: "arrow.down").font(.system(size: below == .plain ? 13 : 11, weight: .semibold)).foregroundStyle(ChatInk.secondary)
+                Image(systemName: up ? "arrow.up" : "arrow.down").font(.system(size: below == .plain ? 13 : 11, weight: .semibold)).foregroundStyle(ChatInk.secondary)
             }
             .font(type.stepFont.weight(.medium)).lineLimit(1).fixedSize()
             .padding(.horizontal, below == .plain ? 0 : 12)
@@ -376,13 +400,13 @@ struct ChatLatestButton: View {
         }
         .buttonStyle(.plain)
         .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.12), radius: scheme == .dark ? 12 : 8, y: scheme == .dark ? 4 : 2)
-        .help("Jump to the latest")
-        .accessibilityLabel(Self.words)
-        .accessibilityValue(below.words ?? "")
+        .help(below == .waiting ? "Go to what it asks" : "Jump to the latest")
+        .accessibilityLabel(below == .waiting ? Self.asks : Self.words)
+        .accessibilityValue((below.words ?? "") + (below == .waiting ? up ? ", above" : ", below" : ""))
         .animation(ChatMotion.snappy, value: below)
     }
 
-    static let words = "Jump to the Latest"
+    static let words = "Jump to the Latest", asks = "Go to the Question"
 }
 
 /// One block of the column.

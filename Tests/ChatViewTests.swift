@@ -1462,6 +1462,15 @@ extension Tests {
         await fake.say(.toolUpdated(id: "edit-1", ChatToolUpdate(diffs: [DiffModel(path: folder + "/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
             DiffModel.Line(kind: .removed, text: "a"), DiffModel.Line(kind: .added, text: "b")])])])))
         _ = await soon { conversation.pinnedPlan != nil }
+        // While the card waits, words that come after it don't push it out of view: the column stays with it, and goes on to
+        // its end once it is answered.
+        for _ in 0 ..< 4 { await fake.say(.textDelta(id: "reply-7a", story + "\n\n" + story + "\n\n" + story + "\n\n")) }
+        try? await Task.sleep(for: .milliseconds(900))
+        let card = conversation.rows.heights.top("ask-1").map { ChatColumn.over + $0 } ?? 0, clip = scrolls(host).compactMap { $0.documentView == nil ? nil : $0.contentView.bounds }.max { $0.height < $1.height } ?? .zero
+        check(gap().0 > 100 && card >= clip.minY - 30 && card < clip.maxY - 200, "Words after a card that waits leave it in view: it begins at \(card), \(gap().1)")
+        await fake.say(.approvalResolved(id: "ask-1", .chosen(.once)))
+        let answered = await settled()
+        check(abs(answered.0) <= 2, "Answered, the column goes on to its end: \(answered.0) (\(answered.1))")
         // The window is made larger and smaller while words come: nothing of it is the person's scroll, and the column
         // keeps to its end through all of it.
         for (step, size) in [(700, 420), (560, 640), (760, 380), (900, 600), (620, 700), (760, 520)].enumerated() {

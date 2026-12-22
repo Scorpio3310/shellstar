@@ -16,6 +16,9 @@ import AppKit
 /// Away from the end it keeps the row that is read in its place: where the rows above it come out taller or shorter than
 /// they were known to be (`ChatRowTable`), the column is moved by as much, in the same frame. It is moved by the difference
 /// and never back to a place, as the first thing told of the person's scroll can be the column's new length.
+///
+/// A card that asks the person is never pushed out of view by what comes after it, as thirty-nine more of them: a column
+/// that keeps to its end stays with the first one instead, and goes on to its end once all are answered (`question`).
 @MainActor @Observable final class ChatScroll {
     /// The column's rows, which begin `ChatColumn.over` under its top.
     @ObservationIgnored let rows: ChatRowTable
@@ -62,10 +65,23 @@ import AppKit
         /// them may not in the last.
         case open
     }
-    /// Until when the column moves for a bar that comes over it or goes (see `bar`).
+    /// Until when the column moves for a bar that comes over it or goes, or for another width (see `bar`).
     @ObservationIgnored private var barring: ContinuousClock.Instant?
+    /// How wide what shows was when it was last looked at.
+    @ObservationIgnored private var width: CGFloat = 0
     /// The column was moved up while it was laid out: by SwiftUI, unless a wheel says that it was the person's.
     @ObservationIgnored private var doubted = false
+    /// The card the person is asked with, the first where several wait: its row, and the room over it.
+    @ObservationIgnored private var question: (row: String, above: CGFloat)?
+    /// The person has moved the column since they were asked, or sent it to its end: it is where they want it.
+    @ObservationIgnored private var placed = false
+    /// The column is with a question and not at its end, and nobody has moved it since.
+    @ObservationIgnored private var stays = false
+    /// The next one asks, and the column has not been looked at for it.
+    @ObservationIgnored private var fresh = false
+    /// Where the question stands to what shows of the column. The button over the composer goes by it.
+    private(set) var standing = Standing.none
+    enum Standing: Equatable { case none, inView, above, below }
 
     /// Begins to follow the scroll view, which is at its end or on its way there.
     func watch(_ scroll: NSScrollView) {
@@ -136,15 +152,54 @@ import AppKit
         finding = nil
         wanted = nil
         keep(true)
+        placed = true
         settle()
     }
+
+    // MARK: To the question
+
+    /// The person is asked with this row's card now, or with none.
+    func asks(_ row: String?, above: CGFloat = 0) {
+        guard row != question?.row else { return }
+        question = row.map { ($0, above) }
+        placed = false
+        fresh = row != nil
+        // The last one is answered: on with what comes.
+        if row == nil, stays { toEnd() }
+        settle()
+    }
+    /// To the card that asks, from its first line on, or to the column's end where all of it shows there.
+    func toQuestion() {
+        guard let question else { return toEnd() }
+        open(at: question.row, above: question.above)
+        stays = true
+        fresh = false
+        settle()
+    }
+    /// Where the question's card is, and what of it shows with the column at `offset`.
+    private func card(at offset: CGFloat, whole: Bool = false) -> Standing {
+        guard let view, let question, let top = rows.heights.top(question.row), let height = rows.heights.height(question.row) else { return .none }
+        let first = ChatColumn.over + top + question.above, last = ChatColumn.over + top + height
+        let from = offset + self.last.top, to = offset + self.last.room - view.contentView.contentInsets.bottom
+        guard min(last, to) - max(first, from) < min(last - first, whole ? to - from - Self.over : Self.glimpse) - 1 else { return .inView }
+        return last - from < to - first ? .above : .below
+    }
+    /// So much of a card in view is enough to know that one is asked: its headline, or its buttons.
+    static let glimpse: CGFloat = 44
+    private func note() {
+        let now = card(at: last.offset)
+        if standing != now { standing = now }
+    }
+
     /// Find takes the column to a match: it lets go of its end, and where the match is says nothing of the person.
     func find() {
         finding = .now + .seconds(1)
         keep(false)
     }
     /// A bar comes over the column or goes, as find's does: SwiftUI moves the column by its height, frame by frame, and
-    /// says of the new inset before some of these moves and after others. None of them is the person's scroll.
+    /// says of the new inset before some of these moves and after others. None of them is the person's scroll. Nor are those
+    /// AppKit makes as the column gets another width, when the browser or the Network page opens beside it and the window
+    /// grows for it: it was moved up by the toolbar's height then, and its last lines were left behind the composer.
     func bar() { barring = .now + .milliseconds(500) }
     private var bars: Bool { barring.map { .now < $0 } ?? false }
     /// Find takes the column to this row, into the middle of what shows, as soon as the row is among the column's. In one
@@ -166,8 +221,14 @@ import AppKit
     private func keep(_ now: Bool) {
         leaving = false
         opening = false
+        stays = false
         unfolded = .no
         set(now)
+    }
+    /// The person has taken the column somewhere.
+    private func place(_ now: Bool) {
+        keep(now)
+        placed = true
     }
     private func set(_ now: Bool) {
         keeps = now
@@ -238,7 +299,7 @@ import AppKit
         if leaving {
             // More came in under someone who had begun to scroll up: they are away from the end now.
             guard !now.reached else { return }
-            keep(false)
+            place(false)
         }
         // Something was opened. While it is not laid out yet, or the column is on its way to another length, nothing is
         // decided by the length of the moment.
@@ -250,6 +311,13 @@ import AppKit
         }
         // All of it shows: that is its end, and there is nothing for the button to go to.
         if now.short, !keeps { keep(true) }
+        // The end would take a question out of view: the column goes to that instead. Where it stays with the questions, the
+        // next one comes in whole.
+        if keeps || stays, !placed, !scrolling {
+            let there = card(at: keeps ? max(-now.top, now.length - now.room) : now.offset, whole: !keeps && fresh)
+            if there != .none { fresh = false }
+            if there == .above || there == .below { return toQuestion() }
+        }
         // Past the end, with nothing under the last lines, the column goes back to it whether it keeps to it or not, as
         // when it was guessed longer than it is; not while the person pulls it there.
         guard keeps ? !now.exact : now.gap < -1 && !now.short, !(scrolling && now.gap < 0) else { return }
@@ -271,6 +339,7 @@ import AppKit
     /// Tells the rows what shows of them. The last thing done, as SwiftUI may lay the column out in it.
     private func stand(moved: Bool, owed: Bool = false) {
         let now = last
+        note()
         rows.stand(top: now.offset - ChatColumn.over, room: now.room, over: now.top, ended: keeps, moved: moved, owed: owed)
     }
     /// The rows above the one that is read came out taller or shorter, or were folded: the column goes with it. `old` is
@@ -320,10 +389,12 @@ import AppKit
         if let until = finding { finding = .now < until ? max(until, .now + .milliseconds(500)) : nil }
         if now.offset < old.offset, now.gap > 1 {
             // Up, and the end does not show. With a hand on the column, the first points are not yet away.
-            if scrolling, now.reached { leaving = keeps } else if !scrolling, laying { doubted = keeps } else { keep(false) }
+            if scrolling, now.reached { leaving = keeps } else if !scrolling, laying { doubted = keeps } else { place(false) }
         } else if now.offset > old.offset, now.reached, now.gap >= -1 || scrolling, finding == nil {
             // Down, near the end again: the column keeps to it.
-            keep(true)
+            place(true)
+        } else if now.offset > old.offset, scrolling || !laying {
+            (placed, stays) = (true, false)
         }
     }
 
@@ -338,7 +409,9 @@ import AppKit
 
     /// A wheel or a gesture has moved the column.
     private func scrolled() {
-        if doubted || opening || bars { keep(false) }
+        if doubted || opening || bars { place(false) }
+        // Moved a little, within what is read: nothing takes the person away from there.
+        (placed, stays) = (true, false)
         doubted = false
         finding = nil
         wanted = nil
@@ -355,6 +428,11 @@ import AppKit
     /// The column is longer or shorter, or what shows of it is. It goes to its end at once, as AppKit keeps it from
     /// standing past its end at once: no frame shows new words under the composer, or a chat that opens at its top.
     private func resized() {
+        let now = view?.contentView.bounds.width ?? 0
+        if now != width {
+            if width > 0 { bar() }
+            width = now
+        }
         look()
         laying = true
         settle()
@@ -364,7 +442,7 @@ import AppKit
     private func ended() {
         scrolling = false
         guard let view else { return }
-        if ChatScrollEnd(view).reached { keep(true) }
+        if ChatScrollEnd(view).reached { place(true) }
         settle()
     }
 }

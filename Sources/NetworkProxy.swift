@@ -165,6 +165,11 @@ final class ChatNetwork: Sendable, Equatable {
         /// The chat is kept to its folder with the internet closed to its harness and its commands, as Codex's own sandbox
         /// closes it (`FenceHarness.offline`). Its sandbox lets it reach this Mac, and so this proxy.
         var sealed = false
+        /// The chat is kept to its folder.
+        var kept = false
+        /// The ports of this Mac that a chat which is held does not reach, with the internet closed to it or not: its sandbox's own
+        /// list. The proxy is outside that, and would reach them for it. Nil: as they are for its harness now.
+        var shut: (@Sendable (_ closed: Bool) -> [Int: LocalServices.Kind])?
         /// Whether the person lets the chat through to a site although it does (see `NetAllowance`), asked at each request.
         var allowed: @Sendable (UUID, NetAllowance) -> Bool = { _, _ in false }
         /// The sites the person blocked for the chat, and whether it reaches the local network, asked at each request.
@@ -466,6 +471,13 @@ final class ChatNetwork: Sendable, Equatable {
             case .unnamed, .other: nil
             }
         }
+        /// What a port of this Mac belongs to that the chat does not reach, and why. Nil for any other, and in a chat that nothing holds.
+        private func shut(_ port: Int, _ chat: UUID) -> (kind: LocalServices.Kind, why: LocalServices.Why)? {
+            let switches = NetSwitches(blocked: setup.blocked(chat), rules: setup.rules(chat)), closed = switches.enclosed || setup.sealed
+            guard closed || setup.kept, let why = LocalServices.Why(switches, kept: setup.kept || setup.sealed) else { return nil }
+            let ports = setup.shut?(closed) ?? LocalServices.shut(tool: setup.tool, home: homeURL.path, closed: closed)
+            return ports[port].map { ($0, why) }
+        }
         static func offline(_ lan: Bool) -> String {
             "Block Internet is on for this chat in \(appName): only this Mac" + (lan ? ", the local model and devices on the local network" : " and the local model") + " are reachable."
         }
@@ -747,7 +759,16 @@ final class ChatNetwork: Sendable, Equatable {
                 flow.ended = Date()
                 setup.report(flow)
             }
-            let reach: Reach, addresses: [String]?, direct: Bool
+            /// A service on this Mac that is shut: the page lists it with the reason, as one that the sandbox refused.
+            func shutStop(_ kind: LocalServices.Kind, _ why: LocalServices.Why) {
+                refuse(client, 403, kind.words(why))
+                (flow.service, flow.detail, flow.outcome, flow.ended) = (kind, kind.words(why), .blocked, Date())
+                setup.report(flow)
+            }
+            let held = shut(target.port, chat)
+            if let held, ChatNetwork.loopback(target.host) || ChatNetwork.mine(target.host) { return shutStop(held.kind, held.why) }
+            let reach: Reach, direct: Bool
+            var addresses: [String]?
             switch gate(target, origin, upstream, chat: chat, offer: { flow.allowance = $0 }) {
             case .stop(.macos, let why): return stop(502, why, .failed(Self.unlet), .macos)
             case .stop(let rule, let why): return stop(403, why, .blocked, rule)
@@ -757,6 +778,13 @@ final class ChatNetwork: Sendable, Equatable {
 
             // The far end: the person's proxy, or the host itself.
             let through = direct ? nil : upstream.flatMap { $0.bypasses(target.host) ? nil : $0 }
+            // A name that leads to this Mac, or a number only a look-up takes for one. It is connected to what was found: at the next
+            // question the name may say something else. The person's own proxy would come back here with it as well.
+            if let held {
+                let found = addresses ?? setup.resolve(target.host)
+                if found.contains(where: ChatNetwork.mine) { return shutStop(held.kind, held.why) }
+                if through == nil { addresses = found }
+            }
             let remote: Int32
             switch open(target, through: through, at: addresses) {
             case .connected(let fd, let address):
@@ -976,6 +1004,24 @@ final class ChatNetwork: Sendable, Equatable {
     static func here(_ host: String) -> Bool {
         let name = NetEngine.bare(host)
         return loopback(name) || numeric(name) && NetSockets.ownAddresses().contains(name)
+    }
+
+    /// Whether an address by its number leads to this Mac: loopback in any of its forms, one of its own interfaces', and the
+    /// address of none, which a connection takes to this Mac.
+    static func mine(_ address: String) -> Bool {
+        let bare = String(NetEngine.bare(address).prefix { $0 != "%" })
+        var four = in_addr(), six = in6_addr()
+        func here(_ number: UInt32) -> Bool { number >> 24 == 127 || number == 0 }
+        if inet_pton(AF_INET, bare, &four) == 1 { return here(UInt32(bigEndian: four.s_addr)) || NetSockets.ownAddresses().contains(bare) }
+        guard inet_pton(AF_INET6, bare, &six) == 1 else { return false }
+        let bytes = withUnsafeBytes(of: &six) { Array($0) }, last = bytes[12...].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        // An IPv4 address written for IPv6, in the form of today and in the old one, `::1` and `::` among them.
+        if bytes[0 ..< 10].allSatisfy({ $0 == 0 }), [[0xFF, 0xFF], [0, 0]].contains(Array(bytes[10 ..< 12])) {
+            return last <= 1 || here(last) || NetSockets.ownAddresses().contains([24, 16, 8, 0].map { String(last >> $0 & 0xFF) }.joined(separator: "."))
+        }
+        var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, &six, &text, socklen_t(text.count)) != nil else { return false }
+        return NetSockets.ownAddresses().contains(NetSockets.text(text))
     }
 
     /// An address by its number, which needs no looking up.

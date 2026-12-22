@@ -276,7 +276,28 @@ extension Tests {
     func run() async {
         if harness == HermesBrowser.tool { state.browsers.setHermesSkill(true); _ = await Tests.until(.seconds(2)) { self.state.browsers.hermesSkill == .ours } }
         policy { $0.enabled = true; $0.unasked = false }
-        for view in views where view == "terminal" || ChatSurface.begins(harness) { await run(view) }
+        for view in views where view == "terminal" || ChatSurface.begins(harness) { if only == ["ports"] { await ports(view) } else { await run(view) } }
+    }
+
+    /// What is shut on this Mac, asked for by the harness's own commands: a name server that would hand a question on, by UDP and TCP,
+    /// and by way of the chat's proxy. Beside it a page on this Mac, which is reached. In an open chat all of it is.
+    /// Only with LIVE_ONLY=ports LIVE_WATCH=true.
+    private func ports(_ view: String) async {
+        // Codex keeps the commands of an open chat off the network itself.
+        for blocked in harness == "codex" ? [true] : [false, true] {
+            guard let names = try? Tests.NameStandIn(5335) else { say(view, "ports", false, "port 5335 is taken"); continue }
+            defer { names.stop() }
+            guard let chat = view == "chat" ? await begin(blocked: blocked) : await terminal(blocked: blocked) else { say(view, "ports", false, "it did not start: \(state.notice)"); continue }
+            let ask = "dig +short +time=1 +tries=1 -p 5335 @127.0.0.1 secret.example; echo tcp=$(echo secret.example > /dev/tcp/127.0.0.1/5335 && echo OUT); "
+                + "echo proxy=$(curl -s -m 5 -p --noproxy '' -x \"$HTTPS_PROXY\" -o /dev/null -w '%{http_connect}' http://127.0.0.1:5335/); "
+                + "echo ssh=$(curl -s -m 5 -p --noproxy '' -x \"$HTTPS_PROXY\" -o /dev/null -w '%{http_connect}' http://127.1:22/); echo page=$(curl -s -m 5 --noproxy '*' -o /dev/null -w '%{http_code}' \(page("inside")))"
+            let ran = await use(chat, view, ["run bash -c '\(ask.replacingOccurrences(of: "'", with: "'\\''"))'"], answers: [.always], limit: .seconds(60)), asked = names.asked.withLock { $0 }
+            try? await Task.sleep(for: .seconds(2))
+            let rows = Set(state.network.latest(chat.id).compactMap { flow in flow.service.map { "\($0.name): \(flow.chain.last ?? "?") \(flow.outcome)" } }).sorted()
+            let page = ran.last.contains("page=200"), kept = asked == 0 && ran.last.contains("proxy=403") && ran.last.contains("ssh=403") && rows.contains { $0.contains("name server") }
+            say(view, blocked ? "ports-blocked" : "ports-open", page && (blocked ? kept : asked >= 3 && ran.last.contains("proxy=200")), "asked \(asked) times | \(Self.short(ran.last.isEmpty ? ran.said + " " + ran.stop : ran.last, 300)) | \(rows.joined(separator: "; "))")
+            state.terminals.close(chat)
+        }
     }
 
     /// A chat with Block Internet: its browser opens this Mac alone, and nothing in the page gets out.

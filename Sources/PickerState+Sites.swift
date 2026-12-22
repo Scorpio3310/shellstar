@@ -32,7 +32,7 @@ extension PickerState {
     /// Why a chat is not started: its project has sites blocked, and they can't hold for it. It says the ways out.
     static func unruledStart(_ tool: String) -> String {
         guard let why = sitesRefused(tool) else { return unruledStart }
-        return "This chat was not started, because its project has sites blocked. " + why + " Take the sites out in Project Settings › Network, or turn Block Internet on there."
+        return "This chat was not started, because its project has sites blocked. " + why + " Take the sites out under Network in Project Settings, or turn Block Internet on there."
     }
 
     /// The name of the project that Always is said for. Nil for a chat without a project.

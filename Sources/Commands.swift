@@ -12,6 +12,7 @@ enum Command: Int, CaseIterable {
     case newTab, reopenTab, previousTab, nextTab
     case chatView, nextNeeding
     case findNext, findPrevious
+    case commit, mergeBack, removeWorktree
 
     var title: String {
         switch self {
@@ -50,6 +51,9 @@ enum Command: Int, CaseIterable {
         // Named after the other mode: the one the chat shown would move to. See `PickerState.title`.
         case .chatView: "Show in Chat View"
         case .nextNeeding: "Next Chat Needing You"
+        case .commit: "Commit…"
+        case .mergeBack: "Merge Back…"
+        case .removeWorktree: "Remove Worktree…"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -90,7 +94,8 @@ enum Command: Int, CaseIterable {
         case .chatView: ("j", .command)
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
-        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions: nil
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions,
+             .commit, .mergeBack, .removeWorktree: nil
         }
     }
 }
@@ -336,6 +341,10 @@ enum MainMenu {
         add(.pin, .showInFinder, .editor, to: project)
         project.addItem(.separator())
         add(.remove, to: project)
+
+        // For the chat that is shown.
+        let chat = menu("Chat")
+        add(.commit, .mergeBack, .removeWorktree, to: chat)
 
         let windows = menu("Window")
         standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: windows)

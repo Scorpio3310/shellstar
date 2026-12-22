@@ -117,6 +117,7 @@ struct SidebarList: View {
     private func menu(for ids: Set<String>, rows: [SidebarRow]) -> some View {
         if let row = rows.first(where: { ids.contains($0.id) }) {
             if let chat = row.chat {
+                GitMenuItems(desk: state.git, chat: state.gitChat(chat))
                 Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
                 KeepAwakeToggle(state: state, chat: chat)
                 // What it sent and got, in the Network History window.

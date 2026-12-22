@@ -312,6 +312,8 @@ struct ChatNote: Equatable, Sendable {
     var level: Level
     var text: String
     var retry: Retry?
+    /// A commit or a merge that the person made of the chat's work, with the next step.
+    var git: GitLine?
 }
 
 /// The program made the conversation shorter to fit the model's context window.

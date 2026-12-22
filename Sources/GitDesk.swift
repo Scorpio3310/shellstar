@@ -16,7 +16,14 @@ import AppKit
     var folder: String
     /// What the chat changed and the person has not taken back (`ChatSessionController.standing`). Nil in the terminal,
     /// where the app does not know: then every file is listed and none is ticked.
-    var changed: [DiffModel]?
+    var changed: [DiffModel]? {
+        get { changes() }
+        set { changes = { newValue } }
+    }
+    /// Asked when it is needed, not with every look at a menu.
+    var changes: @MainActor () -> [DiffModel]? = { nil }
+    /// The fence of Keep to This Folder, for a chat in a project that has it on. Nil runs git as `GitDesk.work` does.
+    var fence: GitWork.Fence?
     /// The chats the app has open in a folder or one inside it, this one too.
     var chats: @MainActor (String) -> [Other] = { _ in [] }
     /// Whether a turn is running, of any chat, in a folder or one inside it.
@@ -25,8 +32,9 @@ import AppKit
     var silent: @MainActor (String) -> String? = { _ in nil }
     /// Whether the app has a worktree among its projects. One it doesn't have it never removes.
     var listed: @MainActor (String) -> Bool = { _ in false }
-    /// Whether a file is not as the chat's last turn left it: Undo's last picture against the file now. The path is whole.
-    var changedSince: @MainActor (String) async -> Bool = { _ in false }
+    /// Which of these files are not as the chat's last turn left them: Undo's last picture against the files now. The paths
+    /// are whole. One that nobody can tell of is not among them.
+    var changedSince: @MainActor ([String]) async -> Set<String> = { _ in [] }
     /// The project's check, as it stands.
     var check: @MainActor () -> GitCheck? = { nil }
     /// Runs the project's check in a folder. Nil when the project has none.
@@ -131,9 +139,18 @@ struct GitOffer: Equatable, Sendable {
     let work: GitWork
     var sheet: Sheet?
     var removal: RemoveModel?
+    /// What was done at this start about merges that the app was stopped in. The first is told first.
+    private(set) var told: [GitRecovery] = []
     private(set) var glances: [String: GitGlance] = [:]
-    @ObservationIgnored private var next: GitChat?
+    @ObservationIgnored private var next: (@MainActor () -> Void)?
+    /// The chat whose sheet is open.
+    @ObservationIgnored private var shown: GitChat?
     @ObservationIgnored private var looking: Set<String> = []
+    /// Whether a folder is in a repository, as it was when it was last looked at. The card of every turn asks.
+    @ObservationIgnored private var repositories: [String: Bool] = [:]
+
+    /// Whether the window waits for an answer to one of these.
+    var open: Bool { sheet != nil || removal != nil || !told.isEmpty }
 
     init(work: GitWork = GitWork()) { self.work = work }
 
@@ -142,33 +159,66 @@ struct GitOffer: Equatable, Sendable {
         NSPasteboard.general.setString(output.joined(separator: "\n"), forType: .string)
     }
 
+    private func work(for chat: GitChat) -> GitWork {
+        var work = work
+        if let fence = chat.fence { work.fence = fence }
+        return work
+    }
     func commit(_ chat: GitChat) {
-        let model = CommitModel(chat, work: work)
+        let model = CommitModel(chat, work: work(for: chat))
         sheet = .commit(model)
+        shown = chat
         Task { await model.load() }
     }
     func merge(_ chat: GitChat) {
-        let model = MergeModel(chat, work: work)
+        let model = MergeModel(chat, work: work(for: chat))
         sheet = .merge(model)
+        shown = chat
         Task { await model.load() }
     }
     func remove(_ chat: GitChat) {
         // A sheet must be gone before the question can show in the same window.
         guard sheet == nil else {
-            next = chat
+            next = { [weak self] in self?.remove(chat) }
             sheet = nil
             return
         }
-        let model = RemoveModel(chat, work: work)
+        let model = RemoveModel(chat, work: work(for: chat))
         removal = model
         Task { await model.load() }
     }
-    /// The sheet has gone.
+    /// For a button in a sheet of another's, such as Review: that one goes first, and says so with `dismissed()`.
+    func commitNext(_ chat: GitChat) { next = { [weak self] in self?.commit(chat) } }
+    /// A sheet has gone, one of these or one that a button of these is in.
     func dismissed() {
-        guard let chat = next else { return }
+        if let chat = shown, sheet == nil {
+            shown = nil
+            Task { await look(chat) }
+        }
+        let step = next
         next = nil
-        remove(chat)
+        step?()
     }
+    /// The question is answered, or read.
+    func answered() {
+        let chat = removal?.chat
+        removal = nil
+        if let chat { Task { await look(chat) } }
+    }
+
+    // MARK: At a start
+
+    /// Takes back what is left of merges that the app was stopped in, in any of these folders. See GitRecover.swift.
+    func recover(_ folders: [(folder: String, fence: GitWork.Fence?)]) async {
+        for (folder, fence) in folders {
+            var work = work
+            if let fence { work.fence = fence }
+            told += await work.recover(folder)
+        }
+    }
+    func read() { if !told.isEmpty { told.removeFirst() } }
+    /// For a picture.
+    func tell(_ recovery: GitRecovery) { told.append(recovery) }
     func go(_ step: GitLine.Step, _ chat: GitChat) { step == .merge ? merge(chat) : remove(chat) }
 
     // MARK: What the menus say
@@ -180,12 +230,18 @@ struct GitOffer: Equatable, Sendable {
         // One look at a time for a folder: a big repository may take a second.
         guard looking.insert(folder).inserted else { return }
         defer { looking.remove(folder) }
+        repositories[folder] = Git.repository(folder) != nil
         let listed = chat.listed(folder), working = chat.working
+        // A menu is no reason to keep git at it for minutes. Without an answer the items are offered, and the click looks.
+        var work = work
+        work.patience = .seconds(20)
         glances[folder] = await work.glance(folder, listed: listed) { await working($0) }
     }
     /// What can be done in a chat's folder. Nil outside a git repository, where none of the three is shown.
     func offer(_ chat: GitChat) -> GitOffer? {
-        guard Git.repository(chat.folder) != nil else { return nil }
+        let known = repositories[chat.folder] ?? (Git.repository(chat.folder) != nil)
+        repositories[chat.folder] = known
+        guard known else { return nil }
         let glance = glances[chat.folder], busy = chat.working(chat.folder) ? Self.wait : nil
         var offer = GitOffer(linked: glance?.linked ?? (SidebarWorktree.of(chat.folder) != nil))
         offer.commit = busy ?? glance?.obstacle ?? (glance?.changes == 0 ? Self.committed : nil)
@@ -209,7 +265,17 @@ struct GitDeskModifier: ViewModifier {
                 case .merge(let model): MergeSheet(model: model, commit: { desk.commit(model.chat) }, remove: { desk.remove(model.chat) })
                 }
             }
-            .modifier(RemoveQuestion(model: desk.removal) { desk.removal = nil })
+            .modifier(RemoveQuestion(model: desk.removal) { desk.answered() })
+            .modifier(RecoveryNote(desk: desk))
+    }
+}
+/// What was done at the start about a merge that the app was stopped in: said once, and to be read.
+struct RecoveryNote: ViewModifier {
+    let desk: GitDesk
+    func body(content: Content) -> some View {
+        content.alert(desk.told.first?.title ?? "", isPresented: Binding(get: { !desk.told.isEmpty }, set: { _ in }), presenting: desk.told.first) { _ in
+            Button("OK", action: desk.read)
+        } message: { Text($0.text) }
     }
 }
 extension View {

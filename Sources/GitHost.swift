@@ -10,7 +10,8 @@ extension PickerState {
     func gitChat(_ chat: OpenChat) -> GitChat {
         var git = GitChat(folder: chat.folder)
         let conversation = chat.conversation
-        git.changed = conversation?.standing
+        git.changes = { [weak conversation] in conversation?.standing }
+        git.fence = gitFence(chat.folder)
         git.chats = { [weak self] in self?.chats(within: $0).map { GitChat.Other(title: SidebarWords.title($0), harness: $0.harness.name) } ?? [] }
         git.working = { [weak self] in self?.chats(within: $0).contains(where: Self.atWork) ?? true }
         git.silent = { [weak self] in self?.chats(within: $0).first { $0.running && $0.conversation == nil && $0.activity == nil }?.harness.name }
@@ -18,6 +19,7 @@ extension PickerState {
         git.source = { [weak self, weak chat] in chat.flatMap { self?.draftSource($0) } }
         git.reveal = { NSWorkspace.shared.activateFileViewerSelecting($0) }
         if let conversation {
+            git.note = { [weak conversation] in conversation?.note($0) }
             git.send = { [weak self] text in
                 Task {
                     do { try await conversation.send(text) } catch { self?.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
@@ -35,6 +37,42 @@ extension PickerState {
             edit(project, remove: true)
         }
         return git
+    }
+
+    /// The fence for what git runs of a repository's own in a folder: its hooks and its filters. Until the fence is wired
+    /// to the chats, nothing can prove it holds, so git isn't started where Keep to This Folder is on.
+    private func gitFence(_ folder: String) -> GitWork.Fence {
+        let store = store
+        return { command, _ in store.fence(for: folder).on ? nil : command }
+    }
+
+    /// Looks at the folders of the open chats for what the menus say of them, one after another.
+    func lookAtGit(_ chats: [OpenChat]? = nil) {
+        var seen: Set<String> = []
+        let folders = (chats ?? terminals.chats).filter { seen.insert($0.folder).inserted }.map(gitChat)
+        guard !folders.isEmpty else { return }
+        Task { for chat in folders { await git.look(chat) } }
+    }
+    /// Takes back what is left of merges that the app was stopped in, at its start.
+    func takeBackMerges() {
+        let folders = projects.map { (folder: $0.path, fence: Optional(gitFence($0.path))) }
+        Task { await git.recover(folders) }
+    }
+
+    /// What the menu bar's Chat menu says of the chat shown. Nil for every other command, and where there is nothing to say.
+    func reason(_ command: Command) -> String? {
+        guard [.commit, .mergeBack, .removeWorktree].contains(command), let chat = terminals.shown, let offer = git.offer(gitChat(chat)) else { return nil }
+        let reason = switch command {
+        case .commit: offer.commit
+        case .mergeBack: offer.linked ? offer.merge : nil
+        default: offer.linked ? offer.remove : nil
+        }
+        return reason.map(GitOffer.under)
+    }
+    /// Whether one of the three can be asked for in the chat shown.
+    func gitCan(_ command: Command) -> Bool {
+        guard let chat = terminals.shown, let offer = git.offer(gitChat(chat)) else { return false }
+        return (command == .commit || offer.linked) && reason(command) == nil
     }
 
     /// The chats in a folder or in one inside it, those that have ended too.
@@ -67,16 +105,16 @@ extension PickerState {
 struct GitCommitButton: View {
     let desk: GitDesk
     let chat: GitChat
-    /// Before the sheet opens: the Review sheet closes itself.
-    var before: () -> Void = {}
+    /// Closes the sheet that the button is in. The next one opens when it has gone.
+    var leave: (() -> Void)?
 
     var body: some View {
         if let offer = desk.offer(chat) {
             Button("Commit…") {
-                before()
-                desk.commit(chat)
+                guard let leave else { return desk.commit(chat) }
+                desk.commitNext(chat)
+                leave()
             }
-            .controlSize(.small)
             .disabled(offer.commit != nil)
             .help(offer.commit ?? "Commit what the chat changed")
         }

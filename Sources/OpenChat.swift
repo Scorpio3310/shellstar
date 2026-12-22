@@ -55,6 +55,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var mixed = false
     /// The person has pressed Return in this run's terminal.
     @ObservationIgnored private(set) var wrote = false
+    /// When its terminal's program started.
+    @ObservationIgnored private(set) var began: Date?
+    /// Its program has said in this run that it works on a turn.
+    @ObservationIgnored private(set) var worked = false
+    /// It began a new conversation in this run, and nobody knows which: perhaps none yet.
+    var unknown: Bool { mode == .new && session == nil && !dormant }
     /// What the terminal was called before its program took the name away, as Codex and OpenCode do while they quit.
     @ObservationIgnored private var called = ""
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
@@ -132,6 +138,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var fence: ChatFence?
     /// What the person chose of it for this chat alone, in its mode menu. Nil: as its project says.
     var fenceChoice: Fence.Setting?
+    /// What the engine of its Chat view was made with.
+    @ObservationIgnored var madeWith: NetSwitches?
     /// The next run starts without it, and only that one: the card of a chat that could not be kept.
     @ObservationIgnored var unfencedOnce = false
     /// How the program on pipes ended, until the next one starts.
@@ -410,6 +418,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
+        began = Date()
         if let leader { shellNetwork?.begin(chat: id, leader: leader) }
         phase = .running
     }
@@ -442,6 +451,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let old = discard()
         mixed = false
         wrote = false
+        worked = false
         called = ""
         // Another run, and perhaps another conversation: what the last one was is known only when the launch names it.
         self.session = session
@@ -493,6 +503,18 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             self.beginsHeld = false
             self.begin()
         }
+    }
+    /// What waits to begin once the run before has gone doesn't any more: the chat is over instead, and stays in its row.
+    /// Returns whether there was such a run.
+    func cancelHeld() -> Bool {
+        guard conversation == nil, phase == .starting, leader == nil else { return false }
+        holds &+= 1
+        beginsHeld = false
+        launch = nil
+        dropPass()
+        endNetwork()
+        phase = .ended(nil)
+        return true
     }
     /// Takes the terminal down for good and returns what is left to do about it.
     /// The chat itself is done after this, unless `restart` gives it a new run.
@@ -995,6 +1017,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
     }
     private func move(to next: ChatActivity?) {
+        if next == .working { worked = true }
         guard next != activity else { return }
         let before = activity
         activity = next

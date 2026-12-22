@@ -395,8 +395,10 @@ extension Tests {
             field("Province", "Trieste"), field("I agree", "true"), field("News", "false"), field("Large", "true"), field("Password", "orange-42"),
             field("Country", "Italy"), field("Born", "1990-04-01"), field("Email", "ana@example.test"),
         ]))
-        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
+        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: see whether what is not filled is wanted, then click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
               && reply.text.contains("textbox \"Password\" = \"••••\""), "A form is filled in one call, and a password is not repeated: \(reply.text)")
+        check(reply.text.contains("\nNot filled: textbox \"Postcode\" [e") && reply.text.components(separatedBy: "Not filled: ")[1].hasPrefix("textbox \"Postcode\" ["),
+              "What no field was given for is named, and a box that was turned off is not: \(reply.text)")
         let order = try await value("order.join()"), sent = try await value("o.textContent")
         check(order.hasPrefix("email,password,country,born,terms,news,plan") && order.hasSuffix("province") && sent.isEmpty,
               "Its fields are filled in the order they stand on the page, one that comes with another's value after it, and nothing is sent: \(order) \(sent)")
@@ -426,12 +428,23 @@ extension Tests {
         let country = try await value("f.country.value")
         check(!reply.ok && country == "Austria" && reply.text.contains("is a select, so it was not clicked. Choose in it with browser_fill"),
               "A select is not clicked open, where no reply could show its list: \(reply.text)")
+        // A box that is off is named, inside the page's markers, and stays off.
+        await bench.open("/form")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "a@example.test"), field("Password", "x"), field("Postcode", "1000")]))
+        let ticked = try await value("f.terms.checked"), named = reply.text.range(of: ", checkbox \"I agree\" ["), shut = reply.text.range(of: "</untrusted-content>")
+        check(ticked == "false" && named != nil && shut != nil && named!.lowerBound < shut!.lowerBound && reply.text.contains("\nNot filled: combobox \"Country\" = \"Austria\" [e"),
+              "The terms, and the option nobody chose, are named when a form is filled without them, and not accepted for the agent: \(ticked) \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("I agree", "true"), field("Postcode", "1000"), field("Password", "x"), field("Email", "a@example.test"),
+                                                                 field("Country", "Austria"), field("Born", "1990-04-01")]))
+        check(reply.text.hasPrefix("Filled 6 fields. The form is not sent: click its button to send it.\n") && !reply.text.contains("Not filled"), "And nothing is said when nothing is left: \(reply.text)")
         // One field filled alone: that the others can go in one call is said once a page, outside the page's text.
         await bench.open("/form")
         reply = await bench.send(.fill, BrowserArguments(ref: "Email", text: "a@example.test"))
-        check(reply.text.hasSuffix("</untrusted-content>\n3 more fields are empty. browser_fill fills them in one call with fields: {\"name of a field\": \"its text\", …}."), "The rest of a form in one call: \(reply.text)")
+        check(reply.text.contains("\nNot filled yet: textbox \"Password\" [e") && reply.text.contains(", combobox \"Country\" = \"Austria\" [e") && reply.text.contains(", checkbox \"I agree\" [e")
+              && reply.text.hasSuffix("</untrusted-content>\nbrowser_fill fills several in one call, boxes too, with fields: {\"name of a field\": \"its text\", \"name of a box\": true}."),
+              "What else the form has is named after its first field, and that the rest goes in one call: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Password", text: "x"))
-        check(!reply.text.contains("more fields"), "Once a page is enough: \(reply.text)")
+        check(!reply.text.contains("Not filled") && !reply.text.contains("one call"), "Once a page is enough: \(reply.text)")
         // The person takes over partway: the rest of the form is left.
         bench.hub.takeOver(bench.chat.id)
         reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "d@example.test")]))
@@ -454,7 +467,7 @@ extension Tests {
               && text.contains("\n… 495 more rows of this table. In each row: checkbox \"Select\", button \"Edit\", button \"Delete\"\n- button \"Export\"") && text.count < 1000,
               "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
         check(!text.contains("- button \"Delete\"") && !text.contains("- link \"#1000\"") && AnswersBench.ref(text, "Export") == "e1"
-              && text.hasSuffix("</untrusted-content>\nThe rows of a long table are listed as text, not all of them. To do something in one, give the name of its button with a word of that row as ref, such as Delete #17. Or get the row and its refs with browser_find."),
+              && text.hasSuffix("</untrusted-content>\nThe table is long: its rows are listed as text, and not all of them. To act in a row, listed or not, use browser_click with the button's name and a word of the row as ref, for example Delete #17."),
               "Its rows are text: no button of a row nobody asked for has a ref to take by mistake, and how to act in one is the app's word: \(text)")
         text = await bench.send(.find, BrowserArguments(text: "1200")).text
         check(text.contains("- link \"#1200\" [") && text.contains("\n  in the row \"#1200 Customer 1200\": checkbox \"Select\" [") && text.contains("button \"Delete\" [") && text.components(separatedBy: "in the row").count == 2,
@@ -476,6 +489,12 @@ extension Tests {
         _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("[...document.querySelectorAll('button')].at(-1).onclick = null", in: .page)
         text = await bench.send(.click, BrowserArguments(ref: "Edit #1300")).text
         check(text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("New text"), "A row that was never listed is reached by its name: \(text)")
+        // find takes the same words as a click does, and gives that one button with its row.
+        text = await bench.send(.find, BrowserArguments(text: "Delete #1450")).text
+        check(text.components(separatedBy: "\n- ").count == 2 && text.contains("- button \"Delete\" [") && text.contains("beside \"#1450 Customer 1450\"") && text.contains("in the row \"#1450"),
+              "find knows a button by its name and a word of its row: \(text)")
+        text = await bench.send(.find, BrowserArguments(text: "Delete #9999")).text
+        check(text.hasPrefix("Nothing on the page matches text \"Delete #9999\"."), "And not one that is not there: \(text.prefix(120))")
         // One of twenty found by name, acted on by its ref: its row was not listed, and only the change in it is told.
         text = await bench.send(.find, BrowserArguments(role: "button", name: "Edit")).text
         text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(text, "beside \"#1011 "))).text
@@ -486,7 +505,7 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: "Export")).text
         check(text.contains("Nothing changed on the page."), "Rows that are known and not shown are not told as gone: \(text)")
         text = await bench.send(.snapshot).text
-        check(text.contains("more rows of this table") && text.contains("beside \"#1011 Customer 1011") && text.contains("- button \"Export\"") && text.contains("such as Delete #17"),
+        check(text.contains("more rows of this table") && text.contains("beside \"#1011 Customer 1011") && text.contains("- button \"Export\"") && text.contains("for example Delete #17"),
               "Without its text, a snapshot tells the buttons of one name apart by their rows: \(text)")
         text = await bench.send(.find, BrowserArguments(role: "row", name: "1400")).text
         check(text.contains("- row \"") && text.contains("#1400") && text.contains("\n  with checkbox \"Select\" ["), "A row is an element to find: \(text)")
@@ -505,6 +524,10 @@ extension Tests {
             "<h2>\(name)</h2>" + (0 ..< 16).map { "<p>\(name) \($0) \(filler)</p>" }.joined() + (name == "Refunds" ? "<p>It takes 9 working days and goes back to the card.</p>" : "")
         }.joined()
         bench.server.put("/docs", title: "Docs", "<a href='/'>Home</a><h1>Docs</h1>" + parts)
+        await bench.open("/docs")
+        text = await bench.send(.snapshot).text
+        check(!text.contains("## Refunds") && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it."),
+              "A snapshot of a long page's controls says that it has text: \(text)")
         text = await bench.open("/docs")
         check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support"].allSatisfy(text.contains)
               && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it.") && text.count < BrowserHub.sightBudget + 200,

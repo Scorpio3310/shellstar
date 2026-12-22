@@ -1091,9 +1091,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert fenced("codex", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + ["--no-daemon"] + own
     assert fenced("codex")["args"] == plain + own
     (root/"bin/codex").unlink()
-    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "XDG_STATE_HOME=/ours/Block"
+    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
-    assert found["XDG_STATE_HOME"] == "/ours/Block" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
+    assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS="PATH=/evil", **theirs)["environment"]
     assert found["XDG_STATE_HOME"] == "/theirs" and "/evil" not in found["PATH"]
     found = fenced("claude", SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
@@ -1317,6 +1317,17 @@ else:
             press("\r")
         stop()
         assert (root/"probed").exists() == (not asked), words
+    # So is one that Keep to This Folder was switched on for alone.
+    switches.write_text(json.dumps([{"harness": "claude", "session": kept, "folder": str(one), "own": {"kept": True}, "time": "2026-12-22T00:00:00Z"}]))
+    for words, asked in ((["resume", str(one), "Qwen4", "claude", kept], True), (["new", str(one), "Qwen4", "claude"], False)):
+        start("--native", *words, SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        if asked:
+            assert "Keep to This Folder is on for this chat" in wait_for("[y/N]"), words
+            press("n")
+        else:
+            assert "Keep to This Folder" not in wait_for("session ended"), words
+            press("\r")
+        stop()
     switches.unlink()
     print("PASS  An earlier chat that ran with Block Internet goes on in Terminal only after a yes")
     print("PASS  With Block Internet for new chats, one starts in Terminal only after a yes, and with Quiet it says that it runs without")

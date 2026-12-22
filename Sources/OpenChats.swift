@@ -85,6 +85,8 @@ final class OpenChats {
     @ObservationIgnored var opensFile: (OpenChat, URL, Int?) -> Bool = { _, _, _ in false }
     /// A chat's program has ended, and its terminal still has what it said last.
     @ObservationIgnored var over: (OpenChat) -> Void = { _ in }
+    /// The chats whose program is being ended for a switch (see `halt`).
+    @ObservationIgnored private var halting: Set<OpenChat.ID> = []
     /// The person pressed Return in a chat's terminal: they wrote to its program.
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// A chat's turn ended, well or not. The files in its folder may have changed, and its conversation is saved.
@@ -329,7 +331,7 @@ final class OpenChats {
     /// waits does: the same mark, Dock number, sound and notification.
     private func ended(_ chat: OpenChat) {
         over(chat)
-        if !leaving, let call = chat.stop { signalled(chat, call) }
+        if !leaving, !halting.contains(chat.id), let call = chat.stop { signalled(chat, call) }
         report()
     }
     /// A turn ended, well or in an error. Claude Code says only that it has finished, also when oMLX refused the
@@ -377,6 +379,21 @@ final class OpenChats {
         report()
     }
 
+    /// Ends what runs in a chat in its terminal, and everything it started, also what left it for the background. The row
+    /// stays as an ended one, with what its terminal says. Nobody is called for it: the person asked for this.
+    func halt(_ chat: OpenChat) async {
+        chat.stay()
+        guard chat.conversation == nil, !chat.cancelHeld(), let leader = chat.process else { return }
+        halting.insert(chat.id)
+        defer { halting.remove(chat.id) }
+        let strays = chat.network.map { ProcessTree.strays($0.mark) } ?? []
+        var targets = ProcessTree.targets(for: leader)
+        targets.leftovers += strays
+        await ProcessTree.end(targets)
+        // The terminal hears of it a moment later.
+        let clock = ContinuousClock(), limit = clock.now + .seconds(3)
+        while !chat.over, chat.process == leader, clock.now < limit { try? await Task.sleep(for: .milliseconds(20)) }
+    }
     /// Closes a chat for good: its terminal goes, and so does everything it started.
     func close(_ chat: OpenChat) {
         guard let index = chats.firstIndex(where: { $0 === chat }) else { return }

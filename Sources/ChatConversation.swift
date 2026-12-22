@@ -662,7 +662,11 @@ enum ChatToolWords {
         guard let call else { return nil }
         if harness == "codex", call.kind == .execute, !call.title.isEmpty { return call.title }
         guard let arguments = call.arguments else { return nil }
-        return (arguments["command"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return ["command", "code"].lazy.compactMap { arguments[$0] as? String }.first { !$0.isEmpty }
+    }
+    /// The same as the card that asks about it shows it: after a prompt, or for a program as it is.
+    static func shown(_ command: String, of call: ChatToolCall?) -> String {
+        (call?.arguments?["command"] as? String)?.isEmpty == false || call?.arguments?["code"] == nil ? "$ " + command : command
     }
     /// What the model said a call is for, where its input says (Claude Code's Bash does).
     static func purpose(_ call: ChatToolCall?) -> String? {
@@ -838,9 +842,11 @@ enum ChatApprovalWords {
         approval.taken?.label ?? resolved(approval, harness: harness)
     }
 
+    /// What an approval of a program that the model wrote is about. The card shows the program.
+    static let program = "Run a program"
     static func headline(_ approval: ChatApproval) -> String {
         switch approval.kind {
-        case .execute: "Run this command?"
+        case .execute: approval.summary == program ? "Run this program?" : "Run this command?"
         case .edit: "Make this change?"
         case .read: "Read this file?"
         case .search: "Look through these files?"

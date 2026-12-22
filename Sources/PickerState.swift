@@ -2383,7 +2383,7 @@ final class PickerState {
         guard updateChecks, !harness.package.isEmpty, installedVersions[id] != nil,
               stamp - (newestAsked[id] ?? 0) >= 24 * 3600 else { return }
         newestAsked[id] = stamp
-        guard let newest = await services.newest(harness.package) else {
+        guard let newest = await services.newest(harness.package(for: installedVersions[id])) else {
             // No answer, as without a network. Ask again in half an hour, not in a day.
             newestAsked[id] = stamp - 24 * 3600 + 1800
             return

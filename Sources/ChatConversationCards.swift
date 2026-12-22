@@ -627,7 +627,7 @@ struct ChatApprovalCard: View {
         let detail = ChatApprovalWords.detail(approval, apart: [change == nil ? purpose : nil, command])
             .map { ChatMarks.shown(ChatToolWords.short($0, folder: conversation.folder)) }
         let answers = ChatApprovalWords.answers(approval, harness: harness, command: command)
-        let written = change.map(ChatDiffLine.whole) ?? command.map { "$ " + $0 }
+        let written = change.map(ChatDiffLine.whole) ?? command.map { ChatToolWords.shown($0, of: call) }
             ?? ChatToolWords.short(ChatApprovalWords.summary(approval, call: call), folder: conversation.folder)
         let asked = ChatMarks.shown(written)
         // The first part whose end has not been in view, which ⌘↩ goes on in.

@@ -396,6 +396,11 @@ extension Tests {
             INSERT INTO session VALUES ('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', NULL, '\(world.shop)', 'New session', 1797820800001, NULL), ('ses_bbbbbbbbbbbbbbbbbbbbbbbbbb', NULL, '\(world.shop)', 'Put away', 1797820800002, 5),
               ('ses_cccccccccccccccccccccccccc', 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', '\(world.shop)', 'A helper', 1797820800003, NULL), ('ses bad id', NULL, '\(world.shop)', 'No id', 1797820800004, NULL),
               ('ses_dddddddddddddddddddddddddd', NULL, '/elsewhere', 'Elsewhere', 1797820800005, NULL)
+            """, """
+            CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text NOT NULL, title text, time_updated integer NOT NULL, time_archived integer)
+            """, """
+            INSERT INTO session_v2 VALUES ('ses_eeeeeeeeeeeeeeeeeeeeeeeeee', NULL, '\(world.shop)', 'From version 2', 1797820900001, NULL), ('ses_ffffffffffffffffffffffffff', NULL, '\(world.shop)', 'Put away in version 2', 1797820900002, 5),
+              ('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', NULL, '\(world.shop)', 'New name in version 2', 1797820900003, NULL)
             """]))
         sqlite3_close(database(acp.hermes, ["""
             INSERT INTO sessions (id, source, parent_session_id, started_at, end_reason, message_count, cwd, title, last_activity_at, archived, hidden) VALUES

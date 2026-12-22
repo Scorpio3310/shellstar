@@ -157,6 +157,7 @@ extension OpenChat {
             return self.chatMode.writing?(self, session)
         }
         controller.gate = chatMode.trust
+        controller.keptTo = { [weak self] in self.flatMap { $0.chatMode.keptTo?($0) } }
         controller.line = chatMode.turns.map { ChatLinePlace(turns: $0, chat: self.id) }
         controller.lost = { [weak self] loss in
             guard let self else { return }

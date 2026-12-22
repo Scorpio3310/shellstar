@@ -380,6 +380,8 @@ extension Tests {
                 for width in [LauncherLayout.minimum.width, 860, 1000, 1400, 900, LauncherLayout.minimum.width] {
                     window.setContentSize(CGSize(width: width, height: LauncherLayout.minimum.height))
                     try await settled()
+                    // What was pushed into the menu comes back a moment later, on a busy Mac more than a moment.
+                    for _ in 0 ..< 100 where !inView() { try await Task.sleep(for: .milliseconds(50)) }
                     found = elements(window)
                     let name = ToolbarMarker.item(window, .title)?.view?.frame.width ?? 0, pair = picker()?.view?.frame.width ?? 0
                     if !inView() || name < 60 || pair < (engine || width > 860 ? ChatSurfacePicker.compactWidth : 60) {
@@ -506,13 +508,14 @@ extension Tests {
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }
 
-    /// The chat's name is the first of the bar's own items and the side pane's button the last, and none of them is in the
-    /// toolbar's menu.
+    /// The chat's name is the first of the bar's own items and the side pane's button the last, and none of them, nor the bell
+    /// and New Chat before the name, is in the toolbar's menu.
     static func barInView(_ window: NSWindow) -> Bool {
         guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let pane = ToolbarMarker.item(window, .tools),
               let visible = toolbar.visibleItems, let first = toolbar.items.firstIndex(of: name) else { return false }
         let items = toolbar.items[first...].filter { $0.view != nil && $0.itemIdentifier != .flexibleSpace }
         return HeaderRoom.Probe.hidden(window).isEmpty && items.allSatisfy(visible.contains) && items.last == pane
+            && HeaderRoom.Probe.corner(window).allSatisfy(visible.contains)
     }
     /// Chat | Terminal's item: right before the side pane's button, and no capsule of the engine's. Nil where there is none.
     static func surfaceItem(_ window: NSWindow) -> NSToolbarItem? {

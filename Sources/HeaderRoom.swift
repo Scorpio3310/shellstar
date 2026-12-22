@@ -135,17 +135,28 @@ struct HeaderRoom: NSViewRepresentable {
             let frame = window.contentView?.superview
             frame?.layoutSubtreeIfNeeded()
             guard let title = ToolbarMarker.item(window, .title)?.view else { return later() }
-            let hidden = Self.hidden(window)
+            let hidden = Self.hidden(window), before = found
             // Rounded, as a start that wavers by a part of a point would lay the bar out again and again.
-            if title.window === window { found.start = title.convert(title.bounds, to: nil).minX.rounded(.up) }
+            if title.window === window {
+                // The bell and New Chat go into the menu first when the name is too wide. It starts too far left then.
+                let gone = Self.corner(window).compactMap(\.view).filter { $0.window !== window }
+                found.start = (title.convert(title.bounds, to: nil).minX + gone.reduce(0) { $0 + $1.fittingSize.width + HeaderPlan.gap }).rounded(.up)
+            }
             crowded = hidden.isEmpty ? 0 : crowded + 1
             // By the second look every item has been told its width for this window. New ones that don't fit either need more room.
             if crowded == 2 { found.again += 1 }
             if crowded >= 6 { (found.less, crowded) = (min(found.less + 40, 240), 0) }
             report(found)
+            // Another start or less room is another bar, and has its own time to come right.
+            if found.start != before.start || found.less != before.less { return soon(after: 0.1) { $0.look(tries: 10) } }
             if !hidden.isEmpty { later() }
         }
-        /// The bar's own items, from the name on, that the toolbar has put into its menu. The sidebar's are its own affair.
+        /// The sidebar's bell and New Chat where they stand before the name (`SidebarCorner`), not over the sidebar.
+        static func corner(_ window: NSWindow) -> [NSToolbarItem] {
+            guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let end = toolbar.items.firstIndex(of: name) else { return [] }
+            return toolbar.items[..<end].reversed().prefix { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false }
+        }
+        /// The bar's own items, from the name on, that the toolbar has put into its menu.
         static func hidden(_ window: NSWindow) -> [NSToolbarItem] {
             guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let first = toolbar.items.firstIndex(of: name) else { return [] }
             return toolbar.items[first...].filter { item in item.view.map { $0.window !== window } ?? false }

@@ -8140,12 +8140,6 @@ extension Tests {
         }
     }
 
-    /// A toolbar's item that has a view and stands beside the sidebar: not the sidebar's own button, nor the bell and New Chat.
-    static func besideSidebar(_ item: NSToolbarItem) -> Bool {
-        guard let view = item.view, item.itemIdentifier != .flexibleSpace, !item.itemIdentifier.rawValue.localizedCaseInsensitiveContains("sidebar") else { return false }
-        return !ToolbarMarker.marks(view, .sidebar)
-    }
-
     /// Held by a picture's views alone, so that it is gone when they are.
     @MainActor final class PictureViews {
         struct Holder: ViewModifier {

@@ -343,6 +343,10 @@ final class PickerState {
     /// The projects' checks after each turn, and the sheet while it is open (see PickerState+Check.swift).
     var checks: [String: ProjectCheck] = [:]
     var checkEditor: CheckEditor?
+    @ObservationIgnored var checkOwners: [String: String] = [:]
+    /// The turn that is being kept as a benchmark task, and the benchmark's side of it (see KeepTurn.swift).
+    var keeping: KeepTaskEditor?
+    @ObservationIgnored var ownDesk = OwnDesk()
     /// The extra words per harness and folder, as they were typed. See `LaunchOptions`.
     private(set) var extras: [String: String] = [:]
     /// What the sheet's field holds while the options are being changed.
@@ -3200,7 +3204,7 @@ final class PickerState {
                       switched: NetworkRestart? = nil) throws -> OpenChat {
         let kept = try fenceRun(in: path, tool: tool, session: session, chat: replacing, switches: switches)
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, engine: engine,
-                                         switches: switches, words: words, fence: kept.map { .kept($0.ask()) } ?? .off, setup: setup)
+                                         switches: switches, words: words, fence: kept.map { .kept($0.ask()) } ?? .off, terminal: true, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {
@@ -3621,6 +3625,7 @@ final class PickerState {
         case .nextNeeding: return nextNeeding != nil
         // On the folder as it is now, in the line of the chat's newest turn.
         case .runCheck: return chat.map(canCheck) == true
+        case .keepTask: return keepsNewest == .ready
         // An ended chat has nothing running to stay awake for.
         case .keepAwake: return chat.map { !$0.over } == true
         // The browser beside the chat shown.
@@ -3638,7 +3643,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && blockRequest == nil && (screen == .projects && !git.open || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -3698,6 +3703,7 @@ final class PickerState {
         case .previousChat: stepChat(-1)
         case .nextNeeding: if let next = nextNeeding { show(next, focus: true) }
         case .runCheck: if let chat { runCheck(chat) }
+        case .keepTask: keepNewest()
         case .keepAwake: if let chat { terminals.keepAwake(chat, !chat.keepsAwake) }
         case .newTab: if let chat { browsers.newTab(chat) }
         case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }

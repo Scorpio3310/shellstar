@@ -89,6 +89,7 @@ extension PickerState {
 
     /// What the menu bar's Chat menu says of the chat shown. Nil for every other command, and where there is nothing to say.
     func reason(_ command: Command) -> String? {
+        if command == .keepTask { return keepsNewest?.reason }
         guard [.commit, .mergeBack, .removeWorktree].contains(command), let chat = terminals.shown, let offer = git.offer(gitChat(chat)) else { return nil }
         let reason = switch command {
         case .commit: offer.commit

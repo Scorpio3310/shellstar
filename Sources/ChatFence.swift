@@ -172,11 +172,12 @@ struct ChatKeeping {
 /// turned off in the settings the app gives it with its hooks (`HookWiring.claude`).
 enum FenceWiring {
     /// `words`: the harness's words so far, its mode and effort from the Chat view. `hooked`: it gets the app's hooks.
-    static func words(_ tool: String, _ words: [String], folder: String, hooked: Bool) -> [String] {
+    /// `terminal`: it starts in its terminal, where it asks its own questions.
+    static func words(_ tool: String, _ words: [String], folder: String, hooked: Bool, terminal: Bool = false) -> [String] {
         switch tool {
         // Without the hooks nobody else gives it settings.
         case "claude" where !hooked: return words + [#"--settings={"sandbox":{"enabled":false},"useAutoModeDuringPlan":false,"# + ProjectInstructions.claudeBridgeJSON + "}"]
-        case "codex": return codex(words, folder: folder)
+        case "codex": return codex(words, folder: folder, terminal: terminal)
         default: return words
         }
     }
@@ -185,19 +186,41 @@ enum FenceWiring {
     /// for Codex stands beside it rather than twice. That one wins then, and Codex can run no command, which is safe.
     ///
     /// Its question whether to trust the folder can't be answered in the fence, as the answer goes into Codex's own
-    /// settings, which are shut: it would stay at the question. So the app says what is known: trusted, when the person
-    /// said so in the Chat view; else that it is not, and Codex loads nothing of the project's `.codex`. Where Codex's
-    /// settings know the folder it does not ask.
-    static func codex(_ words: [String], folder: String, record: ChatFolderTrust.Record = .init(),
-                      home: URL = CodexStore.root) -> [String] {
+    /// settings, which are shut: it would stay at the question. Where those settings know the folder it does not ask, nor
+    /// after the person's yes to the app's own question (`CodexTrust`). Else it hears that the folder is not trusted, and
+    /// loads nothing of the project's `.codex`.
+    ///
+    /// Its terminal (0.179) then still shows a page with **Open restricted**, which no setting takes away. But a folder in no
+    /// project it does not ask about at all, unless it is told something of it: there it is told nothing. In the Chat view,
+    /// where it asks nothing, its app-server would write the folder down as trusted, and may not.
+    static func codex(_ words: [String], folder: String, terminal: Bool = false, record: ChatFolderTrust.Record = .init(), home: URL = CodexStore.root) -> [String] {
         var words = words
         if let index = words.firstIndex(of: "-s"), index + 1 < words.count { words.removeSubrange(index ... index + 1) }
         words += ["-c", #"sandbox_mode="danger-full-access""#]
         let places = ChatFolderTrust.spellings(folder), tops = Git.place(for: folder).map { ChatFolderTrust.spellings($0.top.path) } ?? []
         guard ChatFolderTrust.codexLevel(places + tops, file: home.appendingPathComponent("config.toml")) == nil, let place = places.last else { return words }
-        let trusted = record.covers("codex", folder)
-        // A folder it does not trust it asks about everything in, with a policy its terminal refuses to start in.
-        if !trusted, !words.contains("-a") { words += ["-c", #"approval_policy="on-request""#] }
-        return words + ["-c", "projects={\(Recipe.toml(place))={trust_level=\"\(trusted ? "trusted" : "untrusted")\"}}"]
+        let yes = CodexTrust.words(words, folder: folder, kept: true, terminal: terminal, record: record, home: home)
+        if yes == nil, terminal, !inProject(places, home: home) { return words }
+        // A folder it does not trust it asks about everything in, with a policy its terminal refuses to start in. And one
+        // it trusts could have it ask nothing.
+        if !words.contains("-a") { words += ["-c", #"approval_policy="on-request""#] }
+        if let yes { return words + yes }
+        return words + ["-c", "projects={\(Recipe.toml(place))={trust_level=\"untrusted\"}}"]
+    }
+    /// Whether Codex may take a folder for one in a project: with settings of its own for Codex, below a `.git`, or where the
+    /// person's settings name other marks of a project's top.
+    private static func inProject(_ places: [String], home: URL) -> Bool {
+        func there(_ path: String) -> Bool { var info = stat(); return lstat(path, &info) == 0 || errno != ENOENT && errno != ENOTDIR }
+        let settings = home.appendingPathComponent("config.toml")
+        if there(settings.path), (try? String(contentsOf: settings, encoding: .utf8))?.contains("project_root_markers") ?? true { return true }
+        return places.contains { place in
+            var at = place == "/" ? "" : place
+            if there(at + "/.codex") { return true }
+            while !there(at + "/.git") {
+                guard let cut = at.lastIndex(of: "/") else { return false }
+                at = String(at[..<cut])
+            }
+            return true
+        }
     }
 }

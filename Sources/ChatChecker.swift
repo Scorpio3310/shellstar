@@ -22,8 +22,9 @@ final class ChatChecker {
         var busy: @MainActor () -> Bool
         /// What of the person's stands in the way of a message by itself, asked as a failure comes in.
         var held: @MainActor () -> CheckLoop.Hold?
-        /// Sends the app's own message. False when it could not go.
-        var send: @MainActor (String) async -> Bool
+        /// Sends the app's own message. False when it could not go. `asked`: the person pressed for it, and a program that is
+        /// not there starts for it as for any message of theirs. By itself none does.
+        var send: @MainActor (_ text: String, _ asked: Bool) async -> Bool
         /// Stops the turn that runs.
         var interrupt: @MainActor () -> Void
         /// A run has ended: the moment for the picture of what the check itself wrote, which belongs to the turn.
@@ -224,7 +225,7 @@ final class ChatChecker {
     func sendBack() {
         guard !closed, !running, !port.busy(), let newest, let run = runs[newest], case .send(let number) = loop.goOn(with: run) else { return }
         ended = nil
-        send(run, number)
+        send(run, number, asked: true)
     }
     func putAway() { ended = nil }
 
@@ -340,13 +341,13 @@ final class ChatChecker {
         holding = false
         port.settled(why)
     }
-    private func send(_ run: CheckRun, _ number: Int) {
+    private func send(_ run: CheckRun, _ number: Int, asked: Bool = false) {
         guard let text = CheckMessage.text(run) else { return }
         sent[text] = (number, loop.tries)
         let story = story
         sending += 1
         Task {
-            let went = await port.send(text)
+            let went = await port.send(text, asked)
             sending -= 1
             guard !went, story == self.story else { return }
             if loop.finish(.unsent) { ended = .unsent }

@@ -46,9 +46,17 @@ struct DiffModel: Equatable, Sendable {
     var binary = false
     /// Whether the line numbers are the file's. An edit seen without its file is counted from its own first line.
     var numbered = true
+    /// What stands where its lines would, when it has none to show: why there are none, or that they are being read. Its
+    /// numbers are in `counted` then.
+    var words: String?
+    var counted: Counted?
+    /// Its parts can be taken back one by one. Else it is only taken back whole.
+    var parts = true
+    /// Why it can't be taken back at all.
+    var stays: String?
 
-    var added: Int { hunks.reduce(0) { $0 + $1.lines.count(where: { $0.kind == .added }) } }
-    var removed: Int { hunks.reduce(0) { $0 + $1.lines.count(where: { $0.kind == .removed }) } }
+    var added: Int { counted?.added ?? hunks.reduce(0) { $0 + $1.lines.count(where: { $0.kind == .added }) } }
+    var removed: Int { counted?.removed ?? hunks.reduce(0) { $0 + $1.lines.count(where: { $0.kind == .removed }) } }
 
     /// How many unchanged lines stand around a change.
     static let context = 3

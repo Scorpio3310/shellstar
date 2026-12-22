@@ -870,7 +870,7 @@ private struct ChatApprovalText<Content: View>: View {
         }
     }
     private func page() {
-        withAnimation(.easeOut(duration: 0.15)) { place.scrollTo(y: min(shown.offset + max(shown.height - 24, 24), max(0, shown.content - shown.height))) }
+        withAnimation(ChatMotion.snappy) { place.scrollTo(y: min(shown.offset + max(shown.height - 24, 24), max(0, shown.content - shown.height))) }
     }
 }
 /// Offers its one view at most `limit` in height, where the column it stands in sets none.

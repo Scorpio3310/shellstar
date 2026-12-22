@@ -70,6 +70,10 @@ struct ChatConversationView: View {
     /// Opens at the end of the conversation.
     /// Keeps the column at its end, until the person scrolls away from it.
     @State private var scroll = ChatScroll()
+    /// The block the column was opened at (see `open`).
+    @State private var start: String?
+    /// The turn whose end the person has had in view, once it was over.
+    @State private var ended: String?
     /// The turn the pointer is over, whose reply's actions show; and a count that lets a move to the next block keep
     /// them, so that they do not flicker in the room between blocks.
     @State private var hovered: String?
@@ -109,6 +113,7 @@ struct ChatConversationView: View {
                             .onHover { inside in hover(entry.turn, inside) }
                         if entry.id == seam { ChatSeam(text: "Earlier, from the last session") }
                     }
+                    .background { if entry.id == start { ChatScrollStart(scroll: scroll) } }
                     .padding(.top, entry.above)
                     .id(entry.id)
                 }
@@ -133,7 +138,8 @@ struct ChatConversationView: View {
         // The turns read from the records come after the column has appeared, all at once. A later turn follows the end
         // only where the column keeps to it: one that begins by itself, as a queued message's at a turn's end, leaves the
         // person where they read.
-        .onChange(of: conversation.turns.count) { before, _ in if before == 0 { scroll.toEnd() } }
+        .onChange(of: conversation.turns.count) { before, _ in if before == 0 { open(proxy) } }
+        .onAppear { open(proxy) }
         // A message the person sent, from the composer or with Send Now: to the end, wherever they had scrolled.
         .onChange(of: conversation.sends) { scroll.toEnd() }
         // The chosen match comes into view, in the middle of the column; the column lets go of its end for it.
@@ -156,12 +162,15 @@ struct ChatConversationView: View {
             if message != nil, scroll.pinned { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
         }
         .onAppear { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        .onChange(of: scroll.pinned && conversation.transcript.openTurn == nil ? conversation.turns.last?.id : nil, initial: true) { _, turn in
+            if let turn, scroll.pinned { ended = turn }
+        }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
         .overlay(alignment: .bottom) {
             ZStack {
                 if !scroll.pinned {
-                    ChatLatestButton { scroll.toEnd() }
+                    ChatLatestButton(below: below) { scroll.toEnd() }
                         .padding(.bottom, 10)
                         .transition(ChatMotion.chip(reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
                 }
@@ -198,6 +207,23 @@ struct ChatConversationView: View {
         .environment(\.chatLinks, links)
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
+    }
+
+    /// The chat has come into the window, or its turns from the records have: it shows what was asked last and the answer
+    /// from its first word. One at work, one that asks and one whose last turn went wrong show their end. An open chat never
+    /// moves by itself.
+    private func open(_ proxy: ScrollViewProxy) {
+        start = conversation.transcript.openTurn != nil ? nil : ChatBelow.start(shown(without: conversation.pinnedPlan?.id).placed, of: conversation.turns.last)
+        guard let start else { return scroll.toEnd() }
+        ended = nil
+        scroll.open()
+        proxy.scrollTo(start, anchor: .top)
+    }
+    /// What the button to the latest says of the column's end.
+    private var below: ChatBelow {
+        let last = conversation.turns.last
+        return ChatBelow.of(last, running: conversation.transcript.openTurn != nil, asks: [.waitingApproval, .waitingQuestion].contains(conversation.status),
+                            seen: last?.id == conversation.restoredTurn ? last?.id : ended)
     }
 
     /// What the column shows now.

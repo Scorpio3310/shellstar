@@ -34,6 +34,10 @@ import AppKit
     /// Until when a move of the column is find's, which takes it to a match over many frames, some of them back and forth
     /// by a hair. SwiftUI does not say reliably when that is over: each move puts it off, and a rest ends it.
     @ObservationIgnored private var finding: ContinuousClock.Instant?
+    /// The column has just been opened at the start of a turn, which it keeps at its top while it is laid out, and where
+    /// that is once it has come into the column (see `open`).
+    @ObservationIgnored private var opening = false
+    @ObservationIgnored private weak var head: NSView?
     /// The column was moved up while it was laid out: by SwiftUI, unless a wheel says that it was the person's.
     @ObservationIgnored private var doubted = false
 
@@ -90,8 +94,55 @@ import AppKit
 
     private func keep(_ now: Bool) {
         leaving = false
+        opening = false
+        set(now)
+    }
+    private func set(_ now: Bool) {
         keeps = now
         if pinned != now { pinned = now }
+    }
+
+    /// A chat opens at the start of its last turn: what was asked at the top, and the answer from its first word. A turn
+    /// that shows whole is at the column's end, which the column then keeps to. SwiftUI goes to the block, which a lazy
+    /// column makes only then; from when it is there (`starts`) its place is kept here for as long as the column is laid
+    /// out, as its length is a guess at first. After that nothing holds it: an open chat never moves by itself.
+    func open() {
+        finding = nil
+        keep(false)
+        opening = true
+        head = nil
+        opens += 1
+        let count = opens
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
+            MainActor.assumeIsolated { if let self, count == self.opens { self.opened() } }
+        }
+    }
+    @ObservationIgnored private var opens = 0
+    static let patience: TimeInterval = 0.6
+    /// How far under the toolbar the turn begins.
+    static let over: CGFloat = 16
+
+    /// The block that the turn begins with is in the column.
+    func starts(at block: NSView) {
+        guard opening else { return }
+        head = block
+        settle()
+    }
+    private func opened() {
+        guard opening else { return }
+        opening = false
+        head = nil
+        settle()
+    }
+    /// To the turn's start, or to the column's end where that is nearer.
+    private func begin() {
+        guard let view, let head, let column = view.documentView, head.isDescendant(of: column) else { return }
+        let now = last, end = max(-now.top, now.length - now.room)
+        let place = max(-now.top, head.convert(head.bounds, to: column).minY - now.top - Self.over)
+        set(place >= end - 1)
+        guard abs(now.offset - min(place, end)) > 1 else { return }
+        go(min(place, end))
+        settle()
     }
 
     /// Something changed that moves the end: the column goes to it if it keeps to it, once the changes of this moment
@@ -109,9 +160,10 @@ import AppKit
     }
 
     private func look() {
-        guard let view, !moving else { return }
+        guard view != nil, !moving else { return }
         see()
         doubted = false
+        if opening { return begin() }
         let now = last
         if leaving {
             // More came in under someone who had begun to scroll up: they are away from the end now.
@@ -123,14 +175,19 @@ import AppKit
         // Past the end, with nothing under the last lines, the column goes back to it whether it keeps to it or not, as
         // when it was guessed longer than it is; not while the person pulls it there.
         guard keeps ? !now.exact : now.gap < -1 && !now.short, !(scrolling && now.gap < 0) else { return }
+        go(now.length - now.room)
+        // SwiftUI lays out what came into view while it is moved, and the column can be longer then.
+        if !last.exact, last.offset != now.offset { settle() }
+    }
+
+    private func go(_ offset: CGFloat) {
+        guard let view else { return }
         let clip = view.contentView
         moving = true
-        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: now.length - now.room))
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: offset))
         view.reflectScrolledClipView(clip)
         moving = false
         last = ChatScrollEnd(view)
-        // SwiftUI lays out what came into view while it is moved, and the column can be longer then.
-        if !last.exact, last.offset != now.offset { settle() }
     }
 
     // MARK: What moved
@@ -147,6 +204,8 @@ import AppKit
         guard let view else { return }
         let old = last, now = ChatScrollEnd(view)
         last = now
+        // While a chat opens, SwiftUI moves the column. The person's hand on it says so itself (see `scrolled`).
+        if opening { return }
         guard now.offset != old.offset else { return }
         if let until = finding { finding = .now < until ? max(until, .now + .milliseconds(500)) : nil }
         if now.offset < old.offset, now.gap > 1 {
@@ -169,7 +228,7 @@ import AppKit
 
     /// A wheel or a gesture has moved the column.
     private func scrolled() {
-        if doubted { keep(false) }
+        if doubted || opening { keep(false) }
         doubted = false
         finding = nil
     }
@@ -229,6 +288,26 @@ struct ChatScrollEnd: Equatable {
     var reached: Bool { gap <= 24 || short }
     /// Its end is at the bottom of what shows, to the point.
     var exact: Bool { abs(gap) <= 1 || short }
+}
+
+/// Stands in the block that the column opens at, for `ChatScroll.open`.
+struct ChatScrollStart: NSViewRepresentable {
+    let scroll: ChatScroll
+
+    final class Mark: NSView {
+        var scroll: ChatScroll?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { scroll?.starts(at: self) }
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    func makeNSView(context: Context) -> Mark {
+        let mark = Mark()
+        mark.scroll = scroll
+        return mark
+    }
+    func updateNSView(_ mark: Mark, context: Context) {}
 }
 
 /// Finds the scroll view under SwiftUI's, from inside what it scrolls, for `ChatScroll`.

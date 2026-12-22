@@ -316,6 +316,83 @@ extension Tests {
         check(ChatAskedAgo.words(59) == nil && ChatAskedAgo.words(250) == "asked 4 min ago" && ChatAskedAgo.words(7_300) == "asked 2 h ago", "A card says how long it has waited after a minute")
     }
 
+    /// A chat opens at what was asked last and the start of the answer, and never moves by itself afterwards.
+    @MainActor static func chatReadingBack(_ temp: URL) async throws {
+        var chat = readingTranscript()
+        chat.apply(.text(id: "answer", "Done."))
+        check(ChatBelow.start(ChatBlock.placed(chat.turns), of: chat.turns.last) == nil, "A turn that runs is opened at its end")
+        chat.apply(.user(id: "more", ChatUserMessage(text: "And the tests")))
+        chat.apply(.text(id: "answer-2", "Those too."))
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        check(ChatBelow.start(ChatBlock.placed(chat.turns), of: chat.turns.last) == "more", "One that is over at the message its last words answer")
+        func turn(_ stop: ChatTurn.Stop?) -> ChatTurn { ChatTurn(id: "x", items: chat.turns[0].items, stop: stop) }
+        check(ChatBelow.start(ChatBlock.placed([turn(.cancelled)]), of: turn(.cancelled)) == nil && ChatBelow.start(ChatBlock.placed([turn(.error("502"))]), of: turn(.error("502"))) == nil,
+              "One that was stopped or failed at its end, where it says so")
+        func below(_ stop: ChatTurn.Stop?, running: Bool = false, asks: Bool = false, seen: String? = nil) -> String? {
+            ChatBelow.of(turn(stop), running: running, asks: asks, seen: seen).words
+        }
+        check([below(.endTurn), below(.cancelled), below(.maxTokens), below(.error(nil)), below(.refusal)] == ["Done", "Stopped", "Stopped", "Failed", "Failed"],
+              "The button to the latest says how the turn ended")
+        check(below(nil, running: true, asks: true) == "Waiting for You" && below(nil, running: true) == nil && below(.endTurn, seen: "x") == nil,
+              "and that a card waits; nothing while the turn runs, nor once its end was in view")
+
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) }), folder = "/tmp/coffee-store"
+        let state = PickerState(store: Store(temp.appendingPathComponent("reading-back")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let long = (1 ... 60).map { "Paragraph \($0) of an answer that is longer than any window shows at once, so that its start and its end are far apart." }.joined(separator: "\n\n")
+        /// A chat whose turns are over, opened in a window; how far its last message is under the toolbar, and where the column stands.
+        struct Opened { var window: NSWindow; var conversation: ChatSessionController; var fake: FakeChatEngine; var column: NSScrollView; var start: NSView? }
+        func opened(_ answers: [String], running: Bool = false) async throws -> Opened? {
+            let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+            let fake = FakeChatEngine(), conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: nil) { _ in fake }
+            for (number, answer) in answers.enumerated() {
+                try await conversation.send("Question \(number)")
+                await fake.say(.text(id: "answer-\(number)", answer))
+                let last = running && number == answers.count - 1
+                if !last { await fake.say(.turnEnded(.endTurn, usage: nil)) }
+                for _ in 0 ..< 2_000 where conversation.transcript.item("answer-\(number)") == nil || (conversation.transcript.openTurn == nil) == last {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            let host = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            for _ in 0 ..< 24 { try await Task.sleep(for: .milliseconds(50)); host.layoutSubtreeIfNeeded() }
+            func find<Kind: NSView>(_ view: NSView, _ kind: Kind.Type) -> Kind? { (view as? Kind) ?? view.subviews.lazy.compactMap { find($0, kind) }.first }
+            guard let mark = find(host, ChatScrollWatch.Finder.self), let column = mark.enclosingScrollView else { check(false, "The column is there"); return nil }
+            return Opened(window: window, conversation: conversation, fake: fake, column: column, start: find(host, ChatScrollStart.Mark.self))
+        }
+        func top(_ open: Opened) -> CGFloat? { open.start.map { open.column.contentView.convert($0.bounds, from: $0).minY - open.column.contentView.bounds.minY - open.column.contentInsets.top } }
+        func gap(_ open: Opened) -> CGFloat { ChatScrollEnd(open.column).gap }
+        func close(_ open: Opened) async { open.window.contentView = nil; open.window.close(); await open.conversation.end() }
+        guard let back = try await opened([long, long]) else { return }
+        check(top(back).map { abs($0 - ChatScroll.over) <= 1 } == true && gap(back) > 500, "A chat opens at its last question, with the answer from its first word: \(String(describing: top(back))), \(gap(back))")
+        let place = back.column.contentView.bounds.minY
+        // The harness begins a turn by itself, and the window gets the focus or loses it: nothing moves.
+        await back.fake.say(.turnStarted(id: "own"), .text(id: "own-1", long), .turnEnded(.endTurn, usage: nil))
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: back.window)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: back.window)
+        for _ in 0 ..< 10 { try await Task.sleep(for: .milliseconds(50)); back.window.contentView?.layoutSubtreeIfNeeded() }
+        check(back.conversation.transcript.item("own-1") != nil && abs(back.column.contentView.bounds.minY - place) <= 1,
+              "An open chat stays where it is, whatever comes: \(back.column.contentView.bounds.minY - place)")
+        // Scrolled by a hand right after it was opened, it is the person's.
+        back.column.contentView.scroll(to: NSPoint(x: 0, y: place + 300))
+        back.column.reflectScrolledClipView(back.column.contentView)
+        try await Task.sleep(for: .milliseconds(300))
+        check(abs(back.column.contentView.bounds.minY - place - 300) <= 1, "And goes where the person scrolls it")
+        await close(back)
+        guard let short = try await opened([long, "All done."]), let runs = try await opened([long, long], running: true) else { return }
+        check(abs(gap(short)) <= 1, "A turn that shows whole is at the column's end: \(gap(short))")
+        await short.fake.say(.turnStarted(id: "own"), .text(id: "own-1", long))
+        for _ in 0 ..< 10 { try await Task.sleep(for: .milliseconds(50)); short.window.contentView?.layoutSubtreeIfNeeded() }
+        check(abs(gap(short)) <= 2, "and follows what comes from there: \(gap(short))")
+        check(abs(gap(runs)) <= 1 && runs.start == nil, "One at work shows its end: \(gap(runs))")
+        await close(short)
+        await close(runs)
+    }
+
     /// A change of `lines` lines, a third of them new and one wider than any card.
     static func readingChange(_ lines: Int, path: String = "/someone/cart/src/report.ts") -> DiffModel {
         DiffModel(path: path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (1 ... lines).map { line in
@@ -410,6 +487,9 @@ extension Tests {
             }
             return (height, scroll?.documentView?.frame.height ?? 0, 0, 0)
         }
+        // An animated scroll doesn't move while the Mac's display is off.
+        ChatMotion.still = true
+        defer { ChatMotion.still = false }
         let short = try await pressed([readingChange(6)], most: 3), long = try await pressed([readingChange(600)], most: 60)
         print("       a change of 6 lines: \(short); of 600: \(long)")
         check(short.count == 1 && short.lines == 0, "A short change is whole in its card, and allowed at once")
@@ -602,6 +682,21 @@ extension Tests {
         try render(window, "ChatView-ReadCard-" + suffix, CGSize(width: 1040, height: 760))
         try narrow(asks, asking, "ReadCard", 760)
         terminals.close(asks)
+
+        // A chat one comes back to: the last question and the start of its answer, with the way to its end; and what that
+        // way can say.
+        let (left, _) = chat("claude", permission: .ask, turns: [
+            ("Which codes are there?", [.text(id: "codes", "WELCOME20, SPRING10 and FREESHIP."), ended]),
+            ("How does a discount code get into the total? I want to change how gift cards are treated, so tell me what to look out for.",
+             read("back-1", "src/lib/cart.ts", 84) + read("back-2", "src/lib/codes.ts", 41) + read("back-3", "src/lib/cart.test.ts", 62)
+             + bash("back-4", "npm test -- cart", "Run the cart tests", passing) + [.text(id: "back", Self.readingAnswer), ended])])
+        state.show(left)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "ChatView-ReadBack-" + suffix, CGSize(width: 1040, height: 700))
+        terminals.close(left)
+        try render(AnyView(HStack(spacing: 20) {
+            ForEach([ChatBelow.plain, .waiting, .done, .stopped, .failed], id: \.self) { ChatLatestButton(below: $0) {} }
+        }.padding(24).background(ChatColumn.page)), "Reading-Buttons-" + suffix, CGSize(width: 640, height: 80))
 
         // What goes on: the prompt being read, with the time left, and a thought, closed and open.
         let (now, thinks) = chat("claude", permission: .ask, turns: [("Why does the cart drop the discount?", [])])

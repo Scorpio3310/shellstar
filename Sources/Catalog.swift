@@ -250,6 +250,9 @@ struct Catalog {
         case .checking: return "Checking \(engine)"
         }
     }
+    /// Whether a model's size here is that of its weights alone, as llama-server and LM Studio say it. What it takes with its
+    /// context is far more: a small Qwen3 of 493 MB took 7.6 GB with 64K. Ollama and oMLX say all of it.
+    var weighs: Bool { engine == EngineKind.endpoint.name }
     func model(_ id: String) -> Model? {
         guard !id.isEmpty else { return nil }
         return models.first { $0.id == id } ?? models.first { $0.alias == id }

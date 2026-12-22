@@ -427,7 +427,7 @@ What each engine tells the window:
 | --- | --- | --- | --- | --- | --- |
 | Context window of each model | Yes | Yes | Yes | Yes | Where its list says one, as vLLM's does; else the window says to check the server's |
 | Load and Unload | Yes | Yes | In router mode | Yes | No buttons |
-| Memory a model takes | Yes, of the limit | Yes, a loaded one's with its context; no limit | A loaded one's size, without its context | Each one's size, without its context | No |
+| Memory a model takes | Yes, of the limit | Yes, a loaded one's with its context; no limit | The size of its weights alone; its context takes more | The size of its weights alone; its context takes more | No |
 | Live speed in the status bar | Yes, writing and reading | No | Yes, writing | No | No |
 | Speed of the newest reply, in the Chat view | Yes | Yes | Yes | Yes | Yes |
 | Typical speed, load time | Yes | No | No | No | No |

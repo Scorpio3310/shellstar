@@ -14,7 +14,12 @@ extension Tests {
               && !one.models[0].estimated && one.memory(one.models[0]) == "493 MB",
               "A llama-server of one model has it in memory from its first answer on: \(one.models.map { "\($0.availability) \(one.memory($0))" })")
         let bar = StatusItem.line(launched: "qwen3-one", facts: nil, catalog: one)
-        check(bar.first { $0.kind == .modelMemory }?.text == "493 MB", "The bar under its chat says what it takes: \(bar.map(\.text))")
+        let size = bar.first { $0.kind == .modelMemory }
+        check(size?.text == "493 MB" && size?.help.contains("weights") == true, "The bar under its chat says how large it is, and that this is its weights alone: \(size?.help ?? "-")")
+        var own = one
+        own.engine = EngineKind.ollama.name
+        check(StatusItem.line(launched: "qwen3-one", facts: nil, catalog: own).first { $0.kind == .modelMemory }?.help == "Memory the model takes",
+              "Ollama's figure is all that a model takes, and is called so")
         let generic = EndpointEngine.read(models: Data(said("one model, in memory").utf8), tool: "opencode", preset: .generic)
         check(generic.models.first?.loaded == false && generic.models.first?.availability == "Available", "A server that isn't known to be one says nothing of loading")
 
@@ -47,6 +52,7 @@ extension Tests {
         await picker.refresh()
         let word = ProjectWord.of(picker)
         check(word.text == "Loaded" && word.button == nil, "The page doesn't say of a model in memory that it loads first, nor offers to load it: \(word.text), \(word.button ?? "-")")
+        check(picker.chosen.map { picker.explanation($0) } == "Its weights take 493 MB of memory, and its context more", "Nor that 493 MB is all it takes: \(picker.chosen.map { picker.explanation($0) } ?? "-")")
         check(picker.chosen.map { !picker.loadable($0) && !picker.canChange($0) } == true, "It has neither Load nor Unload: its server has no way to do either")
 
         // MARK: An address saved while its server was down

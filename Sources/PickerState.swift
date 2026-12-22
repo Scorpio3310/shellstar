@@ -3210,7 +3210,8 @@ final class PickerState {
         if let remote = model.remote { return "Runs at \(remote), not on this Mac: every prompt, file and reply of a chat goes there" }
         var parts: [String] = []
         if let bytes = model.memory {
-            parts.append(model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
+            parts.append(catalog.weighs ? "Its weights \(model.loaded ? "take" : "need") \(Catalog.bytes(bytes)) of memory, and its context more"
+                         : model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
         }
         if let ceiling = catalog.ceiling {
             parts.append("\(engine.name) allows its models \(Catalog.bytes(ceiling)) and has \(Catalog.bytes(catalog.used)) in use")

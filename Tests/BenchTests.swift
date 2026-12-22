@@ -1649,7 +1649,7 @@ extension Tests {
         matrix.setup.models?[1].slowness = 2.7
         matrix.runs[0].effort = "high"
         matrix.harnesses[0].coldStart?.leftOut = true
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == matrix,
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == BenchExport.placeless(matrix),
               "How Patience was chosen, each model's effort, tool check and time, a run's effort and a harness left out read back the same")
 
         let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])

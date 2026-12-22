@@ -92,7 +92,10 @@ extension PickerState {
         if chat.moving == nil, notice == OpenChat.stillMoving { notice = "" }
         switch outcome {
         case .refused(let reason): notice = reason
-        case .switched(let note): if let note, surface == .terminal, terminals.shown === chat { notice = note }
+        case .switched(let note):
+            if let note, surface == .terminal, terminals.shown === chat { notice = note }
+            // What the move to the terminal said is said over the composer now, and once is enough.
+            if surface == .chat, notice == ChatSurface.prefill(chat.harness) { notice = "" }
         }
     }
 
@@ -105,8 +108,27 @@ extension PickerState {
             Task { await move(chat, to: surface) }
             return
         }
-        moveRequest = MoveRequest(chat: chat.id, surface: surface, harness: chat.harness.name, known: chat.replying,
+        let request = MoveRequest(chat: chat.id, surface: surface, harness: chat.harness.name, known: chat.replying,
                                   asks: SidebarMood.of(chat) == .waiting, queued: chat.conversation?.queued.count ?? 0)
+        moveRequest = request
+        guard request.known else { return }
+        // Once the reply has ended there is nothing to lose any more, and the question goes: the chat moves, as asked.
+        Task { [weak self, weak chat, wait = terminals.settling] in
+            guard await Self.replied(chat, settling: wait, while: { self?.moveRequest == request }), let self, let chat else { return }
+            moveRequest = nil
+            if !chat.over { await move(chat, to: surface) }
+        }
+    }
+    /// Waits for the end of the chat's reply, well or not, once no message that waited has begun another. False when it
+    /// is no longer waited for.
+    private static func replied(_ chat: OpenChat?, settling wait: Duration, while waiting: @MainActor () -> Bool) async -> Bool {
+        while true {
+            for await replying in Observations({ [weak chat] in chat?.replying ?? false }) where !replying { break }
+            // A message that waited goes a moment later, and a harness may write its reply down after it says that it ended.
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, waiting(), let chat else { return false }
+            if !chat.replying { return true }
+        }
     }
     /// The answer names its request, because the question may have been taken down a moment before it arrives.
     func confirmMove(_ request: MoveRequest, now: Bool) {
@@ -121,18 +143,12 @@ extension PickerState {
         chat.movesLater = true
         let wait = terminals.settling
         chat.leaving = Task { [weak self, weak chat] in
-            while true {
-                for await replying in Observations({ [weak chat] in chat?.replying ?? false }) where !replying { break }
-                // A message that waited goes a moment later, and a harness may write its reply down after it says that it ended.
-                try? await Task.sleep(for: wait)
-                guard !Task.isCancelled, let self, let chat, self.terminals.chats.contains(where: { $0 === chat }) else { return }
-                if chat.replying { continue }
-                chat.leaving = nil
-                chat.movesLater = false
-                // One that ended by itself meanwhile stays where it is and says so.
-                if !chat.over { await self.move(chat, to: surface) }
-                return
-            }
+            let there: @MainActor () -> Bool = { [weak self, weak chat] in self?.terminals.chats.contains(where: { $0 === chat }) == true }
+            guard await Self.replied(chat, settling: wait, while: there), let self, let chat else { return }
+            chat.leaving = nil
+            chat.movesLater = false
+            // One that ended by itself meanwhile stays where it is and says so.
+            if !chat.over { await self.move(chat, to: surface) }
         }
     }
 

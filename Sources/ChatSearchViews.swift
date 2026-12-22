@@ -11,6 +11,8 @@ struct ChatSearchRows: View {
     /// A folder's project, as its row in the sidebar is called, and whether the folder is there.
     var project: (String) -> String = { ($0 as NSString).lastPathComponent }
     var available: (String) -> Bool = { _ in true }
+    /// The row that is chosen has the accent colour, as the list's other rows then (`SidebarKeys`).
+    var lit = false
     let open: (ChatHit) -> Void
     let showAll: () -> Void
 
@@ -21,7 +23,11 @@ struct ChatSearchRows: View {
         case .chats:
             Section("In Chats") {
                 ForEach(search.hits) { hit in
+                    let chosen = hit.id == search.chosen
                     ChatHitRow(hit: hit, project: project(hit.folder), available: available(hit.folder)).tag(hit.tag)
+                        // The sidebar's list draws no selection of its own.
+                        .environment(\.sidebarLit, lit && chosen)
+                        .listRowBackground(SidebarGround(chosen: chosen, lit: lit))
                         // Beside the list's own click, which selects the row: one that is selected already tells the list nothing.
                         .simultaneousGesture(TapGesture().onEnded { open(hit) })
                 }
@@ -46,13 +52,17 @@ extension ChatHit {
 struct ChatSearchState: View {
     let search: ChatSearch
 
+    private var damaged: some View {
+        Label { Text("The index could not be read.").foregroundStyle(.secondary) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+            .labelStyle(ChatSearchSign())
+    }
+    private var again: some View { Button("Make It Again") { search.remake() }.controlSize(.small).fixedSize() }
+
     var body: some View {
         if search.standing.trouble == .damaged {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
-                Text("The index could not be read.").foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Button("Make It Again") { search.remake() }.controlSize(.small).fixedSize()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { damaged.lineLimit(1); Spacer(minLength: 4); again }
+                VStack(alignment: .leading, spacing: 6) { damaged.lineLimit(nil).fixedSize(horizontal: false, vertical: true); again }
             }
             .font(.callout)
         } else {
@@ -61,7 +71,7 @@ struct ChatSearchState: View {
                 Text("Not said in any chat.").font(.callout).foregroundStyle(.secondary)
             }
             if search.standing.trouble == .lowDisk {
-                Text("Paused: this Mac is low on disk space.").font(.callout).foregroundStyle(.secondary)
+                Text("Paused: this Mac is low on disk space.").font(.callout).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             } else if let making = search.making {
                 VStack(alignment: .leading, spacing: 5) {
                     ProgressView(value: making).progressViewStyle(.linear).controlSize(.small).labelsHidden()
@@ -85,14 +95,15 @@ struct ChatHitRow: View {
     /// Says when the chat's beginning is not in the index. The sidebar has no room for it and says it in the tooltip.
     var whole = false
     var now = Date()
+    @Environment(\.sidebarLit) private var lit
 
     static let cut = "The beginning of this chat is too long ago to search."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: hit.title).lineLimit(1).truncationMode(.tail)
-            line.font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-            Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            Text(verbatim: hit.title).foregroundStyle(lit ? .white : .primary).lineLimit(1).truncationMode(.tail)
+            line.font(.subheadline).foregroundStyle(lit ? .white : .secondary).lineLimit(2)
+            Text(verbatim: detail).font(.subheadline).foregroundStyle(lit ? .white : .secondary).lineLimit(1)
             if whole, hit.cut { Text(Self.cut).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
         }
         .padding(.vertical, 3)
@@ -103,7 +114,7 @@ struct ChatHitRow: View {
     }
 
     private var line: Text {
-        let snippet = hit.snippet, match = Text(verbatim: snippet.match).fontWeight(.bold).foregroundStyle(.primary)
+        let snippet = hit.snippet, match = Text(verbatim: snippet.match).fontWeight(.bold).foregroundStyle(lit ? .white : .primary)
         return Text("\(Text(verbatim: (hit.who == .person ? "You: " : "") + snippet.before))\(match)\(Text(verbatim: snippet.after))")
     }
     var detail: String {
@@ -121,22 +132,36 @@ struct ChatHitRow: View {
     }
 }
 
+/// A sign close to its words: a label in the sidebar's list would leave a project's folder room for it.
+private struct ChatSearchSign: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) { configuration.icon.accessibilityHidden(true); configuration.title }
+    }
+}
+
 /// The row while it is off: what it could do, with the question behind its button, and ✕, which puts it away for good.
+/// In a sidebar as narrow as it mostly is, the button is under the words: none of them is cut off.
 struct ChatSearchOffer: View {
     let search: ChatSearch
     @State private var asking = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text("Search inside chats too").foregroundStyle(.secondary).lineLimit(1)
-            Spacer(minLength: 4)
-            Button("Turn On…") { asking = true }.controlSize(.small).fixedSize()
-            Button("Don't Offer Again", systemImage: "xmark") { search.dismiss() }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
-                .help("Don't offer again. Settings › Chats has it.")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { words.lineLimit(1); Spacer(minLength: 4); on; away }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) { words.lineLimit(nil).fixedSize(horizontal: false, vertical: true); Spacer(minLength: 4); away }
+                on
+            }
         }
         .font(.callout)
         .modifier(ChatSearchQuestion(search: search, asking: $asking))
+    }
+    private var words: some View { Text("Search inside chats too").foregroundStyle(.secondary) }
+    private var on: some View { Button("Turn On…") { asking = true }.controlSize(.small).fixedSize() }
+    private var away: some View {
+        Button("Don't Offer Again", systemImage: "xmark") { search.dismiss() }
+            .labelStyle(.iconOnly).buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
+            .help("Don't offer again. Settings › Chats has it.")
     }
 }
 

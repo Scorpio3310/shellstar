@@ -10,6 +10,8 @@ struct ProjectDetail: View {
             ProjectPage(state: state, project: project)
         } else if state.filter.isEmpty {
             GetStarted(state: state)
+        } else if let found = state.inside.found {
+            ChatSearchBeside(found: found) { state.search = ""; state.searching = false }
         } else {
             ContentUnavailableView {
                 Label("No Matching Projects", systemImage: "magnifyingglass")

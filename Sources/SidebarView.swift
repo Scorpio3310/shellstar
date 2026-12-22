@@ -27,6 +27,7 @@ struct SidebarList: View {
                     switch row {
                     case .project(let group):
                         SidebarProjectRow(group: group, available: state.available(group.project.path), chosen: row.id == chosen,
+                                          again: { state.visit(group.project, click: true) },
                                           newChat: group.unlisted ? nil : { state.newChat(in: group.project) },
                                           fold: { every in state.fold(group.project.path, !group.folded, every: every) })
                             .background(SidebarWatchSpot(watch: watch))
@@ -93,15 +94,17 @@ struct SidebarList: View {
             }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
             // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
-            // under it.
+            // under it. It comes with the first row: until then the empty list has the button itself (`SidebarStart`).
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                HStack {
-                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
-                        .buttonStyle(.borderless).foregroundStyle(.secondary)
-                        .help("Open Folder (⌘O)")
-                    Spacer(minLength: 0)
+                if !groups.isEmpty || !state.filter.isEmpty {
+                    HStack {
+                        Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                            .help("Open Folder (⌘O)")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
             }
             // Rows that come, go or fold above the rows in view move them without a scroll: the list is measured again.
             .onChange(of: rows.map(\.id), initial: true) { _, ids in watch.listed(ids) }
@@ -228,6 +231,8 @@ struct SidebarProjectRow: View {
     let available: Bool
     /// It is the row the list has selected.
     var chosen = false
+    /// A click on it while it is chosen already, of which the list says nothing.
+    var again: () -> Void = {}
     /// Nil for a folder that is not listed: it is there for its chats.
     let newChat: (() -> Void)?
     /// Folds the project, or opens it. True: every project, as an Option-click asks.
@@ -275,6 +280,9 @@ struct SidebarProjectRow: View {
                     .help("New Chat in \(project.name)")
             }
         }
+        // As far as the row goes, which is a little taller and wider than what stands in it.
+        .contentShape(Rectangle().inset(by: -14))
+        .gesture(TapGesture().onEnded(again), isEnabled: chosen && !group.unlisted)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(project.name)

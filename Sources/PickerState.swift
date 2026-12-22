@@ -3862,13 +3862,17 @@ final class PickerState {
             // projects it finds.
             if let shown = terminals.shownID {
                 guard !filter.isEmpty, !sidebarRows.contains(where: { $0.id == SidebarRow.tag(shown) }) else { return }
+                // The person goes on typing in the search: the page that comes leaves the keyboard there.
+                (drafts.passing, drafts.focus) = (path, nil)
                 terminals.show(nil)
             }
             // A search finds projects by their chats too. The first project in the list is selected when it is not there.
             let listed = sidebar.filter { !$0.unlisted }.map(\.project.path)
             if !listed.contains(path) {
                 touched &+= 1
-                path = listed.first ?? matches.first?.path ?? ""
+                let found = listed.first ?? matches.first?.path ?? ""
+                (drafts.passing, drafts.focus) = (found, nil)
+                path = found
             }
         }
     }
@@ -3900,7 +3904,7 @@ final class PickerState {
     private func go(to row: String) {
         if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat) }
         else if let task = later.list.waiting.first(where: { SidebarRow.tag(later: $0.id) == row }) { show(task) }
-        else { laterShown = nil; drafts.passing = row; terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
+        else { laterShown = nil; (drafts.passing, drafts.focus) = (row, nil); terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
     }
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
@@ -3998,8 +4002,9 @@ final class PickerState {
             } else if let hit = inside.hit { open(found: hit) }
             else if laterTask != nil { show(.later) }
             else if !matches.isEmpty || search.isEmpty {
-                // Beside words in the page's field an empty chat is not what is meant: the keyboard goes to them.
-                if drafted(path), takesWords { drafts.focus = path } else { launch("new") }
+                // The list only chooses. A chat begins in the page's field, which gets the keyboard, or where there is none
+                // to write in, with the page's own button.
+                if takesWords, selected != nil { drafts.focus = path } else { launch("new") }
             }
             return true
         default: break

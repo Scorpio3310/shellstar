@@ -124,6 +124,13 @@ extension PickerState {
         }
         launch("new", draft: chat)
     }
+    /// A click on a project's row, or its choice by a key: its page. A click is to write there, also on the row that is
+    /// chosen already; keys go on through the list.
+    func visit(_ project: Project, click: Bool) {
+        drafts.passing = click ? nil : project.path
+        select(project)
+        if click { drafts.focus = project.path }
+    }
     /// Whether something is written on a project's page.
     func drafted(_ folder: String) -> Bool {
         guard let conversation = drafts.chats[folder]?.conversation else { return false }

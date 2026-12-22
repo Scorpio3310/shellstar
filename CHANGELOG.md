@@ -9,18 +9,18 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **Any harness, any model.** Open a folder, write what you want done, and press Return. Each project remembers its engine, harness and model, and **Check Setup** (⇧⌘K) tests that they work together.
 - **A chat you can read.** Steps fold into lines that say what each came to, approvals show the whole command or the edit's diff, and **Review** takes back what you don't want. ⌘J shows the same chat in its terminal.
 - **Many chats at once.** The sidebar says which one works, asks you something, stopped or goes in circles, and a notification takes you there.
-- **Made for local models.** You see a model load, read the prompt and write, how full its context is, and how busy the Mac is.
+- **Made for local models.** You see a model load, read the prompt and write, how full its context is, how much memory it takes, and how busy the Mac is.
 - **You see what goes online.** Beside each chat a page says whether anything leaves this Mac, who went where, and why. **Block Internet** keeps a harness and what it runs to this Mac.
 - **A browser for the agent.** It opens your dev server beside the chat and clicks through it while you watch. You can take over at any time.
 - **Which harness suits your model?** The **Harness Benchmark** (⇧⌘B) gives them the same tasks in a sandbox and compares what each solved, its time and its tokens.
 
 ### New since the last beta
 
-- **The Chat view** for every harness but OpenClaw. New chats begin there, unless you choose the terminal in **Settings › Chats › Open New Chats In** or hold ⌥ as you start one.
+- **The Chat view** for every harness but OpenClaw. New chats begin there, unless you choose the terminal in **Settings › Chats › Open New Chats In** or hold ⌥ as you start one. A Codex command that outlives its turn says **Still running**, with **Stop** beside it.
 - **A project's page you write on.** The field for your next task is the first thing on it, with harness, model and engine in it.
-- **A bar that says which chat this is** and where it works, and **Prompts Leave This Mac** or **Internet Blocked** while it is so.
+- **A bar that says which chat this is** and where it works, and **Prompts Leave This Mac** or **Internet Blocked** while it is so. A globe and two arrows at its end open the browser and the network beside the chat.
 - **Keep to This Folder.** A project's chats change files only there and can't read your keys or your other projects. Then you can let them work without asking.
-- **Block single sites.** On a chat's Network page, or for every new chat of a project, with a switch for each. Not for Hermes Agent, OpenClaw and Codex.
+- **Block single sites.** On a chat's Network page, or for every new chat of a project, with a switch for each. Not for Hermes Agent, OpenClaw and Codex. While Block Internet is on, **Local Network** lets a chat and its browser reach the devices on your network.
 - **Undo a turn.** One click puts back the files a turn changed, also the ones its commands changed.
 - **Check After Each Turn.** Your own command, such as `npm test`, says after each turn whether the project still works, and a failure can go back to the chat by itself.
 - **Benchmark your own work.** Keep a turn as a task, and the benchmark says which harness and model solve it on your Mac.
@@ -34,14 +34,14 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 ### Better than in the betas
 
 - **Safer to say yes.** A command is there whole, and ⌘↩ allows a long one only at its end. A command with a key in it is never remembered. In the Chat view, nothing a project brings along runs before you trust its folder.
-- **Block Internet holds in more places:** background downloads, web views, Hermes Agent's tools and the browser beside the chat. It stays with a chat after a quit, holds from the click on, and never stops a reply without asking. If you used it before this version, the app asks once about each older chat.
+- **Block Internet holds in more places:** background downloads, web views, Hermes Agent's tools, OpenCode 2 in its terminal and the browser beside the chat. It stays with a chat after a quit, whatever a chat writes into the app's settings. It holds from the click on, and never stops a reply without asking. If you used it before this version, the app asks once about each older chat.
 - **A browser for ten harnesses,** and quicker: a step is answered as soon as the page is ready. **Open in Default Browser** takes the page to your own.
 - **Easier to read.** One quiet line for each step, one for a finished turn's work, signs in the sidebar only where something goes on, and a status bar in words.
 - **Nothing gets lost.** What you write is there after a quit, Resume opens the right conversation, and moving a chat asks before it stops a reply.
 - **A failure is said once,** in plain words, with the step that helps: "oMLX did not answer", and **Start oMLX**.
 - **Quicker.** Long code and long conversations keep up with the model.
-- **How fast the model writes,** while it writes, on every engine: Shellstar counts it where the engine doesn't say, and marks it with ≈.
-- **More engines work.** LM Studio loads a model with room enough for every harness, mlx-lm can be used, and Ollama's cloud models are never chosen for you.
+- **The same figures on every engine.** How fast the model writes, while it writes, with an ≈ where Shellstar counts it; what a server on this Mac really takes of its memory; and on Ollama, how much of a model runs on the CPU.
+- **More engines work.** LM Studio loads a model with room enough for every harness, mlx-lm can be used, and Ollama's cloud models are never chosen for you. A project on Ollama starts while oMLX is off.
 - **The benchmark** shows in a table where each model solves the tasks and where not, and says why a run failed. A slow model gets more time, and a **Hard** suite is there in preview.
 
 ### Good to know

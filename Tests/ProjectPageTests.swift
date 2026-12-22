@@ -117,7 +117,7 @@ extension Tests {
     }
 
     private static func pageRoom() {
-        func room(_ width: CGFloat) -> ProjectFieldFoot.Room { .of(width, runs: 240, less: 190, mode: 110, symbol: 42, branch: 70) }
+        func room(_ width: CGFloat) -> ProjectFieldFoot.Room { .of(width, runs: 240, mode: 110, symbol: 42, branch: 70) }
         check(room(700) == .whole && room(480) == .short && room(380) == .least, "In a narrow field the mode gives up its name first, then the engine its own")
         let ages: [(TimeInterval, String)] = [(30, "now"), (240, "4 min"), (10_800, "3 h"), (172_800, "2 d"), (3_456_000, "5 wk"), (69_120_000, "2 y")]
         for (ago, words) in ages {

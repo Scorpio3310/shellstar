@@ -32,7 +32,7 @@ struct ProjectFieldFoot: View {
     enum Room: Equatable, CaseIterable {
         case whole, short, least
 
-        static func of(_ width: CGFloat, runs: CGFloat, less: CGFloat, mode: CGFloat, symbol: CGFloat, branch: CGFloat) -> Room {
+        static func of(_ width: CGFloat, runs: CGFloat, mode: CGFloat, symbol: CGFloat, branch: CGFloat) -> Room {
             // Add Files, Send, and the gaps.
             let left = width - 26 - 26 - 20 - branch
             return left >= runs + mode ? .whole : left >= runs + symbol ? .short : .least
@@ -44,7 +44,7 @@ struct ProjectFieldFoot: View {
         let branch = field.loose ? nil : state.repository.map(\.branch)
         let names = ProjectRunsButton.names(state)
         let room = width.map {
-            Room.of($0, runs: ChatMenuLabel.width(names.joined(separator: " · ")), less: ChatMenuLabel.width(names.prefix(2).joined(separator: " · ")),
+            Room.of($0, runs: ChatMenuLabel.width(names.joined(separator: " · ")),
                     mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, symbol: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0,
                     branch: branch.map { min(ChatMenuLabel.width($0), ProjectBranchMenu.widest) } ?? 0)
         } ?? .whole

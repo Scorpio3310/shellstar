@@ -1533,8 +1533,9 @@ struct Tests {
         check(repeats == [true, false, true, true] && commands.count == 4 && picker.path == project.path && !picker.searching,
               "A held key does not start a second chat, and its repeats are not passed on either")
         var letters: [Bool] = []
+        let pins = picker.projects.map(\.pinned)
         for letter in "mlcroenfu," { letters.append(await send(String(letter))) }
-        check(!letters.contains(true) && commands.count == 4 && picker.screen == .projects && picker.path == project.path && picker.projects.allSatisfy { !$0.pinned },
+        check(!letters.contains(true) && commands.count == 4 && picker.screen == .projects && picker.path == project.path && picker.projects.map(\.pinned) == pins,
               "One writes on a project's page: no letter there is a command of the window's")
         // Page Down, Page Up, Home, End, Tab, Space, Left and Right belong to the list, held or not.
         var passed: [Bool] = []

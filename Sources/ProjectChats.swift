@@ -5,12 +5,6 @@ import SwiftUI
 struct ProjectChats: View {
     let state: PickerState
 
-    /// A row: an open chat, or one from the harnesses' records.
-    enum Entry: Identifiable {
-        case open(OpenChat)
-        case earlier(Chat)
-        var id: String { switch self { case .open(let chat): chat.id.uuidString; case .earlier(let chat): chat.key } }
-    }
     /// The most rows the page has. The sheet has all of them, with a search.
     static let most = 8
 

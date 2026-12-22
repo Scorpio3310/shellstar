@@ -28,14 +28,16 @@ struct LooseWords: Equatable, Sendable {
     /// How long the first chat waits for the engine to say which harnesses it finds. Without an answer it starts with the
     /// harness of new projects.
     @ObservationIgnored var patience = Duration.seconds(6)
-    /// Asks for a folder that isn't in the list. The checks answer for the person.
-    @ObservationIgnored var askFolder: @MainActor () -> String? = {
+    /// Asks for a folder that isn't in the list, on the sheet that asks for it: a panel for the whole app did not come over
+    /// that sheet on macOS 26. The checks answer for the person.
+    @ObservationIgnored var askFolder: @MainActor () async -> String? = {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Choose Project"
-        return panel.runModal() == .OK ? panel.url?.path : nil
+        guard let sheet = NSApp.keyWindow else { return panel.runModal() == .OK ? panel.url?.path : nil }
+        return await panel.beginSheetModal(for: sheet) == .OK ? panel.url?.path : nil
     }
 
     fileprivate func went(_ chat: OpenChat.ID, to place: Went) { went[chat] = place }
@@ -62,7 +64,11 @@ extension PickerState {
     func startLoose(_ words: LooseWords? = nil) async -> LooseStart {
         let desk = loose
         // A sheet or a question in the window is answered first: what is written in one would go with it.
-        guard !desk.starting, desk.going == nil, !launchPending, closeRequest == nil, screen == .projects else { return .refused }
+        guard desk.going == nil, closeRequest == nil, screen == .projects else {
+            if words != nil { notice = "Answer what the window asks first. What you wrote is still in the small window." }
+            return .refused
+        }
+        guard !desk.starting, !launchPending else { return .refused }
         desk.starting = true
         defer { desk.starting = false }
         desk.refusal = nil

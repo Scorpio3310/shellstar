@@ -176,8 +176,8 @@ extension PiStore {
         guard KeptChat.named(session), !session.contains("/") else { return nil }
         let ending = "_" + session + ".jsonl"
         for place in places(folder, in: root, home: home) {
-            if let name = (try? fm.contentsOfDirectory(atPath: place.path))?.first(where: { $0.hasSuffix(ending) }) {
-                return place.appendingPathComponent(name)
+            if let name = (try? fm.contentsOfDirectory(atPath: place.url.path))?.first(where: { $0.hasSuffix(ending) && place.keeps($0) }) {
+                return place.url.appendingPathComponent(name)
             }
         }
         return nil
@@ -193,7 +193,7 @@ extension PiStore {
         let earliest = Date(timeIntervalSince1970: Double(started) / 1_000_000 - 2)
         var newest: (time: Date, id: String)?
         for place in places(folder, in: root, home: home) {
-            for entry in Histories.entries(in: place, { $0.hasSuffix(".jsonl") }) where entry.time >= earliest {
+            for entry in Histories.entries(in: place.url, { $0.hasSuffix(".jsonl") }) where entry.time >= earliest && place.keeps(entry.url.lastPathComponent) {
                 let name = entry.url.deletingPathExtension().lastPathComponent
                 guard let cut = name.lastIndex(of: "_") else { continue }
                 let id = String(name[name.index(after: cut)...])
@@ -204,12 +204,42 @@ extension PiStore {
         return newest?.id
     }
 
-    /// The folders a working folder's conversations can be in, as `list` looks for them.
-    private func places(_ folder: String, in root: URL?, home: String) -> [URL] {
-        if root == nil, let single { return [single] }
-        let base = root ?? self.root
-        return Histories.spellings(folder).map { folderName($0, home: home) }
-            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            .map { base.appendingPathComponent($0, isDirectory: true) }
+    /// A folder that a working folder's conversations can be in. `keeps`: whether a file there, by its name, is one.
+    struct Place: Sendable {
+        var url: URL
+        var keeps: @Sendable (String) -> Bool = { _ in true }
+    }
+    /// The folders a working folder's conversations can be in, its own first. Whoever looks for them asks here.
+    func places(_ folder: String, in root: URL?, home: String) -> [Place] {
+        if root == nil, let single { return [Place(url: single)] }
+        let base = root ?? self.root, spellings = Histories.spellings(folder)
+        func places(_ names: [String]) -> [URL] {
+            names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.map { base.appendingPathComponent($0, isDirectory: true) }
+        }
+        let own = places(spellings.map { folderName($0, home: home) })
+        guard self == .pi else { return own.map { Place(url: $0) } }
+        // "a b" had the name here that Pi gives "a-b", whose conversations are not this folder's.
+        let others = places(spellings.flatMap { [Self.keptName($0), Self.keptNameBefore($0)] }).filter { !own.contains($0) }
+        return own.map { Place(url: $0) } + others.map { place in
+            Place(url: place) { name in
+                guard let data = try? Data(contentsOf: place.appendingPathComponent(name), options: .mappedIfSafe),
+                      let folder = Histories.firstRecord(in: data)?["cwd"] as? String else { return false }
+                return Histories.same(folder, spellings)
+            }
+        }
+    }
+
+    /// The name of the folder that Keep to This Folder leads Pi to: Pi's own, so that the same conversations are there with
+    /// it and without. One that is longer than macOS takes, with which Pi alone does not start, is cut.
+    static func keptName(_ path: String) -> String {
+        let own = PiStore.pi.folderName(path)
+        guard own.utf8.count > 255 else { return own }
+        var start = own.prefix(200)
+        while start.utf8.count > 200 { start.removeLast() }
+        return String(start) + "-" + Recipe.digest(path)
+    }
+    /// The name it gave that folder before 1.0.0, in builds that were never released.
+    static func keptNameBefore(_ path: String) -> String {
+        "-" + path.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined() + "--"
     }
 }

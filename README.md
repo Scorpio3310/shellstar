@@ -193,7 +193,7 @@ The Network page says whether anything leaves your Mac, which sites a chat has r
 
 ### Harness Benchmark
 
-**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result says in plain sentences what each solved, its time and its tokens, and [what that can and can't tell you](docs/guide.md#how-the-benchmark-works). A turn of your own can be [kept as a task](docs/guide.md#my-tasks).
+**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result shows in a table which tasks each model and harness solved and why the others failed, with time and tokens, and says [what that can and can't tell you](docs/guide.md#how-the-benchmark-works). A turn of your own can be [kept as a task](docs/guide.md#my-tasks).
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">

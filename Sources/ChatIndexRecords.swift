@@ -133,8 +133,7 @@ enum ChatRecords {
                 }
             }
             return each(folders) { folder in
-                let names = named(Histories.spellings(folder).map { store.folderName($0, home: places.home) })
-                return ([root] + kept(harness, in: folder, places)).flatMap { root in names.map { (root.appendingPathComponent($0, isDirectory: true), { _ in true }) } }
+                ([root] + kept(harness, in: folder, places)).flatMap { root in store.places(folder, in: root, home: places.home).map { ($0.url, $0.keeps) } }
             } name: { session(ofPi: $0) }.map { mark($0, harness) }
         case "copilot":
             guard let names = names(in: places.acp.copilot) else { return nil }
@@ -299,9 +298,10 @@ enum ChatRecords {
     private static func written(_ stamp: (time: Date, size: Int)?) -> String {
         stamp.map { "\(Int64(($0.time.timeIntervalSince1970 * 1_000_000).rounded())).\($0.size)" } ?? "-"
     }
-    /// Whether a folder can be looked into. Nil when there is none.
+    /// Whether a folder can be looked into. Nil when there is none, as where a project's path makes a longer name than macOS
+    /// takes: one such project must not keep a harness's other chats out of the search.
     private static func readable(_ folder: URL) -> Bool? {
-        access(folder.path, F_OK) != 0 && errno == ENOENT ? nil : access(folder.path, R_OK | X_OK) == 0
+        access(folder.path, F_OK) != 0 && [ENOENT, ENAMETOOLONG].contains(errno) ? nil : access(folder.path, R_OK | X_OK) == 0
     }
     /// The names in a folder: none when it is not there, nil when it cannot be read.
     private static func names(in folder: URL) -> [String]? {

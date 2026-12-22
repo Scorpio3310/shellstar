@@ -39,6 +39,7 @@ extension Tests {
         try looseKeeper(root)
         try await looseWindow(root)
         try await looseKeys(root)
+        try await looseSmall(root)
         try await looseWired(root)
         try looseBrings(root)
         try await looseAdds(root)
@@ -933,6 +934,31 @@ extension Tests {
         try store.assign(folder, harness: able)
         try store.setChatPlace(.terminal)
         check(!store.fence(for: folder).on, "and with chats in Terminal")
+    }
+
+    /// Other Folder… in the sheet's menu, what the question before a chat ends says, and a send that the window can't take now.
+    private static func looseSmall(_ root: URL) async throws {
+        let mac = try LooseMac(root, "small", installed: ["claude", "pi"], projects: ["shop"]), state = mac.state
+        await mac.ready()
+        // Other Folder… in the sheet's menu, the only way on where there is no project yet. The menu itself is in no view that a
+        // check can press.
+        let editor = GoOnEditor(chat: UUID(), title: "Beans", from: mac.folder, files: [], projects: []), sheet = GoOnSheet(state: state, editor: editor)
+        var folders = 0, answer: String?
+        state.loose.askFolder = { folders += 1; return answer }
+        sheet.choose(GoOnSheet.other)
+        check(await soon { folders == 1 } && editor.project.isEmpty && !editor.ready, "Other Folder… asks for one, and nothing is chosen when none is given: \(folders)")
+        answer = mac.path("shop")
+        sheet.choose(GoOnSheet.other)
+        check(await soon { editor.project == mac.path("shop") } && editor.projects.map(\.path) == [mac.path("shop")], "The folder chosen there is the project: \(editor.project)")
+        state.choose(mac.path("shop"))
+        await state.settled()
+        let pi = Harness.named("pi")
+        check(CloseConfirmation.words(pi, folder: mac.folder).hasSuffix("from Chats in the sidebar.") && CloseConfirmation.words(pi, folder: mac.path("shop")).hasSuffix("the project's recent chats."),
+              "The question before a chat ends says where it is found again")
+        state.show(.models)
+        let (nobody, sent) = await mac.start(LooseWords(text: "Now?"))
+        check(nobody == nil && !sent && state.notice == "Answer what the window asks first. What you wrote is still in the small window.", "What keeps the small window's words from going is said: \(state.notice)")
+        await mac.end()
     }
 
     /// Where the window has them: the sidebar, the menus, the header and the trust question.

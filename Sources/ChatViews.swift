@@ -546,12 +546,15 @@ struct CloseConfirmation: ViewModifier {
             Button(updating ? "Stop Update" : "End Chat", role: .destructive) { state.confirmClose(id) }
             Button("Cancel", role: .cancel) { state.cancelClose() }
         } message: { id in
-            let harness = state.terminals.chats.first { $0.id == id }?.harness ?? Harness.named(Harness.standard)
+            let chat = state.terminals.chats.first { $0.id == id }, harness = chat?.harness ?? Harness.named(Harness.standard)
             Text(updating ? "\(harness.name)'s update stops now. What it has changed so far stays as it is."
-                 : harness.keepsTranscripts
-                 ? "\(harness.name) stops now. The conversation is saved, and you can resume it later from the project's recent chats."
-                 : "\(harness.name) stops now. What it has saved of the conversation stays with it.")
+                 : Self.words(harness, folder: chat?.folder ?? ""))
         }
+    }
+    static func words(_ harness: Harness, folder: String) -> String {
+        guard harness.keepsTranscripts else { return "\(harness.name) stops now. What it has saved of the conversation stays with it." }
+        return "\(harness.name) stops now. The conversation is saved, and you can resume it later from "
+            + (LooseChats.is(folder) ? "Chats in the sidebar." : "the project's recent chats.")
     }
 }
 

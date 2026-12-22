@@ -116,14 +116,14 @@ struct ChatKeeping {
     private let read: Reader
     private var stop: (@Sendable () -> Void)?
     /// The runs that are listened for, by their names, with what each was refused and nobody has asked for yet.
-    private var runs: [String: (harness: String, found: [Fence.Refusal])] = [:]
+    private var runs: [String: (harness: String, project: String, found: [Fence.Refusal])] = [:]
     /// The runs whose refused services are told of (`LocalServices`), and whom.
     private var services: [String: @MainActor (LocalServices.Kind, String) -> Void] = [:]
 
     init(read: @escaping Reader = FenceLog.stream) { self.read = read }
 
     func listen(for run: FenceRun) {
-        runs[run.name] = (run.harness, [])
+        runs[run.name] = (run.harness, Fence.real(run.project), [])
         start()
     }
     /// The same for the services that a chat with Block Internet finds shut, by its run's name.
@@ -163,7 +163,7 @@ struct ChatKeeping {
             return heard(kind, program)
         }
         for (name, run) in runs where message.contains(name) {
-            guard run.found.count < Self.most, let refusal = Fence.refusal(from: message, tag: Fence.tag(name), harness: run.harness),
+            guard run.found.count < Self.most, let refusal = Fence.refusal(from: message, tag: Fence.tag(name), harness: run.harness, project: run.project),
                   !run.found.contains(refusal) else { return }
             runs[name]?.found.append(refusal)
             return

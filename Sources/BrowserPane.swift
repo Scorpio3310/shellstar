@@ -37,6 +37,7 @@ extension PickerState {
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
     func toggleBrowser() {
         guard let chat = terminals.shown, canToggleBrowser else { return }
+        network.last.remove(chat.id)
         // Behind the chat's connections, the browser comes to the front in their place.
         if network.tabs.contains(chat.id) {
             network.tabs.remove(chat.id)
@@ -53,17 +54,6 @@ extension PickerState {
         } else {
             browsers.shown.insert(chat.id)
         }
-    }
-}
-
-/// The toolbar's Browser button, for the chat that is shown.
-struct BrowserToggle: View {
-    let state: PickerState
-
-    var body: some View {
-        Toggle("Browser", systemImage: "globe", isOn: Binding(get: { state.browserShown }, set: { _ in state.toggleBrowser() }))
-            .disabled(!state.canToggleBrowser)
-            .help(state.browsers.policy.enabled ? "\(state.browserTitle) (⌥⌘B)" : "The browser for agents is off. Settings › Browser for Agents turns it on.")
     }
 }
 
@@ -233,8 +223,9 @@ struct SidebarRoom: NSViewRepresentable {
     let act: (Step) -> Void
 
     enum Step: Equatable { case collapse, restore }
-    /// The sidebar's widths, as `PickerView` gives them.
-    static let sidebar = (least: CGFloat(190), ideal: CGFloat(242), most: CGFloat(310))
+    /// The sidebar's widths, as `PickerView` gives them. At its narrowest the bell with a number of two digits still has its
+    /// place over it (`SidebarTools`): anything that has none goes into the toolbar's menu at the window's other end.
+    static let sidebar = (least: CGFloat(202), ideal: CGFloat(242), most: CGFloat(310))
 
     /// What the toolbar over a chat takes, with the engine's capsule and every tool in view: the detail area of the
     /// narrowest window beside the sidebar. In that window the sidebar gives way to it, dragged wider or with the margin
@@ -392,7 +383,7 @@ struct BrowserPane: View {
                         BrowserPage(tab: tab, chat: chat, hub: hub, label: chat.harness.name, focus: pageFocus, take: hub.pageFocus[chat.id] ?? 0)
                     } else {
                         // A tab the person opened beside others waits for their address.
-                        BrowserEmpty(line: parts.strip ? "Type an address above." : Self.emptyLine(chat.harness, hermesSkill: hub.hermesSkill == .ours))
+                        BrowserEmpty(line: parts.strip ? "Type an address above." : Self.emptyLine(chat.harness, hermesSkill: hub.hermesSkill == .ours, chatView: chat.conversation != nil))
                             .background(Color(nsColor: .textBackgroundColor))
                             .clipShape(RoundedRectangle(cornerRadius: BrowserPageContainer.corner, style: .continuous))
                             .overlay {
@@ -494,14 +485,16 @@ struct BrowserPane: View {
 
     /// What the pane says before any page, in words for the harness at hand. `hermesSkill`: whether Hermes Agent has
     /// the app's skill, without which it does not know of the browser.
-    static func emptyLine(_ harness: Harness, hermesSkill: Bool = false) -> String {
+    static func emptyLine(_ harness: Harness, hermesSkill: Bool = false, chatView: Bool = false) -> String {
         switch harness.id {
-        // These are not told of the browser in this version.
-        case "openclaw", "qwen", "omp", "goose": "\(harness.name) cannot use the browser yet. You can still open pages here: type an address above."
+        // Its agent runs in a gateway of its own, outside every chat, and reads its servers from its own settings alone.
+        case "openclaw": "\(harness.name) cannot use the browser yet. You can still open pages here: type an address above."
+        // In the Chat view Hermes Agent gets the tools with its session.
+        case HermesBrowser.tool where chatView: "\(harness.name) opens pages here. You can also type an address above."
         case HermesBrowser.tool where !hermesSkill:
             "\(harness.name) uses the browser once Settings › Browser for Agents › Browser Skill for Hermes Agent is on. You can still open pages here: type an address above."
-        // Pi and Hermes Agent have the command line, through their skill, and no MCP tools.
-        case "pi", HermesBrowser.tool: "\(harness.name) opens pages here, with the shellstar-browser command. You can also type an address above."
+        // In its terminal Hermes Agent has the command line, through the skill, and no tools.
+        case HermesBrowser.tool: "\(harness.name) opens pages here, with the shellstar-browser command. You can also type an address above."
         default: "\(harness.name) opens pages here. You can also type an address above."
         }
     }
@@ -823,6 +816,11 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         caption.stringValue = ""
         for part in [edge, stage, glow, caption] as [NSView] { addSubview(part) }
         arrange()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(putAway), name: NSApplication.didHideNotification, object: nil)
+        center.addObserver(self, selector: #selector(brought), name: NSApplication.willUnhideNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowPutAway), name: NSWindow.didMiniaturizeNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowBrought), name: NSWindow.didDeminiaturizeNotification, object: nil)
     }
     required init?(coder: NSCoder) { nil }
 
@@ -850,7 +848,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
 
     /// `chat` and `hub` give the page its layer for pointing at elements. The checks of the container alone leave them out.
     func show(_ tab: BrowserTab, chat: OpenChat? = nil, hub: BrowserHub? = nil, label: String) {
-        if self.tab !== tab || hosted == nil || hosted?.superview !== stage {
+        if self.tab !== tab || hosted == nil || !lent && hosted?.superview !== stage {
             // Another tab comes to the front: the keyboard goes with it only if it was in the page.
             let typing = keysLeft || hosted.map { old in (window?.firstResponder as? NSView).map { $0 === old || $0.isDescendant(of: old) } ?? false } ?? false
             keysLeft = false
@@ -897,8 +895,44 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
             tab?.park()
         }
         (tab, hosted) = (nil, nil)
+        lent = false
         arrange()
     }
+
+    // MARK: Put away
+
+    /// The page is in its tab's own window, as with the pane closed, while the app is hidden or its window in the Dock and
+    /// the agent works in it. WebKit draws nothing in a window put away: a click there would come to nothing the page
+    /// shows by a frame or a transition, and people put the app away just while the agent works.
+    private(set) var lent = false
+    private var keysLent = false
+    /// Whether the window is put away. The checks, which hide nothing, say it themselves.
+    var isAway: (NSWindow?) -> Bool = { NSApp?.isHidden == true || $0?.isMiniaturized == true }
+
+    func lendIfPutAway() {
+        guard !lent, let tab, let hosted, hosted.superview === stage, isAway(window) else { return }
+        keysLent = (window?.firstResponder as? NSView).map { $0 === hosted || $0.isDescendant(of: hosted) } ?? false
+        lent = true
+        if tab.pointer === cursor { tab.pointer = nil }
+        hosted.removeFromSuperview()
+        tab.park()
+    }
+    /// The page comes back under the agent's pointer, at the size it had, with the keyboard if it had it.
+    private func takeBack() {
+        guard lent else { return }
+        lent = false
+        guard let tab, tab.holder === self, let hosted, let cursor else { return }
+        hosted.autoresizingMask = [.width, .height]
+        hosted.frame = CGRect(origin: .zero, size: tab.layout.size ?? stage.bounds.size)
+        stage.addSubview(hosted, positioned: .below, relativeTo: cursor)
+        tab.pointer = cursor
+        if keysLent { window?.makeFirstResponder(hosted) }
+        arrange()
+    }
+    @objc private func putAway() { if tab?.attended == true { lendIfPutAway() } }
+    @objc private func brought() { takeBack() }
+    @objc private func windowPutAway(_ note: Notification) { if let of = note.object as? NSWindow, of === window { putAway() } }
+    @objc private func windowBrought(_ note: Notification) { if let of = note.object as? NSWindow, of === window { takeBack() } }
 
     // MARK: The page's place and size
 
@@ -1153,6 +1187,7 @@ struct BrowserStepRow: View {
 struct BrowserViewportMenu: View {
     let state: PickerState
     let chat: OpenChat
+    var width = BrowserToolbar.button.width
     @Environment(\.browserHub) private var standIn
     @State private var choosing = false
 
@@ -1222,7 +1257,7 @@ struct BrowserViewportMenu: View {
             }
         } label: {
             Label("Page Size", systemImage: layout.size == nil ? "aspectratio" : "aspectratio.fill").labelStyle(.iconOnly)
-                .frame(width: BrowserToolbar.button.width, height: BrowserToolbar.button.height).contentShape(Rectangle())
+                .frame(width: width, height: BrowserToolbar.button.height).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(BrowserChromeButtonStyle()).menuIndicator(.hidden).fixedSize()
         .help(layout.size == nil ? "Lay the page out at the size of a phone, a tablet or a computer"

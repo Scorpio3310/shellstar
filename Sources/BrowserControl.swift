@@ -31,6 +31,10 @@ import Foundation
         let started: Int64?
         /// The pass its commands carry when they run outside its shell: a Hermes Agent chat's. Nil for every other.
         var pass: String? = nil
+        /// The conversation of a Hermes Agent chat by the id Hermes gave it: in the Chat view, and in a terminal that resumed one.
+        var session: String? = nil
+        /// The pass that conversation had in the Chat view, now that it goes on in the terminal (see `OpenChat.formerPass`).
+        var former: String? = nil
     }
     /// Which chat a request is for.
     enum Route: Equatable, Sendable {
@@ -43,7 +47,10 @@ import Foundation
         self.socket = socket
         leaders = {
             chats().compactMap { chat in
-                chat.process.map { Shell(id: chat.id, pid: $0.pid, started: $0.started, pass: chat.browserPass?.code) }
+                chat.process.map {
+                    Shell(id: chat.id, pid: $0.pid, started: $0.started, pass: chat.browserPass?.code,
+                          session: chat.tool == HermesBrowser.tool ? chat.conversation?.session ?? chat.session : nil, former: chat.formerPass)
+                }
             }
         }
         serve = { request, id in
@@ -56,13 +63,13 @@ import Foundation
     /// which have processes to stand for chats but no terminals. `passes` gives a chat its pass, by its id, and
     /// `gateway` says which processes stand for Hermes's gateway.
     init(socket: URL, leaders: @escaping @MainActor () -> [(id: UUID, leader: pid_t)],
-         passes: @escaping @MainActor () -> [UUID: String] = { [:] },
+         passes: @escaping @MainActor () -> [UUID: String] = { [:] }, sessions: @escaping @MainActor () -> [UUID: String] = { [:] },
          gateway: @escaping @Sendable (ProcessEntry) -> Bool = { _ in false },
          perform: @escaping @MainActor (BrowserRequest, UUID) async -> BrowserReply) {
         self.socket = socket
         self.leaders = {
-            let given = passes()
-            return leaders().map { Shell(id: $0.id, pid: $0.leader, started: nil, pass: given[$0.id]) }
+            let given = passes(), named = sessions()
+            return leaders().map { Shell(id: $0.id, pid: $0.leader, started: nil, pass: given[$0.id], session: named[$0.id]) }
         }
         serve = { request, id in await perform(request, id) }
         self.gateway = gateway
@@ -189,13 +196,20 @@ import Foundation
     /// so they are outside every chat and carry their chat's pass instead. A pass counts only for a process outside
     /// every chat that is `served`: its parents lead up to such a gateway. Then it names the one living chat that was
     /// given it. A process whose number is not known names no chat, whatever it carries: the pass alone never decides.
-    nonisolated static func route(_ pid: pid_t?, pass: String?, served: Bool, shells: [Shell], table: [ProcessEntry]) -> Route {
+    /// A command of a session in the Chat view says which session it is of, and that goes before the pass: Hermes gives
+    /// such a session the `PATH` of its gateway, which is the one of the chat that started it, with that chat's pass.
+    nonisolated static func route(_ pid: pid_t?, pass: String?, session: String? = nil, served: Bool, shells: [Shell], table: [ProcessEntry]) -> Route {
         guard let pid else { return .none }
         let living = alive(shells, in: table)
         if let id = chat(owning: pid, leaders: living.map { ($0.id, $0.pid) }, table: table) { return .chat(id) }
-        guard served, let pass, !pass.isEmpty else { return .none }
+        guard served else { return .none }
+        if let session, !session.isEmpty {
+            let named = Set(living.filter { $0.pid > 1 && $0.session == session }.map(\.id))
+            if named.count == 1, let id = named.first { return .chat(id) }
+        }
+        guard let pass, !pass.isEmpty else { return .none }
         // A pass is made at random for one chat. Should two chats ever have the same, it names neither.
-        let given = Set(living.filter { $0.pid > 1 && $0.pass == pass }.map(\.id))
+        let given = Set(living.filter { $0.pid > 1 && ($0.pass == pass || $0.former == pass) }.map(\.id))
         guard given.count == 1, let id = given.first else { return .none }
         return .chat(id)
     }
@@ -252,7 +266,8 @@ import Foundation
             return reject(id, .badRequest, "There is no command \"\(shown(name))\". The commands: \(commands).")
         }
         return .success(BrowserRequest(version: body.version ?? BrowserWire.version, id: body.id ?? 0, command: command,
-                                       arguments: body.arguments ?? BrowserArguments(), client: body.client, pass: body.pass))
+                                       arguments: body.arguments ?? BrowserArguments(), client: body.client, pass: body.pass,
+                                       session: body.session))
     }
     /// A reply as one line of the wire, newline included. One too long for the wire says so instead.
     nonisolated static func encode(_ reply: BrowserReply) -> [UInt8] {
@@ -280,6 +295,7 @@ import Foundation
         var arguments: BrowserArguments?
         var client: String?
         var pass: String?
+        var session: String?
     }
     private nonisolated static func describe(_ error: Error) -> String {
         let context: DecodingError.Context?
@@ -388,13 +404,13 @@ import Foundation
         let pid = peer.pid.flatMap { started($0, before: peer.accepted) ? $0 : nil }
         // Where a pass came, whether its process runs below Hermes's gateway. The processes' words are read here, off the main actor.
         let gateway = control.gateway
-        let below = request.pass != nil && pid.map { BrowserControl.served($0, table: table, gateway: gateway) } == true
+        let below = (request.pass != nil || request.session != nil) && pid.map { BrowserControl.served($0, table: table, gateway: gateway) } == true
         return encode(await control.answer(request, from: pid, served: below, table: table))
     }
     private func answer(_ request: BrowserRequest, from pid: pid_t?, served: Bool, table: [ProcessEntry]) async -> BrowserReply {
         guard pool != nil else { return .failure(request.id, .failed, Words.stopped) }
         let id: UUID
-        switch Self.route(pid, pass: request.pass, served: served, shells: leaders(), table: table) {
+        switch Self.route(pid, pass: request.pass, session: request.session, served: served, shells: leaders(), table: table) {
         case .chat(let chat): id = chat
         case .none: return .failure(request.id, .notChat, Words.notChat)
         }

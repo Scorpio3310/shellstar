@@ -7,9 +7,12 @@ import Foundation
 extension Tests {
     static func network(_ temp: URL) async throws {
         networkHub()
+        try await networkAllow(temp)
+        try await networkServers(temp)
         try await networkWatch(temp)
         try await networkViews(temp)
         try await networkBlock(temp)
+        try await networkRevival(temp)
         try await networkPlaces(temp)
     }
 

@@ -62,7 +62,7 @@ enum ChatEnvironment {
         "SHELLSTAR_MOVE_WORDS", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
-        "SHELLSTAR_BROWSER_PATH",
+        "SHELLSTAR_BROWSER_PATH", BrowserWiring.qwenVariable,
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS", "SHELLSTAR_HOOK_PRINT",
         // And the proxy's from this app's own watch, or none.
@@ -153,13 +153,14 @@ struct ChatLaunch: Equatable, Sendable {
     /// `engine` is the chat's: what goes to it is the local model's, and passes around the chat's proxy.
     /// `switches`: Block Internet and Quiet. A chat that is to be blocked and cannot be is not started.
     /// `fence`: Keep to This Folder. A launch that does not say it starts nothing in a project whose chats are to be kept.
+    /// `terminal`: the chat is shown in its terminal, not in the Chat view.
     /// The words for the harness of a chat that moved from the Chat view to its terminal, one a line: its mode and
     /// effort there (see `ChatSurface.terminalWords`). The launcher script puts them after its own.
     static let moveWordsVariable = "SHELLSTAR_MOVE_WORDS"
 
     static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
                      engine: (any Engine)? = nil, switches: NetSwitches = NetSwitches(), words: [String] = [],
-                     fence: Fence.Word = .unsaid, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                     fence: Fence.Word = .unsaid, terminal: Bool = false, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         if fence == .unsaid, setup.kept(path) { throw Fence.Refused(errorDescription: "This chat was to be kept to its folder, and its start did not say so. Nothing was started.") }
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
@@ -172,20 +173,24 @@ struct ChatLaunch: Equatable, Sendable {
         let browsing = setup.browser(), hooking = setup.hooks()
         // Before the instructions, which tell the model of it, and the hooks, whose settings for Claude Code turn its own
         // sandbox off.
-        // The fence's words are of this start alone: `moveWords`, which the chat's next start has again, stay as they were
-        // given. Codex's sandbox must never be off in a chat that is not kept.
+        // The fence's words, and those of the person's trust in the folder, are of this start alone: `moveWords`, which the
+        // chat's next start has again, stay as they were given. Codex's sandbox must never be off in a chat that is not kept.
         var said = words, kept = false
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
             ask.offline = switches.blocked
             values[Fence.Ask.variable] = ask.words
-            said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil)
+            said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil, terminal: terminal)
             kept = true
+        } else if tool == "codex" {
+            said += CodexTrust.words(words, folder: path, kept: false, terminal: terminal) ?? []
         }
         guard said.allSatisfy(printable) else { throw LauncherError.invalid }
         if !said.isEmpty { values[moveWordsVariable] = said.joined(separator: "\n") }
         // The app's sockets stay within reach of a chat with Block Internet.
-        let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 })
+        let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
+                                                  folder: path, home: values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path,
+                                                  temporary: values["TMPDIR"])
         var pass: HermesBrowser.Pass?
         if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.
@@ -207,7 +212,8 @@ struct ChatLaunch: Equatable, Sendable {
         values.merge(setup.instructions(tool, path, values)) { $1 }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
-        let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine)
+        let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,
+                                         sealed: kept && Fence.harnesses[tool]?.offline == true)
         if let network { values.merge(network.environment()) { $1 } }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),

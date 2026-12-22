@@ -43,6 +43,7 @@ extension Tests {
         try await answersWidth(temp)
         try await answersParts(temp)
         try await answersMeant(temp)
+        try await answersProject(temp)
         try await answersNames(temp)
         try await answersForm(temp)
         try await answersLong(temp)
@@ -264,6 +265,55 @@ extension Tests {
         check(!reply.ok && reply.text.contains("action is list, new, select or close"), "Any other action is refused as ever: \(reply.text)")
     }
 
+    /// A page's name alone is the project's: a path of its server or a file in its folder, and never a site's.
+    static func answersProject(_ temp: URL) async throws {
+        let project = temp.appendingPathComponent("answers-pages"), docs = project.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        for (file, title) in [(project.appendingPathComponent("index.html"), "Front"), (docs.appendingPathComponent("guide.html"), "Guide"),
+                              (temp.appendingPathComponent("beside.html"), "Beside")] {
+            try Data("<!doctype html><title>\(title)</title><h1>\(title)</h1>".utf8).write(to: file)
+        }
+        let bench = try AnswersBench(project)
+        defer { bench.end() }
+        func open(_ url: String) async -> BrowserReply { await bench.send(.open, BrowserArguments(url: url)) }
+        var reply = await open("nowhere.html")
+        check(reply.error == .badRequest && reply.text.contains("There is no file \"nowhere.html\" in the project's folder")
+              && (bench.hub.questions[bench.chat.id] ?? []).isEmpty, "A page's name that is nowhere is said so, and the person is asked about no site: \(reply.text)")
+        reply = await open("../beside.html")
+        check(reply.error == .badRequest, "Nor does a way out of the project's folder open anything: \(reply.text)")
+        reply = await open("index.html")
+        check(reply.ok && reply.text.hasPrefix("Took \"index.html\" as ") && reply.text.contains("Page: Front — file://"), "The project's file opens by its name: \(reply.text)")
+        reply = await open("./docs/guide.html#top")
+        check(reply.ok && reply.text.contains("Page: Guide — file://") && reply.text.contains("guide.html#top"), "And by its way from the folder: \(reply.text)")
+
+        bench.server.put("/", title: "Home", "<h1>Home</h1>")
+        bench.server.put("/about.html", title: "About", "<h1>About</h1>")
+        await bench.open("/")
+        reply = await open("about.html")
+        check(reply.ok && reply.text.contains("Page: About — http://"), "With the server's page open, a page's name is one of the server's: \(reply.text)")
+        reply = await open("index.html")
+        check(reply.ok && reply.text.contains("Page: Front — file://"), "A page the server doesn't have is the project's file: \(reply.text)")
+        bench.server.put("/index.html", title: "Served", "<h1>Served</h1>")
+        await bench.open("/")
+        reply = await open("index.html")
+        check(reply.ok && reply.text.contains("Page: Served — http://"), "One that both have is the server's: \(reply.text)")
+        let tabs = bench.hub.records(bench.chat.id).count
+        await bench.open("/")
+        _ = await open("docs/guide.html")
+        reply = await bench.send(.tabs, BrowserArguments(url: "nowhere.html", action: "new"))
+        check(reply.error == .badRequest && bench.hub.records(bench.chat.id).count == tabs, "A tab for a page that is nowhere isn't made: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(url: "index.html", action: "new"))
+        check(reply.ok && reply.text.contains("Page: Front — file://"), "A new tab takes a page's name too: \(reply.text)")
+
+        let here = URL(string: "http://localhost:5173/a/b"), away = URL(string: "https://example.com/a")
+        func page(_ text: String, _ current: URL?) -> BrowserHub.ProjectPage? { BrowserHub.projectPage(text, project: project.path, on: current) }
+        let addresses = ["example.com/index.html", "localhost/a.html", "localhost:3000/a.html", "http://example.com/index.html", "/tmp/a.html", "~/a.html",
+                         "example.com", "docs.example.com", "README.md", "localhost", ""]
+        check(addresses.allSatisfy { page($0, nil) == nil && page($0, here) == nil }, "What starts with a host, a scheme or a slash stays an address")
+        check(page("devbox/a.html", nil) == nil && page("a b.html?x=1#y", here)?.server?.absoluteString == "http://localhost:5173/a%20b.html?x=1#y"
+              && page("a.html", away) == BrowserHub.ProjectPage(), "A folder that isn't there may be a computer; another site's page has no page of the project's")
+    }
+
     /// An element by its name on the page, and never another one than was named.
     static func answersNames(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
@@ -345,8 +395,10 @@ extension Tests {
             field("Province", "Trieste"), field("I agree", "true"), field("News", "false"), field("Large", "true"), field("Password", "orange-42"),
             field("Country", "Italy"), field("Born", "1990-04-01"), field("Email", "ana@example.test"),
         ]))
-        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
+        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: see whether what is not filled is wanted, then click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
               && reply.text.contains("textbox \"Password\" = \"••••\""), "A form is filled in one call, and a password is not repeated: \(reply.text)")
+        check(reply.text.contains("\nNot filled: textbox \"Postcode\" [e") && reply.text.components(separatedBy: "Not filled: ")[1].hasPrefix("textbox \"Postcode\" ["),
+              "What no field was given for is named, and a box that was turned off is not: \(reply.text)")
         let order = try await value("order.join()"), sent = try await value("o.textContent")
         check(order.hasPrefix("email,password,country,born,terms,news,plan") && order.hasSuffix("province") && sent.isEmpty,
               "Its fields are filled in the order they stand on the page, one that comes with another's value after it, and nothing is sent: \(order) \(sent)")
@@ -372,11 +424,32 @@ extension Tests {
         check(!reply.ok && reply.text.contains("are the same field") && reply.text.contains("nothing was filled"), "Two values for one field are not chosen between: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Austria"))
         check(reply.ok && reply.text.contains("Austria"), "One field is filled by its name too: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Country", waitFor: "Italy"))
+        let country = try await value("f.country.value")
+        check(!reply.ok && country == "Austria" && reply.text.contains("is a select, so it was not clicked. Choose in it with browser_fill"),
+              "A select is not clicked open, where no reply could show its list: \(reply.text)")
+        // A box that is off is named, inside the page's markers, and stays off.
+        await bench.open("/form")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "a@example.test"), field("Password", "x"), field("Postcode", "1000")]))
+        let ticked = try await value("f.terms.checked"), named = reply.text.range(of: ", checkbox \"I agree\" ["), shut = reply.text.range(of: "</untrusted-content>")
+        check(ticked == "false" && named != nil && shut != nil && named!.lowerBound < shut!.lowerBound && reply.text.contains("\nNot filled: combobox \"Country\" = \"Austria\" [e"),
+              "The terms, and the option nobody chose, are named when a form is filled without them, and not accepted for the agent: \(ticked) \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("I agree", "true"), field("Postcode", "1000"), field("Password", "x"), field("Email", "a@example.test"),
+                                                                 field("Country", "Austria"), field("Born", "1990-04-01")]))
+        check(reply.text.hasPrefix("Filled 6 fields. The form is not sent: click its button to send it.\n") && !reply.text.contains("Not filled"), "And nothing is said when nothing is left: \(reply.text)")
+        // One field filled alone: that the others can go in one call is said once a page, outside the page's text.
+        await bench.open("/form")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Email", text: "a@example.test"))
+        check(reply.text.contains("\nNot filled yet: textbox \"Password\" [e") && reply.text.contains(", combobox \"Country\" = \"Austria\" [e") && reply.text.contains(", checkbox \"I agree\" [e")
+              && reply.text.hasSuffix("</untrusted-content>\nbrowser_fill fills several in one call, boxes too, with fields: {\"name of a field\": \"its text\", \"name of a box\": true}."),
+              "What else the form has is named after its first field, and that the rest goes in one call: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Password", text: "x"))
+        check(!reply.text.contains("Not filled") && !reply.text.contains("one call"), "Once a page is enough: \(reply.text)")
         // The person takes over partway: the rest of the form is left.
         bench.hub.takeOver(bench.chat.id)
         reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "d@example.test")]))
         let email = try await value("f.email.value")
-        check(reply.error == .userControl && email == "c@example.test", "While the person has the browser no form is filled: \(reply.text)")
+        check(reply.error == .userControl && email == "a@example.test", "While the person has the browser no form is filled: \(reply.text)")
     }
 
     /// Pages with more on them than a small model reads at once: a long table, a long text.
@@ -390,8 +463,12 @@ extension Tests {
         let head = "<tr><th></th><th>Order</th><th>Customer</th><th></th></tr>"
         bench.server.put("/orders", title: "Orders", "<h1>Orders</h1><table>\(head)\(rows(1000 ..< 1500))</table><button>Export</button>")
         var text = await bench.open("/orders")
-        check(text.contains("#1004") && !text.contains("#1005") && text.contains("\n… 495 more rows of this table: find a word of one to get it with its controls\n- button \"Export\"")
-              && text.contains("Customer 1000") && text.count < 1500, "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
+        check(text.contains("\n#1000 | Customer 1000\n#1001 | Customer 1001\n") && text.contains("#1004") && !text.contains("#1005")
+              && text.contains("\n… 495 more rows of this table. In each row: checkbox \"Select\", button \"Edit\", button \"Delete\"\n- button \"Export\"") && text.count < 1000,
+              "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
+        check(!text.contains("- button \"Delete\"") && !text.contains("- link \"#1000\"") && AnswersBench.ref(text, "Export") == "e1"
+              && text.hasSuffix("</untrusted-content>\nThe table is long: its rows are listed as text, and not all of them. To act in a row, listed or not, use browser_click with the button's name and a word of the row as ref, for example Delete #17."),
+              "Its rows are text: no button of a row nobody asked for has a ref to take by mistake, and how to act in one is the app's word: \(text)")
         text = await bench.send(.find, BrowserArguments(text: "1200")).text
         check(text.contains("- link \"#1200\" [") && text.contains("\n  in the row \"#1200 Customer 1200\": checkbox \"Select\" [") && text.contains("button \"Delete\" [") && text.components(separatedBy: "in the row").count == 2,
               "A row is found by a word of it, with its controls: \(text)")
@@ -402,9 +479,22 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: refs.last ?? "none")).text
         check(text.contains("Gone: 4 controls (") && !text.contains("\n+ ") && !text.contains("New text"), "So is a row that goes, and no other row comes into its place as news: \(text)")
         text = await bench.send(.click, BrowserArguments(ref: "Delete #1002")).text
-        check(text.contains("Clicked: button \"Delete\"") && text.contains("Gone: ") && !text.contains("\n+ "), "Nor for one of those shown: \(text)")
+        check(text.contains("Clicked: button \"Delete\"") && text.contains("It stands beside: \"#1002 Customer 1002") && text.contains("Gone: ") && !text.contains("\n+ ") && !text.contains("New text"),
+              "Nor for one of those shown, and the reply says which one it was: \(text)")
+        // One that comes in at the top is news.
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("window.add = () => { const r = document.querySelector('table').insertRow(1); r.innerHTML = '<td></td><td>#1500</td><td>Newcomer</td>' }", in: .page)
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("document.querySelector('button:last-of-type'); [...document.querySelectorAll('button')].at(-1).onclick = window.add", in: .page)
+        text = await bench.send(.click, BrowserArguments(ref: "Export")).text
+        check(text.contains("New text: #1500 | Newcomer"), "A new row at the top is told: \(text)")
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("[...document.querySelectorAll('button')].at(-1).onclick = null", in: .page)
         text = await bench.send(.click, BrowserArguments(ref: "Edit #1300")).text
         check(text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("New text"), "A row that was never listed is reached by its name: \(text)")
+        // find takes the same words as a click does, and gives that one button with its row.
+        text = await bench.send(.find, BrowserArguments(text: "Delete #1450")).text
+        check(text.components(separatedBy: "\n- ").count == 2 && text.contains("- button \"Delete\" [") && text.contains("beside \"#1450 Customer 1450\"") && text.contains("in the row \"#1450"),
+              "find knows a button by its name and a word of its row: \(text)")
+        text = await bench.send(.find, BrowserArguments(text: "Delete #9999")).text
+        check(text.hasPrefix("Nothing on the page matches text \"Delete #9999\"."), "And not one that is not there: \(text.prefix(120))")
         // One of twenty found by name, acted on by its ref: its row was not listed, and only the change in it is told.
         text = await bench.send(.find, BrowserArguments(role: "button", name: "Edit")).text
         text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(text, "beside \"#1011 "))).text
@@ -415,7 +505,7 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: "Export")).text
         check(text.contains("Nothing changed on the page."), "Rows that are known and not shown are not told as gone: \(text)")
         text = await bench.send(.snapshot).text
-        check(text.contains("more rows of this table") && text.contains("beside \"#1003 Customer 1003") && text.contains("- button \"Export\""),
+        check(text.contains("more rows of this table") && text.contains("beside \"#1011 Customer 1011") && text.contains("- button \"Export\"") && text.contains("for example Delete #17"),
               "Without its text, a snapshot tells the buttons of one name apart by their rows: \(text)")
         text = await bench.send(.find, BrowserArguments(role: "row", name: "1400")).text
         check(text.contains("- row \"") && text.contains("#1400") && text.contains("\n  with checkbox \"Select\" ["), "A row is an element to find: \(text)")
@@ -434,8 +524,13 @@ extension Tests {
             "<h2>\(name)</h2>" + (0 ..< 16).map { "<p>\(name) \($0) \(filler)</p>" }.joined() + (name == "Refunds" ? "<p>It takes 9 working days and goes back to the card.</p>" : "")
         }.joined()
         bench.server.put("/docs", title: "Docs", "<a href='/'>Home</a><h1>Docs</h1>" + parts)
+        await bench.open("/docs")
+        text = await bench.send(.snapshot).text
+        check(!text.contains("## Refunds") && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it."),
+              "A snapshot of a long page's controls says that it has text: \(text)")
         text = await bench.open("/docs")
-        check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support", "… text left out: browser_text reads it, with find the part you need"].allSatisfy(text.contains) && text.count < BrowserHub.sightBudget + 200,
+        check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support"].allSatisfy(text.contains)
+              && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it.") && text.count < BrowserHub.sightBudget + 200,
               "A long text gives its headings, and how to read it: \(text)")
         text = await bench.send(.text, BrowserArguments(find: "working days")).text
         check(text.contains("Refunds\n…\nIt takes 9 working days") && text.count < 400, "find gives the line under its heading: \(text)")

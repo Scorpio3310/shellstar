@@ -88,13 +88,16 @@ enum SettingsCatalog {
         SettingsSection(pane: .general, title: "Startup", footer: "In the Terminal menu, press comma to come back to the window."),
         SettingsSection(pane: .general, title: "Appearance"),
         SettingsSection(pane: .general, title: "Menu Bar", footer: "Without it, closing the window ends the chats and quits \(appName)."),
+        SettingsSection(pane: .general, title: ShortcutRow.text.section),
         SettingsSection(pane: .engine, title: "Engine", footer: "Each engine keeps its own model for each project."),
         SettingsSection(pane: .engine, title: "Custom Endpoint",
                         footer: "An address on another computer asks first: chats on it leave this Mac."),
         // No heading over the first rows, and no footer under Waiting Chats, which would say of Notice Stuck Chats what is
-        // true of notifications only (the notifications row's help says it): so the pane fits its window.
+        // true of notifications only (the notifications row's help says it).
         SettingsSection(pane: .chats, title: "Chats"),
         SettingsSection(pane: .chats, title: "Waiting Chats"),
+        SettingsSection(pane: .chats, title: "Undo"),
+        SettingsSection(pane: .chats, title: "Search"),
         SettingsSection(pane: .chats, title: "Network", footer: "For chats in \(appName)'s window, not those in Terminal."),
         SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
         SettingsSection(pane: .harnesses, title: "New Projects", footer: "The Terminal menu uses the same choice."),
@@ -115,9 +118,9 @@ enum SettingsCatalog {
 
     /// A line at the foot of a pane, for what is chosen elsewhere.
     static let hints: [SettingsPane: String] = [
-        .engine: "For one project: the Engine row in its details, the first row, above the harness.",
+        .engine: "For one project: the names in the field on its page.",
         .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
-        .harnesses: "For one project: its Harness row, and Project › Launch Options…",
+        .harnesses: "For one project: the names in the field on its page, and Project › Launch Options…",
     ]
 
     /// Every row, in the order of its pane.
@@ -136,10 +139,11 @@ enum SettingsCatalog {
                     detail: "Shows chats at work. Closing the window then keeps them running.",
                     help: "Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.",
                     keywords: ["Dock", "status item", "background", "close window", "quit"]),
+        ShortcutRow.text,
 
         SettingText(id: Store.engine, pane: .engine, section: "Engine", title: "Default Engine",
                     detail: "What runs the models of a new project. A project can choose its own.",
-                    help: "oMLX, Ollama, or a server at an address of your choice. A project runs on this engine until you choose another in its Engine row. The Terminal menu uses the same choice.",
+                    help: "oMLX, Ollama, or a server at an address of your choice. A project runs on this engine until you choose another on its page. The Terminal menu uses the same choice.",
                     keywords: ["oMLX", "Ollama", "llama-server", "LM Studio", "server", "backend", "inference", "provider"]),
         SettingText(id: Store.turns, pane: .engine, section: "Engine", title: "Chats Take Turns",
                     detail: "Chats on this engine answer one after another: two at once are slower.",
@@ -174,6 +178,11 @@ enum SettingsCatalog {
                     detail: "A notification when a chat you aren't looking at needs you.",
                     help: "Shows a notification when the harness asks for permission, has a question, has finished, has stopped with an error or may be stuck in a chat that you are not looking at, and when the engine of a running chat stops responding or the Mac's memory is critical while chats run. The mark in the sidebar and the number on the Dock icon show either way.",
                     keywords: ["alert", "banner", "bell", "badge", "Dock", "permission", "error", "stopped", "oMLX", "Ollama", "engine", "memory"]),
+        UndoCopiesLine.words,
+        SettingText(id: "search-inside-chats", pane: .chats, section: "Search", title: "Search Inside Chats",
+                    detail: "Keeps an index of what was said, on this Mac only.",
+                    help: "The sidebar's search then finds words in the chats of your projects too, in every harness but OpenClaw. The index is a second copy of what you and the models wrote, which only your account can read. What looks like a key is left out, and so are tools' output and thinking. A chat that goes from its harness's records goes from the index. Delete Index… removes all of it and switches this off.",
+                    keywords: ["find", "index", "said", "words", "full text", "conversation", "delete", "remove", "privacy", "disk"]),
         SettingText(id: "network-watch", pane: .chats, section: "Network", title: "Watch Network Traffic",
                     detail: "Shows where each new chat's programs connect, and how much they send.",
                     help: "Each new chat in this window gets a proxy of its own on this Mac, which sees the host each of its programs connects to, which program it was, and the bytes each way. It never sees inside an encrypted connection. Connections that go around the proxy, such as those to the local model, are seen too. Chats that run keep what they started with.",
@@ -182,13 +191,13 @@ enum SettingsCatalog {
                     detail: "Keeps hosts, bytes and times for 30 days. Never contents.",
                     help: "Keeps each watched chat's connections on this Mac: its project, harness, model and engine, and for each connection the host, address, port, programs, cause, bytes and times. Never what was sent or received, no headers and no paths. Connections are kept 30 days and day totals 12 months, in at most 50 MB. Clear… removes all of it; running chats go on being watched.",
                     keywords: ["history", "log", "record", "privacy", "disk", "network.sqlite", "clear", "delete", "remove", "wipe"]),
-        SettingText(id: "network-quiet", pane: .chats, section: "Network", title: "Start New Chats Quiet",
-                    detail: "New chats ask their harness not to send telemetry or seek updates.",
-                    help: "New chats start with Quiet: the harness is told, through its own switches, not to send telemetry and not to look for updates, where it has such switches. No file of the harness's is changed. Each chat's Network tab switches it, which starts the chat again. It is for chats in this window: one that opens in Terminal starts without it.",
-                    keywords: ["telemetry", "updates", "analytics", "privacy", "quiet", "opt out"]),
+        SettingText(id: "network-quiet", pane: .chats, section: "Network", title: "Skip Statistics and Updates",
+                    detail: "New chats ask their harness not to send statistics or seek updates.",
+                    help: "The harness of a new chat is told, through its own switches, not to send usage statistics and not to look for updates, where it has such switches. No file of the harness's is changed. Each chat's Network page switches it, from the next message on. It is for chats in this window: one that opens in Terminal starts without it.",
+                    keywords: ["telemetry", "statistics", "updates", "analytics", "privacy", "quiet", "opt out"]),
         SettingText(id: "network-block", pane: .chats, section: "Network", title: "Block Internet in New Chats",
                     detail: "What new chats run reaches only this Mac and the local model.",
-                    help: "New chats start with Block Internet: the harness and the programs it starts reach only this Mac and the chat's local model, and every other connection of theirs is refused at once. Each chat's Network tab switches it, which starts the chat again. Hermes Agent runs its tools outside the chat, so they are not covered. A chat in Terminal can't be blocked: with Open Chats In set to Terminal, no new chat starts while this is on.",
+                    help: "New chats start with Block Internet: the harness and the programs it starts reach only this Mac and the chat's local model, and every other connection of theirs is refused at once. Each chat's Network page switches it, from the next message on. Hermes Agent runs its tools outside the chat, so they are not covered. A chat in Terminal can't be blocked: with Open Chats In set to Terminal, no new chat starts while this is on.",
                     keywords: ["offline", "block", "internet", "sandbox", "air gap", "privacy", "firewall"]),
 
         SettingText(id: "font-family", pane: .terminal, section: "Text", title: "Font",
@@ -202,7 +211,7 @@ enum SettingsCatalog {
 
         SettingText(id: "harness", pane: .harnesses, section: "New Projects", title: "Default Harness",
                     detail: "What a new project starts with. A project can choose its own.",
-                    help: "What a project starts with until you choose a harness for it. A project's own choice is in its Harness row.",
+                    help: "What a project starts with until you choose a harness for it. A project's own choice is on its page.",
                     keywords: ["Claude Code", "Codex", "OpenCode", "tool", "agent"]),
         SettingText(id: "harness-updates", pane: .harnesses, section: "Updates", title: "Check for Harness Updates",
                     detail: "Once a day, asks npm if your harness has a newer version.",
@@ -274,7 +283,7 @@ enum SettingsCatalog {
                     keywords: ["config", "files", "SHELLSTAR_CONFIG_DIR", "Finder", "path"]),
         SettingText(id: "reset", pane: .about, section: "Settings", title: "Reset to Defaults",
                     detail: "Every choice here back as it was at first. Projects and sites stay.",
-                    help: "The choices in \(resetPanes) go back to how they were at first, and so does Update Channel. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
+                    help: "The choices in \(resetPanes) go back to how they were at first, and so does Update Channel. The index of Search Inside Chats is deleted. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
                     keywords: ["defaults", "restore", "factory"]),
     ]
 

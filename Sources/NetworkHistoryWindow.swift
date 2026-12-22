@@ -192,7 +192,7 @@ struct NetworkHistorySums: Equatable {
     /// The word a cause adds after its kind: the harness's errand, the tool's or MCP server's name, the command's program.
     static func word(_ cause: NetCause) -> String? {
         switch cause {
-        case .harness(let what): what
+        case .harness(let what): what.map { NetCause.said($0).lowercased() }
         case .tool(let name), .mcp(let name): name
         case .command(let words): words.split(separator: " ").first.map(String.init)
         case .model, .unknown: nil
@@ -202,11 +202,11 @@ struct NetworkHistorySums: Equatable {
         switch kind {
         // The models on this Mac have a line of their own.
         case .model: NetCause.modelElsewhere
-        case .harness: "Harness"
-        case .tool: "Tool"
-        case .command: "Command"
-        case .mcp: "MCP"
-        case .unknown: "Unknown"
+        case .harness: "The harness itself"
+        case .tool: "Tools"
+        case .command: "Commands"
+        case .mcp: "MCP servers"
+        case .unknown: "Reason not known"
         }
     }
 }
@@ -294,7 +294,7 @@ struct NetworkHistorySums: Equatable {
         }
         parts.append(period.words)
         if chat == nil { parts.append(sums.chats == 1 ? "1 chat" : "\(sums.chats) chats") }
-        parts.append(sums.hosts == 1 ? "1 host" : "\(sums.hosts) hosts")
+        parts.append(sums.hosts == 1 ? "1 site" : "\(sums.hosts) sites")
         parts.append(NetBytes.both(sent: sums.sent, received: sums.received) + " online")
         return parts.joined(separator: " · ")
     }

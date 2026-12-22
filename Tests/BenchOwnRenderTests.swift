@@ -4,7 +4,7 @@ import SwiftUI
 /// The pictures of the benchmark of the person's own tasks, with made-up data: SHELLSTAR_RENDER_ONLY=benchown draws these
 /// alone. Menus are not among them, as macOS does not draw them off screen.
 extension Tests {
-    static func renderBenchOwn(_ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+    static func renderBenchOwn(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
         func draw(_ name: String, width: CGFloat? = 460, _ view: some View) throws {
             let whole = view.frame(width: width).padding(24)
                 .background(ChatColumn.tone(NSColor(white: 0.945, alpha: 1), NSColor(white: 0.075, alpha: 1))).environment(\.appearsActive, true)
@@ -60,6 +60,33 @@ extension Tests {
         try draw("new-sheet-not-kept", width: nil, sheet(phase: .refused(offline)))
         try draw("new-not-kept-output", card(.refused(offline)))
         try draw("new-tasks-empty", list(.init(), height: 90))
+        // The menu where it stands, under a reply.
+        let chat = OpenChat.still(folder: "/p/coffee-store", model: large, phase: .running), talk = ChatSessionController(harness: "claude", folder: "/p/coffee-store", model: large) { _ in FakeChatEngine() }
+        talk.load(ChatHistory(turns: [ChatTurn(id: "t", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Fix it")))], stop: .endTurn, began: Date(timeIntervalSince1970: 1_797_863_520), ended: Date(timeIntervalSince1970: 1_797_863_561))]))
+        try draw("new-footer", ChatReplyFooter(conversation: talk, turn: "t", words: "Done.", shown: true, more: ChatKeepMenu(state: state, chat: chat, conversation: talk, turn: "t")))
+        // In the window: My Tasks chosen, a result of four tasks, and one tried again.
+        let archive = BenchArchive(folder: fm.temporaryDirectory.appendingPathComponent("own-render-" + UUID().uuidString)), core = benchSample()
+        let coordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: archive)
+        coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": "/opt/homebrew/bin/node"]) }
+        let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: BenchSuite.available(in: URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Benchmark/Suites")),
+                                     state: state, own: BenchOwn(archive.folder.appendingPathComponent("tasks")))
+        model.model = large
+        model.listing = .init(tasks: tasks + [task("own-3", "Sort the orders by date", -5), task("own-4", "Say why a card was refused", -9)])
+        model.suiteChoice = .own
+        try draw("window-setup", width: 620, BenchSetupView(model: model).frame(height: 1_010))
+        var four = core
+        four.suite = .init(id: "own", version: 1, title: "My Tasks", tasks: ["own-1", "own-2", "own-3", "own-4"])
+        four.runs = core.runs.compactMap { run in
+            guard let number = Int(run.task.dropFirst()), number <= 4 else { return nil }
+            var run = run
+            run.task = "own-\(number)"
+            return run
+        }
+        try draw("window-result", width: 900, BenchResultView(result: four, tasks: model.tasks, origins: OwnNote.origins(model.listing.tasks)).frame(height: 620))
+        try draw("new-again", width: 540, VStack(alignment: .leading, spacing: 16) {
+            Text("Round the total to cents").font(.title2.bold())
+            OwnTrialView(phase: .refused(blind.again), again: true)
+        }.padding(18).background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous)))
         try draw("new-tasks-broken", list(.init(tasks: [tasks[0]], broken: [.init(id: "own-3", title: "Sort by name", why: "Some of its files are missing.")]), height: 150))
     }
 }

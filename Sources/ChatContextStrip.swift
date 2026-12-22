@@ -52,10 +52,12 @@ enum ChatSummary {
     /// At most this many characters of the last reply, and this many files by name.
     static let replyLength = 1_500, fileCount = 12
 
-    static func text(turns: [ChatTurn], plan: [ChatTodo]?, files: [String], title: String, harness: String) -> String {
+    /// `opening`: another first sentence, for a chat that goes on elsewhere. `copied`: what to say of the files instead.
+    static func text(turns: [ChatTurn], plan: [ChatTodo]?, files: [String], title: String, harness: String,
+                     opening: String? = nil, copied: String? = nil) -> String {
         var parts: [String] = []
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        parts.append("This goes on from an earlier \(harness) conversation in this folder" + (name.isEmpty ? "" : ", “\(name)”")
+        parts.append(opening ?? "This goes on from an earlier \(harness) conversation in this folder" + (name.isEmpty ? "" : ", “\(name)”")
                      + ", whose context was nearly full. What it came to:")
         // The person's own messages, but for the harness's commands.
         let said = turns.flatMap { $0.items.filter { $0.parent == nil } }.compactMap { item -> String? in
@@ -76,9 +78,10 @@ enum ChatSummary {
                 return "- \(mark) " + line(todo.text)
             }).joined(separator: "\n"))
         }
-        if !files.isEmpty {
-            let named = files.prefix(fileCount).joined(separator: ", ")
-            parts.append("Files changed: " + named + (files.count > fileCount ? ", and \(files.count - fileCount) more" : "") + ".")
+        if let copied {
+            parts.append(copied)
+        } else if !files.isEmpty {
+            parts.append("Files changed: \(list(files)).")
         }
         let replies = turns.flatMap { $0.items.filter { $0.parent == nil } }.compactMap { item -> String? in
             guard case .assistant(let text) = item.content else { return nil }
@@ -93,6 +96,10 @@ enum ChatSummary {
         return parts.joined(separator: "\n\n")
     }
 
+    /// Files by name, the first few.
+    static func list(_ files: [String]) -> String {
+        files.prefix(fileCount).joined(separator: ", ") + (files.count > fileCount ? ", and \(files.count - fileCount) more" : "")
+    }
     /// A message on one line, its runs of white space as one space.
     private static func line(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")

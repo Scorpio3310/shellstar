@@ -111,6 +111,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     struct Actions {
         /// Brings the window forward, and shows a chat in it when one is named.
         var show: (OpenChat.ID?) -> Void = { _ in }
+        var newChat: () -> Void = {}
         var openFolder: () -> Void = {}
         var settings: () -> Void = {}
         var quit: () -> Void = {}
@@ -256,6 +257,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
         }
         items.append(.separator())
         items.append(command("Show \(appName)", #selector(showWindow(_:))))
+        items.append(command(Command.newChat.title, #selector(newChat(_:))))
         items.append(command(Command.openFolder.title, #selector(openFolder(_:))))
         items.append(.separator())
         items.append(command(Command.settings.title, #selector(openSettings(_:))))
@@ -301,6 +303,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
     }
     @objc private func showChat(_ sender: NSMenuItem) { actions.show(sender.representedObject as? OpenChat.ID) }
     @objc private func showWindow(_ sender: NSMenuItem) { actions.show(nil) }
+    /// One without a project: from the menu bar no project is the one meant.
+    @objc private func newChat(_ sender: NSMenuItem) { actions.newChat() }
     @objc private func openFolder(_ sender: NSMenuItem) { actions.openFolder() }
     @objc private func openSettings(_ sender: NSMenuItem) { actions.settings() }
     @objc private func quit(_ sender: NSMenuItem) { actions.quit() }

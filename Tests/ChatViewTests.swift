@@ -168,6 +168,7 @@ extension Tests {
             case .notice: "notice"
             case .compaction: "compaction"
             case .changes(_, let files): "changes \(files.count)"
+            case .check: "check"
             case .proposal: "proposal"
             case .planned: "planned"
             case .footer: "footer"
@@ -231,12 +232,7 @@ extension Tests {
 
     static func chatViewWords() {
         let claude = OpenChat.still(folder: "/p", model: large, tool: "claude", phase: .running), other = OpenChat.still(folder: "/p", model: large, tool: "openclaw", phase: .running)
-        check(ChatSurfacePicker.fit(claude, room: 520) == .words && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width) == .words
-              && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.width - 1) == .symbols
-              && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth) == .symbols
-              && ChatSurfacePicker.fit(claude, room: ChatSurfacePicker.compactWidth - 1) == nil && ChatSurfacePicker.fit(claude, room: nil) == nil
-              && ChatSurfacePicker.fit(other, room: 520) == nil,
-              "Chat | Terminal is in words in a wide toolbar, in symbols in a narrower one, and gone where there is no room for it, or for a harness without a Chat view")
+        check(ChatSurfacePicker.offered(claude) && !ChatSurfacePicker.offered(other), "A harness without a Chat view has no Chat | Terminal")
         let chat = cartTranscript(CartScript().claude)
         func call(_ id: String, _ transcript: ChatTranscript = chat) -> ChatToolCall {
             guard case .tool(let call)? = transcript.item(id)?.content else { fatalError("FAILED: no call \(id)") }

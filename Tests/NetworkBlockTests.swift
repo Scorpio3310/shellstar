@@ -328,15 +328,17 @@ extension Tests {
         check(await until { screen(chat).contains("RAN:new:claude:-:open:loud") } && !hub.blocked.contains(chat.id) && !hub.quiet.contains(chat.id),
               "A new chat starts with neither, as the settings for new chats say")
         let first = number(folder, "pid")
+        // Its conversation, as Claude Code says it.
+        chat.note(session: "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a74")
         hub.change(chat.id, blocked: true, quiet: true)
         await picker.settled()
-        check(await until { screen(chat).contains("RAN:continue:claude:-:blocked:quiet") } && picker.terminals.chats.count == 1
-              && hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id) && chat.mode == .continue && picker.notice.isEmpty,
+        check(await until { screen(chat).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a74:blocked:quiet") } && picker.terminals.chats.count == 1
+              && hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id) && chat.mode == .resume && picker.notice.isEmpty,
               "Switching both on ends the chat's program and goes on with its conversation in the same row, inside the sandbox and quiet")
         check(await until { gone(first) }, "The program that ran without them has ended")
         hub.change(chat.id, blocked: false, quiet: true)
         await picker.settled()
-        check(await until { screen(chat).contains("RAN:continue:claude:-:open:quiet") } && !hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id),
+        check(await until { screen(chat).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a74:open:quiet") } && !hub.blocked.contains(chat.id) && hub.quiet.contains(chat.id),
               "Switching Block Internet off starts it again outside the sandbox, still quiet")
 
         // A harness that can't go on with the same conversation starts a new one, and the window says so.

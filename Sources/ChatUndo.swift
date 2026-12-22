@@ -16,6 +16,8 @@ final class ChatUndo {
     let folder: String
     /// The chat's name, for another chat's sheet: "*Fix the header* worked here at the same time".
     @ObservationIgnored var name: () -> String = { "Another chat" }
+    /// The files of a turn are as they were before it.
+    @ObservationIgnored var undone: @MainActor () -> Void = {}
     /// The conversation's id. The turns kept so far are the conversation's from the moment it has one.
     @ObservationIgnored var session: String? { didSet { if let session, session != oldValue { adopt(session) } } }
 
@@ -35,7 +37,7 @@ final class ChatUndo {
 
     @ObservationIgnored private let keeper: UndoKeeper
     @ObservationIgnored private let chat = UUID().uuidString
-    @ObservationIgnored private lazy var store = keeper.store(folder)
+    @ObservationIgnored private(set) lazy var store = keeper.store(folder)
     /// The message whose turn has not ended, since when, when it had gone, and whether its turn has begun.
     @ObservationIgnored private var going: (ticket: UndoTicket, at: Date, sent: Date?, began: Bool)?
     /// The messages that wait for that one to go, so that none overtakes it.
@@ -46,7 +48,7 @@ final class ChatUndo {
     /// A turn that no message began.
     @ObservationIgnored private var unasked: (ticket: UndoTicket, at: Date)?
     /// The answers for the turns that ended while the chat is open, and who waits for the ones to come.
-    @ObservationIgnored private var answers: [String: Answer] = [:]
+    private var answers: [String: Answer] = [:]
     @ObservationIgnored private var waiters: [String: [CheckedContinuation<Answer, Never>]] = [:]
     @ObservationIgnored private var ending = Set<String>()
     /// The turns of the chat as it last showed them, by which the kept ones are found.
@@ -256,6 +258,8 @@ final class ChatUndo {
         if let turn = turns[id] { return .success(turn) }
         return answers[id] ?? .failure(.gone)
     }
+    /// It has ended in this run of the app, and its pictures are the same.
+    func unchanged(_ id: String) -> Bool { if case .success(nil)? = answers[id] { true } else { false } }
     /// Every file the turn changed, however many.
     func files(of id: String) async -> Result<[UndoFile], UndoReason> {
         guard let turn = turns[id] else { return .failure(.gone) }
@@ -306,20 +310,38 @@ final class ChatUndo {
         return await body()
     }
 
-    /// Undo on a turn's card. It is done at once when every file is one the harness said it edited and nothing else is
-    /// to be known; else the sheet asks. `said` are the files the harness said it edited in it.
-    func undo(_ id: String, said: [String]) async {
+    /// Undo on a turn's card. It is done at once when the harness said all that was changed and nothing else is to be
+    /// known; else the sheet asks, also when a file the harness edited is not as its edits leave it. `edits` are what the
+    /// harness said it changed in the turn, one after another (`edits(_:)`).
+    func undo(_ id: String, edits: [DiffModel]) async {
         guard working == nil, !busy, let turn = turns[id] else { return }
         refused[id] = nil
+        let said = Array(Set(edits.flatMap { [$0.path, $0.oldPath].compactMap(\.self) })).sorted()
         await work(id) {
             switch await store.plan(turn.id, said: said) {
             case .failure(let reason): refused[id] = reason.words
-            case .success(let plan):
+            case .success(var plan):
+                if !plan.files(.said).isEmpty {
+                    // What can't be looked at is not sure.
+                    let texts = (try? await store.texts(turn.id, said).get()) ?? UndoTexts()
+                    plan.doubt(but: await Self.explained(edits, texts), folds: texts.folds)
+                }
                 if plan.files.isEmpty { refused[id] = Self.nothing } else if plan.asks { asking = ChatUndoAsk(id: id, said: said, plan: plan) } else { await make(id, said, plan.ticked) }
             }
         }
     }
     static let nothing = "Its files are as they were before it already."
+    /// Goes through the edits beside the window's work.
+    @concurrent nonisolated private static func explained(_ edits: [DiffModel], _ texts: UndoTexts) async -> Set<UndoPath> {
+        UndoEdits.explained(edits, texts)
+    }
+    /// What a harness said it changed in a turn, edit by edit; the turn's changes as a whole, as Codex says them too, only
+    /// where no edit says them. An edit that was refused or stopped changed nothing.
+    nonisolated static func edits(_ turn: ChatTurn) -> [DiffModel] {
+        let edits = turn.items.flatMap { item -> [DiffModel] in if case .tool(let call) = item.content, call.status == .done { call.diffs } else { [] } }
+        let said = Set(edits.flatMap { [$0.path, $0.oldPath].compactMap(\.self) })
+        return edits + turn.diffs.filter { !said.contains($0.path) }
+    }
     /// Undo in the sheet: the files that are ticked.
     func confirm(_ only: Set<UndoPath>) async {
         guard working == nil, !busy, let ask = asking else { return }
@@ -334,7 +356,10 @@ final class ChatUndo {
             refused[id] = reason.words
         case .success(let outcome):
             put(outcome.turn)
-            if !outcome.done.isEmpty { keeper.company.changed(store.folder, chat: chat, name: name()) }
+            if !outcome.done.isEmpty {
+                keeper.company.changed(store.folder, chat: chat, name: name())
+                undone()
+            }
             // What could not be put back is said in the sheet, which opens for it.
             if outcome.failed.isEmpty { asking = nil } else {
                 asking = ChatUndoAsk(id: id, said: said, plan: asking?.plan ?? UndoPlan(turn: turn, files: turn.files), failed: outcome.failed, done: outcome.done.count)

@@ -82,6 +82,11 @@ struct KeptChat: Codable, Equatable, Sendable {
     var mode: String? = nil
     /// What its column showed that the harness's records may not keep: a reply stopped part way, an error.
     var turns: [KeptTurn]? = nil
+    /// Block Internet and Quiet, where the chat has them of its own (`OwnSwitches`). Nil: as Settings says for new chats.
+    var blocked: Bool? = nil
+    var quiet: Bool? = nil
+    /// Keep to This Folder, switched on for this chat alone. Nil: as its project says.
+    var kept: Bool? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -153,6 +158,34 @@ private struct ViewChatEntry: Decodable {
         }
         if let model = chat?.model, !model.isEmpty, !printable(model) || model.hasPrefix("-") || model.count > 300 { chat?.model = nil }
     }
+}
+
+/// Block Internet and Quiet as a chat has them of its own: with one it ran with, or that the person switched for it. Nil
+/// for one that nothing was said of, which starts as Settings says for new chats. And Keep to This Folder, where the person
+/// switched it on for this chat alone: only that is kept, as a chat it was switched off for goes back to what its project
+/// says, the stricter way.
+struct OwnSwitches: Codable, Equatable, Sendable {
+    var blocked: Bool? = nil
+    var quiet: Bool? = nil
+    var kept: Bool? = nil
+    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil }
+    /// With what is not said taken from `other`.
+    func filled(_ other: NetSwitches) -> NetSwitches { NetSwitches(blocked: blocked ?? other.blocked, quiet: quiet ?? other.quiet) }
+}
+
+/// The app's record of one conversation's own switches, by which it has them again wherever it is opened: from its row, from
+/// the project's list, in its terminal or in the Chat view. In `chat-switches.json`.
+struct ChatSwitches: Codable, Equatable, Sendable {
+    var harness: String
+    /// The conversation, by its harness's own name for it.
+    var session: String
+    var folder: String
+    var own: OwnSwitches
+    var time: Date
+
+    var sound: Bool { Harness.valid(harness) && KeptChat.named(session) && folder.hasPrefix("/") && printable(folder) && !own.isEmpty }
+    static func key(_ harness: String, _ session: String) -> String { harness + "\u{0}" + session }
+    var key: String { Self.key(harness, session) }
 }
 
 /// Whether a harness still has a conversation that the record has, as its records say it.
@@ -257,12 +290,21 @@ struct Store {
     static let chatsRead = 32 << 20
     /// The Chat view's conversations, newest first. See `ViewChat`.
     static let viewChats = "chat-view-chats.json"
+    /// What is being written on the projects' pages. See `KeptDraft`.
+    static let drafts = "project-drafts.json"
     /// A record that could not be read, put aside rather than written over.
     static let viewChatsUnread = "chat-view-chats-unread.json"
     /// No more of them than this are kept, the newest: a few hundred bytes each.
     static let mostViewChats = 400
     /// The most bytes of the record that are read, well above what the most of them take.
     static let viewChatsRead = 4 << 20
+    /// The conversations' own Block Internet and Quiet, newest first. See `ChatSwitches`.
+    static let chatSwitches = "chat-switches.json"
+    /// A record that could not be read, put aside. While it is there, a conversation the record does not have starts with
+    /// Block Internet: it may have been one that was to be kept off the internet.
+    static let chatSwitchesUnread = "chat-switches-unread.json"
+    /// No more of them than this are kept, the newest: a hundred bytes and some each.
+    static let mostChatSwitches = 5_000
     /// Which facts the status bar shows, and in what order. See `statusItems`.
     static let statusItems = "status-bar-items"
     /// Whether GitHub is asked once a day for a newer Shellstar: `on` or `off`, as the other switches are.
@@ -311,7 +353,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", Store.turns,
-          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence, ProjectChecks.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -393,6 +435,14 @@ struct Store {
     func setTurnless(_ engines: Set<EngineKind>) throws {
         try locked { try write(EngineKind.allCases.filter(engines.contains).map { $0.rawValue + "\n" }.joined(), Store.turns) }
     }
+    /// Whether copies of what each turn changed are kept, by which it can be undone: Keep Copies for Undo. They are,
+    /// unless the file says off.
+    var undoKept: Bool {
+        ((try? read("undo-copies")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setUndoKept(_ on: Bool) throws {
+        try locked { try write(on ? "on\n" : "off\n", "undo-copies") }
+    }
     /// The size of the text in the built-in terminal, in points.
     var fontSize: Int {
         Int(((try? read("font-size")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
@@ -436,6 +486,15 @@ struct Store {
     func setMenuBar(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "menu-bar") }
     }
+    /// The shortcut for a new chat from any app. None without the file, or with one the app could not have written.
+    var shortcut: QuickShortcut? { QuickShortcut(written: (try? read("shortcut")) ?? "") }
+    func setShortcut(_ shortcut: QuickShortcut?) throws {
+        // None stays no file: nothing is made for it.
+        guard shortcut != nil || fm.fileExists(atPath: file("shortcut").path) else { return }
+        try locked {
+            if let shortcut { try write(shortcut.written + "\n", "shortcut") } else { try fm.removeItem(at: file("shortcut")) }
+        }
+    }
     /// Whether the chats that are open when the app quits are listed again at its next start. They are,
     /// unless the file says off.
     var restoresChats: Bool {
@@ -445,7 +504,7 @@ struct Store {
         try locked {
             try write(on ? "on\n" : "off\n", "restore-chats")
             // What was kept until now is not offered when this is turned on again some day.
-            if !on { try? fm.removeItem(at: file(Store.chats)) }
+            if !on { for name in [Store.chats, Store.drafts] { try? fm.removeItem(at: file(name)) } }
         }
     }
     /// The chats that were open, in the order of their rows. Each entry that the launcher could not have written is
@@ -469,6 +528,32 @@ struct Store {
             return chat.sound ? chat : nil
         }
         return Array(chats.prefix(Store.mostChats))
+    }
+    /// What was being written on the projects' pages when the app quit. A file the app could not have written counts as
+    /// nothing.
+    func drafts() -> [KeptDraft] {
+        let url = file(Store.drafts)
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Store.chatsRead,
+              let data = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([KeptDraft].self, from: data) else { return [] }
+        return Array(list.filter(\.sound).prefix(KeptDraft.most))
+    }
+    /// Writes the list, within `chatsWritten` bytes: the longest go first until it fits.
+    func keep(drafts list: [KeptDraft]) throws {
+        guard list.allSatisfy(\.sound) else { throw LauncherError.invalid }
+        try locked {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            var list = Array(list.prefix(KeptDraft.most)), data = try encoder.encode(list)
+            while data.count > Store.chatsWritten, let longest = list.indices.max(by: { list[$0].composer.draft.text.utf8.count < list[$1].composer.draft.text.utf8.count }) {
+                list.remove(at: longest)
+                data = try encoder.encode(list)
+            }
+            guard !list.isEmpty else {
+                if fm.fileExists(atPath: file(Store.drafts).path) { try fm.removeItem(at: file(Store.drafts)) }
+                return
+            }
+            try data.write(to: file(Store.drafts), options: .atomic)
+        }
     }
     /// The Chat view's conversations, newest first. Each entry the app could not have written is passed over; a file that
     /// cannot be read at all counts as none, and is put aside (`viewChatsUnread`) rather than written over.
@@ -502,6 +587,49 @@ struct Store {
             encoder.dateEncodingStrategy = .iso8601
             let list = Array(viewChats.sorted { $0.time > $1.time }.prefix(Store.mostViewChats))
             try encoder.encode(list).write(to: file(Store.viewChats), options: .atomic)
+        }
+    }
+    /// The conversations' own switches, and whether that is all the app has written: false once a record could not be read,
+    /// or has an entry the app could not have written. Such a record is put aside.
+    func chatSwitches() -> (list: [ChatSwitches], whole: Bool) {
+        let url = file(Store.chatSwitches), aside = file(Store.chatSwitchesUnread)
+        let whole = !fm.fileExists(atPath: aside.path)
+        guard fm.fileExists(atPath: url.path) else { return ([], whole) }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let data = try? Data(contentsOf: url), let list = try? decoder.decode([ChatSwitches].self, from: data), list.allSatisfy(\.sound) {
+            return (list, whole)
+        }
+        try? locked {
+            guard fm.fileExists(atPath: url.path) else { return }
+            try? fm.removeItem(at: aside)
+            try fm.moveItem(at: url, to: aside)
+        }
+        return ([], false)
+    }
+    /// Whether a conversation is to be kept off the internet, for the Terminal menu, whose chats can't be: the one named, or
+    /// without a name the newest of the harness in a folder that has a switch of its own.
+    func keptOffline(_ harness: String, _ session: String, folder: String) -> Bool {
+        let read = chatSwitches()
+        return Self.own(harness, session, folder: folder, in: read.list)?.blocked ?? !read.whole
+    }
+    /// The same of Keep to This Folder, switched on for the chat alone.
+    func keptInFolder(_ harness: String, _ session: String, folder: String) -> Bool {
+        Self.own(harness, session, folder: folder, in: chatSwitches().list)?.kept == true
+    }
+    private static func own(_ harness: String, _ session: String, folder: String, in list: [ChatSwitches]) -> OwnSwitches? {
+        session.isEmpty ? list.filter { $0.harness == harness && $0.folder == folder }.max { $0.time < $1.time }?.own
+            : list.first { $0.harness == harness && $0.session == session }?.own
+    }
+    /// Writes the record: the newest `mostChatSwitches` of it.
+    func record(chatSwitches: [ChatSwitches]) throws {
+        guard chatSwitches.allSatisfy(\.sound) else { throw LauncherError.invalid }
+        try locked {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            encoder.dateEncodingStrategy = .iso8601
+            let list = Array(chatSwitches.sorted { $0.time > $1.time }.prefix(Store.mostChatSwitches))
+            try encoder.encode(list).write(to: file(Store.chatSwitches), options: .atomic)
         }
     }
     /// Writes the list, within `chatsWritten` bytes: what the composers held is left out, the largest first, until
@@ -685,6 +813,14 @@ struct Store {
         guard path.hasPrefix("/"), printable(path), harness.map(Harness.valid) ?? true else { throw LauncherError.invalid }
         try choose(path, harness, in: Store.harnesses)
     }
+    /// The checks after each turn, by project (see ProjectCheck.swift). None of a file that can't be read, and nothing runs.
+    func checks() -> [String: ProjectCheck] { ProjectChecks.read(file(ProjectChecks.file)) ?? [:] }
+    func check(for path: String) -> ProjectCheck? { ProjectChecks.check(for: path, in: checks()) }
+    /// Nil takes the project's check out of the file.
+    func assign(_ path: String, check: ProjectCheck?) throws {
+        guard path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
+        try locked { try ProjectChecks.write(check, for: path, in: file(ProjectChecks.file)) }
+    }
     /// What an entry of the options file is called: the harness, a colon, the folder. A harness's name
     /// has no colon in it, so the first one ends it.
     static func optionsKey(_ path: String, _ harness: String) -> String { harness + ":" + path }
@@ -725,7 +861,13 @@ struct Store {
     /// entry, and on and asking when the file cannot be read.
     func fence(for path: String) -> Fence.Setting {
         guard let known = fenceSettings() else { return .fallback }
-        return known[Store.fenceKey(path)] ?? known[Store.fenceOthers] ?? Fence.Setting(on: false)
+        return known[Store.fenceKey(path)] ?? known[Store.fenceOthers] ?? Fence.Setting(on: keepsLoose(path))
+    }
+    /// The chats without a project are kept to their folder until the person says otherwise: it starts empty, so nothing
+    /// is lost by it. Not where that would keep a chat from starting: with a harness that has files of its own to set up
+    /// first, or that can't be kept, and where chats open in Terminal.
+    private func keepsLoose(_ path: String) -> Bool {
+        LooseChats.is(path) && chatPlace == .window && Fence.availability(harnesses()[path] ?? tool).ok
     }
     func setFence(_ path: String, _ setting: Fence.Setting?) throws {
         guard path.hasPrefix("/"), printable(path), (setting?.also ?? []).allSatisfy({ $0.hasPrefix("/") && printable($0) }) else { throw LauncherError.invalid }
@@ -740,7 +882,7 @@ struct Store {
                 values[Store.fenceOthers] = .fallback
             }
             let setting = setting ?? Fence.Setting(on: false)
-            values[Store.fenceKey(path)] = setting.on || !setting.also.isEmpty || values[Store.fenceOthers] != nil ? setting : nil
+            values[Store.fenceKey(path)] = setting.on || !setting.also.isEmpty || values[Store.fenceOthers] != nil || LooseChats.is(path) ? setting : nil
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try encoder.encode(values).write(to: file(Store.fence), options: .atomic)

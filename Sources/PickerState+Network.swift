@@ -8,6 +8,24 @@ struct NetworkRestart: Equatable {
     var note: String?
 }
 
+/// Block Internet, switched on for a chat while a reply is being written: what the question says. Whoever blocks may want it
+/// now, and may want the reply too.
+struct BlockRequest: Equatable {
+    let chat: OpenChat.ID
+    let switches: NetSwitches
+    let harness: String
+    /// The app knows that a reply is being written, and will know when it has ended.
+    let known: Bool
+    /// It waits for an answer of the person's.
+    let asks: Bool
+
+    var title: String { known ? "Block the internet when the reply ends?" : "Block the internet for this chat now?" }
+    var words: String {
+        known ? "\(harness) is " + (asks ? "waiting for your answer" : "still replying") + ". Blocking now stops the reply, and what it has written so far may be lost. If you wait, the chat stays open until the reply has ended."
+            : "\(harness) does not say when it is replying. If it is, blocking stops the reply, and what it has written so far may be lost."
+    }
+}
+
 // Block Internet and Quiet in the window: either changes how a chat's programs are started, so switching one ends the
 // chat's program and starts it again in the same row, with the same conversation where its harness can go on with it.
 extension PickerState {
@@ -16,23 +34,209 @@ extension PickerState {
     /// harness, as Resume under an ended chat goes on; else as a new chat in the same project, which the window says.
     /// A chat that runs nothing takes the switches at its next start. The hub shows what a chat's programs run with:
     /// the new switches once they do.
+    ///
+    /// What is switched on counts at once, whatever is asked, cancelled or not known after that (`shut`): the program ends
+    /// before anything else. Only what is switched off leaves the chat running as it was when it can't start again.
+    ///
+    /// A reply that is being written is never cut off without a word: the switches wait for its end, and come before the
+    /// next message (`switchLater`), and Block Internet switched on asks first whether to stop the reply (`blockRequest`).
+    /// Asked for what runs, what waited is taken back.
     func switchNetwork(_ id: UUID, blocked: Bool, quiet: Bool) {
         guard let chat = terminals.chats.first(where: { $0.id == id }) else { return }
         let switches = NetSwitches(blocked: blocked, quiet: quiet)
+        if network.waiting[id] != nil, switches == network.switches(of: id) {
+            network.unwait(id)
+            switchWatches.removeValue(forKey: id)?.cancel()
+            keepSwitches()
+            return
+        }
         guard !chat.over else {
+            network.choose(id, switches)
             network.set(id, switches)
             networkRestarts[id] = NetworkRestart(switches: switches)
             return
         }
-        // It could not reach its model, so it goes on as it runs.
-        if blocked, let outside = NetEngine.outside(chat.engine ?? engine, running: true)
-            ?? modelPlace(id).map({ NetEngine.outside(host: $0.host, running: true) }) { notice = outside; return }
+        let replies = chat.replying || chat.mayReply
+        if replies, switches.blocked, !network.switches(of: id).blocked, network.waiting[id]?.switches.blocked != true {
+            blockRequest = BlockRequest(chat: id, switches: switches, harness: chat.harness.name, known: chat.replying, asks: SidebarMood.of(chat) == .waiting)
+            return
+        }
+        if replies || switchStarts[id] != nil { return switchLater(chat, switches) }
+        if let what = turnedOn(switches, for: id) { return shut(chat, switches, what) }
         // In Chat mode the program starts again in the Chat view, on the same conversation, made with the new switches.
         if chat.conversation != nil {
             Task { await switchInChat(chat, switches) }
             return
         }
         startAgain(chat, with: switches)
+    }
+    /// Something that closes was switched on for a chat whose program runs (`what`): the program ends now, and only then is
+    /// it looked at how the chat goes on. It begins again with the switch, in its own conversation; anew when nothing was
+    /// said in it yet; and where its conversation is not known, or nothing can start, it stays stopped and the window says
+    /// so. Whatever starts it later has the switch: the hub does already, and each start asks it at its last moment.
+    /// `switches`: what it has from now on, when they are what was switched. `keepsQueue`: no reply is cut off for it, and
+    /// what is queued goes on.
+    func shut(_ chat: OpenChat, _ switches: NetSwitches? = nil, _ what: String, keepsQueue: Bool = false) {
+        if let switches {
+            network.choose(chat.id, switches)
+            network.set(chat.id, switches)
+            keepSwitches()
+        }
+        networkRestarts[chat.id] = nil
+        switchWatches.removeValue(forKey: chat.id)?.cancel()
+        shutting[chat.id]?.cancel()
+        shutting[chat.id] = Task { [weak self, weak chat] in
+            guard let self, let chat else { return }
+            // What a move starts takes the switch too, but for a program that began in the moment before.
+            while chat.moving != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
+            // The Chat view ends its program first by itself, and says on its card why another can't start.
+            if chat.conversation != nil { return await chat.restartChat(keepsQueue: keepsQueue) }
+            await self.terminals.halt(chat)
+            guard !Task.isCancelled, self.terminals.chats.contains(where: { $0 === chat }) else { return }
+            await self.goOn(chat, what)
+        }
+    }
+    /// Which of the two these switch on for a chat whose programs run without. Nil for neither.
+    private func turnedOn(_ switches: NetSwitches, for id: UUID) -> String? {
+        let runs = network.switches(of: id)
+        return switches.blocked && !runs.blocked ? "Block Internet" : switches.quiet && !runs.quiet ? NetworkWords.skip : nil
+    }
+    private func goOn(_ chat: OpenChat, _ what: String) async {
+        let name = harness(chat.tool).name, stopped = "\(what) is on, so \(name) was stopped here. "
+        guard chatPlace == .window else {
+            notice = stopped + "New chats open in Terminal: choose This Window for chats in Settings › Chats to go on with it."
+            return
+        }
+        let known = switch await whose(chat) {
+        case .nobody, .own: true
+        case .several: false
+        case .untold: chat.session != nil || !goesOn(chat) || newestIsOwn(chat)
+        }
+        guard known else {
+            notice = stopped + "The app does not know which conversation ran in it, as there is more than one \(name) chat here. Start a new one, or choose it with Resume."
+            return
+        }
+        // Another chat that starts at this moment comes first: a launch is not asked for twice.
+        _ = await finished(within: .seconds(20))
+        guard !launchPending, !Task.isCancelled, chat.over, terminals.chats.contains(where: { $0 === chat }) else {
+            if chat.over { notice = stopped + "Another chat is starting. Go on with this one after that." }
+            return
+        }
+        // The person stays where they are when the chat is not the one that is shown.
+        let place = path, run = chat.began
+        chat.aside = terminals.shownID != chat.id
+        defer { chat.aside = false }
+        notice = ""
+        if goesOn(chat) {
+            if adopt(chat) { networkRestarts[chat.id] = again(chat); resume(in: chat) }
+        } else if adopt(chat) {
+            networkRestarts[chat.id] = again(chat, note: "\(name) can't go on with the same conversation, so this is a new chat in the same project.")
+            launch("new", tool: chat.tool, replacing: chat)
+        }
+        // Only then: what starts is the shown project's.
+        while launchPending, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        if chat.over, chat.began == run, screen == .projects {
+            networkRestarts[chat.id] = nil
+            notice = stopped + notice
+        }
+        if chat.aside { goBack(to: place) }
+    }
+    private func again(_ chat: OpenChat, note: String? = nil) -> NetworkRestart { NetworkRestart(switches: network.next(chat.id), note: note) }
+
+    /// The answer names its request, because the question may have been taken down a moment before it arrives. Either way the
+    /// chat is to be blocked from now on: should the app go, or the program end by itself, it comes back so.
+    func confirmBlock(_ request: BlockRequest, now: Bool) {
+        blockRequest = nil
+        guard let chat = terminals.chats.first(where: { $0.id == request.chat }), !network.blocked.contains(request.chat) else { return }
+        switchLater(chat, request.switches)
+        if now { switchNow(request.chat) }
+    }
+    func cancelBlock() { blockRequest = nil }
+    /// Has the switches wait for the end of the chat's reply. A harness that says nothing of its turns in its terminal is
+    /// not watched: the person says when (`switchNow`).
+    private func switchLater(_ chat: OpenChat, _ switches: NetSwitches) {
+        let id = chat.id, ends = !chat.mayReply
+        network.wait(id, switches, ends: ends)
+        // What was asked for before a start that never came counts no more.
+        networkRestarts[id] = nil
+        keepSwitches()
+        switchWatches.removeValue(forKey: id)?.cancel()
+        guard ends else { return }
+        switchWatches[id] = Task { [weak self, weak chat] in
+            while !Task.isCancelled {
+                // A chat that moves to its terminal or back starts there, and takes what waits with it.
+                for await held in Observations({ [weak chat] in chat.map { $0.replying || $0.moving != nil } ?? false }) where !held { break }
+                guard !Task.isCancelled, let self, let chat, self.terminals.chats.contains(where: { $0 === chat }) else { return }
+                if await self.switchWaiting(chat) { return }
+                try? await Task.sleep(for: self.terminals.settling)
+            }
+        }
+    }
+    /// The conversation's own record has what was switched on at once, and the row at the next look: the app may be gone
+    /// before the reply has ended.
+    private func keepSwitches() {
+        noteSwitches()
+        Task { await remember() }
+    }
+    /// Starts the chat's programs again with the switches that wait, once no reply is under way: from the watch over the
+    /// reply, and before the next message in the Chat view, whichever is first. Whether nothing waits any more.
+    func switchWaiting(_ chat: OpenChat) async -> Bool {
+        let id = chat.id
+        if let under = switchStarts[id] {
+            await under.value
+            return network.waiting[id] == nil
+        }
+        guard network.waiting[id] != nil else { return true }
+        let start = Task { [weak self, weak chat] in
+            guard let self, let chat else { return }
+            // A harness may write its reply down after it says that it ended.
+            if !chat.over { try? await Task.sleep(for: self.terminals.settling) }
+            await self.switchNow(chat, cutting: false)
+        }
+        switchStarts[id] = start
+        await start.value
+        switchStarts[id] = nil
+        return network.waiting[id] == nil
+    }
+    /// Restart Now: what waits counts at once, and a reply that is being written ends.
+    func switchNow(_ id: UUID) {
+        guard let chat = terminals.chats.first(where: { $0.id == id }), network.waiting[id] != nil else { return }
+        Task { await switchNow(chat, cutting: true) }
+    }
+    private func switchNow(_ chat: OpenChat, cutting: Bool) async {
+        let id = chat.id
+        // A message on its way to the program is not a reply yet: it goes to the next one (`ChatSessionController.ready`).
+        func replies() -> Bool { chat.moving != nil || !cutting && (chat.conversation?.busy ?? chat.replying) }
+        guard let wait = network.waiting[id], terminals.chats.contains(where: { $0 === chat }) else { return }
+        // Something is switched on: it holds from here, also when the chat can't go on.
+        if !chat.over, cutting || !replies(), let what = turnedOn(wait.switches, for: id) {
+            shut(chat, wait.switches, what, keepsQueue: !cutting)
+            await shutting[id]?.value
+            return
+        }
+        guard !replies() else { return }
+        if chat.over {
+            // It ended by itself: its next start takes them.
+            network.choose(id, wait.switches)
+            network.set(id, wait.switches)
+        } else if chat.conversation != nil {
+            await switchInChat(chat, wait.switches, keepsQueue: !cutting) { self.network.waiting[id] == wait && !replies() }
+        } else {
+            // Another chat that starts at this moment comes first: a launch is not asked for twice.
+            _ = await finished(within: .seconds(5))
+            guard network.waiting[id] == wait, !replies() else { return }
+            let place = path, aside = terminals.shownID != id
+            chat.aside = aside
+            defer { chat.aside = false }
+            startAgain(chat, with: wait.switches)
+            // Only then back: what starts is the shown project's.
+            while launchPending { try? await Task.sleep(for: .milliseconds(20)) }
+            if aside { goBack(to: place) }
+            _ = await finished(within: .seconds(5))
+        }
+        // It did not start again, and the window says why: it goes on as it runs.
+        if network.waiting[id] == wait, !replies() { network.unwait(id) }
+        keepSwitches()
     }
     /// Starts a chat in its terminal again with other switches, or with Keep to This Folder switched: with its own
     /// conversation where that can go on. False when nothing starts, and the window says why.
@@ -42,7 +246,7 @@ extension PickerState {
             notice = "New chats open in Terminal, so this chat can't start again here with the new setting. Choose This Window for chats first."
             return false
         }
-        guard !launchPending else { notice = "A chat is starting. Switch again once it runs."; return false }
+        guard !launchPending else { notice = "A chat is starting. Switch it off again once it runs."; return false }
         let harness = harness(chat.tool)
         if goesOn(chat) {
             networkRestarts[id] = NetworkRestart(switches: switches)
@@ -60,18 +264,46 @@ extension PickerState {
     /// launcher with the chat's switches, so the program is ended and started again with the new ones, and the chat
     /// stays in the Chat view. A chat that is to be kept off the internet starts again only once the sandbox is known
     /// to hold here.
-    private func switchInChat(_ chat: OpenChat, _ switches: NetSwitches) async {
-        if switches.blocked, let problem = await blockProblem(chat.engine ?? engine, modelNames(chat)) { notice = problem; return }
-        guard chat.conversation != nil, terminals.chats.contains(where: { $0 === chat }) else { return }
+    /// `keepsQueue`: no reply is cut off for it, and what is queued goes on. `still`: whether it is wanted once the sandbox is known to hold.
+    private func switchInChat(_ chat: OpenChat, _ switches: NetSwitches, keepsQueue: Bool = false, still: () -> Bool = { true }) async {
+        if let problem = await startProblem(chat.tool, switches, chat.engine ?? engine, modelNames(chat), for: chat) { notice = problem; return }
+        guard chat.conversation != nil, terminals.chats.contains(where: { $0 === chat }), still() else { return }
+        network.choose(chat.id, switches)
         network.set(chat.id, switches)
         networkRestarts[chat.id] = nil
-        await chat.restartChat()
+        await chat.restartChat(keepsQueue: keepsQueue)
     }
     /// Why a chat can't run with Block Internet, in a sentence, and is not started: its model is not on this Mac, or the
     /// sandbox does not hold here. Nil when it can. `names`: the chat's model, as `modelNames` has it.
     func blockProblem(_ engine: any Engine, _ names: [String] = []) async -> String? {
         if let outside = NetEngine.outside(engine) ?? modelHost(names, on: engine).map({ NetEngine.outside(host: $0) }) { return outside }
         return await NetworkBlock.ready()
+    }
+    /// Why a chat of a harness can't start with these switches, in a sentence: Block Internet can't hold for it, or its
+    /// harness's gateway runs the other way (see `NetworkGateway`). Nil when it can. `chat`: the one it is, when it is
+    /// listed already. A gateway that a chat with Block Internet left behind is ended for one that is to have the internet.
+    func startProblem(_ tool: String, _ switches: NetSwitches, _ engine: any Engine, _ names: [String] = [], for chat: OpenChat? = nil) async -> String? {
+        if switches.blocked, let problem = await blockProblem(engine, names) { return problem }
+        guard NetworkGateway.harnesses.contains(tool) else { return nil }
+        let state = await services.gateway(tool)
+        if case .fenced(let left) = state, !switches.blocked {
+            let used = terminals.chats.contains { $0 !== chat && $0.tool == tool && !$0.over && network.blocked.contains($0.id) }
+            if !used, await services.retireGateway(left) { return nil }
+        }
+        return NetworkGateway.problem(tool, blocked: switches.blocked, state)
+    }
+    /// Ends a chat with Block Internet whose harness's gateway is no longer in the sandbox: one that the person or another
+    /// chat started since has taken over, and would run this chat's tools with the internet.
+    func watchGateways() async {
+        let kept = terminals.chats.filter { NetworkGateway.harnesses.contains($0.tool) && !$0.over && network.blocked.contains($0.id) }
+        for tool in Set(kept.map(\.tool)) where await services.gateway(tool) == .open {
+            for chat in kept where chat.tool == tool && !chat.over {
+                guard let leader = chat.process else { continue }
+                notice = NetworkGateway.ended(tool)
+                chat.conversation?.note(NetworkGateway.ended(tool))
+                await ProcessTree.end(ProcessTree.targets(for: leader))
+            }
+        }
     }
     /// What a chat's model may be called, the surest first: as its conversation or its newest reply says, then as the chat
     /// was started. A harness can be told to go on with another model.
@@ -95,18 +327,122 @@ extension PickerState {
         let engine = chat.engine ?? self.engine
         return modelHost(modelNames(chat), on: engine).map { ($0, engine.name) }
     }
+    /// Where the chat's model runs when that is not on this Mac: on another computer, or in the cloud.
+    func modelElsewhere(_ chat: OpenChat) -> String? {
+        if let place = modelPlace(chat.id) { return place.host }
+        let runs = chat.engine ?? engine
+        guard runs.kind != .omlx, let place = NetEngine.of(runs), !ChatNetwork.here(place.host) else { return nil }
+        return place.host
+    }
     /// The switches asked for a running chat no longer wait for its next start.
     func unswitch(_ id: UUID?) {
         guard let id, let chat = terminals.chats.first(where: { $0.id == id }), !chat.over else { return }
         networkRestarts[id] = nil
     }
 
-    /// What a chat starts with when nothing was switched for it. One that takes the place of an ended chat in the
-    /// window, or of one that stopped to go on with another model, runs as that one did; a new chat, and a row kept
-    /// from the app's last run, take the settings for new chats.
-    func switches(replacing: OpenChat?) -> NetSwitches {
-        guard let replacing, !replacing.dormant, replacing.over || replacing.trouble != nil,
-              terminals.chats.contains(where: { $0 === replacing }) else { return network.newChat }
-        return network.switches(of: replacing.id)
+    /// What a chat starts with when nothing was switched for it. One that takes the place of an ended chat in the window,
+    /// also of a row kept from the app's last run, or of one that stopped to go on with another model, runs as that one did.
+    /// One that goes on with an earlier conversation (`session`) runs as that one did, as the app's record says. A new
+    /// chat, and a conversation the app knows nothing of, take the settings for new chats.
+    func switches(replacing: OpenChat?, tool: String, session: String? = nil) -> NetSwitches {
+        let row = replacing.flatMap { chat in
+            (chat.over || chat.trouble != nil) && terminals.chats.contains { $0 === chat } ? chat : nil
+        }
+        guard let session, session != row?.conversationID else { return row.map { network.next($0.id) } ?? network.newChat }
+        // Another conversation than the row had: its own word counts, and the row's Block Internet stays on all the same.
+        var switches = ownSwitches(tool, session).filled(row.map { network.next($0.id) } ?? network.newChat)
+        if let row, network.next(row.id).blocked { switches.blocked = true }
+        return switches
+    }
+
+    // MARK: The record of what each conversation has of its own
+
+    /// What a conversation had of its own when it last ran here. A record that could not be read says of one it does not
+    /// have that it is to be kept off the internet: it may have been.
+    func ownSwitches(_ tool: String, _ session: String) -> OwnSwitches {
+        let record = switchRecord()
+        return record.of[ChatSwitches.key(tool, session)]?.own ?? OwnSwitches(blocked: record.whole ? nil : true)
+    }
+    /// Whether a conversation of a harness in a folder is to be kept off the internet, as the app's record says, or may be.
+    func keepsOffline(_ tool: String, in folder: String) -> Bool {
+        let record = switchRecord()
+        return !record.whole || record.of.values.contains { $0.harness == tool && $0.folder == folder && $0.own.blocked == true }
+    }
+    /// What a chat in the window has of its own now, for its row and for the record.
+    func own(of chat: OpenChat) -> OwnSwitches {
+        var own = network.own[chat.id] ?? OwnSwitches()
+        own.kept = chat.fenceChoice?.on == true ? true : nil
+        return own
+    }
+    /// Keep to This Folder for a chat that had it of its own, with the folders its project has beside it.
+    func keep(_ chat: OpenChat, _ own: OwnSwitches) {
+        if own.kept == true, chat.fenceChoice == nil { chat.fenceChoice = Fence.Setting(on: true, also: fence(for: chat.folder).also) }
+    }
+    func switchRecord() -> (of: [String: ChatSwitches], whole: Bool) {
+        if let switchesRead { return switchesRead }
+        let read = store.chatSwitches()
+        let made = (Dictionary(read.list.map { ($0.key, $0) }) { first, _ in first }, read.whole)
+        switchesRead = made
+        return made
+    }
+    /// Notes what the chats in the window have of their own under their conversations, once those are known. Written only
+    /// when something changed.
+    func noteSwitches() {
+        var record = switchRecord(), changed = false
+        for chat in terminals.chats {
+            guard let session = chat.conversationID, KeptChat.named(session), chat.mode != .update else { continue }
+            let key = ChatSwitches.key(chat.tool, session), own = own(of: chat)
+            guard !own.isEmpty else {
+                // All that was noted of it was that it is kept to its folder, and the person switched that off.
+                if chat.fenceChoice?.on == false, record.of.removeValue(forKey: key) != nil { changed = true }
+                continue
+            }
+            guard record.of[key]?.own != own else { continue }
+            record.of[key] = ChatSwitches(harness: chat.tool, session: session, folder: chat.folder, own: own,
+                                          time: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
+            changed = true
+        }
+        guard changed else { return }
+        switchesRead = record
+        let list = Array(record.of.values)
+        enqueue { [self] in
+            // Not there yet. The next look finds the difference again.
+            do { try await save { try $0.record(chatSwitches: list) } } catch { switchesRead = nil }
+        }
+    }
+    /// Lists chats again, from the app's last run or a conversation from a list, each with the switches it had: its row's,
+    /// else its conversation's. `ran`: the harnesses and folders whose newest chat ran with Block Internet, for rows that an
+    /// earlier version kept, which say nothing of it.
+    func revive(_ kept: [KeptChat], ran: Set<String> = []) {
+        let whole = switchRecord().whole
+        var guessed = false
+        terminals.restore(kept) { chat, item in
+            var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet, kept: item.kept)
+            if let session = item.session {
+                let said = ownSwitches(item.harness, session)
+                if own.blocked == nil { own.blocked = said.blocked; guessed = guessed || !whole && said.blocked == true && switchRecord().of[ChatSwitches.key(item.harness, session)] == nil }
+                if own.quiet == nil { own.quiet = said.quiet }
+                if own.kept == nil { own.kept = said.kept }
+            }
+            if own.blocked == nil, ran.contains(ChatSwitches.key(item.harness, item.folder)) { own.blocked = true }
+            network.revive(chat.id, own)
+            keep(chat, own)
+        }
+        if guessed { notice = Self.unreadSwitches }
+    }
+    static let unreadSwitches = "The record of which chats have Block Internet could not be read, so earlier chats start with it on. "
+        + "Turn it off in a chat’s network menu."
+    static let unsaidSwitches = "Chats from the version before don’t say whether they had Block Internet. "
+        + "If one had it, turn it on again in its network menu before you go on with it."
+    /// What the network history knows of rows that an earlier version kept: the harnesses and folders, by
+    /// `ChatSwitches.key`, whose newest run had Block Internet, and whether there is one it knows nothing of.
+    nonisolated static func ran(_ kept: [KeptChat], _ history: NetworkHistory?) -> (blocked: Set<String>, unknown: Bool) {
+        var blocked = Set<String>(), unknown = false
+        for item in kept where item.blocked == nil {
+            let newest = history?.chats(from: .distantPast, to: .distantFuture, harness: item.harness, project: item.folder).max { $0.started < $1.started }
+            if newest?.blocked == true { blocked.insert(ChatSwitches.key(item.harness, item.folder)) }
+            unknown = unknown || newest == nil
+        }
+        return (blocked, unknown)
     }
 }

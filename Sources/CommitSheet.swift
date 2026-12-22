@@ -7,16 +7,18 @@ import AppKit
 struct GitLineView: View {
     let line: GitLine
     let act: () -> Void
+    @Environment(\.chatType) private var type
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: line.symbol).imageScale(.small).frame(width: 14).accessibilityHidden(true)
+        HStack(spacing: ChatStep.gap) {
+            Image(systemName: line.symbol).imageScale(.small).frame(width: ChatStep.mark).accessibilityHidden(true)
             Text(line.text).lineLimit(1).truncationMode(.tail)
             if let next = line.next {
                 Button(next, action: act).buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize()
             }
         }
-        .font(.callout).foregroundStyle(ChatInk.secondary)
+        .font(type.stepFont).foregroundStyle(ChatInk.secondary)
+        .padding(.vertical, 5)
         .accessibilityElement(children: .contain)
     }
 }
@@ -59,6 +61,14 @@ struct GitLineView: View {
     private(set) var problem: Problem?
     private(set) var busy = false
     private(set) var copied = false
+    /// The person changed files of the chat's since its last turn, so that what its check said is of other ones.
+    private var changedSince = false
+    /// The project's check, as it stands.
+    var check: GitCheck? {
+        var check = chat.check()
+        if changedSince { check?.result = .stale }
+        return check
+    }
     /// The line of the commit that was made. The sheet closes then.
     private(set) var done: GitLine?
     var message = ""
@@ -128,6 +138,9 @@ struct GitLineView: View {
                 if let found = known[ChatChanges.resolved(there) + "/" + name] ?? known[ChatChanges.resolved(whole)] { mine.insert(found) }
             }
         }
+        // Asked once for all of them: each time the pictures are read again.
+        let since = await chat.changedSince(state.changes.filter { mine.contains($0.path) && !$0.secret && $0.from == nil }.map { place.file($0.path) })
+        changedSince = !since.isEmpty
         var own: [Row] = [], others: [Row] = []
         for change in state.changes {
             let isOwn = mine.contains(change.path)
@@ -135,7 +148,7 @@ struct GitLineView: View {
             row.badge = change.kind == .nested ? "Another repository" : change.kind == .deleted ? "Deleted" : change.partly ? "Partly staged" : nil
             if change.secret { row.note = "Looks like a secret" }
             else if let from = change.from { row.note = "Was " + shown(from, place) }
-            else if isOwn, await chat.changedSince(place.file(change.path)) { row.note = "You changed this after the chat" }
+            else if isOwn, since.contains(place.file(change.path)) { row.note = "You changed this after the chat" }
             if isOwn { own.append(row) } else { others.append(row) }
         }
         self.own = own + outside
@@ -261,7 +274,7 @@ struct CommitSheet: View {
             files
             if model.state != nil {
                 CommitMessageField(model: model)
-                if let check = model.chat.check() { CommitCheckLine(check: check) }
+                if let check = model.check { CommitCheckLine(check: check) }
             }
             switch model.problem {
             case .hook(let hook, let output):

@@ -22,17 +22,19 @@ final class BenchWindowModel {
     enum SuiteChoice: String, CaseIterable, Identifiable {
         /// The tiers are nested: Standard holds Quick's tasks, Full holds Standard's.
         case quick, standard, full
-        /// The suite of tasks that a local model often fails, to tell harnesses apart by what they solve.
+        /// The suite of tasks meant to be harder, to tell harnesses apart by what they solve.
         case hard
         /// The suite of before, kept for one release as Classic. Without a suite of tiers, Quick is three of its tasks.
         case core
+        /// The person's own tasks (BenchOwn.swift).
+        case own
         var id: String { rawValue }
         var tier: BenchTask.Tier? {
             switch self {
             case .quick: .quick
             case .standard: .standard
             case .full: .full
-            case .hard, .core: nil
+            case .hard, .core, .own: nil
             }
         }
         init(_ tier: BenchTask.Tier) {
@@ -54,6 +56,14 @@ final class BenchWindowModel {
     let coordinator: BenchCoordinator
     let archive: BenchArchive
     let suites: [BenchSuite]
+    /// The person's own tasks, read when the window shows and after each change. Nil where the window has none, as in the
+    /// checks that don't give it any.
+    let own: BenchOwn?
+    var listing = BenchOwn.Listing()
+    /// What is asked about one of them, and how trying one again goes (BenchWindow+Own.swift).
+    var asked: OwnQuestion?
+    var again: OwnAgain?
+    var trial: CheckStop?
     private(set) var history: [BenchResult] = []
     /// How many results in the folder can't be read, as after going back to an older version of the app.
     private(set) var unread = 0
@@ -89,8 +99,9 @@ final class BenchWindowModel {
     /// The hashes of the suites in this app, once read: `sha256:<suite>` and `sha256:<suite>/<task>`.
     private(set) var hashes: [String: String] = [:]
 
-    init(coordinator: BenchCoordinator, archive: BenchArchive, suites: [BenchSuite], state: PickerState?) {
+    init(coordinator: BenchCoordinator, archive: BenchArchive, suites: [BenchSuite], state: PickerState?, own: BenchOwn? = nil) {
         self.coordinator = coordinator
+        self.own = own
         self.archive = archive
         self.suites = suites
         self.state = state
@@ -102,6 +113,7 @@ final class BenchWindowModel {
     func reload() {
         history = archive.all()
         unread = max(0, archive.count - history.count)
+        readOwn()
     }
     private func saved(_ result: BenchResult) {
         if let index = history.firstIndex(where: { $0.id == result.id }) { history[index] = result } else { history.insert(result, at: 0) }
@@ -177,6 +189,7 @@ final class BenchWindowModel {
             picked.title = work.title
             return picked
         }
+        if choice == .own { return ownSuite }
         if choice == .hard { return hard }
         guard let core else { return nil }
         return choice == .quick ? core.quick() : core
@@ -184,6 +197,7 @@ final class BenchWindowModel {
     var suite: BenchSuite? { suite(suiteChoice) }
     /// A choice's name: "Quick", "Hard", "Classic".
     func name(_ choice: SuiteChoice) -> String {
+        if choice == .own { return BenchOwn.title }
         if choice == .hard { return hard?.title ?? "Hard" }
         if choice == .core { return work == nil ? "Core" : "Classic" }
         return choice.tier?.title ?? "Quick"
@@ -197,7 +211,7 @@ final class BenchWindowModel {
     func detail(_ choice: SuiteChoice) -> String {
         let count = suite(choice)?.tasks.count ?? 0
         var text = "\(count) \(count == 1 ? "task" : "tasks")"
-        if let plan = plan(for: choice) {
+        if count > 0, let plan = plan(for: choice) {
             text += " · about " + BenchWindowModel.rounded(plan.estimate(history: history, skipping: skipped(plan.suite), speeds: speeds))
         }
         if previewed(choice) { text += " · Preview" }
@@ -264,7 +278,7 @@ final class BenchWindowModel {
     var skipped: Set<String> { suite.map(skipped) ?? [] }
     /// Every task of the suites, by name, for the kind and language the grid says beside each.
     var tasks: [String: BenchTask] {
-        Dictionary(suites.flatMap(\.tasks).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        Dictionary(all.flatMap(\.tasks).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
     /// The tasks of a suite this Mac lacks a program for.
     func skipped(_ suite: BenchSuite) -> Set<String> {
@@ -288,12 +302,14 @@ final class BenchWindowModel {
     /// Why Start is not there to press, in a sentence. Empty when it is.
     var blocker: String {
         if coordinator.phase.busy { return "A benchmark is running." }
+        if trial != nil { return "One of your tasks is being tried." }
         if state?.engine.local == false { return BenchCoordinator.remote(engine) }
         if suites.isEmpty { return "The benchmark's tasks are missing from the app." }
         if models.isEmpty, state?.catalog.models.contains(where: \.cloud) == true {
             return "\(engine) has only cloud models, and a benchmark runs on this Mac. Download a model in it."
         }
         if models.isEmpty { return "\(engine) lists no model. Start \(engine), or download a model in it." }
+        if suiteChoice == .own, listing.tasks.isEmpty { return OwnTasksList.empty }
         if harnesses.isEmpty { return "Choose at least one harness that can run." }
         if chatsWorking { return "A chat is working. Start when it is done: both would share \(engine)." }
         if let suite, skipped.count == suite.tasks.count { return toolchains.flatMap { tools in suite.tasks.first.flatMap(tools.reason) } ?? "" }
@@ -334,6 +350,7 @@ final class BenchWindowModel {
         guard let plan, plan.harnesses.count > 1 || plan.lineup.count > 1 else { return "" }
         let tasks = plan.suite.tasks.count - skipped.count
         guard tasks > 0, tasks < BenchStats.fewestTasks else { return "" }
+        if suiteChoice == .own { return OwnNote.text(tasks) }
         return "With \(tasks) \(tasks == 1 ? "task" : "tasks"), no gap in success can be called, however often each runs: that takes at least "
             + "\(BenchStats.fewestTasks) tasks that one solved more often than the other. It tells time, tokens, broken tests and tool fit. "
             + "To tell success apart, choose Standard or Full."
@@ -382,11 +399,11 @@ final class BenchWindowModel {
         // A task whose hash is not the one it ran with changed since: the runs to come would not compare.
         if let tasks = result.provenance?.tasks, !hashes.isEmpty,
            tasks.contains(where: { task in hashes["sha256:\(result.suite.id)/\(task.id)"].map { $0 != task.sha256 } ?? false }) { return false }
-        return BenchPlan.resuming(result, suites: suites) != nil && result.done < result.planned
+        return BenchPlan.resuming(result, suites: all) != nil && result.done < result.planned
     }
     func running(_ result: BenchResult) -> Bool { coordinator.phase.busy && coordinator.result?.id == result.id }
     func resume(_ result: BenchResult) {
-        guard resumable(result), let plan = BenchPlan.resuming(result, suites: suites) else { return }
+        guard resumable(result), let plan = BenchPlan.resuming(result, suites: all) else { return }
         refresh()
         coordinator.resume(result, plan: plan)
         selection = .result(result.id)
@@ -409,6 +426,7 @@ final class BenchWindowModel {
     }
     /// The choice of tasks a result ran: its tier, or the suite of before, whose Quick is offered only without a suite of tiers.
     func choice(for result: BenchResult) -> SuiteChoice {
+        if result.suite.own, own != nil { return .own }
         if let tier = result.suite.tier, work?.id == result.suite.id, work?.tiers.contains(tier) == true { return SuiteChoice(tier) }
         if result.suite.id == hard?.id { return .hard }
         if result.suite.id == core?.id {
@@ -442,7 +460,7 @@ final class BenchWindowModel {
         guard state.harness(in: target.path).id != harness, choice.installed, choice.unavailable.isEmpty else { return nil }
         return "Use \(choice.name) for \(target.name)"
     }
-    /// Makes a harness the project's, as its Harness row does.
+    /// Makes a harness the project's, as choosing it on the project's page does.
     func use(_ harness: String) {
         guard let state, let target, useTitle(harness) != nil else { return }
         state.useHarness(harness, for: target.path)
@@ -450,19 +468,19 @@ final class BenchWindowModel {
     }
 
     /// Whether a finished result can run its close calls again: it has some, and has not run them again yet.
-    func closable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.closing(result, suites: suites) != nil }
+    func closable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.closing(result, suites: all) != nil }
     /// Runs the close calls of a finished result twice more, into the same result.
     func repeatCloseCalls(_ result: BenchResult) {
-        guard closable(result), let plan = BenchPlan.closing(result, suites: suites) else { return }
+        guard closable(result), let plan = BenchPlan.closing(result, suites: all) else { return }
         refresh()
         coordinator.resume(result, plan: plan)
         selection = .result(result.id)
     }
     /// Whether a finished result can run each of its tasks once more: fewer than five runs of each so far.
-    func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.everyTask(result, suites: suites) != nil }
+    func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.everyTask(result, suites: all) != nil }
     /// Runs every task of a finished result once more with every harness on every model, into the same result.
     func repeatEveryTask(_ result: BenchResult) {
-        guard repeatable(result), let plan = BenchPlan.everyTask(result, suites: suites) else { return }
+        guard repeatable(result), let plan = BenchPlan.everyTask(result, suites: all) else { return }
         refresh()
         coordinator.resume(result, plan: plan)
         selection = .result(result.id)
@@ -484,6 +502,8 @@ final class BenchWindowModel {
         state?.noteBenchmark(history)
     }
     func export(_ result: BenchResult, as kind: BenchExport.Kind) {
+        // A kind that would hold the person's code is not in the menu, and makes no file either.
+        if result.suite.own, OwnExport.text(result, as: kind) == nil { return }
         let name = "Harness Benchmark \(result.setup.model) \(result.id.prefix(10))"
         let type: UTType = switch kind {
         case .csv: .commaSeparatedText
@@ -525,7 +545,7 @@ final class BenchWindowModel {
     var installed: [String: String] {
         var values = state?.installedVersions ?? [:]
         if let core { values["suite"] = String(core.version) }
-        for suite in suites { values["suite:" + suite.id] = String(suite.version) }
+        for suite in all { values["suite:" + suite.id] = String(suite.version) }
         for suite in suites where suite.preview { values["preview:" + suite.id] = String(suite.version) }
         return values.merging(hashes) { $1 }
     }
@@ -569,7 +589,7 @@ struct BenchmarkView: View {
                                       model: model.coordinator.model, select: { model.detail = $0 })
                     } else {
                         BenchResultView(result: result, installed: model.installed, select: { model.detail = $0 },
-                                        useTitle: model.useTitle, use: model.use, tasks: model.tasks)
+                                        useTitle: model.useTitle, use: model.use, tasks: model.tasks, origins: model.origins(of: result))
                     }
                 } else {
                     BenchSetupView(model: model)
@@ -591,7 +611,8 @@ struct BenchmarkView: View {
             Text(change.text)
         }
         .sheet(isPresented: $model.confirming) { BenchStartSheet(model: model) }
-        .sheet(item: $model.detail) { run in BenchRunDetail(run: run, result: model.shown, close: { model.detail = nil }) }
+        .modifier(OwnQuestions(model: model))
+        .sheet(item: $model.detail) { run in BenchRunDetail(run: run, result: model.shown, tasks: model.tasks, close: { model.detail = nil }) }
         .task { await model.look() }
     }
 
@@ -625,11 +646,7 @@ struct BenchmarkView: View {
                               + ", into this result, so that each task has as many runs as the others. Published comparisons use 5 runs of each task, "
                               + "as Terminal-Bench asks.")
                 }
-                Menu("Export", systemImage: "square.and.arrow.up") {
-                    ForEach(BenchExport.Kind.allCases, id: \.self) { kind in
-                        Button(kind.title + "…") { model.export(result, as: kind) }
-                    }
-                }
+                Menu("Export", systemImage: "square.and.arrow.up") { BenchExportItems(result: result) { model.export(result, as: $0) } }
                 .help("Saves the result as a file. Nothing is uploaded.")
                 // Without it, VoiceOver names the toolbar's icon after its symbol: Share.
                 .accessibilityLabel("Export")
@@ -671,9 +688,7 @@ struct BenchHistoryList: View {
                             if model.resumable(result) { Button("Resume") { model.resume(result) } }
                             if model.closable(result) { Button("Repeat the Close Calls") { model.repeatCloseCalls(result) } }
                             if model.repeatable(result) { Button("Repeat Every Task") { model.repeatEveryTask(result) } }
-                            Menu("Export") {
-                                ForEach(BenchExport.Kind.allCases, id: \.self) { kind in Button(kind.title + "…") { model.export(result, as: kind) } }
-                            }
+                            Menu("Export") { BenchExportItems(result: result) { model.export(result, as: $0) } }
                             Button("Run Again…") { model.runAgain(result) }
                             Divider()
                             Button("Move to Trash") { model.trash(result) }.disabled(model.running(result))
@@ -820,7 +835,8 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks a local model often fails. Classic is the suite of before, for comparing with its results.")
+                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
+                if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
                     Label(model.preview, systemImage: "flask")
                         .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -989,6 +1005,10 @@ struct BenchGrid: View {
     var select: (BenchRun) -> Void = { _ in }
 
     /// "Bug · TypeScript", "Python": what a task is, under its name.
+    /// A task as a person knows it: the app's own by their names, one of theirs by the name they gave it.
+    static func name(_ task: String, _ tasks: [String: BenchTask]) -> String {
+        BenchOwn.valid(task) ? tasks[task]?.title ?? "A task that was deleted" : task
+    }
     static func label(_ task: BenchTask) -> String {
         let language = ["python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "sh": "Shell", "go": "Go", "rust": "Rust",
                         "swift": "Swift"][task.language] ?? task.language.capitalized
@@ -1014,11 +1034,11 @@ struct BenchGrid: View {
                 GridRow {
                     HStack(spacing: 6) {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(task).lineLimit(1)
+                            Text(BenchGrid.name(task, tasks)).lineLimit(1)
                             // A task this Mac could not run says why, where its kind would be.
                             if let skip {
                                 Text("Not run · " + skip.reason).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            } else if let info = tasks[task] {
+                            } else if let info = tasks[task], !BenchOwn.valid(task) {
                                 Text(BenchGrid.label(info)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
@@ -1163,6 +1183,8 @@ struct BenchResultView: View {
     var use: (String) -> Void = { _ in }
     /// The tasks of the suites, for their kind and language beside each in the grid.
     var tasks: [String: BenchTask] = [:]
+    /// Which chats the person's own tasks came from, under their result.
+    var origins: String?
     @State private var order = [KeyPathComparator(\BenchRow.passedKey, order: .reverse)]
     /// The model whose summary and tasks are shown, in a result of several.
     @State private var picked: String?
@@ -1178,14 +1200,15 @@ struct BenchResultView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                if result.suite.own { OwnResultNote(result: result) }
                 if !advice.isEmpty { BenchAdviceCard(advice: advice, models: result.matrix ? result.models : [], useTitle: useTitle, use: use).id(result.id) }
                 if result.matrix {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Harnesses and Models").font(.headline)
                         BenchMatrixView(result: result)
                         Text("Each cell: the share solved, the mean over tasks of each task's runs solved, with the 95% interval, and the time per task "
-                             + "solved, counting the runs that failed. Bold is the most solved on a model, over the tasks every harness ran there; "
-                             + "tinted are the pairs that no other beats at both.")
+                             + "solved, counting the runs that failed."
+                             + (compares ? " Bold is the most solved on a model, over the tasks every harness ran there; tinted are the pairs that no other beats at both." : ""))
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1201,11 +1224,13 @@ struct BenchResultView: View {
                             .help("The model whose figures and tasks are shown")
                         }
                     }
-                    BenchSummaryTable(rows: rows, best: BenchRow.best(rows), order: $order)
+                    BenchSummaryTable(rows: rows, best: compares ? BenchRow.best(rows) : [:], order: $order)
                         .frame(height: CGFloat(rows.count) * 26 + 34)
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let origins { Text(origins).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
-                let plotted = BenchSummary.make(result).filter { $0.perSolved != nil }
+                // The pictures set one beside the other: not for tasks too few to say who is better.
+                let plotted = compares ? BenchSummary.make(result).filter { $0.perSolved != nil } : []
                 // Where every harness solved the same share of the same runs, success says nothing between them: time alone does.
                 if plotted.count > 1, Set(plotted.map { "\(BenchFormat.share($0.rate)) \($0.passed)/\($0.total)" }).count == 1, let first = plotted.first {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1236,6 +1261,8 @@ struct BenchResultView: View {
         }
     }
 
+    /// Whether the result may set one harness or model against another: not one of a few tasks of the person's own.
+    private var compares: Bool { !result.suite.own || OwnNote.compares(result) }
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(result.matrix ? BenchAdvisor.list(result.models) : result.setup.model).font(.title2.weight(.semibold))
@@ -1258,7 +1285,7 @@ struct BenchResultView: View {
         // Tasks this Mac could not run are not in the figures: say how many did.
         let ran = result.suite.tasks.count - Set(result.skipped.map(\.task)).intersection(result.suite.tasks).count
         let tasks = ran < result.suite.tasks.count ? "\(ran) of \(result.suite.tasks.count) tasks" : "\(result.suite.tasks.count) tasks"
-        var parts = ["\(result.suite.label) · \(tasks) · v\(result.suite.version)"
+        var parts = ["\(result.suite.label) · \(tasks)" + (result.suite.own ? "" : " · v\(result.suite.version)")
                         + (result.suite.isPreview(installed: installed) ? " · Preview" : ""),
                      "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats")"
                         + (result.settings.closeCalls.map { " (close calls \(result.settings.repeats + BenchPlan.closeCallRepeats), \($0.count) tasks)" } ?? ""),
@@ -1294,7 +1321,7 @@ struct BenchMatrixView: View {
 
     var body: some View {
         let rows = BenchSummary.make(result)
-        let front = Set(BenchStats.front(rows).map(\.id))
+        let compares = !result.suite.own || OwnNote.compares(result), front = compares ? Set(BenchStats.front(rows).map(\.id)) : []
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
             GridRow {
                 Text("Harness").foregroundStyle(.secondary)
@@ -1310,7 +1337,7 @@ struct BenchMatrixView: View {
                     ForEach(result.models, id: \.self) { model in
                         let mine = rows.filter { $0.model == model }
                         let row = mine.first { $0.harness == harness.id }
-                        BenchMatrixCell(row: row, best: BenchMatrixView.best(mine) == harness.id, front: row.map { front.contains($0.id) } ?? false)
+                        BenchMatrixCell(row: row, best: compares && BenchMatrixView.best(mine) == harness.id, front: row.map { front.contains($0.id) } ?? false)
                     }
                 }
             }
@@ -1700,7 +1727,7 @@ struct BenchAdviceCard: View {
             if offered, let harness = item.harness, let title = useTitle(harness) {
                 Button(title) { use(harness) }
                     .controlSize(.small).fixedSize()
-                    .help("Makes it the harness the project starts with, as its Harness row does")
+                    .help("Makes it the harness the project starts with, as choosing it on the project's page does")
             }
         }
     }
@@ -1743,6 +1770,8 @@ struct BenchAdviceCard: View {
 struct BenchRunDetail: View {
     let run: BenchRun
     let result: BenchResult?
+    /// The tasks by their ids, for the names of the person's own.
+    var tasks: [String: BenchTask] = [:]
     let close: () -> Void
 
     var body: some View {
@@ -1816,9 +1845,9 @@ struct BenchRunDetail: View {
 
     /// "js-ttl-cache · Pi · Run 2 · Qwen3-8B": the model where the result ran on several, the run where a task ran more
     /// than once, and the harness's version where its runs are of more than one.
-    private var headline: String { Self.headline(run, in: result) }
-    static func headline(_ run: BenchRun, in result: BenchResult?) -> String {
-        var text = "\(run.task) · \(result?.name(of: run.harness) ?? run.harness)"
+    private var headline: String { Self.headline(run, in: result, tasks: tasks) }
+    static func headline(_ run: BenchRun, in result: BenchResult?, tasks: [String: BenchTask] = [:]) -> String {
+        var text = "\(BenchGrid.name(run.task, tasks)) · \(result?.name(of: run.harness) ?? run.harness)"
         if let result, result.versions(of: run.harness).count > 1, let version = result.version(of: run) { text += " \(version)" }
         if (result?.repeats(of: run.task) ?? 1) > 1 { text += " · Run \(run.repeat)" }
         if let result, result.matrix { text += " · " + result.model(of: run) }

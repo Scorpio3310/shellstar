@@ -46,6 +46,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private(set) var spoke = Date.distantPast
     /// The chat moves to its other mode once the reply that is being written has ended (see `PickerState.requestMove`).
     var movesLater = false
+    /// It starts again by itself, with switches that waited for its reply's end, while the person is elsewhere: they stay there.
+    @ObservationIgnored var aside = false
     /// What waits for that end.
     @ObservationIgnored var leaving: Task<Void, Never>?
     /// Another chat of its harness has started in its folder since this run began, or ran there as it did: the folder's
@@ -53,6 +55,12 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var mixed = false
     /// The person has pressed Return in this run's terminal.
     @ObservationIgnored private(set) var wrote = false
+    /// When its terminal's program started.
+    @ObservationIgnored private(set) var began: Date?
+    /// Its program has said in this run that it works on a turn.
+    @ObservationIgnored private(set) var worked = false
+    /// It began a new conversation in this run, and nobody knows which: perhaps none yet.
+    var unknown: Bool { mode == .new && session == nil && !dormant }
     /// What the terminal was called before its program took the name away, as Codex and OpenCode do while they quit.
     @ObservationIgnored private var called = ""
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
@@ -69,12 +77,19 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Chats off.
     private(set) var stuck: StuckFinding?
     @ObservationIgnored private var watch = StuckWatch()
+    /// What it may be going in circles with, whether or not the person has Notice Stuck Chats on: a task of Run Later ends
+    /// by it.
+    var circles: StuckFinding? { watch.shown }
+    /// A task of Run Later that is at work: nobody waits for it, so it calls nobody. The list says in the morning how it went.
+    @ObservationIgnored var unattended = false
     /// Notice Stuck Chats. `OpenChats` sets it.
     @ObservationIgnored var noticesStuck = true {
         didSet { if noticesStuck != oldValue { refreshStuck() } }
     }
     /// Why the newest turn stopped, as a harness's hooks said it. Claude Code's comes from its transcript instead.
     @ObservationIgnored private(set) var turnReason: String?
+    /// What the project's check came to, while the end of its turn is told.
+    @ObservationIgnored private(set) var verdict: ChatCall?
     /// When the hook that last said what the chat does was started (mach absolute time). A harness may start its
     /// hooks for two events at once, and their reports then race: one started earlier says something older.
     @ObservationIgnored private var hookStarted: UInt64 = 0
@@ -111,6 +126,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     var browserPass: HermesBrowser.Pass? { shellPass ?? piped?.browserPass }
     @ObservationIgnored private var shellPass: HermesBrowser.Pass?
+    /// The pass this conversation had in the Chat view, once it goes on in the terminal. Hermes's gateway keeps the MCP
+    /// server that the conversation got there, and that server says this pass for as long as the gateway runs.
+    var formerPass: String? { viewPass.flatMap { $0.session == session ? $0.code : nil } }
+    @ObservationIgnored private var viewPass: (session: String, code: String)?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
     var network: ChatNetwork? { shellNetwork ?? piped?.network }
     @ObservationIgnored private var shellNetwork: ChatNetwork?
@@ -119,6 +138,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var fence: ChatFence?
     /// What the person chose of it for this chat alone, in its mode menu. Nil: as its project says.
     var fenceChoice: Fence.Setting?
+    /// What the engine of its Chat view was made with.
+    @ObservationIgnored var madeWith: NetSwitches?
     /// The next run starts without it, and only that one: the card of a chat that could not be kept.
     @ObservationIgnored var unfencedOnce = false
     /// How the program on pipes ended, until the next one starts.
@@ -150,7 +171,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
     /// A file whose path the person clicked in the terminal (see `OpenChats.opensFile`).
-    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?) -> Bool = { _, _, _ in false }
     /// The person pressed Return in the chat's terminal, which sends what they wrote to the program. Only the key
     /// counts: SwiftTerm hands what is typed and pasted to the program directly, past `TerminalGate`, which sees only
     /// the terminal's own replies and mouse reports.
@@ -227,11 +248,16 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard !over, KeptChat.named(id), session != id else { return }
         session = id
     }
+    /// Which conversation it was, told only as its program quit.
+    func learned(session id: String) {
+        guard over, session == nil, KeptChat.named(id) else { return }
+        session = id
+    }
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
                       attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil,
-                      engine: (any Engine)? = nil) -> OpenChat {
+                      engine: (any Engine)? = nil, session: String? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, engine: engine,
                             font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
@@ -240,6 +266,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.call = call
         chat.activity = activity
         chat.trouble = trouble
+        chat.session = session
         return chat
     }
 
@@ -357,9 +384,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard let self else { return false }
             return self.devServer(self, url, .link)
         }
-        gate?.opensFile = { [weak self] link, runs in
+        gate?.opensFile = { [weak self] link in
             guard let self, let found = ChatTerminal.file(link, folder: self.folder) else { return false }
-            return self.opensFile(self, found.url, found.line, runs)
+            return self.opensFile(self, found.url, found.line)
         }
         gate?.printed = { [weak self] view, start, end in
             guard let self, view === self.view else { return }
@@ -391,6 +418,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
+        began = Date()
         if let leader { shellNetwork?.begin(chat: id, leader: leader) }
         phase = .running
     }
@@ -423,6 +451,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let old = discard()
         mixed = false
         wrote = false
+        worked = false
         called = ""
         // Another run, and perhaps another conversation: what the last one was is known only when the launch names it.
         self.session = session
@@ -474,6 +503,18 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             self.beginsHeld = false
             self.begin()
         }
+    }
+    /// What waits to begin once the run before has gone doesn't any more: the chat is over instead, and stays in its row.
+    /// Returns whether there was such a run.
+    func cancelHeld() -> Bool {
+        guard conversation == nil, phase == .starting, leader == nil else { return false }
+        holds &+= 1
+        beginsHeld = false
+        launch = nil
+        dropPass()
+        endNetwork()
+        phase = .ended(nil)
+        return true
     }
     /// Takes the terminal down for good and returns what is left to do about it.
     /// The chat itself is done after this, unless `restart` gives it a new run.
@@ -585,6 +626,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if next == .terminal { heldComposer = KeptComposer(controller)?.words }
         conversation = nil
         controller.leave()
+        if let id = controller.session, let pass = piped?.browserPass { viewPass = (id, pass.code) }
         endPipeRun()
         if let id = controller.session, KeptChat.named(id) { session = id }
         activity = nil
@@ -598,7 +640,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Starts the program in Chat mode again on the same conversation, once the one that runs has gone: after Block
     /// Internet or Quiet was switched, which its next engine is made with, or on another model, which the chat runs on
     /// from then on. A chat whose program does not run takes them with its next message.
-    func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil) async {
+    /// `keepsQueue`: no reply was cut off, and what is queued goes on after the start.
+    func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil, keepsQueue: Bool = false) async {
         guard let controller = conversation else { return }
         stay()
         if let next {
@@ -606,7 +649,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if let runs { engine = runs }
         }
         // The chat may be closed meanwhile, or moved to its terminal: nothing starts then.
-        await controller.restart(model: next) { [weak self] in self?.conversation !== controller }
+        await controller.restart(model: next, keepsQueue: keepsQueue) { [weak self] in self?.conversation !== controller }
     }
     /// How the run in Chat mode goes, said as the terminal and the hooks say it for a chat in its terminal.
     private func heard(_ update: ChatSessionController.Update) {
@@ -633,6 +676,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard running else { return }
             turnReason = reason
             move(to: next)
+            announceServers()
+        case .checked(let next, let reason, let call):
+            guard running else { return }
+            turnReason = reason
+            verdict = call
+            move(to: next)
+            verdict = nil
             announceServers()
         case .report(let report, let window):
             if let window { limit = window }
@@ -967,6 +1017,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
     }
     private func move(to next: ChatActivity?) {
+        if next == .working { worked = true }
         guard next != activity else { return }
         let before = activity
         activity = next

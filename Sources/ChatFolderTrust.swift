@@ -21,7 +21,8 @@ import SwiftUI
 /// the top of its repository, where a folder it was told not to trust stays untrusted without a question, as Codex
 /// keeps it; Copilot's `trustedFolders` in its `config.json`, for the folder or one above it. A yes is kept in the app's
 /// own record, not in the harness's files, which the harness rewrites as it runs: the harness still asks in its
-/// terminal, as before. Qwen Code with its folder trust on keeps its own check, and is not asked about. Mistral Vibe
+/// terminal, as before. Codex does not, as each of its chats hears of the yes (see CodexTrust.swift).
+/// Qwen Code with its folder trust on keeps its own check, and is not asked about. Mistral Vibe
 /// and Pi keep their own checks in the way the app starts them, and load nothing of an untrusted folder; Goose and
 /// Hermes load nothing that runs from a folder. None of those is asked about.
 struct ChatFolderTrust: Equatable, Sendable {
@@ -317,7 +318,7 @@ struct ChatFolderGate {
     /// person's own home, and has none: its checks give the chats a gate of their own, on folders of their own.
     @MainActor static var standard: ChatFolderGate? {
         guard Bundle.main.bundlePath.hasSuffix(".app") else { return nil }
-        return ChatFolderGate(ask: { ChatFolderTrust.needed(harness: $0, folder: $1) }, keep: { ChatFolderTrust.Record().keep($0) })
+        return ChatFolderGate(ask: { LooseChats.asked(ChatFolderTrust.needed(harness: $0, folder: $1), in: $1) }, keep: { ChatFolderTrust.Record().keep($0) })
     }
 }
 

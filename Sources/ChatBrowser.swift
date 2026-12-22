@@ -6,6 +6,8 @@ struct ChatRow: View {
     var compact = false
     /// The harness it ran in. A list of several harnesses' chats names it beside each one.
     var harness: Harness?
+    /// A chat in the sidebar runs this conversation now.
+    var running = false
 
     private var details: String {
         var parts: [String] = []
@@ -30,6 +32,7 @@ struct ChatRow: View {
                     .help("About \(chat.size) tokens, more than the selected model's context window. The chat has to be compacted before the model can go on with it.")
                     .accessibilityLabel("Larger than the context window")
             }
+            if running { Text("Running").font(.callout).foregroundStyle(.secondary).help("A chat in the sidebar runs this conversation now") }
             if let harness { HarnessTag(harness: harness) }
             Text(chat.time, format: .relative(presentation: .numeric, unitsStyle: .narrow))
                 .font(compact ? .body : .callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
@@ -82,7 +85,7 @@ struct ChatBrowser: View {
             Divider()
             ScrollViewReader { proxy in
                 List(state.chatOptions, id: \.key, selection: selection) { chat in
-                    ChatRow(chat: chat, oversized: state.oversized(chat), harness: state.harness(chat.harness))
+                    ChatRow(chat: chat, oversized: state.oversized(chat), harness: state.harness(chat.harness), running: state.runs(chat) != nil)
                         .padding(.vertical, 4)
                         .tag(chat.key)
                         .help(state.blocker(chat) ?? "\(chat.title) · \(state.harness(chat.harness).name)")
@@ -121,7 +124,7 @@ struct ChatBrowser: View {
             HStack {
                 // The harness's own list, for the ones that have one to open.
                 if !state.harness.resumes.isEmpty {
-                    Button("\(state.harness.name) Picker") { state.show(.projects); state.launch("resume") }
+                    Button("\(state.harness.name) Picker") { state.resumeInPicker() }
                         .help("Open \(state.harness.name)'s own list in a chat. It can also show chats from other folders.")
                 }
                 Spacer()

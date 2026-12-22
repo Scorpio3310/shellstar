@@ -1,0 +1,711 @@
+import AppKit
+import Foundation
+import Synchronization
+
+// Block Internet on every way a chat can begin again: as it is restarted, after a quit or a crash, reopened from a list,
+// moved between its terminal and the Chat view, from a summary. The start itself runs, with a stand-in for the launcher
+// script that writes down what it was started with. And the gateways of Hermes Agent and OpenClaw, with stand-ins for them.
+extension Tests {
+    static func networkRevival(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("revival")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        networkOwnSwitches(root)
+        try await networkWaits(root)
+        try await networkBeginsAgain(root)
+        try await networkGateways(root)
+        try await networkGatewayCommands(root)
+        try await networkGatewayChats(root)
+    }
+
+    /// What a chat has of its own, and that one the app knows nothing of starts blocked.
+    private static func networkOwnSwitches(_ root: URL) {
+        let hub = NetworkHub(), chat = UUID(), on = NetSwitches(blocked: true), off = NetSwitches()
+        check(hub.next(chat) == on && !hub.switches(of: chat).blocked && hub.starting(chat) == on && hub.blocked.contains(chat),
+              "A chat whose switches nobody said starts with Block Internet, and shows that it does")
+        hub.forget(chat)
+        hub.set(chat, off)
+        check(hub.next(chat) == off && hub.own[chat]?.isEmpty == true, "One that is said to run without it does, and has nothing of its own")
+        hub.set(chat, on)
+        hub.set(chat, off)
+        check(hub.own[chat]?.blocked == false, "One that ran with it and then without keeps that it was taken off")
+        // From the last run, before anything starts: what it had of its own, and else what Settings says at that moment.
+        hub.forget(chat)
+        hub.revive(chat, OwnSwitches())
+        let plain = hub.next(chat)
+        hub.policy.blockNewChats = true
+        check(plain == off && hub.next(chat) == on, "A chat from the last run that had nothing of its own takes the setting for new chats as it starts")
+        hub.revive(chat, OwnSwitches(blocked: false, quiet: true))
+        check(hub.next(chat) == NetSwitches(quiet: true), "and one that the person took Block Internet off stays without it")
+        hub.policy = NetworkPolicy()
+        hub.revive(chat, OwnSwitches(blocked: true))
+        check(hub.next(chat) == on && hub.switches(of: chat) == on, "One that had it has it again, before it starts anything too")
+
+        let store = Store(root.appendingPathComponent("record")), time = Date(timeIntervalSince1970: 1_800_000_000)
+        let one = ChatSwitches(harness: "claude", session: "a-1", folder: "/p", own: OwnSwitches(blocked: true), time: time)
+        let two = ChatSwitches(harness: "pi", session: "a-1", folder: "/p", own: OwnSwitches(blocked: false), time: time.addingTimeInterval(5))
+        let none = store.chatSwitches()
+        do { try store.record(chatSwitches: [one, two]) } catch { return check(false, "The record is written: \(error)") }
+        check(none.list.isEmpty && none.whole && store.chatSwitches().list == [two, one] && store.chatSwitches().whole
+              && (try? store.record(chatSwitches: [ChatSwitches(harness: "pi", session: "--x", folder: "/p", own: one.own, time: time)])) == nil,
+              "Each conversation's own switches are kept, by its harness and its id")
+        check(store.keptOffline("claude", "a-1", folder: "/p") && !store.keptOffline("pi", "a-1", folder: "/p") && !store.keptOffline("claude", "b", folder: "/p")
+              && store.keptOffline("claude", "", folder: "/p") && !store.keptOffline("claude", "", folder: "/q"),
+              "The Terminal menu is told of an earlier chat that is to be kept off the internet, by its id or as the folder's newest")
+        for broken in ["not json", #"[{"harness":"claude","session":"a-1","folder":"/p","own":{"blocked":"no"},"time":"2026-12-22T00:00:00Z"}]"#] {
+            try? fm.removeItem(at: store.file(Store.chatSwitchesUnread))
+            try? broken.write(to: store.file(Store.chatSwitches), atomically: true, encoding: .utf8)
+            let read = store.chatSwitches()
+            check(read.list.isEmpty && !read.whole && !store.chatSwitches().whole && fm.fileExists(atPath: store.file(Store.chatSwitchesUnread).path)
+                  && store.keptOffline("claude", "other", folder: "/p"),
+                  "A record that can't be read is put aside, and from then on a conversation it does not have may be one to keep off the internet")
+        }
+    }
+
+    private static func networkBeginsAgain(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("project"), store = Store(root.appendingPathComponent("settings"))
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #"""
+            b=open; [ -n "$SHELLSTAR_BLOCK_PROFILE" ] && b=blocked
+            w=terminal; [ "$SHELLSTAR_EMBEDDED" = pipes ] && w=chat
+            [ -n "$SHELLSTAR_FENCE" ] && b=$b+kept
+            echo "$2:$w:$b" >> "$3/starts"
+            # On pipes the app waits for a word of the real launcher script. This one only says how it was started.
+            [ $w = chat ] && exit 0
+            echo "RAN:$2:$b"
+            IFS= read -r line
+            exit 0
+            """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        let script = root.appendingPathComponent("stub.command")
+        try stub.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var setup = ChatSetup()
+        setup.script = { script.path }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        // Whether Claude Code has written no conversation down yet.
+        let unsaid = Mutex(false)
+        // The conversations of Claude Code in the folder, and what its other harnesses' gateway waits for.
+        let known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0)
+        var services = inert
+        services.recorded = { _, _, _ in unsaid.withLock { !$0 } }
+        services.gateway = { _ in
+            asking.withLock { $0 += 1 }
+            while waits.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(20)) }
+            return .none
+        }
+        let given = services
+        /// The app, started again on the same settings. The engines are the app's own.
+        func window(_ policy: NetworkPolicy = NetworkPolicy()) async -> PickerState {
+            let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in known.withLock { $0 } }, fetch: { _, _ in result },
+                                    services: given, setup: setup)
+            state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+            var host = state.terminals.chatMode
+            host.history = { _, _, _ in ChatHistory(turns: [ChatTurn(id: "u-1", items: [ChatItem(id: "u-1", content: .user(ChatUserMessage(text: "Hello")))])]) }
+            host.recorded = { _, _, _ in true }
+            host.trust = nil
+            state.terminals.chatMode = host
+            state.catalog = result
+            state.network.policy = policy
+            state.choose(folder.path)
+            state.pickModel(large)
+            state.setNewChats(.terminal)
+            await state.settled()
+            state.restoreChats()
+            _ = await until { state.chatsRestored }
+            return state
+        }
+        func starts() -> [String] {
+            ((try? String(contentsOf: folder.appendingPathComponent("starts"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        /// What the next start is, once `act` has asked for one.
+        func start(_ act: () async -> Void) async -> String {
+            let before = starts().count
+            await act()
+            _ = await until { starts().count > before }
+            return starts().count == before + 1 ? starts().last ?? "none" : "\(starts().count - before) starts"
+        }
+        /// Closes the app as a crash does: nothing more is written, and the chats' programs go.
+        func crash(_ state: PickerState) async {
+            await state.remember()
+            await state.settled()
+            state.terminals.leaving = true
+            state.terminals.endAll()
+            _ = await until { !state.terminals.busy }
+        }
+        /// Once the chat's program has gone.
+        func over(_ chat: OpenChat) async { _ = await until { if case .ended = chat.conversation?.phase { true } else { false } } }
+        var refused = "", state = await window()
+        func send(_ chat: OpenChat) { Task { do { try await chat.conversation?.send("Go on") } catch { refused = "\(error)" } } }
+        func how(_ chat: OpenChat) -> String {
+            guard let made = chat.conversation else { return "no conversation" }
+            return "\(made.phase), \(made.active ? "active" : "at rest"), notice \(made.notice ?? "none"), loss \(String(describing: made.unfollowed)), refused \(refused), window \(state.notice)"
+        }
+        let session = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", other = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+
+        // In the terminal: blocked by hand, and the app is gone without a word.
+        state = await window()
+        let new = await start { state.launch("new"); await state.settled() }
+        guard let first = state.terminals.chats.first else { return check(false, "A chat opens") }
+        first.note(session: session)
+        let switched = await start { state.network.change(first.id, blocked: true, quiet: false); await state.settled() }
+        first.note(session: session)
+        check(new == "new:terminal:open" && switched.hasSuffix(":terminal:blocked"), "A chat is switched to Block Internet by hand: \(new), \(switched)")
+        await crash(state)
+        check(store.openChats().map(\.blocked) == [true] && store.chatSwitches().list.map(\.own.blocked) == [true] && store.chatSwitches().list.map(\.session) == [session],
+              "Its row and its conversation both keep that")
+
+        state = await window()
+        guard var row = state.terminals.chats.first else { return check(false, "The chat is listed again") }
+        check(row.dormant && state.network.blocked.contains(row.id), "After a crash its row shows Block Internet again")
+        let resumed = await start { state.resume(in: row); await state.settled() }
+        check(resumed == "resume:terminal:blocked", "and goes on in the sandbox: \(resumed)")
+        // A quit that is called off lists the chats it ended again.
+        row.note(session: session)
+        state.freeze()
+        state.terminals.endAll()
+        _ = await until { !state.terminals.busy }
+        await state.settled()
+        state.thaw()
+        guard let again = state.terminals.chats.first else { return check(false, "The chat is listed after a quit that was called off") }
+        row = again
+        let stayed = await start { state.resume(in: row); await state.settled() }
+        check(stayed == "resume:terminal:blocked", "So it does after a quit that was called off: \(stayed)")
+        // Into the Chat view, and back.
+        let moved = await start { await state.move(row, to: .chat) }
+        check(moved == "resume:chat:blocked" || moved == "new:chat:blocked", "Moved to the Chat view it is in the sandbox there: \(moved)")
+        let back = await start { await state.move(row, to: .terminal); await state.settled() }
+        check(back.hasSuffix(":terminal:blocked"), "and moved back to its terminal: \(back)")
+        _ = await start { await state.move(row, to: .chat) }
+        await crash(state)
+
+        // The Chat view after a quit: what the live check found. The first message starts the program.
+        state = await window()
+        guard let kept = state.terminals.chats.first, kept.surface == .chat else { return check(false, "The chat comes back in the Chat view") }
+        let sent = await start { send(kept) }
+        check(sent.hasSuffix(":chat:blocked"), "A chat of the Chat view that the app was quit with starts in the sandbox with its next message: \(sent)")
+        // Its program has gone: the next message starts it again.
+        await over(kept)
+        let next = await start { send(kept) }
+        check(next.hasSuffix(":chat:blocked"), "and again after its program has ended: \(next), \(how(kept))")
+        await over(kept)
+        let summary = await start { state.newChatFromSummary(kept); await state.settled() }
+        check(summary.hasSuffix(":chat:blocked"), "So does a new chat from its summary: \(summary), \(how(state.terminals.chats.last ?? kept))")
+        await crash(state)
+
+        // Closed, and opened again from the project's list: the row is gone, the conversation's record is not.
+        try store.keep(chats: [])
+        state = await window()
+        let listed = await start {
+            state.reopen(Chat(id: session, title: "Hello", time: Date(), model: large, branch: "", tokens: 0))
+            if let chat = state.terminals.chats.last { send(chat) }
+        }
+        check(state.terminals.chats.count == 1 && listed.hasSuffix(":chat:blocked"), "Opened again from the list in the Chat view: \(listed), \(state.terminals.chats.first.map(how) ?? "no chat")")
+        await crash(state)
+        try store.keep(chats: [])
+        state = await window()
+        let byID = await start { state.launch("resume", chat: session); await state.settled() }
+        let stranger = await start { state.launch("resume", chat: other); await state.settled() }
+        check(byID == "resume:terminal:blocked" && stranger == "resume:terminal:open",
+              "Resumed by its id in a new row; a conversation the app knows nothing of takes the setting for new chats: \(byID), \(stranger)")
+        // Taken off by hand while new chats have it: that is the chat's own as well.
+        guard let chat = state.terminals.chats.first(where: { $0.session == session }) else { return check(false, "The chat is there") }
+        _ = await start { state.network.change(chat.id, blocked: false, quiet: false); await state.settled() }
+        chat.note(session: session)
+        await crash(state)
+        try store.keep(chats: [])
+        state = await window(NetworkPolicy(blockNewChats: true))
+        let off = await start { state.launch("resume", chat: session); await state.settled() }
+        let strange = await start { state.launch("resume", chat: other); await state.settled() }
+        check(off == "resume:terminal:open" && strange == "resume:terminal:blocked", "A chat it was taken off by hand stays without it, and no other does: \(off), \(strange)")
+        await crash(state)
+
+        // Nothing can be told: never open.
+        try store.keep(chats: [KeptChat(folder: folder.path, harness: "claude", model: large, session: "2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f", surface: .chat)])
+        try "{".write(to: store.file(Store.chatSwitches), atomically: true, encoding: .utf8)
+        state = await window()
+        let said = state.notice, unread = await start { if let chat = state.terminals.chats.first { send(chat) } }
+        check(unread.hasSuffix(":chat:blocked") && said == PickerState.unreadSwitches, "With a record that can't be read an earlier chat starts in the sandbox, and the window says why: \(unread), \(said)")
+        await crash(state)
+
+        // Keep to This Folder, switched on for a chat alone, is the chat's own in the same way.
+        for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
+        try store.keep(chats: [])
+        state = await window()
+        _ = await start { state.launch("resume", chat: other); await state.settled() }
+        guard let held = state.terminals.chats.first else { return check(false, "A chat opens") }
+        let keeps = await start { state.switchFence(held, on: true); await state.settled() }
+        held.note(session: other)
+        await crash(state)
+        check(keeps == "resume:terminal:open+kept" && store.openChats().map(\.kept) == [true] && store.chatSwitches().list.map(\.own.kept) == [true]
+              && store.keptInFolder("claude", other, folder: folder.path) && !store.keptInFolder("claude", session, folder: folder.path),
+              "Switched on for one chat, Keep to This Folder is kept with its row and its conversation: \(keeps)")
+        state = await window()
+        let goesOn = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+        await crash(state)
+        try store.keep(chats: [])
+        state = await window()
+        let listedAgain = await start { state.launch("resume", chat: other); await state.settled() }
+        check(goesOn == "resume:terminal:open+kept" && listedAgain == "resume:terminal:open+kept" && state.terminals.chats.first?.fenceChoice?.on == true,
+              "After a quit, and opened again from the list, it is kept again: \(goesOn), \(listedAgain)")
+        guard let loosed = state.terminals.chats.first else { return check(false, "The chat is there") }
+        _ = await start { state.switchFence(loosed, on: false); await state.settled() }
+        loosed.note(session: other)
+        await crash(state)
+        check(store.chatSwitches().list.isEmpty && store.openChats().map(\.kept) == [nil], "Switched off, nothing of it is kept: the chat goes by its project again")
+
+        // A row an earlier version kept says nothing. The history of connections knows how its project's newest chat ran.
+        guard let history = NetworkHistory(file: root.appendingPathComponent("history.sqlite")) else { return check(false, "A history opens") }
+        func ran(_ harness: String, _ blocked: Bool, _ time: Double) {
+            history.began(NetworkHistory.Chat(id: UUID(), project: folder.path, harness: harness, model: large, engine: "", started: Date(timeIntervalSince1970: time), ended: nil, blocked: blocked))
+        }
+        ran("claude", false, 1_000); ran("claude", true, 2_000); ran("pi", true, 1_000); ran("pi", false, 2_000)
+        let rows = ["claude", "pi", "qwen"].map { KeptChat(folder: folder.path, harness: $0, model: large) }
+        let told = PickerState.ran(rows, history), untold = PickerState.ran(rows, nil), all = PickerState.ran(Array(rows.prefix(2)), history)
+        check(told.blocked == [ChatSwitches.key("claude", folder.path)] && told.unknown && untold.blocked.isEmpty && untold.unknown && !all.unknown,
+              "A row of an earlier version is taken for one with Block Internet when its project's newest chat with that harness ran with it")
+        for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
+        try store.keep(chats: [rows[0]])
+        state = await window()
+        let once = state.notice
+        await crash(state)
+        state = await window()
+        check(once == PickerState.unsaidSwitches && state.notice.isEmpty, "When nothing tells, the window says so, once: \(once)")
+        await crash(state)
+
+        // Claude Code writes a conversation down with its first message. Switched before that, the chat begins it again.
+        unsaid.withLock { $0 = true }
+        try store.keep(chats: [])
+        state = await window()
+        _ = await start { state.launch("new"); await state.settled() }
+        guard let fresh = state.terminals.chats.first else { return check(false, "A chat opens") }
+        fresh.note(session: session)
+        let begun = await start { state.network.change(fresh.id, blocked: true, quiet: false); await state.settled() }
+        check(begun == "new:terminal:blocked" && fresh.moveWords == ["--session-id", session] && state.terminals.chats.count == 1,
+              "Block Internet switched before a chat's first message begins it again, with the same id: \(begun), \(fresh.moveWords)")
+        fresh.note(session: session)
+        unsaid.withLock { $0 = false }
+        let on = await start { state.network.change(fresh.id, blocked: false, quiet: false); await state.settled() }
+        check(on == "resume:terminal:open" && fresh.moveWords.isEmpty, "and once it has been written down it goes on with it: \(on), \(fresh.moveWords)")
+        await crash(state)
+
+        // Once the switch is on, nothing of the chat has the internet any more, whatever is asked or not known after that. Two
+        // chats of Claude Code in one folder, and nobody knows which conversation the second one has.
+        for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
+        try store.keep(chats: [])
+        state = await window()
+        _ = await start { state.launch("new"); await state.settled() }
+        state.terminals.chats.first?.note(session: other)
+        /// The person switches Block Internet on, and says Stop and Block where a reply may be under way.
+        func block(_ chat: OpenChat) {
+            state.network.change(chat.id, blocked: true, quiet: false)
+            if let request = state.blockRequest { state.confirmBlock(request, now: true) }
+        }
+        func second() async -> OpenChat? {
+            for chat in state.terminals.chats.dropFirst() { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard state.terminals.chats.count == 2, let chat = state.terminals.chats.last, await until(.seconds(15), { chat.running && screen(chat).contains("RAN:") }) else { return nil }
+            return chat
+        }
+        /// The person presses Return in the chat's terminal.
+        func press(_ chat: OpenChat) {
+            _ = chat.intercept(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                                isARepeat: false, keyCode: 36)!)
+        }
+        // Alone in its folder, where an older conversation is: whatever starts it again, it does not go on with that one.
+        let older = Chat(id: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", title: "Yesterday's", time: .distantPast)
+        known.withLock { $0 = [older] }
+        for returned in [false, true] {
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard let lone = state.terminals.chats.first, await until(.seconds(15), { lone.running && screen(lone).contains("RAN:") }) else { return check(false, "A chat opens") }
+            var ways: [String] = []
+            for way in 0 ..< 4 {
+                if returned { press(lone) }
+                ways.append(await start {
+                    switch way {
+                    case 0: block(lone)
+                    case 1:
+                        // Off waits where a reply may be under way, until the person says now.
+                        state.network.change(lone.id, blocked: false, quiet: false)
+                        state.switchNow(lone.id)
+                    case 2:
+                        await state.terminals.halt(lone)
+                        state.resume(in: lone)
+                    default:
+                        await state.terminals.halt(lone)
+                        state.launch("continue", replacing: lone)
+                    }
+                })
+                _ = await until(.seconds(15)) { lone.running && screen(lone).contains("RAN:") }
+            }
+            check(ways == ["new:terminal:blocked", "new:terminal:open", "new:terminal:open", "new:terminal:open"] && state.terminals.chats.count == 1,
+                  "A chat that said nothing begins anew, \(returned ? "after a Return that began no conversation" : "with nothing pressed"), and never goes on with an older one: \(ways)")
+            // Its program calls it by what was said, though no record has it: Copilot CLI writes one as it ends.
+            lone.name(topic: "Fix the cart")
+            await state.terminals.halt(lone)
+            let named = await start { state.resume(in: lone) }
+            check(named == "continue:terminal:open", "One that is called by what was said in it goes on: \(named)")
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard let speaking = state.terminals.chats.first, await until(.seconds(15), { speaking.running && screen(speaking).contains("RAN:") }) else { return check(false, "A chat opens") }
+            // Something was said by now.
+            known.withLock { $0 = [Chat(id: session, title: "Its own", time: Date().addingTimeInterval(60)), older] }
+            press(speaking)
+            let said = await start { block(speaking) }
+            check(said == "resume:terminal:blocked" && speaking.session == session, "Once it has a conversation of its own it goes on with that one: \(said), \(speaking.session ?? "none")")
+            known.withLock { $0 = [older] }
+        }
+        for chat in state.terminals.chats { state.terminals.close(chat) }
+        _ = await until { !state.terminals.busy }
+        _ = await start { state.launch("new"); await state.settled() }
+        state.terminals.chats.first?.note(session: other)
+        known.withLock { $0 = [] }
+        /// Nothing runs in the chat, and nothing begins by itself.
+        func stays(_ chat: OpenChat, _ program: ProcessEntry?, says: Bool = true) async -> Bool {
+            let count = starts().count
+            guard await until(.seconds(15), { chat.over && (!says || !state.notice.isEmpty) }) else { return false }
+            try? await Task.sleep(for: .milliseconds(400))
+            return chat.over && starts().count == count && program.map { !ProcessTree.table().contains($0) } == true && state.network.blocked.contains(chat.id) && state.network.next(chat.id).blocked
+        }
+        guard let silent = await second() else { return check(false, "A second chat opens") }
+        let old = silent.process
+        let anew = await start { block(silent) }
+        check(anew == "new:terminal:blocked" && state.screen == .projects && state.terminals.chats.count == 2 && state.network.blocked.contains(silent.id) && old.map { !ProcessTree.table().contains($0) } == true,
+              "Block Internet on in a chat that nothing was said in, beside another one: it begins anew, blocked, and nothing is asked: \(anew), \(state.screen), \(state.notice)")
+        // The same when Return was pressed, as for the question whether the folder is trusted, and no conversation came of it.
+        guard let trusting = await second() else { return check(false, "A second chat opens") }
+        known.withLock { $0 = [Chat(id: other, title: "The first one", time: Date().addingTimeInterval(60)), Chat(id: session, title: "Yesterday's", time: .distantPast)] }
+        press(trusting)
+        let still = await start { block(trusting) }
+        check(still == "new:terminal:blocked" && state.screen == .projects, "also after a Return that began no conversation: \(still), \(state.notice)")
+
+        // Something was said, and nobody knows in which conversation.
+        guard let lost = await second() else { return check(false, "A second chat opens") }
+        known.withLock { $0.append(Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))) }
+        press(lost)
+        var program = lost.process
+        block(lost)
+        check(await stays(lost, program) && state.notice.contains("does not know which conversation"), "One whose conversation is not known stops, blocked, and the window says so: \(state.notice)")
+        state.resume(in: lost)
+        _ = await until { !state.launchPending }
+        let sheet = state.screen
+        state.show(.projects)
+        check(await stays(lost, program, says: false) && sheet == .chats, "The list that Resume opens, left with Cancel, leaves it so (\(sheet))")
+        state.resume(in: lost)
+        _ = await until { !state.launchPending }
+        let picked = await start { state.resumeInPicker(); await state.settled() }
+        check(picked == "resume:terminal:blocked" && state.terminals.chats.count == 2, "Claude Code's own list, opened from there, runs blocked in its place: \(picked)")
+        await state.terminals.halt(lost)
+        let fresher = await start { state.restart(lost); await state.settled() }
+        check(fresher == "new:terminal:blocked", "and New Chat begins blocked in its place: \(fresher)")
+        guard let chosen = await second() else { return check(false, "A second chat opens") }
+        press(chosen)
+        program = chosen.process
+        block(chosen)
+        _ = await stays(chosen, program)
+        let listing = await start { state.launch("resume", chat: session, replacing: chosen); await state.settled() }
+        check(listing == "resume:terminal:blocked", "A conversation chosen from the list goes on blocked too: \(listing)")
+        known.withLock { $0 = [] }
+
+        // Whatever else keeps it from starting again: it has ended by then.
+        guard let away = await second() else { return check(false, "A second chat opens") }
+        program = away.process
+        state.setChatPlace(.terminal)
+        await state.settled()
+        block(away)
+        check(await stays(away, program) && state.notice.contains("New chats open in Terminal"), "New chats that open in Terminal: \(state.notice)")
+        state.setChatPlace(.window)
+        await state.settled()
+        guard let idle = await second() else { return check(false, "A second chat opens") }
+        program = idle.process
+        state.catalog = Catalog(state: .checking, engine: "oMLX")
+        block(idle)
+        check(await stays(idle, program) && state.notice.hasPrefix("Block Internet is on, so Claude Code was stopped here."), "An engine whose models are not known: \(state.notice)")
+        state.catalog = result
+        // Another chat is starting at that moment: this one ends at once, and begins after it.
+        guard let between = await second() else { return check(false, "A second chat opens") }
+        program = between.process
+        waits.withLock { $0 = true }
+        state.launch("new", tool: "hermes")
+        let starting = state.launchPending
+        block(between)
+        let gone = await until { between.over }, waiting = starts().count
+        waits.withLock { $0 = false }
+        _ = await until { starts().count == waiting + 2 }
+        check(starting && gone && starts().suffix(2).contains("new:terminal:blocked") && starts().suffix(2).contains("new:terminal:open"), "A chat that is starting meanwhile: \(starting), \(gone), \(starts().suffix(2))")
+
+        // Switched while the very chat is on its way to its next start: it starts as the person says last.
+        guard let claw = state.terminals.chats.last, claw.tool == "hermes" else { return check(false, "A Hermes chat opens") }
+        await state.terminals.halt(claw)
+        asking.withLock { $0 = 0 }
+        waits.withLock { $0 = true }
+        state.restart(claw)
+        _ = await until { asking.withLock { $0 } > 0 }
+        let late = await start {
+            block(claw)
+            waits.withLock { $0 = false }
+        }
+        check(late == "new:terminal:blocked", "One that is about to start as it is switched on starts blocked: \(late)")
+
+        // Quiet and Keep to This Folder end it first in the same way.
+        guard let hushed = await second() else { return check(false, "A second chat opens") }
+        known.withLock { $0 = [Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))] }
+        press(hushed)
+        state.network.change(hushed.id, blocked: false, quiet: true)
+        state.switchNow(hushed.id)
+        check(await until { hushed.over && state.notice.hasPrefix("Skip Statistics and Updates is on") } && state.network.next(hushed.id) == NetSwitches(quiet: true), "Quiet: \(state.notice)")
+        guard let fenced = await second() else { return check(false, "A second chat opens") }
+        press(fenced)
+        state.switchFence(fenced, on: true)
+        check(await until { fenced.over && state.notice.hasPrefix("Keep to This Folder is on") }, "Keep to This Folder: \(state.notice)")
+        let within = await start { state.restart(fenced); await state.settled() }
+        check(within == "new:terminal:open+kept", "and it is kept when it starts: \(within)")
+        known.withLock { $0 = [] }
+
+        // Moved to its terminal at that moment, as the live case began.
+        for chat in state.terminals.chats.dropFirst() { state.terminals.close(chat) }
+        _ = await until { !state.terminals.busy }
+        let moving = state.openInChat(in: folder.path, model: large, tool: "claude", engine: state.engine, switches: NetSwitches())
+        _ = await until { starts().last == "new:chat:open" }
+        unsaid.withLock { $0 = true }
+        let trip = Task { await state.move(moving, to: .terminal) }
+        _ = await until { moving.moving != nil }
+        block(moving)
+        await trip.value
+        _ = await until { state.shutting[moving.id] != nil }
+        await state.shutting[moving.id]?.value
+        await state.settled()
+        check(await until { moving.running && screen(moving).contains("RAN:") } && screen(moving).contains(":blocked") && starts().last?.hasSuffix(":blocked") == true && state.network.blocked.contains(moving.id),
+              "Switched on while the chat moves, it runs blocked where it arrives: \(starts().suffix(4)), \(state.notice)")
+        unsaid.withLock { $0 = false }
+        await crash(state)
+    }
+
+    // MARK: Gateways
+
+    private static func networkGateways(_ root: URL) async throws {
+        // Hermes's home with a path short enough for a socket, as ~/.hermes is.
+        let home = fm.temporaryDirectory.appendingPathComponent("gw-\(UUID().uuidString.prefix(6))")
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: home) }
+        let socket = NetworkGateway.sockets(hermes: home.path, environment: [:]), long = "/" + String(repeating: "h", count: 120)
+        check(socket == [home.path + "/gateway.sock"]
+              && NetworkGateway.sockets(hermes: long, environment: ["TMPDIR": "/tmp/x/"]) == ["/tmp/x", "/tmp"].map { $0 + "/hermes-gw-" + "62e80da38a4e4441" + "/control.sock" },
+              "The gateway of Hermes Agent listens in Hermes's home, or for a long path in a temporary folder by the home's digest: \(NetworkGateway.sockets(hermes: long, environment: [:]))")
+        func state() -> NetworkGateway.State { NetworkGateway.hermes(home: home.path, environment: [:]) }
+        check(state() == .none, "No gateway runs")
+        /// A program that listens as a gateway does, in a sandbox or not, until it is ended.
+        func listen(_ words: [String], under profile: String?) throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: profile == nil ? "/usr/bin/nc" : NetworkBlock.sandbox)
+            process.arguments = (profile.map { ["-p", $0, "/usr/bin/nc"] } ?? []) + words
+            process.standardInput = Pipe()
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            return process
+        }
+        let without = try listen(["-lkU", socket[0]], under: try NetworkBlock.profile(sockets: []))
+        _ = await until { !without.isRunning }
+        check(!without.isRunning && without.terminationStatus != 0 && state() == .none, "Without a word for it, Block Internet's sandbox lets no gateway listen")
+        let inside = try listen(["-lkU", socket[0]], under: try NetworkBlock.profile(sockets: [], gateway: socket))
+        defer { if inside.isRunning { inside.terminate() } }
+        check(await until { if case .fenced = state() { true } else { false } }, "With it, one that the chat starts listens in the sandbox, and is told by what macOS says of it: \(state())")
+        let probe = await BenchProcess.run([NetworkBlock.sandbox, "-p", try NetworkBlock.profile(sockets: [], gateway: socket), "/bin/sh", "-c",
+                                            "/usr/bin/nc -w 1 -U \"$1\" < /dev/null && echo own; /usr/bin/nc -w 1 -U \"$2\" < /dev/null && echo other; /usr/bin/nc -v -z -G 2 192.0.2.1 443 2>&1",
+                                            "sh", socket[0], "/var/run/mDNSResponder"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
+        check(probe?.output.contains("own") == true && probe?.output.contains("other") == false && probe?.output.contains("not permitted") == true,
+              "The chat reaches that socket, and no other program's, nor the internet: \(probe?.output ?? "none")")
+        guard case .fenced(let left) = state() else { return check(false, "The gateway runs") }
+        let went = await NetworkGateway.retire(left)
+        check(went && state() == .none, "One that a chat left behind is ended for a chat that is to have the internet")
+        try? fm.removeItem(atPath: socket[0])
+        let outside = try listen(["-lkU", socket[0]], under: nil)
+        defer { if outside.isRunning { outside.terminate() } }
+        check(await until { state() == .open }, "One that runs outside a sandbox is open")
+        let spared = await NetworkGateway.retire(ProcessTree.table().filter { $0.pid == outside.processIdentifier }, patience: .milliseconds(200))
+        check(!spared && outside.isRunning, "and is never ended by the app")
+
+        // Oh My Pi's background program: one of its own for the chats with Block Internet, in the sandbox.
+        let made = try NetworkBlock.environment(tool: "omp", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)
+        let realm = home.path + "/Library/Caches/Shellstar/Block", place = realm + "/omp/d.sock", theirs = home.path + "/theirs.sock"
+        var there: ObjCBool = false
+        let none = try NetworkBlock.environment(tool: "pi", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)
+        check(made[NetworkBlock.setsVariable]?.hasSuffix("\nXDG_STATE_HOME=" + realm) == true && fm.fileExists(atPath: realm + "/omp", isDirectory: &there) && there.boolValue
+              && ChatEnvironment.foreign.contains(NetworkBlock.setsVariable) && none[NetworkBlock.setsVariable]?.contains("XDG") == false,
+              "A blocked Oh My Pi chat is led to a folder for its background program that only blocked chats use")
+        let foreign = try listen(["-lkU", theirs], under: nil), mineToo = try listen(["-lkU", place], under: made[NetworkBlock.profileVariable])
+        defer { for one in [foreign, mineToo] where one.isRunning { one.terminate() } }
+        _ = await until { NetworkGateway.listener(theirs) != nil && NetworkGateway.listener(place) != nil }
+        let reach = await BenchProcess.run([NetworkBlock.sandbox, "-p", made[NetworkBlock.profileVariable] ?? "", "/bin/sh", "-c",
+                                            "/usr/bin/nc -w 1 -U \"$1\" < /dev/null && echo own; /usr/bin/nc -w 1 -U \"$2\" < /dev/null && echo theirs", "sh", place, theirs],
+                                           environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
+        check(mineToo.isRunning && foreign.isRunning && reach?.output == "own\n",
+              "There it may listen and be reached, and a program that listens anywhere else, as one started outside does, can't be: \(reach?.output ?? "none")")
+
+        // Sockets of the chat's own programs, and of a database on this Mac. Every other program's stays shut.
+        let site = home.appendingPathComponent("site")
+        try fm.createDirectory(at: site, withIntermediateDirectories: true)
+        let local = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], folder: site.path, home: home.path, temporary: home.path + "/")
+        let talk = """
+            t() { rm -f "$2"; /usr/bin/nc -lU "$2" > /dev/null 2>&1 & sleep 0.4; echo hi | /usr/bin/nc -w 1 -U "$2" > /dev/null 2>&1 && echo "$1=1" || echo "$1=0"; rm -f "$2"; }
+            t project "$1/a.sock"; t temporary "${TMPDIR}tsx-501.pipe"; t elsewhere "$2/b.sock"
+            """
+        let sets = (local[NetworkBlock.setsVariable] ?? "").split(separator: "\n").map(String.init)
+        let used = await BenchProcess.run([NetworkBlock.sandbox, "-p", local[NetworkBlock.profileVariable] ?? "", "/usr/bin/env"] + sets
+                                              + ["/bin/sh", "-c", talk, "sh", site.path, home.path],
+                                          environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
+        check(sets == ["TMPDIR=" + BenchSandbox.real(home.path) + "/shellstar-block/"] && used?.output == "project=1\ntemporary=1\nelsewhere=0\n",
+              "A blocked chat's own programs talk over sockets in the project and in a temporary folder of such chats, and nowhere else: \(sets) \(used?.output ?? "none")")
+        let wide = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], folder: home.path, home: home.path, temporary: home.path)
+        check(wide[NetworkBlock.profileVariable]?.contains("(subpath \"" + BenchSandbox.real(home.path) + "\")") == false,
+              "A project that is the home folder opens none of the sockets that other programs have there")
+        let shut = local[NetworkBlock.profileVariable] ?? ""
+        check(shut.contains("PGSQL") && shut.contains("mysql.sock") && !shut.contains("docker"), "A database's socket in /tmp is within reach, and Docker's is not")
+
+        // OpenClaw's listens at a port.
+        let settings = home.appendingPathComponent(".openclaw/openclaw.json")
+        try fm.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let plain = NetworkGateway.port(environment: [:], user: home.path)
+        try "// the person's\n{gateway: {port: 19001, auth: {token: 'x'}}}".write(to: settings, atomically: true, encoding: .utf8)
+        check(plain == 18789 && NetworkGateway.port(environment: [:], user: home.path) == 19001 && NetworkGateway.port(environment: ["OPENCLAW_GATEWAY_PORT": "19002"], user: home.path) == 19002
+              && NetworkGateway.port(environment: ["OPENCLAW_CONFIG_PATH": "/none"], user: home.path) == 18789,
+              "OpenClaw's port is found as OpenClaw finds it")
+        guard let own = ProbeListener() else { return check(false, "A port to listen at") }
+        let port = own.port, mine = NetworkGateway.openclaw(port: port)
+        own.close()
+        _ = await until { NetworkGateway.openclaw(port: port) == .none }
+        let claw = try listen(["-lk", "127.0.0.1", String(port)], under: try NetworkBlock.profile(sockets: []))
+        defer { if claw.isRunning { claw.terminate() } }
+        let kept = await until { if case .fenced = NetworkGateway.openclaw(port: port) { true } else { false } }
+        check(mine == .open && kept,
+              "A gateway at its port is open outside a sandbox, and fenced in one")
+    }
+
+    /// Hermes's gateway is launchd's, so its commands are not below the chat's program, and macOS shows the environment of
+    /// none of its own programs. The chat's proxy takes a command of the gateway's all the same, and nobody else's.
+    private static func networkGatewayCommands(_ root: URL) async throws {
+        guard let own = ProcessTree.executable(of: getpid()) else { return check(false, "This program's file is known") }
+        let bin = root.appendingPathComponent("gateway-bin")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        for name in ["python3", "someone"] { try fm.copyItem(atPath: own, toPath: bin.appendingPathComponent(name).path) }
+        let server = try NetServer(size: 300), reports = NetReports()
+        defer { server.stop() }
+        let words = ["-m", "hermes_cli.main", "gateway", "run"]
+        /// What a program that the gateway runs gets of the chat's proxy, and what the list says of it.
+        func ask(_ words: [String], tool: String = "hermes", program: String = "python3", blocked: Bool = false, handedOn: Bool = false, under: [String] = []) async throws -> (String, NetFlow?) {
+            var setup = netSetup(reports)
+            let port = server.port, chat = UUID()
+            setup.tool = tool
+            setup.connect = { _, _ in Wire.connect("127.0.0.1", port, patience: 5) }
+            if blocked { reports.blocked.withLock { _ = $0.insert(chat) } }
+            let network = try ChatNetwork(setup), last = reports.latest.last?.id ?? 0
+            defer { network.end() }
+            let process = Process(), output = Pipe(), proxy = network.harnessEnvironment()
+            let curl = "/usr/bin/curl -s -m 20 -o /dev/null -w '%{http_code}' http://\(netHost)/"
+            let set = proxy.filter { $0.key != ChatNetwork.nodeVariable }.map { "\($0.key)='\($0.value)'" }.sorted().joined(separator: " ")
+            let command = [bin.appendingPathComponent(program).path] + words, all = under + command
+            process.executableURL = URL(fileURLWithPath: all[0])
+            process.arguments = Array(all.dropFirst())
+            process.environment = ["PATH": "/usr/bin:/bin", "SHELLSTAR_TEST_STANDIN": "run", "SHELLSTAR_TEST_THEN": (handedOn ? "" : set + " ") + curl + "; true"].merging(handedOn ? proxy : [:]) { $1 }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            // The chat's own program runs beside it, and is no parent of it.
+            _ = try await netChat("/bin/sleep 3", environment: [:]) { leader in
+                network.begin(chat: chat, leader: leader)
+                try? process.run()
+            }
+            let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return (said, await reports.ended(within: 1) { $0.id > last })
+        }
+        let (fine, flow) = try await ask(words)
+        check(fine == "200" && server.requests == 1 && flow?.chain.count == 3 && flow?.chain.first == "hermes" && flow?.chain.last == "curl" && flow?.cause == .command("curl") && flow?.detail == nil,
+              "macOS's curl below Hermes's gateway goes through the proxy of the chat it was told of: \(fine), \(String(describing: flow?.chain))")
+        let (every, shared) = try await ask(words, handedOn: true)
+        check(every == "200" && server.requests == 2 && shared?.detail == NetworkGateway.shared("hermes"), "With the proxy from the gateway's own environment it goes too, and the list says that it may be another chat's: \(every), \(shared?.detail ?? "none")")
+        for (what, answer) in [("a Python that is no gateway", try await ask(["-m", "hermes_cli.main", "gateway", "status"])), ("another program with the gateway's words", try await ask(words, program: "someone")),
+                               ("the gateway of another harness", try await ask(words, tool: "claude")),
+                               ("a gateway that a sandbox keeps off the internet", try await ask(words, under: [NetworkBlock.sandbox, "-p", try NetworkBlock.profile(sockets: [])]))] {
+            check(answer.0 == "403" && answer.1 == nil && server.requests == 2, "Not taken: a command of \(what) (\(answer.0))")
+        }
+        let (stopped, listed) = try await ask(words, blocked: true)
+        check(stopped == "403" && listed?.outcome == .blocked && server.requests == 2, "With Block Internet it gets no further than before (\(stopped))")
+    }
+
+    private static func networkGatewayChats(_ root: URL) async throws {
+        typealias State = NetworkGateway.State
+        check(NetworkGateway.problem("hermes", blocked: true, .open)?.contains("hermes gateway stop") == true && NetworkGateway.problem("openclaw", blocked: true, .open)?.contains("openclaw gateway stop") == true
+              && NetworkGateway.problem("hermes", blocked: false, .fenced([]))?.contains("belongs to a chat with Block Internet") == true
+              && NetworkGateway.problem("hermes", blocked: true, .fenced([])) == nil && NetworkGateway.problem("hermes", blocked: true, .none) == nil
+              && NetworkGateway.problem("hermes", blocked: false, .open) == nil,
+              "A chat starts with a gateway that runs as the chat is to, or with none")
+        check(NetworkHub.gap(of: "hermes")?.contains("kept off the internet too") == true && NetworkHub.gap(of: "openclaw") != nil && NetworkHub.gap(of: "claude") == nil,
+              "The network menu says what is true of the gateways")
+
+        let folder = root.appendingPathComponent("gateway-project")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "echo \"RAN:$5:${SHELLSTAR_BLOCK_PROFILE:+blocked}\"\nIFS= read -r line\n".write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        var setup = ChatSetup()
+        let script = root.appendingPathComponent("stub.command").path
+        setup.script = { script }
+        setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.release = "1.0.0"
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+        let gateway = Mutex(State.none), retired = Mutex(0), goes = Mutex(true)
+        var services = inert
+        services.gateway = { _ in gateway.withLock { $0 } }
+        services.retireGateway = { _ in retired.withLock { $0 += 1 }; return goes.withLock { $0 } }
+        let result = try Catalog.parse(list, tool: "hermes", settings: LocalSettings(), defaultID: large)
+        let state = PickerState(store: Store(root.appendingPathComponent("gateway-settings")), handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] },
+                                fetch: { _, _ in result }, services: services, setup: setup)
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        state.catalog = result
+        state.choose(folder.path)
+        state.pickModel(large)
+        state.setNewChats(.terminal)
+        await state.settled()
+        func launch() async { state.launch("new", tool: "hermes"); await state.settled() }
+
+        state.network.policy.blockNewChats = true
+        gateway.withLock { $0 = .open }
+        await launch()
+        check(state.terminals.chats.isEmpty && state.notice == NetworkGateway.problem("hermes", blocked: true, .open), "With a gateway outside, a Hermes chat with Block Internet does not start, and the window says what to end")
+        gateway.withLock { $0 = .none }
+        await launch()
+        guard let chat = state.terminals.chats.first else { return check(false, "With none running it starts") }
+        check(await until { screen(chat).contains("RAN:hermes:blocked") }, "With none running it starts, in the sandbox")
+        // Its own gateway runs now. A chat with the internet would have none there.
+        gateway.withLock { $0 = .fenced([]) }
+        state.network.policy.blockNewChats = false
+        await launch()
+        check(state.terminals.chats.count == 1 && state.notice == NetworkGateway.problem("hermes", blocked: false, .fenced([])) && retired.withLock({ $0 }) == 0,
+              "While it runs, a Hermes chat that is to have the internet does not start on its gateway, which stays")
+        await state.watchGateways()
+        check(!chat.over, "The chat goes on while its gateway is in the sandbox")
+        gateway.withLock { $0 = .open }
+        await state.watchGateways()
+        check(await until { chat.over } && state.notice == NetworkGateway.ended("hermes"), "Once another has taken over outside it, the chat is ended, and the window says why")
+        gateway.withLock { $0 = .fenced([]) }
+        goes.withLock { $0 = false }
+        await launch()
+        let stuck = state.terminals.chats.count
+        goes.withLock { $0 = true }
+        await launch()
+        check(stuck == 1 && state.terminals.chats.count == 2 && retired.withLock({ $0 }) == 2, "One that such a chat left behind is ended first, and a chat with the internet starts once it has gone")
+
+        // In the Chat view the same is asked before the program starts.
+        gateway.withLock { $0 = .open }
+        let asked = state.openInChat(in: folder.path, model: large, tool: "hermes", engine: state.engine, switches: NetSwitches(blocked: true))
+        check(await until { if case .ended(let words?) = asked.conversation?.phase { words == NetworkGateway.problem("hermes", blocked: true, .open) } else { false } } && asked.process == nil,
+              "In the Chat view it does not start either, and says the same: \(String(describing: asked.conversation?.phase))")
+        state.terminals.endAll()
+        _ = await until { !state.terminals.busy }
+    }
+}

@@ -47,8 +47,9 @@ GROUPS = {
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
     "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates",
     "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",
-    "projectCheck": "projectcheck", "gitWork": "gitwork", "gitSheets": "gitsheets", "looseChats": "loosechats",
-    "turnUndo": "undo", "benchOwn": "benchown",
+    "projectCheck": "projectcheck", "gitWork": "gitwork", "gitSheets": "gitsheets", "looseChats": "loosechats", "screenGuard": "screen",
+    "turnUndo": "undo", "benchOwn": "benchown", "chatIndex": "search", "runLater": "runlater", "gitCrashes": "gitcrashes",
+    "projectPage": "page",
 }
 # The groups that run the helpers that the app's build compiles, or the app itself: they wait for it too.
 NEEDS_APP = {"browser", "hooks", "updater"}

@@ -43,6 +43,7 @@ extension Tests {
         try await waitsForWords(temp)
         try await waitsForHands(temp)
         try await waitsForLongText(temp)
+        try await waitsForGuesses(temp)
     }
 
     /// What a page has counted since it was last asked: whether it is in view, its frames, and what its transition did.
@@ -60,6 +61,47 @@ extension Tests {
             try? await Task.sleep(for: .milliseconds(20))
         }
         return false
+    }
+
+    /// The app hidden, or its window in the Dock, with the page in the pane: it goes on in its tab's own window while the agent
+    /// works there, and is back in the pane, under the agent's pointer, once the window is.
+    private static func waitsPutAway(_ temp: URL, _ page: URL) async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let container = BrowserPageContainer(frame: NSRect(x: 0, y: 0, width: 600, height: 400)), hidden = Shared(true)
+        container.isAway = { _ in hidden.get() }
+        window.contentView = container
+        let tab = BrowserTab(chat: UUID(), project: temp.path, store: .nonPersistent())
+        defer { container.release(); tab.close(); window.close() }
+        try await tab.open(page)
+        container.show(tab, label: "Pi")
+        window.makeFirstResponder(tab.webView)
+        let center = NotificationCenter.default, size = tab.webView.frame.size
+        center.post(name: NSApplication.didHideNotification, object: nil)
+        check(!container.lent && tab.webView.superview === container.stage, "Put away with nobody at work the page stays where it is")
+        await tab.attend()
+        let there = await pace(tab)
+        check(container.lent && tab.webView.window !== window && tab.webView.frame.size == size && there.state == "visible" && there.frames >= 1,
+              "Once the agent works in it, it runs in its tab's own window, at the size it had: \(there)")
+        container.show(tab, label: "Pi")
+        check(container.lent && tab.webView.window !== window, "The pane that is drawn again meanwhile leaves it there")
+        hidden.set(false)
+        center.post(name: NSApplication.willUnhideNotification, object: nil)
+        check(!container.lent && tab.webView.superview === container.stage && container.cursor.map { container.stage.subviews.firstIndex(of: tab.webView)! < container.stage.subviews.firstIndex(of: $0)! } == true
+              && tab.pointer === container.cursor && window.firstResponder === tab.webView && tab.webView.frame.size == size,
+              "As the app comes back so does the page, under the pointer, with the keyboard it had")
+        hidden.set(true)
+        center.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        check(container.lent, "Into the Dock while the agent works, it goes at once")
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: NSWindow())
+        check(container.lent, "Another window that comes back is none of its")
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        check(!container.lent && tab.webView.window === window, "Its own is")
+        center.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        container.release()
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        check(!container.lent && tab.webView.window !== window && container.stage.subviews.allSatisfy { $0 !== tab.webView }, "A pane that closed meanwhile takes nothing back")
+        tab.unattend(after: .zero)
     }
 
     /// A page in a window never shown, or behind another, runs as one in view for as long as the agent works in it.
@@ -112,6 +154,8 @@ extension Tests {
         tab.unattend(after: .milliseconds(50))
         tab.close()
         check(tab.webView.window?.isVisible != true, "A closed tab is in view for nobody")
+
+        try await waitsPutAway(temp, server.url("/moves"))
 
         // Through the hub: the commands that read a page or work in it, and no other.
         let without: Set<BrowserCommand> = [.status, .show, .tabs, .console, .network, .clearData]
@@ -425,5 +469,60 @@ extension Tests {
         _ = await bench.send(.type, BrowserArguments(text: plain))
         let heard = await engineValue(tab, "struck")
         check(heard == plain, "A page that listens to keys hears every one of a long text: \(heard)")
+    }
+
+    /// A text that was guessed, on a page that has done its work and says something else: the wait ends, with what it says.
+    static func waitsForGuesses(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/report", title: "Report", """
+            <button id="make" onclick="make()">Make Report</button> <button disabled>Older</button><p id="out"></p><p id="more"></p>
+            <script>
+            const out = document.getElementById('out'), button = document.getElementById('make'), more = document.getElementById('more');
+            // By a clock of the page's own, in steps, as a server tells of a long job.
+            const steps = []; setInterval(() => { if (steps.length && Date.now() > steps[0][0]) steps.shift()[1]() }, 20);
+            const at = (time, step) => steps.push([Date.now() + time, step]);
+            window.make = () => {
+              button.disabled = true; out.textContent = 'Making the report';
+              at(2500, () => { out.textContent = 'Almost there' });
+              at(3500, () => { button.disabled = false; out.textContent = 'Report ready: RPT-3141' });
+            };
+            </script>
+            """)
+        func make() async -> (reply: BrowserReply, tab: BrowserTab) {
+            let opened = await bench.open("/report")
+            guard let tab = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+            return (await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, #"button "Make Report""#))), tab)
+        }
+        var (reply, tab) = await make()
+        check(reply.text.contains("Still busy"), "The click's reply says that the page is at work: \(reply.text)")
+        reply = await bench.send(.wait, BrowserArguments(text: "Report generated", timeout: 60))
+        check(!reply.ok && reply.error == .timeout && reply.text.contains("has finished what it was doing") && reply.text.contains("New text: Report ready: RPT-3141")
+              && !reply.text.contains("Waited 60 seconds"), "A text guessed wrong is not waited for once the page has done its work, and the reply has what it says: \(reply.text)")
+        // Asked again, the agent means it: the page is at rest, and the whole time is given.
+        _ = try await tab.evaluate("at(1500, () => { more.textContent = 'Report generated' })", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(text: "Report generated", timeout: 30))
+        check(reply.ok, "A second wait for it goes on, and gets what comes late: \(reply.text)")
+
+        (reply, tab) = await make()
+        reply = await bench.send(.wait, BrowserArguments(text: "Report ready", timeout: 30))
+        check(reply.ok && reply.text.contains("RPT-3141"), "The right text is waited for through the steps of the work: \(reply.text)")
+        // A page that was never at work, and changes all the same: the whole time.
+        _ = try await tab.evaluate("at(200, () => { more.textContent = 'Something else' })", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(text: "Mail sent", timeout: 2.5))
+        check(reply.error == .timeout && reply.text.contains("Waited 2.5 seconds") && reply.text.contains("Something else"),
+              "On a page that was not at work the wait runs to its end: \(reply.text)")
+        // A request that takes long is work as well, and one still on its way is no rest.
+        bench.server.put("/export", EngineServer.Page(type: "application/json", body: "{}", delay: 4))
+        _ = await bench.open("/report")
+        _ = try await tab.evaluate("fetch('/export').then(() => { out.textContent = 'Exported 58 rows' }); more.textContent = 'Exporting'", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(text: "Export complete", timeout: 60))
+        check(reply.text.contains("has finished what it was doing") && reply.text.contains("New text: Exported 58 rows"),
+              "A long request is waited for to its end, and no longer: \(reply.text)")
+        // wait_for of a click, the same.
+        bench.hub.expecting = .seconds(60)
+        let opened = await bench.open("/report")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, #"button "Make Report""#), waitFor: "Report generated"))
+        check(reply.ok && reply.text.contains("RPT-3141") && reply.text.contains("nothing more changes"), "wait_for ends the same way: \(reply.text)")
     }
 }

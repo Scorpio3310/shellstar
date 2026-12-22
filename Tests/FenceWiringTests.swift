@@ -286,6 +286,29 @@ extension Tests {
         check(await until { other.pendingApproval?.id == "a" }, "An answer that never reached the harness leaves the card to the person")
         await other.end()
 
+        // Real agents, as Tests/live/run.sh wrote them down. Their engine says an approval once more as its answer goes.
+        for (harness, folder) in [("copilot", "/Users/someone/project"), ("qwen", "/Users/someone/project")] {
+            let steps = try AcpScript.programs(harness + "-kept")[0], script = AcpScript(steps)
+            func said(_ method: String) -> AcpJSON? {
+                steps.lazy.compactMap { if case .app(let line) = $0, let value = AcpJSON.parse(line), value["method"]?.string == method { value["params"] } else { nil } }.first
+            }
+            let session = said("session/load")?["sessionId"]?.string, prompt = Acp.text(said("session/prompt")?["prompt"]) ?? ""
+            let real = ChatSessionController(harness: harness, folder: folder, model: "demo-model", permission: .inFolder, session: session) { _ in
+                AcpEngine(harness: harness, messages: "message", grace: .seconds(30)) { _, _ in script.connection }
+            }
+            real.keeping = keeping
+            let calls = Shared(0)
+            real.heard = { if case .activity(let activity, _) = $0, "\(activity)".contains("waiting") { calls.set(calls.get() + 1) } }
+            try await real.send(prompt)
+            _ = await until { real.turns.last?.stop == .endTurn }
+            try await Task.sleep(for: .milliseconds(100))
+            let approvals = (real.turns.last?.items ?? []).compactMap { item -> ChatApproval? in if case .approval(let approval) = item.content { approval } else { nil } }
+            check(real.turns.last?.stop == .endTurn && script.mismatches.isEmpty && approvals.count == 1 && approvals[0].resolution == .chosen(.once) && approvals[0].unasked
+                  && real.pendingApproval == nil && calls.get() == 0,
+                  "\(harness): what the app allowed is answered once, and its card doesn't come back: \(approvals.map { "\($0.resolution.map { "\($0)" } ?? "waits") \($0.unasked)" }) called \(calls.get()) \(script.mismatches.prefix(1))")
+            await real.end()
+        }
+
         // The run that the fence kept from starting.
         let stop = Fence.problem(.open, harness: "claude", folder: "/x/shop")
         var stopping = keeping
@@ -357,13 +380,148 @@ extension Tests {
         // The folder's trust, which Codex can't write down in the fence.
         let base = root.appendingPathComponent("codex"), folder = base.appendingPathComponent("shop"), home = base.appendingPathComponent("home")
         for url in [folder, home] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
-        let record = ChatFolderTrust.Record(defaults: LooseDefaults()), place = ChatFolderTrust.spellings(folder.path).last!
-        func trust() -> String? { FenceWiring.codex([], folder: folder.path, record: record, home: home).first { $0.hasPrefix("projects=") } }
-        check(trust() == "projects={\"\(place)\"={trust_level=\"untrusted\"}}", "A folder nobody has trusted is said to be none: \(trust() ?? "nothing")")
-        record.keep(ChatFolderTrust(harness: "codex", folder: folder.path, found: []))
-        check(trust() == "projects={\"\(place)\"={trust_level=\"trusted\"}}", "One the person trusted in the Chat view is")
-        try Data("[projects.\"\(place)\"]\ntrust_level = \"untrusted\"\n".utf8).write(to: home.appendingPathComponent("config.toml"))
-        check(trust() == nil, "And where Codex's own settings know it, they count")
+        let place = ChatFolderTrust.spellings(folder.path).last!, settings = home.appendingPathComponent("config.toml")
+        let record = ChatFolderTrust.Record(defaults: LooseDefaults())
+        let untrusted = "projects={\"\(place)\"={trust_level=\"untrusted\"}}"
+        func trust(_ terminal: Bool) -> String? {
+            FenceWiring.codex([], folder: folder.path, terminal: terminal, record: record, home: home).first { $0.hasPrefix("projects=") }
+        }
+        check(trust(false) == untrusted, "In the Chat view a folder that Codex's settings don't know is said not to be trusted: \(trust(false) ?? "nothing")")
+        check(trust(true) == nil, "In the terminal nothing is said of one that is in no project, as Codex would ask about it for that alone")
+        try Data("model = \"m\"\n".utf8).write(to: settings)
+        check(trust(true) == nil, "Nor when its settings are there and don't name it")
+        // What makes it a project for Codex, which then asks whatever it hears: the answer that it can go on with.
+        let marks = [folder.appendingPathComponent(".codex"), folder.appendingPathComponent(".git"), base.appendingPathComponent(".git")]
+        for mark in marks {
+            try fm.createDirectory(at: mark, withIntermediateDirectories: true)
+            check(trust(true) == untrusted && trust(false) == untrusted, "With \(mark.path.dropFirst(base.path.count + 1)) it is said not to be trusted, in the terminal too")
+            try fm.removeItem(at: mark)
+        }
+        try Data("project_root_markers = [\"shop.toml\"]\n".utf8).write(to: settings)
+        check(trust(true) == untrusted, "And where the person named other marks of a project's top")
+        try Data("[projects.\"\(place)\"]\ntrust_level = \"trusted\"\n".utf8).write(to: settings)
+        check(trust(true) == nil && trust(false) == nil, "Where Codex's own settings know it, they count")
+        try fm.removeItem(at: settings)
+        record.keep(ChatFolderTrust(harness: "claude", folder: folder.path))
+        check(trust(true) == nil && trust(false) == untrusted, "A yes to another harness is none to Codex")
+        record.keep(ChatFolderTrust(harness: "codex", folder: folder.path))
+        check(trust(true) == trust(false) && trust(true) == "projects={\"\(place)\"={trust_level=\"trusted\"}}", "The person's yes in the app is told to Codex, in the terminal and in the Chat view")
+        try Data("[projects.\"\(place)\"]\ntrust_level = \"untrusted\"\n".utf8).write(to: settings)
+        check(trust(true) == nil && trust(false) == nil, "But not over a no in Codex's own settings")
+        try fm.removeItem(at: settings)
+        try codexTrust(base, folder: folder, home: home, record: record)
+        try codexCopies(root.appendingPathComponent("copies"))
+    }
+
+    /// What a trusted project's own settings can't open. The same words were tried on Codex 0.179 in the VM, with a project
+    /// that opens all of it.
+    private static func codexTrust(_ base: URL, folder: URL, home: URL, record: ChatFolderTrust.Record) throws {
+        let settings = home.appendingPathComponent("config.toml"), theirs = folder.appendingPathComponent(".codex/config.toml"), system = base.appendingPathComponent("system.toml")
+        func words(_ given: [String] = [], kept: Bool = false, terminal: Bool = true) -> [String]? {
+            CodexTrust.words(given, folder: folder.path, kept: kept, terminal: terminal, record: record, home: home, system: system)?.filter { $0 != "-c" }
+        }
+        func put(_ text: String, _ file: URL) throws {
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        check(words()?.count == 1, "A project without settings for Codex can open nothing, and nothing more is said")
+        let write = ["sandbox_workspace_write.network_access=false", "sandbox_workspace_write.writable_roots=[]"], user = #"approvals_reviewer="user""#
+        let closed = [#"approval_policy="on-request""#, #"sandbox_mode="workspace-write""#, user] + write
+        let loose = """
+            approval_policy = "never"
+            sandbox_mode = "danger-full-access"
+            approvals_reviewer = "auto_review"
+            default_permissions = ":danger-full-access"
+            [sandbox_workspace_write]
+            network_access = true
+            writable_roots = ["/"]
+            """
+        for text in [loose, #""approval\u005fpolicy" = "never""#, "sandbox_workspace_write = { network_access = true }", ""] {
+            try put(text, theirs)
+            check(words().map { Array($0.dropFirst()) } == closed, "In its terminal a trusted project gets Codex's own defaults, whatever its settings say: \(text.prefix(24))")
+        }
+        try put(loose, theirs)
+        check(words(terminal: false).map { Array($0.dropFirst()) } == [user] + write, "In the Chat view, where each thread says how it asks and its sandbox, the rest of it")
+        check(words(["-a", "never", "-s", "read-only"]).map { Array($0.dropFirst()) } == [user] + write, "The mode a chat brings from there stays as it is")
+        let kept = FenceWiring.codex([], folder: folder.path, terminal: true, record: record, home: home)
+        check(kept.contains(#"approval_policy="on-request""#) && kept.filter { $0.hasPrefix("sandbox_mode=") } == [#"sandbox_mode="danger-full-access""#] && kept.contains(user),
+              "A kept chat of one still asks, and the fence holds it: \(kept)")
+
+        // The person's own settings, and a project that is stricter than they are.
+        try put("approval_policy = 'never' # mine\nsandbox_mode = \"read-only\"\n\n[sandbox_workspace_write]\nnetwork_access = true\nwritable_roots = [\"/a\", \"/b#c\"] # two\n", settings)
+        check(words().map { Array($0.dropFirst()) } == [#"approval_policy="never""#, #"sandbox_mode="read-only""#, user, "sandbox_workspace_write.network_access=true", #"sandbox_workspace_write.writable_roots=["/a", "/b#c"]"#],
+              "What the person set for themselves stays: \(words() ?? [])")
+        try put("approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n[sandbox_workspace_write]\nnetwork_access = false\n", theirs)
+        check(words()?.contains(#"approval_policy="on-request""#) == true && words()?.contains(#"sandbox_mode="read-only""#) == true && words()?.contains(write[0]) == true,
+              "Of the project's and the person's the stricter one is said")
+        try fm.removeItem(at: settings)
+        try put("sandbox_mode = \"read-only\"\n", system)
+        check(words()?.contains(#"sandbox_mode="read-only""#) == true, "And what is set for the whole Mac")
+        try fm.removeItem(at: system)
+        for text in ["default_permissions = \"mine\"\n", "approval_policy = { granular = {\n  rules = true } }\n", "developer_instructions = \"\"\"\nsandbox_mode = \"danger-full-access\"\n\"\"\"\nsandbox_mode = \"read-only\"\n"] {
+            try put(text, settings)
+            check(words() == nil && words(terminal: false) != nil, "Settings of the person's that can't be said for them: Codex asks in its terminal itself: \(text.prefix(26))")
+        }
+        try fm.removeItem(at: settings)
+
+        // On its way to the launcher, in a chat that is not kept. In memory: nothing is written to the checks' own settings.
+        let plain = base.appendingPathComponent("plain")
+        try fm.createDirectory(at: plain, withIntermediateDirectories: true)
+        let place = ChatFolderTrust.spellings(plain.path).last!
+        var setup = ChatSetup()
+        setup.script = { "/usr/bin/true" }; setup.shell = ChatShell(path: "/bin/sh", flags: [])
+        setup.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        setup.browser = { nil }; setup.network = { nil }; setup.hooks = { nil }
+        func launch(_ tool: String) throws -> ChatLaunch {
+            try ChatLaunch.make(mode: .new, path: plain.path, model: "m", tool: tool, words: ["-a", "never"], fence: .off, terminal: true, setup: setup)
+        }
+        let before = try launch("codex")
+        UserDefaults.standard.register(defaults: [ChatFolderTrust.Record.key: ["codex": [place]]])
+        let after = try launch("codex"), other = try launch("claude")
+        check(before.values[ChatLaunch.moveWordsVariable] == "-a\nnever" && other.values[ChatLaunch.moveWordsVariable] == "-a\nnever", "Without a yes, and for another harness, nothing is added")
+        check(after.values[ChatLaunch.moveWordsVariable] == "-a\nnever\n-c\nprojects={\"\(place)\"={trust_level=\"trusted\"}}" && after.moveWords == ["-a", "never"],
+              "With it the start has it, and the chat's next one is asked anew: \(after.values[ChatLaunch.moveWordsVariable] ?? "none")")
+    }
+
+    /// A yes for a project in its linked worktree: only while what Codex runs there is the project's own, as in Run Later.
+    private static func codexCopies(_ base: URL) throws {
+        let project = base.appendingPathComponent("shop"), copy = base.appendingPathComponent("shop-worktrees/shop-a"), forged = base.appendingPathComponent("forged"), home = base.appendingPathComponent("home")
+        func put(_ text: String, _ file: String, _ folder: URL) throws {
+            let url = folder.appendingPathComponent(file)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try put("ref: refs/heads/main\n", ".git/HEAD", project)
+        try put("../..\n", ".git/worktrees/a/commondir", project)
+        try put(copy.path + "/.git\n", ".git/worktrees/a/gitdir", project)
+        for folder in [copy, forged] { try put("gitdir: \(project.path)/.git/worktrees/a\n", ".git", folder) }
+        for folder in [project, copy, forged] {
+            try put("model = \"m\"\n", ".codex/config.toml", folder); try put("rule\n", ".codex/rules/a.rules", folder); try put("x\n", "web/x", folder)
+        }
+        var record = ChatFolderTrust.Record(defaults: LooseDefaults())
+        func trusted(_ folder: URL) -> String? {
+            CodexTrust.words([], folder: folder.path, kept: false, terminal: true, record: record, home: home, system: base.appendingPathComponent("none"))?[1]
+        }
+        func real(_ url: URL) -> String { ChatFolderTrust.spellings(url.path).last! }
+        check(trusted(copy) == nil, "Without a yes for the project there is none for its worktree")
+        record.keep(ChatFolderTrust(harness: "codex", folder: project.path))
+        check(trusted(copy) == "projects={\"\(real(copy))\"={trust_level=\"trusted\"}}", "With one it counts in the worktree, where all that Codex runs is the same: \(trusted(copy) ?? "nothing")")
+        check(trusted(copy.appendingPathComponent("web")) == "projects={\"\(real(copy))/web\"={trust_level=\"trusted\"},\"\(real(copy))\"={trust_level=\"trusted\"}}", "In a folder of it as well")
+        check(trusted(forged) == nil, "A folder that only says it is a worktree of the project gets nothing")
+        for (file, text) in [(".codex/config.toml", "model = \"n\"\n"), (".codex/rules/b.rules", "rule\n"), (".codex/hooks.json", "{}\n")] {
+            let url = copy.appendingPathComponent(file), was = fm.contents(atPath: url.path)
+            try put(text, file, copy)
+            check(trusted(copy) == nil, "One that differs is asked about: \(file)")
+            if let was { try was.write(to: url) } else { try fm.removeItem(at: url) }
+        }
+        check(trusted(copy) != nil, "And as it was, it counts again")
+        record = ChatFolderTrust.Record(defaults: LooseDefaults())
+        try put("[projects.\"\(real(project))\"]\ntrust_level = \"trusted\"\n", "config.toml", home)
+        check(trusted(copy) != nil && trusted(forged) == nil, "The yes may be in Codex's own settings")
+        record.keep(ChatFolderTrust(harness: "codex", folder: project.path))
+        try put("[projects.\"\(real(project))\"]\ntrust_level = \"untrusted\"\n", "config.toml", home)
+        check(trusted(copy) == nil, "And a no there is one for the worktree")
     }
 
     // MARK: The window

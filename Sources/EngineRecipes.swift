@@ -391,6 +391,21 @@ enum Recipe {
                                 + launch.words, environment: values, removed: asking ? [keyVariable] : [])
     }
 
+    /// Goose's words for a conversation that goes on. Goose keeps the extensions it began with and starts them again, and
+    /// doesn't start at all when it is given another of the same name. So the chat's browser is left out where it is kept
+    /// already. One kept with another path, as the app's from before it moved, won't start: this chat's gets the browser's
+    /// other name.
+    static func gooseWords(_ words: [String], environment: [String: String], sessions: URL = GooseStore.database) -> [String] {
+        guard let at = words.firstIndex(of: "--with-extension"), at + 1 < words.count, words[at + 1].hasPrefix(BrowserWiring.server + ":"),
+              let named = words.firstIndex(of: "--session-id"), named + 1 < words.count,
+              let kept = GooseStore.program(of: BrowserWiring.server, in: words[named + 1], at: sessions) else { return words }
+        var words = words
+        if let helper = environment[BrowserWire.helperVariable], let socket = environment[BrowserWire.socketVariable], kept.first == helper, kept.contains(socket) {
+            words.removeSubrange(at ... at + 1)
+        } else { words[at + 1] = BrowserWiring.identifier + words[at + 1].dropFirst(BrowserWiring.server.count) }
+        return words
+    }
+
     /// Goose through its variables, which win over its config.yaml: its OpenAI provider at the engine's address, the model,
     /// its window and a reply limit, and no telemetry. The key is in its environment: Goose cannot run a command for one.
     /// `--with-builtin developer` gives it its tools when its own configuration has none; one that has them keeps its own.
@@ -405,10 +420,11 @@ enum Recipe {
         }
         // `goose run`, as the benchmark starts it headless, takes the place of the session, and `goose acp`, as the
         // Chat view starts it, too, with the same tools.
-        let arguments: [String] = switch launch.words.first {
-        case "run": launch.words
-        case "acp": ["acp", "--with-builtin", "developer"] + launch.words.dropFirst()
-        default: ["session", "--with-builtin", "developer"] + launch.words
+        let words = gooseWords(launch.words, environment: environment)
+        let arguments: [String] = switch words.first {
+        case "run": words
+        case "acp": ["acp", "--with-builtin", "developer"] + words.dropFirst()
+        default: ["session", "--with-builtin", "developer"] + words
         }
         return EngineRun.Plan(program: "goose", arguments: arguments, environment: values)
     }
@@ -488,6 +504,16 @@ enum Recipe {
             var providers = settings["modelProviders"] as? [String: Any] ?? [:]
             providers["openai"] = (providers["openai"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != model }
             settings["modelProviders"] = providers
+            // The chat's browser, beside the servers of the Mac's settings here and of the person's and the project's own.
+            if let given = environment[BrowserWiring.qwenVariable],
+               let browser = try? JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any] {
+                settings["mcpServers"] = (settings["mcpServers"] as? [String: Any] ?? [:]).merging(browser["mcpServers"] as? [String: Any] ?? [:]) { $1 }
+                if let allowed = (browser["permissions"] as? [String: Any])?["allow"] as? [String] {
+                    var permissions = settings["permissions"] as? [String: Any] ?? [:]
+                    permissions["allow"] = (permissions["allow"] as? [Any] ?? []) + allowed
+                    settings["permissions"] = permissions
+                }
+            }
             if [HookWire.helperVariable, HookWire.socketVariable].allSatisfy({ environment[$0]?.hasPrefix("/") == true }) {
                 var hooks = settings["hooks"] as? [String: Any] ?? [:]
                 for event in qwenEvents {
@@ -506,7 +532,8 @@ enum Recipe {
                 values[qwenDefaultsVariable] = ((theirs as NSString).deletingLastPathComponent as NSString).appendingPathComponent("system-defaults.json")
             }
         }
-        return EngineRun.Plan(program: "qwen", arguments: ["--auth-type", "openai", "--model", model] + launch.words, environment: values)
+        return EngineRun.Plan(program: "qwen", arguments: ["--auth-type", "openai", "--model", model] + launch.words, environment: values,
+                              removed: environment[BrowserWiring.qwenVariable] == nil ? [] : [BrowserWiring.qwenVariable])
     }
 
     /// The most a reply may take: a quarter of the window, as `EngineRun.output` says, and no more than the engine allows.

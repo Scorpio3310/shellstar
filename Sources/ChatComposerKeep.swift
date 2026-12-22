@@ -18,6 +18,7 @@ extension ChatSessionController {
     func editQueued(_ id: UUID) {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
         let message = queued.remove(at: index)
+        if message.returned { checker?.withdrawn() }
         draft = [message.text, draft.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = message.attachments + attachments.filter { file in !message.attachments.contains { $0.path == file.path } }
     }
@@ -49,7 +50,8 @@ extension ChatSessionController {
         }
         if let engine = runningEngine {
             do {
-                if try await engine.steer(ChatUserMessage(text: message.text, attachments: Self.seen(message.attachments, by: sight))) {
+                if try await engine.steer(ChatUserMessage(text: message.text, attachments: Self.seen(try await brought(message.attachments), by: sight))) {
+                    wrote(message.text)
                     return
                 }
             } catch {
@@ -119,7 +121,8 @@ struct KeptComposer: Codable, Equatable, Sendable {
         guard let conversation else { return nil }
         let held = conversation.unsent, draft = Message(Self.prefix(held.text, bytes: Self.budget), held.files)
         var room = Self.budget - draft.text.utf8.count, queued: [Message] = []
-        for message in conversation.queued.prefix(Self.most) {
+        // A failure that the project's check was to send back goes with the check, which a quit ends.
+        for message in conversation.queued.filter({ !$0.returned }).prefix(Self.most) {
             let kept = Message(message.text, message.attachments)
             guard kept.text.utf8.count <= room else { continue }
             room -= kept.text.utf8.count
@@ -171,7 +174,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
         guard conversation.draft.isEmpty, conversation.attachments.isEmpty, conversation.queued.isEmpty else { return }
         conversation.draft = draft.text
         conversation.attachments = draft.attachments
-        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments) }
+        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments, kept: true) }
     }
 }
 

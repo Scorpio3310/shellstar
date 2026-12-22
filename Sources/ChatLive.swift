@@ -138,8 +138,8 @@ struct ChatWork: Equatable, Sendable {
         switch block {
         case .text, .thinking, .tools, .plan: true
         case .approval(_, let approval): !approval.pending && approval.plan == nil
-        case .notice(_, let note): note.level == .info
-        case .user, .question, .planned, .proposal, .compaction, .changes, .footer, .problem, .work: false
+        case .notice(_, let note): note.level == .info && note.git == nil
+        case .user, .question, .planned, .proposal, .compaction, .changes, .check, .footer, .problem, .work: false
         }
     }
 

@@ -142,7 +142,7 @@ extension Tests {
 
     // MARK: Pictures
 
-    /// The card, the lines under Harness and Check Setup's rows, as build/Preview-HarnessUpdates-<name>-<Light or Dark>.png.
+    /// The card and Check Setup's rows, as build/Preview-HarnessUpdates-<name>-<Light or Dark>.png.
     static func renderHarnessUpdates(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
         func draw(_ name: String, width: CGFloat, _ view: some View) throws {
             let whole = view.frame(width: width).padding(20)
@@ -152,21 +152,6 @@ extension Tests {
         func page(_ view: some View) -> some View {
             view.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        let notes: [HarnessNote?] = [nil, .newer("2.1.353", checked: true), .newer("2.1.361", checked: false), .old("2.0.9"), .unfollowed("2.1.361")]
-        let rows = Form {
-            ForEach(notes.indices, id: \.self) { index in
-                Picker(selection: .constant(0)) { Text("Claude Code").tag(0) } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Harness")
-                            if let note = notes[index] { HarnessNoteLine(note: note) {} }
-                        }
-                    } icon: { Image(systemName: "terminal") }
-                }
-            }
-        }
-        try draw("rows", width: 540, page(rows.formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden).frame(height: 330)))
-
         let engine = LostChatEngine(harness: "claude")
         let chat = OpenChat.still(folder: state.path, model: large, tool: "claude", mode: .resume, phase: .running)
         let conversation = ChatSessionController(harness: "claude", folder: state.path, model: large) { _ in engine }

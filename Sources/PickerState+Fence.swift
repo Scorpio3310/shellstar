@@ -70,6 +70,8 @@ extension PickerState {
         }
         fences[path] = store.fence(for: path)
         var setting = chat?.fenceChoice ?? fences[path] ?? .fallback
+        // A conversation it was switched on for alone, opened again by its id.
+        if chat?.fenceChoice == nil, let session, ownSwitches(tool, session).kept == true { setting.on = true }
         // A conversation of a harness that keeps those of kept chats apart goes on where it was begun, or not at all.
         if let session, let inside = Fence.began(session, harness: tool, in: path) {
             if inside {
@@ -156,8 +158,9 @@ extension PickerState {
         if !on { chat.conversation?.asksAgain() }
         guard !chat.over else { return }
         if chat.conversation != nil { Task { await chat.restartChat() }; return }
-        // In its terminal, as with Block Internet.
-        if !startAgain(chat, with: network.switches(of: chat.id)) { chat.fenceChoice = before }
+        // In its terminal, as with Block Internet: switched on, it counts whatever comes after.
+        if on { return shut(chat, nil, "Keep to This Folder") }
+        if !startAgain(chat, with: network.next(chat.id)) { chat.fenceChoice = before }
     }
     /// Start Without It and Start Once Without It on a card of the fence: the chat starts this once as if it were off.
     func startUnfenced(_ chat: OpenChat) {
@@ -170,7 +173,7 @@ extension PickerState {
     func fenceForProgram(of chat: OpenChat) throws -> (command: [String], environment: [String: String])? {
         guard keeping(chat).on() else { return nil }
         let git = Fence.gitFencing(for: chat.folder)
-        let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path,
+        let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path, short: Fence.shortRoot.path,
                                               tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree,
                                               offline: network.switches(of: chat.id).blocked || Fence.harnesses[chat.tool]?.offline == true))
         return ([Fence.sandbox, "-p", start.profile], start.environment)

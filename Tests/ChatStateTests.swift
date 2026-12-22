@@ -1819,7 +1819,7 @@ extension Tests {
             let history = ChatHistory.of(events, harness: "claude", folder: project.path)
             state.terminals.chatMode.history = { _, _, _ in history }
             state.terminals.chatMode.recorded = { _, _, _ in true }
-            state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
+            state.revive([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
             guard let back = state.terminals.chats.last, let kept = back.conversation else { return nil }
             guard await until(.seconds(5), { kept.loaded }) else { return nil }
             state.markCrowded(back)
@@ -2114,12 +2114,15 @@ extension Tests {
         let listed = Shared<[Chat]>([]), held = Shared(false)
         let store = Store(base.appendingPathComponent("settings"))
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        // Chats at work on one engine have it asked whether it is (`ChatTurns`): it says nothing.
+        var services = inert
+        services.activity = { _ in nil }
         // Claude Code's list, which a check holds back to see what the page shows while it is read.
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in
             let limit = Date().addingTimeInterval(10)
             while held.get(), Date() < limit { usleep(5_000) }
             return listed.get()
-        }, fetch: { _, _ in result }, services: inert, setup: setup)
+        }, fetch: { _, _ in result }, services: services, setup: setup)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         state.terminals.chatMode.engine = { chat, _ in FakeChatEngine(harness: chat.tool) }
         state.catalog = result
@@ -2147,7 +2150,7 @@ extension Tests {
                                    .text(id: "a-1", "Brewed."), .turnEnded(.endTurn, usage: nil)]
         state.terminals.chatMode.history = { _, _, _ in ChatHistory.of(brewed, harness: "claude", folder: project.path) }
         state.terminals.chatMode.recorded = { _, _, _ in true }
-        state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
+        state.revive([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
         let kept = state.terminals.chats.last
         if let continued { state.show(continued) }
         check(kept?.surface == .chat && state.knownLast(in: project.path, harness: Harness.named("claude")) === kept
@@ -2234,7 +2237,7 @@ extension Tests {
         check(store.viewChats().isEmpty, "And its file")
 
         // A chat from last time left in Never Ask comes back in it, and says so once.
-        state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e71",
+        state.revive([KeptChat(folder: project.path, harness: "claude", model: large, session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e71",
                                           surface: .chat, mode: ChatPermission.bypass.rawValue)])
         let daring = state.terminals.chats.last?.conversation
         check(await until { daring?.loaded == true && daring?.notice != nil } && daring?.permissionMode.title == ChatPermissionMode.neverAsk
@@ -2243,27 +2246,23 @@ extension Tests {
         // A chat from last time kept for its draft alone: Mistral Vibe keeps no conversation before the first message, and
         // refuses to go on with one ("Session not found"). The next message begins one. Where something was said, or it
         // can't be told, the chat goes on as before.
-        let begun = Shared<[String?]>([]), make = state.terminals.chatMode.engine, answers = Shared<FakeChatEngine?>(nil)
-        state.terminals.chatMode.engine = { chat, start in
-            begun.set(begun.get() + [start.resume])
-            let engine = FakeChatEngine(harness: chat.tool)
-            answers.set(engine)
-            return engine
-        }
+        let begun = Shared<[String?]>([]), make = state.terminals.chatMode.engine, turns = state.terminals.turns.on
+        // These chats have nothing to do with each other: none waits for another's turn.
+        state.terminals.turns.on = { _ in false }
+        state.terminals.chatMode.engine = { chat, start in begun.set(begun.get() + [start.resume]); return FakeChatEngine(harness: chat.tool) }
         func sent(_ harness: String, _ session: String, _ there: ViewChatPresence) async -> (chat: ChatSessionController?, held: String?) {
             state.stillThere = { _ in there }
             let left = ChatSessionController(harness: harness, folder: project.path, model: large, session: session) { _ in FakeChatEngine(harness: harness) }
             left.draft = "Not sent yet"
-            state.terminals.restore([KeptChat(folder: project.path, harness: harness, model: large, session: session, surface: .chat,
+            state.revive([KeptChat(folder: project.path, harness: harness, model: large, session: session, surface: .chat,
                                               composer: KeptComposer(left))])
             let chat = state.terminals.chats.last?.conversation
             _ = await until { chat?.loaded == true }
             let held = chat?.draft
             try? await chat?.enter()
             _ = await until { chat?.turns.isEmpty == false }
-            // Its turn ends: the next chat on the engine would wait for it otherwise (see ChatTurns.swift).
-            await answers.get()?.say(.turnEnded(.endTurn, usage: nil))
-            _ = await until { chat?.status == .idle }
+            // Its turn would hold the engine's line, and the next chat would wait for it (`ChatTurns`).
+            await chat?.end()
             return (chat, held)
         }
         let first = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e1", .gone), folderless = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e2", .unknown)
@@ -2276,6 +2275,7 @@ extension Tests {
         _ = await sent("copilot", known, .gone)
         check(begun.get() == [nil, nil, known, known], "One that can't be told of, or that something was said in, goes on with its own: \(begun.get())")
         state.terminals.chatMode.engine = make
+        state.terminals.turns.on = turns
 
         // What each harness's records say of a conversation: there, not there, or not to be told.
         let homes = base.appendingPathComponent("homes")

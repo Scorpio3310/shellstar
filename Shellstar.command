@@ -59,6 +59,8 @@ OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
 # Whether Settings asks new chats to start with Block Internet and with Quiet, which only the app's window has.
 ASKS_BLOCK=0; ASKS_QUIET=0
+# The engine's address when it is one of this Mac's own in a network and not 127.0.0.1 (around_proxy). Empty otherwise.
+ENGINE_HERE=""
 # What tells the harness of the chat's browser, from the app: only a chat in its window has one.
 BROWSER_WORDS=()
 # What gives the harness the app's hooks, which tell the app what the chat is doing. Also only in its window.
@@ -568,7 +570,7 @@ check_server() {
   # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
   case $data in *$'\ntool\t'*)
     USES_PATHS=(); USES_IDS=(); ON_PATHS=(); ON_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
-    OWN_IDS=(); ASKS_BLOCK=0; ASKS_QUIET=0
+    OWN_IDS=(); ASKS_BLOCK=0; ASKS_QUIET=0; ENGINE_HERE=""
     OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=() ;;
   esac
   while IFS=$'\t' read -r kind a b c d e f; do
@@ -587,7 +589,8 @@ check_server() {
       # list the earlier ones, then how it is installed, then what stands before a conversation's
       # id to open that one. A dash is "it has none", and so is a helper that does not say.
       tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e"); TOOL_OPENS+=("${f:--}") ;;
-      net) case $a in block) ASKS_BLOCK=1 ;; quiet) ASKS_QUIET=1 ;; esac ;;
+      net) case $a in block) ASKS_BLOCK=1 ;; quiet) ASKS_QUIET=1 ;;
+             here) [[ -z $b || $b == *[!0-9A-Fa-f.:]* ]] || ENGINE_HERE=$b ;; esac ;;
       own) OWN_IDS+=("$a") ;;   # a harness oMLX has no integration for: on oMLX the helper starts it
       uses) USES_PATHS+=("$a"); USES_IDS+=("$b"); sig+="$a=$b;" ;;
       # One extra word for a folder and harness, in the order the words are passed. The word is the
@@ -705,12 +708,25 @@ hook_words() {  # → HOOK_WORDS
 # and reaches only this Mac. The terminal, this script and the person's shell stay outside it. Like the words, it is the
 # app's word to this script, which the tool has no use for.
 net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
+  local line
   NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_BLOCK_PROFILE:-}" ]; then
     if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); NET_BLOCKED=1; else NET_UNFENCED=1; fi
+    # Variables that lead the harness to its temporary folder and to a background program of its own inside the sandbox,
+    # whatever the shell files say.
+    if ((NET_BLOCKED)) && [ -n "${SHELLSTAR_BLOCK_SETS:-}" ]; then
+      NET_FENCE+=(/usr/bin/env)
+      while IFS= read -r line; do case $line in TMPDIR=/*|XDG_STATE_HOME=/*) NET_FENCE+=("$line") ;; esac; done <<< "$SHELLSTAR_BLOCK_SETS"
+    fi
   fi
   # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.
-  unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_FENCED
+  unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_BLOCK_SETS SHELLSTAR_FENCED
+}
+
+# Codex's terminals may share a server in the background (codex app-server daemon), which runs their commands outside this
+# chat's sandbox. A chat in one asks for none, with a word that an older Codex would stop at: so Codex is asked first.
+codex_shares() {  # DIR
+  (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" codex --help) 2>/dev/null </dev/null | grep -q -- '--no-daemon'
 }
 
 # Keep to This Folder's word, from the app (see Fence.Ask there): the harness, and everything it starts, may change files
@@ -820,9 +836,10 @@ browser_opener() {
 # app set PATH, and may have set one of their own. Hermes hands this PATH to the commands it runs for the chat.
 browser_path() {
   if ((EMBEDDED)) && [[ ${SHELLSTAR_BROWSER_PATH:-} == /* && $SHELLSTAR_BROWSER_PATH != *[:[:cntrl:]]* ]]; then
+    # Behind the chat's own folder stands the one of every chat's, for a conversation that goes on in a later one.
     case ":$PATH:" in
       ":$SHELLSTAR_BROWSER_PATH:"*) ;;
-      *) export PATH="$SHELLSTAR_BROWSER_PATH${PATH:+:$PATH}" ;;
+      *) export PATH="$SHELLSTAR_BROWSER_PATH:${SHELLSTAR_BROWSER_PATH%/*}/session${PATH:+:$PATH}" ;;
     esac
   fi
   unset SHELLSTAR_BROWSER_PATH
@@ -839,6 +856,24 @@ network_words() {  # → NET_PROXY NET_NO_PROXY
   unset SHELLSTAR_NET_PROXY SHELLSTAR_NET_NO_PROXY
 }
 
+# Where the harness keeps a proxy of the person's, what is on this Mac is reached around it: the engine, a server the chat
+# starts, and one a harness runs for itself. A proxy elsewhere would look for them on its own computer. The names are added
+# to the person's list, never put in its place, and only when there is a proxy: with a list alone, Python's programs forget
+# the proxy of System Settings. Some programs read NO_PROXY first and some no_proxy, so both have it. ::1 has no brackets,
+# as Python's httpx takes such an entry for a bad address and stops; Node.js doesn't know ::1 without them.
+around_proxy() {
+  local name list host theirs=${NO_PROXY:-${no_proxy:-}}
+  for name in NO_PROXY no_proxy; do
+    list=${!name:-$theirs}
+    if [[ ",${list//[[:space:]]/,}," != *",*,"* ]]; then   # "*" is every host already, and for some only by itself
+      for host in localhost .localhost 127.0.0.1 0.0.0.0 ::1 $ENGINE_HERE; do
+        [[ ",${list//[[:space:]]/,}," == *",$host,"* ]] || list=${list%,}${list:+,}$host
+      done
+    fi
+    export "$name=$list"
+  done
+}
+
 # Puts the chat's proxy into the environment the harness starts with. Run in the subshell that becomes the harness.
 #
 # A proxy the person's shell files set is not lost: the app says whether the chat's proxy goes on through it, and the
@@ -846,14 +881,13 @@ network_words() {  # → NET_PROXY NET_NO_PROXY
 # the address without a name and a password, which stay here. A chat with Block Internet always gets its own proxy, as the
 # person's, when it runs on this Mac, would take the chat to the internet.
 network_proxy() {
-  local theirs
-  [ -n "$NET_PROXY" ] || return 0
-  theirs=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}
+  local theirs=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}
+  if [ -z "$NET_PROXY" ]; then [ -z "$theirs" ] || around_proxy; return 0; fi
   if [ -n "$theirs" ]; then
     theirs=$(printf '%s' "$theirs" | /usr/bin/sed -E 's#^([A-Za-z0-9+.-]+://)?[^/]*@#\1@#')
     theirs=$(printf '%s\n%s\n' "$theirs" "${NO_PROXY:-${no_proxy:-}}" |
       /usr/bin/curl -q -s --noproxy '*' --max-time 3 --data-binary @- "$NET_PROXY/upstream" 2>/dev/null)
-    [ "$theirs" != leave ] || ((NET_BLOCKED)) || return 0
+    if [ "$theirs" = leave ] && ((!NET_BLOCKED)); then around_proxy; return 0; fi
   fi
   export HTTPS_PROXY="$NET_PROXY" HTTP_PROXY="$NET_PROXY" ALL_PROXY="$NET_PROXY"
   export https_proxy="$NET_PROXY" http_proxy="$NET_PROXY" all_proxy="$NET_PROXY"
@@ -1780,15 +1814,20 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   if ((ASKS_BLOCK && !EMBEDDED)); then
     printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, with the whole internet?" n || return 1
+  # So does an earlier chat that ran with it, whatever Settings says of new ones.
+  elif ((!EMBEDDED)) && [ "$mode" != new ] && [ "$("$HELPER" --offline "$TOOL" "$session" "$dir" 2>/dev/null)" = offline ]; then
+    printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Go on with it here, with the whole internet?" n || return 1
   fi
   # So is Keep to This Folder. The helper knows it of the folder's repository, as the window does.
-  if ((!EMBEDDED)) && [ "$("$HELPER" --kept "$dir" 2>/dev/null)" = kept ]; then
-    printf '\n  %sKeep to This Folder is on for this project, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+  # An earlier chat may have it of its own.
+  if ((!EMBEDDED)) && [ "$(if [ "$mode" = new ]; then "$HELPER" --kept "$dir"; else "$HELPER" --kept "$dir" "$TOOL" "$session"; fi 2>/dev/null)" = kept ]; then
+    printf '\n  %sKeep to This Folder is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, where it can change whatever you can?" n || return 1
   fi
   while :; do
     note=""
-    ((ASKS_QUIET && !EMBEDDED)) && note="Quiet is only for chats in the Shellstar window. This one starts without it."
+    ((ASKS_QUIET && !EMBEDDED)) && note="Skip Statistics and Updates is only for chats in the Shellstar window. This one starts without it."
     # A harness that has no such way begins a new chat, and says so.
     if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="${note:+$note }$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
     [ "$mode" = resume ] || session=""
@@ -1825,6 +1864,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     # An ACP agent, or Pi in its RPC mode, on pipes gets of the folder's words only those it takes.
     ((${#PIPE_WORDS[@]})) && acp_folder_words "$TOOL"
     acp_asks "$TOOL"
+    if [ "$TOOL" = codex ] && ((!PIPED && (NET_BLOCKED || ${#STAND_WRAP[@]}))) && codex_shares "$dir"; then words+=(--no-daemon); fi
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")

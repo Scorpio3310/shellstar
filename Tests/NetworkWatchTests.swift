@@ -244,7 +244,7 @@ extension Tests {
     private static func networkLauncher() throws {
         let launcher = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)
         var functions = ""
-        for name in ["network_words", "network_proxy"] {
+        for name in ["network_words", "around_proxy", "network_proxy"] {
             guard let start = launcher.range(of: "\n\(name)() {"), let end = launcher[start.upperBound...].range(of: "\n}\n") else {
                 return check(false, "The launcher has \(name)")
             }
@@ -257,6 +257,8 @@ extension Tests {
               && launcher.contains("\n  network_proxy\n  engine_only\n  clear_of_project \"$1\"\n  exec \"${NET_FENCE[@]}\" /bin/zsh -fc 'trap - INT QUIT; cd \"$1\"")
               && launcher.contains("embedded_tool \"$@\" <&3 >&4 3<&- 4>&- &") && launcher.contains("embedded_tool \"$@\" <&0 &"),
               "In Terminal and in the window alike, the proxy variables are set in the subshell that becomes the harness, just before it does")
+        // What goes around a proxy that stays the person's: this Mac, added to their own list.
+        let here = "localhost,.localhost,127.0.0.1,0.0.0.0,::1"
         func ran(_ given: String, _ theirs: [String: String] = ["HTTPS_PROXY": "http://corporate:3128", "NO_PROXY": "intranet"]) throws -> [String: String] {
             let process = Process(), output = Pipe()
             process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -280,11 +282,22 @@ extension Tests {
               "The harness gets the chat's proxy in every variable, over what the person's shell files set, and the app's words go")
         for odd in ["http://example.com:8080", "http://127.0.0.1:80/x", "http://127.0.0.1:8080 -x", "socks5://127.0.0.1:1080"] {
             let left = try ran("export SHELLSTAR_NET_PROXY='\(odd)' SHELLSTAR_NET_NO_PROXY=localhost")
-            check(left["HTTPS_PROXY"] == "http://corporate:3128" && left["NO_PROXY"] == "intranet" && left["NODE_USE_ENV_PROXY"] == nil
+            check(left["HTTPS_PROXY"] == "http://corporate:3128" && left["NO_PROXY"] == "intranet," + here && left["NODE_USE_ENV_PROXY"] == nil
                   && left["SHELLSTAR_NET_PROXY"] == nil, "A proxy that is not on this Mac's loopback address is not taken: \(odd)")
         }
         let none = try ran("")
-        check(none["HTTPS_PROXY"] == "http://corporate:3128" && none["NODE_USE_ENV_PROXY"] == nil, "Without the app's words nothing changes")
+        check(none["HTTPS_PROXY"] == "http://corporate:3128" && none["NODE_USE_ENV_PROXY"] == nil && none["NO_PROXY"] == "intranet," + here
+              && none["no_proxy"] == none["NO_PROXY"], "Without the app's words the person's proxy stays, and what is on this Mac is reached around it")
+        let bare = try ran("", ["NO_PROXY": "intranet"])
+        check(bare["NO_PROXY"] == "intranet" && bare["no_proxy"] == nil && bare["HTTPS_PROXY"] == nil, "and without a proxy nothing changes")
+        for (theirs, upper, lower) in [([:], here, here), (["no_proxy": "a, b,"], "a, b," + here, "a, b," + here),
+                                       (["NO_PROXY": "a", "no_proxy": "::1 localhost"], "a," + here, "::1 localhost,.localhost,127.0.0.1,0.0.0.0"),
+                                       (["NO_PROXY": "*"], "*", "*"), (["NO_PROXY": "a,localhost:80"], "a,localhost:80," + here, "a,localhost:80," + here)] {
+            let kept = try ran("", theirs.merging(["ALL_PROXY": "socks5://corporate:1080"]) { $1 })
+            check(kept["NO_PROXY"] == upper && kept["no_proxy"] == lower && kept["ALL_PROXY"] == "socks5://corporate:1080",
+                  "This Mac is added to the person's own list, whichever of the two they set: \(theirs) \(kept["NO_PROXY"] ?? "-") \(kept["no_proxy"] ?? "-")")
+        }
+        check(try ran("ENGINE_HERE=192.168.7.7")["NO_PROXY"] == "intranet," + here + ",192.168.7.7", "An engine at the Mac's own address in a network is on the list, too")
 
         // A proxy of the person's own: the chat's is asked about it, and hears of no name and password.
         let asked = try StubServer()
@@ -300,12 +313,45 @@ extension Tests {
                   "The chat's proxy is told of the person's, without a password, and goes on through it: \(first)")
             asked.answers.withLock { $0 = ["POST /upstream": (200, "leave")] }
             let kept = try ran(words, theirs), second = heard()
-            check(second == [told] && theirs.allSatisfy { kept[$0.key] == $0.value } && !kept.values.contains(own) && kept["NODE_USE_ENV_PROXY"] == nil,
-                  "One it can't go on through stays the chat's, as the person set it")
+            let list = (theirs["NO_PROXY"] ?? theirs["no_proxy"]).map { $0 + "," } ?? ""
+            check(second == [told] && theirs.allSatisfy { kept[$0.key] == $0.value || $0.key.lowercased() == "no_proxy" } && !kept.values.contains(own)
+                  && kept["NODE_USE_ENV_PROXY"] == nil && kept["NO_PROXY"] == list + here && kept["no_proxy"] == list + here,
+                  "One it can't go on through stays the chat's as the person set it, and what is on this Mac is reached around it")
             check(try ran(words + "; NET_BLOCKED=1", theirs)["HTTPS_PROXY"] == own, "With Block Internet the chat never keeps the person's")
             _ = heard()
         }
         check(try ran(words, [:])["HTTPS_PROXY"] == own && heard().isEmpty, "Without a proxy of the person's nothing is asked")
+
+        // And what programs make of it, each by rules of its own: an engine on this Mac, and a proxy that nobody answers at.
+        let engine = try StubServer()
+        defer { engine.stop() }
+        engine.answers.withLock { $0 = ["GET /v1/models": (200, "the engine")] }
+        asked.answers.withLock { $0 = ["POST /upstream": (200, "leave")] }
+        var programs = [("curl", ["/usr/bin/curl", "-q", "-s", "--max-time", "10"])]
+        if let node = EngineRun.find("node", in: ProcessInfo.processInfo.environment) {
+            programs.append(("Node.js", [node, "-e", "fetch(process.argv[1]).then(r => r.text()).then(t => process.stdout.write(t), () => process.exit(1))"]))
+        }
+        func reached(_ program: [String], _ given: String, at host: String) throws -> String {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = ["-c", functions + "\n" + given + "\nexec \"$@\"", "bash"] + program + ["http://\(host):\(engine.port)/v1/models"]
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory(), "HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1",
+                                   "ALL_PROXY": "http://127.0.0.1:1", "NO_PROXY": "intranet", "NODE_USE_ENV_PROXY": "1"]
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: data, as: UTF8.self)
+        }
+        for (name, program) in programs {
+            check(try reached(program, "", at: "127.0.0.1") == "", "\(name) goes to a dead proxy for an engine on this Mac when the list doesn't name it")
+            for host in ["127.0.0.1", "localhost"] {
+                check(try reached(program, "network_words; network_proxy", at: host) == "the engine"
+                      && reached(program, words + "; network_words; network_proxy", at: host) == "the engine",
+                      "\(name) reaches an engine at \(host) around the person's proxy, with the app watching no traffic and with a proxy it can't go on through")
+            }
+        }
     }
 
     // MARK: The proxy
@@ -686,12 +732,17 @@ extension Tests {
         check(TerminalApp.snapshot(Catalog(state: .offline), store).filter { $0.hasPrefix("net\t") } == ["net\tblock", "net\tquiet"]
               && TerminalApp.snapshot(Catalog(state: .offline), Store(base.appendingPathComponent("no-policy"))).allSatisfy { !$0.hasPrefix("net\t") },
               "The Terminal menu, whose chats can have neither, is told of both")
+        func at(_ address: String) -> String? { NetEngine.own(OllamaEngine(base: URL(string: "http://\(address):11434")!, helper: "/nowhere", folder: base)) }
+        check(TerminalApp.snapshot(Catalog(state: .offline), store, here: "192.168.7.7").contains("net\there\t192.168.7.7")
+              && ["127.0.0.1", "localhost", "[::1]", "0.0.0.0", "192.0.2.1", "studio.local"].allSatisfy { at($0) == nil }
+              && NetSockets.ownAddresses().filter { !$0.contains(":") && !$0.hasPrefix("127.") }.allSatisfy { at($0) == $0 },
+              "and of an engine at one of the Mac's own addresses, which a proxy is to be gone around for")
         let again = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
         check(again.network.policy == saved, "And read back as the app starts")
         again.resetSettings()
         check(again.network.policy == NetworkPolicy() && NetworkPolicy.load(from: store) == NetworkPolicy(), "Reset to Defaults puts them back")
         check(SettingsCatalog.rows(in: .chats).filter { $0.section == "Network" }.map(\.title)
-              == ["Watch Network Traffic", "Keep Network History", "Start New Chats Quiet", "Block Internet in New Chats"],
+              == ["Watch Network Traffic", "Keep Network History", "Skip Statistics and Updates", "Block Internet in New Chats"],
               "Settings › Chats has the Network section's four rows, Clear… beside Keep Network History")
     }
 }

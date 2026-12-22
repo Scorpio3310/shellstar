@@ -83,23 +83,3 @@ enum HarnessNote: Equatable {
     var warns: Bool { if case .newer = self { false } else { true } }
     var button: String { if case .unfollowed = self { HarnessUnread.tryAgain } else { "Update…" } }
 }
-
-/// The line, with its button.
-struct HarnessNoteLine: View {
-    let note: HarnessNote
-    var help = ""
-    var buttonHelp = ""
-    let act: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                if note.warns { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel("Warning") }
-                Text(note.text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            }
-            .help(help)
-            Button(note.button, action: act).controlSize(.mini).help(buttonHelp)
-        }
-        .font(.subheadline).foregroundStyle(.secondary)
-    }
-}

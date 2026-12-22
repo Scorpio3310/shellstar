@@ -73,6 +73,7 @@ extension Tests {
         let focus = hub.pageFocus[id] ?? 0
         hub.closeFind(id)
         check(hub.finds[id] == nil && hub.findKeys == nil && hub.pageFocus[id] == focus + 1 && state.browserKeys == nil, "Closed, the keyboard goes back to the page")
+        check(WKWebView.instancesRespond(to: NSSelectorFromString("_hideFindUI")), "This WebKit can take away the yellow mark of the last match")
         hub.findKeys = id
         state.browsers.shown.remove(id)
         check(state.browserKeys == nil, "With the browser hidden nothing is the page's")

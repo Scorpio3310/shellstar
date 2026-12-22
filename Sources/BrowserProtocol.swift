@@ -9,7 +9,8 @@ import Foundation
 // which chat is asking from the process that connected, never from what the request says. The one exception is
 // a pass: Hermes Agent runs its commands in a process of its own that no chat's shell started, and its chats
 // hand those commands a pass that names the chat's project instead (see `HermesBrowser`). The app takes it only
-// from a process outside every chat, and only when one chat alone was given it.
+// from a process outside every chat, and only when one chat alone was given it. Hermes says in a command's environment
+// which of its sessions it is of, and that goes along: it names the chat in the Chat view, whose session the app knows.
 
 enum BrowserWire {
     /// Raised when a request or reply changes in a way an older helper or app would misread.
@@ -22,6 +23,8 @@ enum BrowserWire {
     static let wordsVariable = "SHELLSTAR_BROWSER_WORDS"
     /// The pass the helper puts on every request, for a chat whose commands run outside its shell.
     static let passVariable = "SHELLSTAR_BROWSER_PASS"
+    /// The session that Hermes Agent says a command of its is of. The helper puts it on every request beside the pass.
+    static let sessionVariable = "HERMES_SESSION_ID"
     /// The socket file in the app's configuration folder.
     static let socketName = "browser.sock"
     /// No request or reply line is longer. A screenshot travels as a file path, not as bytes.
@@ -164,6 +167,8 @@ struct BrowserRequest: Codable, Sendable, Equatable {
     var client: String?
     /// `SHELLSTAR_BROWSER_PASS`, where the helper has one. An app that does not know the field ignores it.
     var pass: String?
+    /// `HERMES_SESSION_ID`, where the helper runs as a command of one of Hermes Agent's sessions.
+    var session: String?
 }
 
 enum BrowserFailure: String, Codable, Sendable {
@@ -248,7 +253,7 @@ struct BrowserTool: Sendable {
     static let all: [BrowserTool] = [
         BrowserTool(command: .status, summary: "Which page the chat's browser shows, and whether you or the person has it.",
                     parameters: [], positional: []),
-        BrowserTool(command: .open, summary: "Open a URL in the chat's browser, usually the project's dev server. The reply lists the page.",
+        BrowserTool(command: .open, summary: "Open a web page in this chat's browser, beside the person: a page on this Mac (localhost), such as the project's dev server, or any URL. Use this, not curl, to see, test or show a page. The reply lists the page.",
                     parameters: [.init(name: "url", type: "string", required: true, summary: "http(s) URL")], positional: ["url"]),
         BrowserTool(command: .back, summary: "Go back one page.", parameters: [], positional: []),
         BrowserTool(command: .forward, summary: "Go forward one page.", parameters: [], positional: []),

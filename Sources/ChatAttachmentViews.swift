@@ -415,7 +415,11 @@ struct ChatAttachmentHandling: ViewModifier {
             .onChange(of: ObjectIdentifier(conversation), initial: true) { paste.start(conversation) }
             .onAppear {
                 let terminals = state.terminals
-                paste.shown = { [weak terminals] in terminals?.shown?.conversation === $0 }
+                // With no chat shown it is a project's page, and the chat that is written there.
+                paste.shown = { [weak terminals] conversation in
+                    guard let shown = terminals?.shown else { return conversation.page != nil }
+                    return shown.conversation === conversation
+                }
                 paste.start(conversation)
             }
             .onDisappear { paste.stop() }

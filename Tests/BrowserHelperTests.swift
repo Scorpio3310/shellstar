@@ -472,6 +472,8 @@ extension Tests {
         let (_, unpassed) = await ask(["status"], [BrowserWire.passVariable: ""])
         check(passing.status == 0 && passed?.pass == "chat-pass" && unpassed != nil && unpassed?.pass == nil,
               "The helper puts \(BrowserWire.passVariable) on its request, and no pass where it is empty")
+        let (_, sessioned) = await ask(["status"], [BrowserWire.sessionVariable: "local-1"])
+        check(sessioned?.session == "local-1" && sessioned?.pass == nil && passed?.session == nil, "And the session that Hermes Agent says a command is of")
         // The script a Hermes chat's commands find on PATH, with what Hermes's gateway may have from elsewhere.
         let script = short.appendingPathComponent("hermes-command")
         try Data(HermesBrowser.script(helper: helper, socket: socket, pass: "from-script").utf8).write(to: script)
@@ -721,6 +723,8 @@ extension Tests {
               && info?["version"] as? String == "dev" && (initialized?["capabilities"] as? [String: Any])?["tools"] is [String: Any]
               && (initialized?["instructions"] as? String)?.contains("browser_snapshot") == true
               && (initialized?["instructions"] as? String)?.contains(BrowserWire.untrusted) == true
+              && (initialized?["instructions"] as? String)?.contains("A page on this Mac (localhost) is for browser_open, not curl") == true
+              && BrowserTool.all.first { $0.command == .open }?.summary.contains("Use this, not curl") == true
               && session.answer("1")?["jsonrpc"] as? String == "2.0",
               "initialize answers with the client's protocol version, the server's name and version, the tools capability, and instructions that say what page content is")
         session.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)

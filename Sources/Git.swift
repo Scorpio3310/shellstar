@@ -138,7 +138,7 @@ enum Git {
         // With the attributes left out, a file that git converts reads as changed. No count is better than a wrong one.
         if let rules = text(top.appendingPathComponent(".gitattributes"), limit: 1 << 20), converts(rules) { return nil }
         return ["-C", path, "--git-dir=" + data.path, "--work-tree=" + top.path, "-c", "core.fsmonitor=false",
-                "-c", "core.attributesFile=/dev/null", "--no-optional-locks", "--attr-source=" + emptyTree,
+                "-c", "core.attributesFile=/dev/null", "--no-optional-locks", "--attr-source=" + (GitPlace.of(path, user: user)?.emptyTree ?? emptyTree),
                 "status", "--porcelain", "--ignore-submodules=dirty", "--", "."]
     }
 
@@ -242,7 +242,7 @@ extension Git {
         return result
     }
     /// What linked worktrees share: the repository's own `.git`, wherever the folder's data is.
-    private static func common(_ data: URL) -> URL {
+    static func common(_ data: URL) -> URL {
         guard let whole = text(data.appendingPathComponent("commondir"), limit: 4096), !whole.contains("\u{FFFD}") else { return data }
         let name = whole.trimmingCharacters(in: .newlines)
         guard !name.isEmpty else { return data }
@@ -298,53 +298,14 @@ extension Git {
         guard let tool else { return "git was not found on this Mac." }
         guard names(branch: plan.branch), plan.folder.hasPrefix("/"), plan.source.hasPrefix("/"), printable(plan.folder),
               printable(plan.source), !fm.fileExists(atPath: plan.folder) else { return LauncherError.invalid.rawValue }
-        let file = fm.temporaryDirectory.appendingPathComponent("Shellstar-worktree-\(UUID().uuidString)")
-        guard fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]),
-              let output = FileHandle(forWritingAtPath: file.path) else { return "Could not start git." }
-        defer {
-            try? output.close()
-            try? fm.removeItem(at: file)
-        }
-        var values = ChatEnvironment.make(environment, version: version)
-        values["SHELLSTAR_EMBEDDED"] = nil
-        // Nobody is there to answer a question, so git must not wait for one.
-        values["GIT_TERMINAL_PROMPT"] = "0"
-        values["GIT_NO_LAZY_FETCH"] = "1"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: shell.path)
-        process.arguments = shell.arguments([tool, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", plan.source,
-                                             "worktree", "add", "-b", plan.branch, plan.folder, "HEAD"])
-        process.environment = values
-        process.currentDirectoryURL = URL(fileURLWithPath: values["HOME"].flatMap { folder($0) ? $0 : nil } ?? "/")
-        process.standardInput = FileHandle.nullDevice
-        // What is printed goes to a file, for the reason `Harness.list` gives.
-        process.standardOutput = output
-        process.standardError = output
-        let late = OSAllocatedUnfairLock(initialState: false)
-        let started: Bool = await withCheckedContinuation { done in
-            process.terminationHandler = { _ in done.resume(returning: true) }
-            do { try process.run() } catch {
-                process.terminationHandler = nil
-                done.resume(returning: false)
-                return
-            }
-            let pid = process.processIdentifier
-            Task.detached {
-                try? await Task.sleep(for: patience)
-                if process.isRunning {
-                    late.withLock { $0 = true }
-                    kill(pid, SIGKILL)
-                }
-            }
-        }
-        guard started else { return "Could not start git." }
-        if process.terminationReason == .exit, process.terminationStatus == 0, folder(plan.folder) { return nil }
-        if late.withLock({ $0 }) { return "git did not finish in time. \(shortened(plan.folder)) may be incomplete." }
-        // git says what is wrong in a line that starts with "fatal:". A shell's own files may have printed before it.
-        let said = (try? Data(contentsOf: file)).map { String(decoding: $0.suffix(16 * 1024), as: UTF8.self) } ?? ""
-        let lines = said.split(whereSeparator: \.isNewline).map { TerminalText.plain(String($0), limit: 240) }.filter { !$0.isEmpty }
-        let reason = lines.last { $0.hasPrefix("fatal:") || $0.hasPrefix("error:") } ?? lines.last ?? ""
-        return reason.isEmpty ? "git could not make the worktree." : "git: " + reason
+        // Run as every step the person asks of a repository is (`GitWork`), but for the hooks. Nothing of the repository's
+        // is left to run then but its filters, which the files need, and there is no chat yet whose fence could be around it.
+        let answer = await GitWork(tool: tool, shell: shell, environment: environment, patience: patience)
+            .run(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", plan.source, "worktree", "add", "-b", plan.branch, plan.folder, "HEAD"],
+                 variables: ["GIT_NO_LAZY_FETCH": "1"], fenced: nil)
+        if answer.ok, folder(plan.folder) { return nil }
+        if answer.end == .late { return "git did not finish in time. \(shortened(plan.folder)) may be incomplete." }
+        return answer.fault(GitAnswer.lines(answer.said, limit: 1).last.map { "git: " + $0 } ?? "git could not make the worktree.")
     }
 }
 

@@ -18,6 +18,10 @@ struct BenchTask: Identifiable, Equatable, Sendable, Codable {
         /// then the groups, `RESOLUTION FULL`, `PARTIAL` or `NO`, and the score, and `TAMPERED <why>` when the run
         /// was. Nil for tests that print their score on standard output, as the benchmark's first tasks did.
         var channel: Bool?
+        /// One of the person's own tasks (BenchOwn.swift): passed means that the project's check ended with 0, as it says
+        /// no score, and the hidden tests are laid at their own paths, not in `hidden_tests/`.
+        var exit: Bool?
+        var overlay: Bool?
     }
     /// What kind of work the task is.
     enum Kind: String, Equatable, Sendable, Codable, CaseIterable {

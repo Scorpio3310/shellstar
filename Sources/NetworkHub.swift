@@ -210,7 +210,15 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var outsideCertain = true
     /// The chats that are blocked because nobody can say whether the person had blocked them: the Keychain has not answered, or
     /// can't be read. With what the app's files say, which may be another program's word, and whether they come from an older version.
-    var untold: [UUID: (own: OwnSwitches, older: Bool)] = [:]
+    var untold: [UUID: Untold] = [:]
+    struct Untold: Equatable {
+        var own = OwnSwitches()
+        var older = false
+        /// A new chat: what nobody can say is whether those are to begin blocked.
+        var new = false
+    }
+    /// Whether new chats begin blocked because nobody can say whether the person wanted them to (`NetworkBook.newChats`).
+    var newChatsUntold = false
     /// The chats whose switches the person has just used, until that is written down.
     @ObservationIgnored var said: Set<UUID> = []
     /// The conversation each chat was opened with, or had when that was last written down.

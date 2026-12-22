@@ -240,11 +240,12 @@ struct NetPlace: Identifiable, Equatable {
         let reach = allowed == 0 ? lan ? "Only this Mac, the model on it and your network." : "Only this Mac and the model on it." : "Only this Mac, its model and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
         return [reach, NetworkHub.blockGaps[harness]].compactMap { $0 }.joined(separator: " ")
     }
-    /// Under Block Internet, for a chat that is blocked because nobody can say whether the person had blocked it.
-    static func untold(_ reading: NetworkBook.Reading) -> String {
+    /// Under Block Internet, for a chat that is blocked because nobody can say whether the person had blocked it, or for a `new`
+    /// one whether new chats are to begin so.
+    static func untold(_ reading: NetworkBook.Reading, new: Bool = false) -> String {
         switch reading {
-        case .reading: "Blocked until the Keychain says whether you had blocked this chat."
-        case .refused: "The Keychain can’t be read. You may have blocked this chat, so it is blocked."
+        case .reading: new ? "Blocked until the Keychain says whether you want new chats blocked." : "Blocked until the Keychain says whether you had blocked this chat."
+        case .refused: "The Keychain can’t be read. " + (new ? "You may want new chats blocked, so this one is." : "You may have blocked this chat, so it is blocked.")
         case .read: "Blocked because the Keychain hadn’t answered when the chat started."
         }
     }
@@ -358,7 +359,7 @@ struct NetworkPage: View {
         let id = chat.id, runs = hub.switches(of: id), wanted = hub.wanted(id), wait = hub.waiting[id]
         return VStack(alignment: .leading, spacing: 0) {
             control("Block Internet",
-                    hub.untold[id] != nil && runs.blocked && wanted.blocked ? NetworkWords.untold(state.networks.reading) : NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, lan: hub.lan(id) == true, harness: chat.tool),
+                    hub.untold[id].flatMap { runs.blocked && wanted.blocked ? NetworkWords.untold(state.networks.reading, new: $0.new) : nil } ?? NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, lan: hub.lan(id) == true, harness: chat.tool),
                     help: NetworkWords.blockHelp, on: wanted.blocked, waits: wanted.blocked != runs.blocked, now: wanted.blocked ? "Block Now" : "Now") {
                 hub.change(id, blocked: $0, quiet: wanted.quiet)
             }

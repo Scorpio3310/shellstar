@@ -38,10 +38,12 @@ struct ChatComposer: View {
 
     private var hint: String {
         let size = type.words
-        return conversation.hint(chat.harness.name) { words in
+        func fits(_ words: String) -> Bool {
             guard conversation.draft.isEmpty, let fieldWidth else { return true }
             return (words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width + 4 <= fieldWidth
         }
+        if page?.terminal == true { return ProjectField.terminalHint(chat.harness.name, fits) }
+        return conversation.hint(chat.harness.name, fits: fits)
     }
 
     /// The `/` menu, while a command's name is being typed and it has not been closed.
@@ -61,7 +63,7 @@ struct ChatComposer: View {
     }
 
     private var menu: ChatSlashMenu? {
-        guard closedAt != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
+        guard page?.terminal != true, closedAt != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
         return ChatSlashMenu(commands: conversation.commands, query: query)
     }
 
@@ -228,9 +230,10 @@ struct ChatComposer: View {
         }
         .zIndex(high ? 1 : 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom = $0 }
-        .defaultFocus($focused, page == nil)
+        // Also as the window opens, which has nothing else to give the keyboard to. A page comes into view while one goes
+        // through the projects with the arrow keys too, which stay in the list.
+        .defaultFocus($focused, page == nil || state.drafts.passing != chat.folder)
         .onAppear {
-            // A page comes into view also while one goes through the projects with the arrow keys, which stay in the list.
             if page == nil || state.drafts.passing != chat.folder { focused = true }
             // A composer shown again with an @ being typed reads the files it lists.
             if mentions != nil { readFiles() }
@@ -966,6 +969,8 @@ struct ChatMenuLabel: View {
         .font(.system(size: Self.size))
         .padding(.horizontal, 6).frame(height: Self.height)
         .contentShape(Rectangle())
+        // One element: VoiceOver would read a menu's name once for its symbol, once for its title and once for the arrows.
+        .accessibilityElement(children: .combine)
     }
 
     /// How wide the label is with its title whole, or without one.

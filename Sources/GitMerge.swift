@@ -452,7 +452,7 @@ struct GitKept: Sendable {
     func putFilesBack(_ place: GitPlace, only: Set<GitPath>? = nil) {
         for (path, copy) in files where only?.contains(path) != false && !same(path, place) {
             let file = place.file(path), next = file + ".shellstar-" + UUID().uuidString
-            try? fm.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try? FileMask.makeFolder(URL(fileURLWithPath: (file as NSString).deletingLastPathComponent))
             guard (try? fm.copyItem(atPath: copy.path, toPath: next)) != nil else { continue }
             if rename(next, file) != 0 { try? fm.removeItem(atPath: next) }
         }
@@ -463,6 +463,9 @@ struct GitKept: Sendable {
         let descriptor = open(lock, O_WRONLY | O_CREAT | O_EXCL, 0o644)
         guard descriptor >= 0 else { return }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        // The copy has the permissions that the index had.
+        var was = stat()
+        if stat(index.path, &was) == 0 { fchmod(descriptor, was.st_mode & 0o777) }
         guard let data = fm.contents(atPath: index.path), (try? handle.write(contentsOf: data)) != nil, (try? handle.close()) != nil,
               rename(lock, place.data + "/index") == 0 else {
             unlink(lock)

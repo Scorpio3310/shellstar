@@ -519,6 +519,15 @@ extension Tests {
         check(window.title == "shop" && window.subtitle == shortened(there.path) && !labels().contains(SidePane.title)
               && part("oMLX status") == nil && button("Start oMLX") != nil,
               "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
+        // Its mode is the harness's own while new chats open in the terminal, as they do in these checks.
+        check(!found.contains { $0.role == "AXMenuButton" }, "Where new chats open in the terminal the page's field has no mode to choose")
+        state.setNewChats(.chat)
+        await state.settled()
+        try await settled()
+        found = elements(window)
+        // A menu button has its name as its title, which these elements don't give: its value tells it.
+        check(found.filter { $0.role == "AXMenuButton" && $0.value == "Ask First" }.count == 1 && found.filter { $0.text == "Harness, model and engine" }.count == 1,
+              "VoiceOver finds each choice in the page's field once, not once for each part of its label: \(found.map { $0.role + " " + $0.text })")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }
 

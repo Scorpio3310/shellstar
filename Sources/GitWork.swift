@@ -378,9 +378,9 @@ struct GitWork: Sendable {
             try? output.close()
             try? said.close()
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
+        let process = Process(), command = FileMask.handing([path] + arguments)
+        process.executableURL = URL(fileURLWithPath: command[0])
+        process.arguments = Array(command.dropFirst())
         process.environment = environment
         process.currentDirectoryURL = URL(fileURLWithPath: directory)
         if let input {

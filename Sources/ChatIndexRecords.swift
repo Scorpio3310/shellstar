@@ -207,7 +207,9 @@ enum ChatRecords {
         case "vibe":
             let unified = places.acp.vibe.appendingPathComponent("unified", isDirectory: true)
             let folder = unified.appendingPathComponent(session, isDirectory: true), current = folder.appendingPathComponent("CURRENT")
-            return fm.fileExists(atPath: current.path) ? record([current, folder.appendingPathComponent("meta.json")], begins: current) : missing(unified)
+            let journal = AcpHistory.vibeJournal(folder.appendingPathComponent("journal", isDirectory: true)).last
+            let files = [current, folder.appendingPathComponent("meta.json"), folder.appendingPathComponent(VibeStore.listing)] + (journal.map { [$0] } ?? [])
+            return fm.fileExists(atPath: current.path) ? record(files, begins: current) : missing(unified)
         case "codex":
             if let rows = rows(harness, only: session, places: places), let row = rows.first {
                 return row.record(harness, folder: folder, places: places).map(Look.there) ?? .gone

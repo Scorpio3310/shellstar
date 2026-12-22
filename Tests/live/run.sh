@@ -15,7 +15,8 @@
 #   tools look for a word and for a file in such chats, each in a home where the harness never ran before. "history", for each,
 #   has one turn in an open and in a kept chat, in both views, in a folder called "my_app v1.0 š", and then another process
 #   find each of them by the app's own readers: in the list, with its turns and title, and by the search inside the chats.
-#   SHELLSTAR_LIVE_NAME gives the folder another name, and SHELLSTAR_LIVE_TWIN has the same done in a second one. "files", for each, has files and pictures attached in the Chat view,
+#   SHELLSTAR_LIVE_NAME gives the folder another name, and SHELLSTAR_LIVE_TWIN has the same done in a second one.
+#   SHELLSTAR_LIVE_KILLED=1 kills the harness once it has answered; SHELLSTAR_LIVE_TERMINALS=<times> begins only terminals. "files", for each, has files and pictures attached in the Chat view,
 #   in an open and in a kept chat, and looks for their words, their paths and the pictures in what reaches the model.
 #   All four need the app, in SHELLSTAR_LIVE_APP. "stops", for each, stops a running command five times, and with
 #   Codex a server from an earlier turn has to survive it.

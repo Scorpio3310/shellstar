@@ -200,6 +200,15 @@ enum Fence {
             }
         }
     }
+    /// Whether a file is one of the person's keys, or lies where they are kept. What the app itself keeps in its settings
+    /// folder for messages, pasted pictures and copies, is none.
+    static func isKey(_ path: String, home: String = Fence.home, account: String = Fence.account) -> Bool {
+        let path = real(path)
+        return Set([home, account]).contains { home in
+            let given = ["attachments", ChatCopies.name].map { real(home + "/.config/shellstar/" + $0) }
+            return !given.contains { within(path, $0) } && secrets.contains { within(path, real(home + "/" + $0)) }
+        }
+    }
     /// Whether a path is a folder or lies in it, as the disk compares them: letter case makes no difference.
     static func within(_ path: String, _ folder: String) -> Bool {
         let path = path.lowercased(), folder = folder.lowercased()
@@ -487,6 +496,8 @@ enum Fence {
             try [lit(folder), rx("^" + pattern(folder) + "/(hooks|browser)(/|$)"),
                  // The person's own instructions for this project, and for no other.
                  sub(folder + "/instructions/" + Recipe.digest(ProjectInstructions.owner(plan.project))),
+                 // And the copies of the files that the person added to messages of its chats.
+                 sub(folder + "/" + ChatCopies.place(plan.project)),
                  rx("^" + pattern(folder) + #"/((pi|omp)-(provider|chat)\.js|omp-(chat-)?config\.yml|claude-(kept-)?endpoint-settings\.json|(qwen|copilot|codex)-[a-z]+(-[0-9a-f]+)?\.json)$"#)]
         })
         say("deny file-write* \(no)", try held.map(sub))

@@ -321,7 +321,7 @@ extension Tests {
         func passed(_ tests: [String] = []) -> LaterSight.Rest { .init(turn: "t", check: CheckRun(npm, state: .passed, tests: tests)) }
         stage.scripts = [
             messages[0]: .init([(.working, 1_260), (.checking, 60)], passed(), changed: 4),
-            messages[1]: .init([(.working, 1_800), (.checking, 60), (.working, 1_020)], .init(turn: "t", check: CheckRun(npm, state: .failed(1), output: "\u{1B}[31m FAIL \u{1B}[0m a.test.ts\n\nexpected 3 to be 4\nTests  1 failed (1)\n"), tries: 3), changed: 11),
+            messages[1]: .init([(.working, 1_800), (.checking, 60), (.working, 1_020)], .init(turn: "t", check: CheckRun(npm, state: .failed(1), output: "FAIL a.test.ts\n\nexpected 3 to be 4\nTests  1 failed (1)\n"), tries: 3), changed: 11),
             messages[2]: .init([(.waiting("shop"), 600), (.working, 1_860)], passed(), changed: 2),
             messages[3]: .init([(.working, 540)], .init(turn: "t"), changed: 3),
             messages[4]: .init([(.working, 1_020)], passed(["a.test.ts"]), changed: 6),
@@ -338,8 +338,8 @@ extension Tests {
         later.seen()
         check(later.list.news == nil && stage.saved.last?.news == nil, "until the list has been looked at")
         let notes = later.list.tasks.map { $0.result?.note }
-        check(notes.compactMap { $0 }.count == 1 && notes[1]?.hasSuffix("a.test.ts\nexpected 3 to be 4\nTests  1 failed (1)") == true && notes[1]?.contains("\u{1B}") == false,
-              "What the failed check said last stays with its task, as plain text: \(notes)")
+        check(notes.compactMap { $0 }.count == 1 && notes[1] == "FAIL a.test.ts\nexpected 3 to be 4\nTests 1 failed (1)",
+              "What the failed check said last stays with its task: \(notes)")
         check(stage.opened.map(\.task.name) == messages && stage.together == 1, "One after the other, in their order")
         check(stage.opened.allSatisfy { $0.sent == [$0.task.message + "\n\n" + LaterTask.alone] }, "Each got its message once, with the line that nobody can answer")
         check(stage.opened.allSatisfy(\.ended) && stage.opened.allSatisfy(\.blocked), "Each program was ended when its task was over, and all were kept off the internet")

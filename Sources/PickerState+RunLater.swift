@@ -269,10 +269,16 @@ extension PickerState {
         guard let chat else { return true }
         let program = chat.process
         await chat.conversation?.end()
+        let ended = if let program { await ProcessTree.end(ProcessTree.targets(for: program), grace: .zero).isEmpty } else { true }
+        // The check is a program of its own. One at work ends with the task, and so does one that would begin only now,
+        // once the files of the last turn are known. The list waits for this for so long and then stops.
+        while let checker = chat.conversation?.checker, !checker.resting {
+            checker.stopRun()
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         // The chat stays in the sidebar, and calls the person as any other from here on.
         chat.unattended = false
-        guard let program else { return true }
-        return await ProcessTree.end(ProcessTree.targets(for: program), grace: .zero).isEmpty
+        return ended
     }
     func handOver() { chat?.unattended = false }
 }

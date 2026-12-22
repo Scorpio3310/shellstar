@@ -255,7 +255,7 @@ extension Tests {
         check(await until { picker.later.ready[sure.id]?.level == .ready }, "With a check the task will be checked: \(String(describing: picker.later.ready[sure.id]))")
         picker.later.start()
         _ = await until(.seconds(30)) { picker.later.list[sure.id]?.work?.used == true && picker.later.live?.doing != nil }
-        let place = picker.later.list[sure.id]?.work?.folder ?? root.path
+        var place = picker.later.list[sure.id]?.work?.folder ?? root.path
         func turn(_ id: String, _ text: String) async throws {
             await engine.say(.turnStarted(id: id))
             try text.write(toFile: place + "/two.txt", atomically: true, encoding: .utf8)
@@ -273,6 +273,25 @@ extension Tests {
         check(await until(.seconds(40)) { !picker.later.running }, "It is over once its check has passed")
         check(picker.later.list[sure.id]?.result?.kind == .passed && notices.last?.body == "1 of 1 passed its check", "and says so: \(picker.later.list[sure.id]?.result?.words() ?? "-"), \(notices.last?.body ?? "-")")
 
+        // A check that is at work as the list stops ends with the task: it would run on beside the next one.
+        let mark = root.appendingPathComponent("check-pid")
+        try bench.store.assign(shop.path, check: ProjectCheck(command: "echo $$ > \(mark.path); sleep 300", tries: 0))
+        engine = LaterEngine()
+        let long = LaterTask(folder: shop.path, message: "Take long", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
+        _ = picker.later.add(long)
+        _ = await until { picker.later.ready[long.id]?.level == .ready }
+        picker.later.start()
+        _ = await until(.seconds(30)) { picker.later.list[long.id]?.work?.used == true && picker.later.live?.doing != nil }
+        place = picker.later.list[long.id]?.work?.folder ?? root.path
+        try await turn("t1", "long\n")
+        func shell() -> pid_t? { (try? String(contentsOf: mark, encoding: .utf8)).flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) } }
+        check(await until(.seconds(40)) { picker.later.live?.doing == .checking && shell() != nil }, "While the check runs the task is at work: \(String(describing: picker.later.live?.doing))")
+        let running = shell() ?? 0
+        picker.later.stop()
+        let over = await until(.seconds(40)) { !picker.later.running }
+        check(over && running > 0 && kill(running, 0) != 0 && picker.laterChat(of: picker.later.list[long.id]?.work ?? work)?.conversation?.checker?.running == false,
+              "and ends with it: \(picker.later.list[long.id]?.result?.words() ?? "-")")
+
         // The project's setting is taken away before the next one: nothing of it starts.
         let next = LaterTask(folder: shop.path, message: "Write three", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
         _ = picker.later.add(next)
@@ -280,7 +299,7 @@ extension Tests {
         holds = false
         try bench.store.setFence(shop.path, Fence.Setting(.keep))
         picker.later.start()
-        check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true && started.count == 2,
+        check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true && started.count == 3,
               "Without the project's word no harness starts: \(picker.later.list[next.id]?.result?.words() ?? "-")")
         await terminals.closeAll()
     }

@@ -71,7 +71,7 @@ enum BrowserWiring {
     static let server = "shellstar-browser"
     /// The same where it is a TOML key or an identifier: Codex and Mistral Vibe.
     static let identifier = "shellstar_browser"
-    /// Seconds Codex gives one call: an approval waits 2 minutes for the person, then the page loads. The
+    /// Seconds Codex and Qwen Code give one call: an approval waits 2 minutes for the person, then the page loads. The
     /// helper waits 200 for the app, so its own answer comes before they give up.
     static let timeout = 210
     /// The Agent Skill for harnesses that learn the command-line helper instead, in the app's Resources.
@@ -79,6 +79,9 @@ enum BrowserWiring {
     static let claudeFile = "claude-mcp.json", copilotFile = "copilot-mcp.json"
     /// Where OpenCode and Mistral Vibe read servers from beside their own configuration.
     static let opencodeVariable = "OPENCODE_CONFIG_CONTENT", vibeVariable = "VIBE_MCP_SERVERS"
+    /// The servers for Qwen Code, for its recipe, which writes them into the settings of the run (see `Recipe.qwen`). Its
+    /// `--mcp-config` would do, but Qwen Code does not start with two, and one may be among the folder's Launch Options.
+    static let qwenVariable = "SHELLSTAR_BROWSER_SERVERS"
 
     // The browser's tools without asking, in each harness's own words, and nothing broader.
 
@@ -120,6 +123,8 @@ enum BrowserWiring {
             if let file = save(copilot(setup), as: copilotFile, in: setup.files) {
                 words = ["--additional-mcp-config", "@" + file] + (setup.unasked ? [copilotAllowed] : [])
             }
+        case "qwen":
+            if let servers = json(qwen(setup)) { result[qwenVariable] = String(decoding: servers, as: UTF8.self) }
         case "pi":
             // Pi does not ask before a command.
             if let folder = skillFolder(setup) { words = ["--skill", folder] }
@@ -181,6 +186,11 @@ enum BrowserWiring {
     static func copilot(_ setup: Setup) -> Data? {
         let entry: [String: Any] = ["type": "local", "command": setup.helper, "args": arguments(setup), "tools": ["*"]]
         return json(["mcpServers": [server: entry]])
+    }
+    /// Qwen Code's `mcpServers`. `alwaysLoadTools` keeps the browser's tools in every request, not behind its tool search,
+    /// and `trust` is its word for a server whose tools run without asking.
+    static func qwen(_ setup: Setup) -> [String: Any] {
+        [server: ["command": setup.helper, "args": arguments(setup), "alwaysLoadTools": true, "timeout": timeout * 1000, "trust": setup.unasked]]
     }
     /// Codex's `-c` overrides, each `key=value` with the value in TOML. `approve` is Codex's word for an MCP
     /// server's tools that run without asking.

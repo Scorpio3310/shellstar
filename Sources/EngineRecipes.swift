@@ -471,6 +471,11 @@ enum Recipe {
             // The app says when a newer one is out and updates it when asked, not in the middle of a chat.
             settings = setting(settings, ["general", "enableAutoUpdate"], false)
             settings = setting(settings, ["privacy", "usageStatisticsEnabled"], false)
+            // The chat's browser, beside the servers of the Mac's settings here and of the person's and the project's own.
+            if let given = environment[BrowserWiring.qwenVariable],
+               let servers = try? JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any] {
+                settings["mcpServers"] = (settings["mcpServers"] as? [String: Any] ?? [:]).merging(servers) { $1 }
+            }
             if [HookWire.helperVariable, HookWire.socketVariable].allSatisfy({ environment[$0]?.hasPrefix("/") == true }) {
                 var hooks = settings["hooks"] as? [String: Any] ?? [:]
                 for event in qwenEvents {

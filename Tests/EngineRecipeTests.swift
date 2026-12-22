@@ -168,6 +168,14 @@ extension Tests {
               && stops.map { $0["command"] as? String } == ["theirs", #""$SHELLSTAR_HOOK_HELPER" qwen Stop"#] && stops.last?["timeout"] as? Int == 3
               && Recipe.qwenEvents.allSatisfy { (value(hookedSettings, "hooks", $0) as? [Any])?.isEmpty == false },
               "What the Mac's system settings say comes along and wins, and in a chat in the window the app's hooks follow theirs")
+        try Data(#"{"mcpServers":{"theirs":{"command":"/usr/bin/true"}}}"#.utf8).write(to: mac)
+        let given = #"{"shellstar-browser":{"command":"/A/shellstar-browser","args":["--mcp"],"trust":false}}"#
+        let browsing = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues.merging([BrowserWiring.qwenVariable: given]) { $1 })
+        let servers = value(settings(browsing).object, "mcpServers") as? [String: [String: Any]] ?? [:]
+        check(Set(servers.keys) == ["theirs", "shellstar-browser"] && servers["shellstar-browser"]?["command"] as? String == "/A/shellstar-browser"
+              && browsing.removed == [BrowserWiring.qwenVariable] && !browsing.arguments.contains { $0.hasPrefix("--mcp-config") }
+              && value(settings(hookedQwen).object, "mcpServers") == nil && hookedQwen.removed.isEmpty,
+              "The chat's browser is a server of the run's settings beside the Mac's own, and no word: Qwen Code does not start with two --mcp-config")
         try Data("not json".utf8).write(to: mac)
         let unread = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues)
         check(unread.environment[Recipe.qwenSettingsVariable] == nil && unread.environment[Recipe.qwenDefaultsVariable] == nil

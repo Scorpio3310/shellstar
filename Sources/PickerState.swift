@@ -1972,13 +1972,16 @@ final class PickerState {
                      composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
-                     turns: $0.surface == .chat && $0.session != nil ? Self.lasting($0) : nil).mended
+                     turns: Self.lasting($0)).mended
         }.filter(\.sound)
     }
     /// What a quit keeps of a chat's turns in the Chat view (`KeptTurn`): from its conversation, else from what it was
-    /// left with, as a chat from last time that has not been opened. Nil for none.
+    /// left with, as a chat from last time that has not been opened, or one in its terminal now, which has them again
+    /// back in the Chat view while it is still on that conversation. Nil for none.
     static func lasting(_ chat: OpenChat) -> [KeptTurn]? {
-        let kept = chat.conversation?.lasting ?? chat.leftChatView.map { left in
+        guard let session = chat.session else { return nil }
+        let left = chat.leftChatView.flatMap { $0.session == session ? $0 : nil }
+        let kept = chat.conversation?.lasting ?? left.map { left in
             KeptTurn.of(left.turns.isEmpty ? left.marks : left.turns, seen: left.seen, took: left.took)
         } ?? []
         return kept.isEmpty ? nil : kept

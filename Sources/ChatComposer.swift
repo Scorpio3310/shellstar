@@ -203,6 +203,10 @@ struct ChatComposer: View {
             conversation.requestedPanel = nil
         }
         // Edit on a message of the person's puts it here: the field takes the keys.
+        // A draft that is there already goes on at its end (see `ChatComposerKeys.toEnd`).
+        .onChange(of: focused, initial: true) { _, now in
+            if now { Task { ChatComposerKeys.toEnd() } }
+        }
         .onChange(of: conversation.editing?.message) { _, now in
             if now != nil { focused = true }
         }
@@ -639,6 +643,15 @@ enum ChatComposerKeys {
     @MainActor static var writing: () -> NSTextView? = { NSApp.keyWindow?.firstResponder as? NSTextView }
     /// Whether an input method composes in the field that has the keyboard.
     @MainActor static func composing() -> Bool { writing()?.hasMarkedText() ?? false }
+
+    /// The cursor at the end of the field's text. AppKit chooses all of it as a field gets the keys, and the next letter
+    /// would take the place of a draft that waited there.
+    @MainActor static func toEnd() {
+        guard let text = writing(), text.isEditable else { return }
+        let length = text.string.utf16.count
+        guard length > 0, text.selectedRange() == NSRange(location: 0, length: length) else { return }
+        text.setSelectedRange(NSRange(location: length, length: 0))
+    }
 
     /// A new line where the text is being written, or at its end when the field cannot say where that is.
     @MainActor static func newline(in draft: Binding<String>) {

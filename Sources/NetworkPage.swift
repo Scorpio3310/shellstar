@@ -253,15 +253,15 @@ struct NetworkPage: View {
     @Environment(\.networkHub) private var standIn
     /// The rows and the groups that are open.
     @State private var opened: Set<String>
-    @State private var whole: Set<NetWho> = []
+    @State private var more: [NetWho: Int] = [:]
     /// The site that the person is asked about.
     @State private var asking: Ask?
     enum Ask: Equatable { case allow(NetAllowance), block(String) }
     /// The ports of the servers that end when the chat starts again for it.
     @State private var ending: [Int] = []
     @State private var fencing = false
-    /// A group shows this many rows, and the rest at a click.
-    static let most = 5
+    /// A group shows this many rows, and at each click so many more: a chat can have reached thousands of places.
+    static let most = 5, page = 100
     /// The page's margins: its text stands in line with the pane's tabs.
     static let margin: CGFloat = 16
 
@@ -283,7 +283,7 @@ struct NetworkPage: View {
         let rules = NetChoices(passes: blocked ? passes : [], shut: blocked ? [] : shut)
         let places = Dictionary(grouping: rules.first(NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name)), by: \.who)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(ChatMarks.shown(answer.title)).font(.title2.weight(.semibold)).foregroundStyle(answer.looks ? AnyShapeStyle(NetTone.orange) : AnyShapeStyle(.primary))
                         .accessibilityAddTraits(.isHeader)
@@ -441,17 +441,17 @@ struct NetworkPage: View {
     // MARK: The rows
 
     @ViewBuilder private func group(_ who: NetWho, _ rows: [NetPlace], hub: NetworkHub, rules: NetChoices) -> some View {
-        let folded = rows.count > Self.most + 1 && !whole.contains(who)
+        let shown = Self.most + more[who, default: 0], folded = rows.count > shown + 1
         Text(who.title(chat.harness.name)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ChatInk.secondary)
             .padding(.horizontal, Self.margin).padding(.bottom, 2)
             .accessibilityAddTraits(.isHeader)
-        ForEach(folded ? Array(rows.prefix(Self.most)) : rows) { place in
+        ForEach(folded ? Array(rows.prefix(shown)) : rows) { place in
             NetPlaceRow(place: place, open: opened.contains(place.id), rule: rules.of(place), always: always(rules.of(place), hub), asks: state.startsAgain(chat, on: hub),
                         offer: place.latest.lazy.compactMap(hub.offer).first, blockable: place.latest.lazy.compactMap(hub.canBlock).first,
                         toggle: { if opened.remove(place.id) == nil { opened.insert(place.id) } }) { act($0, hub) }
         }
         if folded {
-            Button("Show \(rows.count - Self.most) More") { whole.insert(who) }
+            Button("Show \(min(Self.page, rows.count - shown)) More") { more[who, default: 0] += Self.page }
                 .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
                 .padding(.horizontal, Self.margin).padding(.vertical, 5)
         }

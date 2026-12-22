@@ -867,14 +867,16 @@ extension Tests {
             refused = with { Darwin.connect(one, $0, $1) } != 0 && errno == ECONNREFUSED
             queued.append(one)
         }
+        // Kept until the answer is there, as a gateway keeps them: of one that is closed at once nobody can say whose it was.
+        let held = Mutex<[Int32]>([])
         let taker = Thread {
             usleep(70_000)
-            for _ in 0 ..< 4 { let taken = accept(waiting, nil, nil); if taken >= 0 { close(taken) } }
+            for _ in 0 ..< 4 { let taken = accept(waiting, nil, nil); if taken >= 0 { held.withLock { $0.append(taken) } } }
         }
         taker.start()
         let answers = await Task.detached { NetworkGateway.listener(crowded) }.value
         check(refused && answers == getpid(), "A gateway whose queue is full for a moment is not taken for none: \(refused), \(answers ?? -1)")
-        for one in queued { close(one) }
+        for one in queued + held.withLock({ $0 }) { close(one) }
         close(waiting)
         check(NetworkGateway.listener(crowded) == nil, "and a socket that its program left is")
 

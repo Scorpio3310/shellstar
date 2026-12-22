@@ -531,9 +531,14 @@ struct ChatToolSummary: Equatable, Sendable {
 /// The words of a tool call's line.
 enum ChatToolWords {
     /// The second line of a call that started a subagent: its newest step while it works, and what it came back with, by
-    /// its first words, once it is done. Nil for any other call.
+    /// its first words, once it is done. Of a step in the browser, what came of it. Nil for any other call.
     static func under(_ step: ChatSteps.Step, folder: String) -> String? {
-        guard prose(step.call) || !step.inner.isEmpty else { return nil }
+        // A step in the browser is done by no one else: under it stands what came of it, where that says more.
+        if step.inner.isEmpty, let (command, _) = ChatMCPTool.browser(step.call.name, input: step.call.arguments) {
+            guard let news = ChatBrowserReply.news(command, step.call), ChatMCPTool.words(step.call)?.title.contains(news) != true else { return nil }
+            return ChatMarks.shown(news)
+        }
+        guard delegated(step.call) || !step.inner.isEmpty else { return nil }
         switch step.call.status {
         case .pending, .running:
             return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
@@ -595,10 +600,11 @@ enum ChatToolWords {
         return name.isEmpty ? "Tool" : name
     }
 
-    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool {
-        call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name, input: call.arguments) != nil
-    }
+    /// Whether the call set a subagent to work.
+    static func delegated(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
+    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do, or a step in
+    /// the browser.
+    static func prose(_ call: ChatToolCall) -> Bool { delegated(call) || ChatMCPTool.browser(call.name, input: call.arguments) != nil }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {

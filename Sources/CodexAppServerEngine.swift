@@ -119,8 +119,10 @@ actor CodexAppServerEngine: ChatEngine {
     private var files: [String: [String]] = [:]
     /// The MCP tools that run, for the approvals, which do not say which call they are about.
     private var tools: [String: CodexAppServer.McpToolCall] = [:]
-    /// The commands that run, by their items, each with the thread it runs in.
+    /// The commands that are not over, by their items, each with the thread it runs in; and those of them that have not
+    /// started, as nobody has allowed them yet.
     private var running: [String: (thread: String, command: String)] = [:]
+    private var unstarted: Set<String> = []
     /// Those of them that the model waits for. Codex says the tokens of a request once all that the model called in it has
     /// answered. A command that goes on has by then, after ten seconds unless the model said otherwise: a server that the
     /// turn started is waited for no longer.
@@ -408,7 +410,10 @@ actor CodexAppServerEngine: ChatEngine {
         }
         guard write(line) else { throw ChatEngineError.notRunning }
         approvals[approval] = nil
-        if option != .deny, running[asked.tool] != nil { awaited.insert(asked.tool) }
+        if option != .deny, running[asked.tool] != nil {
+            unstarted.remove(asked.tool)
+            awaited.insert(asked.tool)
+        }
         emit(.approvalResolved(id: approval, .chosen(option)))
         if option != .deny, !asked.tool.isEmpty { emit(.toolUpdated(id: asked.tool, ChatToolUpdate(status: .running))) }
         settleLingering()
@@ -744,6 +749,7 @@ actor CodexAppServerEngine: ChatEngine {
         running[command.id] = nil
         awaited.remove(command.id)
         endedByHand.remove(command.id)
+        unstarted.remove(command.id)
         let halted = halting.remove(command.id) != nil, outlived = outliving.remove(command.id) != nil
         let stopped = halted ? command.status != .completed || (command.exitCode ?? 0) != 0 : outlived && Self.signalled(command.exitCode)
         if surviving.remove(command.id) != nil {
@@ -1114,7 +1120,7 @@ actor CodexAppServerEngine: ChatEngine {
         for (id, asked) in questions where asked.turn == ended.id { questions[id] = nil }
         unsaid.remove(ended.id)
         // What runs still is not over with the turn, but for what the person's Stop is ending.
-        for (id, one) in running where one.thread == thread && !halting.contains(id) && outliving.insert(id).inserted { emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn))) }
+        for (id, one) in running where one.thread == thread && !halting.contains(id) && !unstarted.contains(id) && outliving.insert(id).inserted { emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn))) }
         tools = tools.filter { childItems[$0.key] != nil }
         turn = nil
         lingering = (ended.id, Self.stop(ended))
@@ -1326,8 +1332,11 @@ actor CodexAppServerEngine: ChatEngine {
             let network = asked.networkApprovalContext.map { "It would reach \($0.host) over \($0.protocol)." }
             // The request has the command that runs, and not what would be typed into it.
             let input = asked.kind == "writeStdin" ? "The command runs already. Codex does not say here what the input is." : nil
-            // One that has not started yet ends with a stopped turn.
-            awaited.remove(asked.itemId)
+            // One that has not started yet ends with a stopped turn. What the model would type goes to one that runs already.
+            if asked.kind != "writeStdin" {
+                awaited.remove(asked.itemId)
+                unstarted.insert(asked.itemId)
+            }
             var approval = ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: Self.lines(asked.reason, network, input), options: options)
             approval.rules = amendment.map { [Self.rule($0)] } ?? []
             wait(id, .command(amendment: amendment), thread: asked.threadId, turn: asked.turnId, approval: asked.approvalId, approval,
@@ -1458,7 +1467,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func finish(error: String?) {
         guard !ended else { return }
-        (running, awaited, halting, surviving, outliving, endedByHand) = ([:], [], [], [], [], [])
+        (running, unstarted, awaited, halting, surviving, outliving, endedByHand) = ([:], [], [], [], [], [], [])
         ended = true
         reason = error
         _ = correlator.abandon()

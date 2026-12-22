@@ -72,8 +72,8 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
-  <img src="docs/images/why-network-light.png" alt="The Network tab: Online, 3 hosts, Block Internet and Quiet, the filters, and the hosts the chat reached, each with why: git ls-remote, npm view and WebFetch" width="400">
-</picture><br><b>See what goes online</b><br>Each chat lists the hosts it reaches and why. Block Internet keeps a harness and what it runs to your Mac, and Quiet asks it not to send telemetry or look for updates.</td>
+  <img src="docs/images/why-network-light.png" alt="The Network page: 3 sites were reached, Block Internet and Skip Statistics and Updates, and the sites the chat reached, each with why: git ls-remote, npm view and WebFetch" width="400">
+</picture><br><b>See what goes online</b><br>Each chat says whether anything leaves your Mac, and lists the sites it reaches and why. Block Internet keeps a harness and what it runs to your Mac, and Skip Statistics and Updates asks it to do without both.</td>
 </tr></tbody>
 <tbody><tr>
 <td valign="top" width="50%"><picture>
@@ -127,7 +127,7 @@ A new chat opens as a conversation. Its steps fold into rows that say what each 
 
 ### Many chats at once
 
-Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. A project's page has the earlier conversations of every harness, and **Search Inside Chats**, once you turn it on, finds what was said in them. Chats on one engine take turns, so that each is answered at full speed. **In a New Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project.
+Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. A project's page has the earlier conversations of every harness, and **Search Inside Chats**, once you turn it on, finds what was said in them. Chats on one engine take turns, so that each is answered at full speed. **In a New Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project, and **Commit…**, **Merge Back…** and **Remove Worktree…** take its work home.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
@@ -171,13 +171,13 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 ### Network
 
-The Network button shows the hosts a chat has reached, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates.
+The Network page says whether anything leaves your Mac, which sites a chat has reached and why, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Skip Statistics and Updates** asks the harness, through its own switches, not to send usage statistics or look for updates.
 
 **Keep to This Folder** holds a project's chats in a sandbox of their own: they change files only in the project, and read neither your keys nor your other projects. Then they can also work without asking. [What it holds, and what it doesn't](docs/guide.md#keep-to-this-folder), is in the guide.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network tab: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Quiet on top and the local model apart" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network page: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Skip Statistics and Updates on top and the local model apart" width="840">
 </picture></p>
 
 ### Harness Benchmark
@@ -194,7 +194,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 ## What stays on your Mac
 
 - **Your code and your conversations.** The model runs on your Mac, and the app itself sends neither anywhere. Ollama's cloud models are marked **Cloud** and never chosen for you. A server of yours on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
-- **What the app reads.** The harnesses' records of conversations and oMLX's usage history, read-only. It takes what it shows, such as titles, sizes, models and token counts. For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off.
+- **What the app reads.** The harnesses' records of conversations and oMLX's usage history, read-only. It takes what it shows, such as titles, sizes, models and token counts. For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off. **Commit…**, **Merge Back…** and **Remove Worktree…** change a repository only when you choose them, and nothing is ever pushed.
 - **What it keeps.** Its state is in `~/.config/shellstar`, readable by you alone: your projects and their settings, the open chats with what each composer holds and their last turns that failed or were stopped, and the pictures you add to a chat, for 30 days. For **Undo** it keeps copies of a project's files from before and after each turn, for 7 days, until you switch that off. The network history and the benchmark's results stay on this Mac as well, until you export one. If you turn on **Search Inside Chats**, it also keeps an index of what you and the models wrote, readable by you alone, without tools' output, thinking or what looks like a key; **Delete Index…** in Settings removes it.
 - **What it asks the internet by itself.** Two things a day, each with its switch in Settings: the npm registry for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or the repository and Shellstar's version, and nothing else.
 - **What harnesses report to it.** That a chat works, waits, finished or failed, with one short line and token counts, and of a tool call its name, a command's first words, an edited file's name and a fingerprint. Never a prompt, a reply or a tool's output. It comes over a socket that only your user can open.

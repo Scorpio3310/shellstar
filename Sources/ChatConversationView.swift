@@ -434,7 +434,12 @@ struct ChatBlockView: View {
         case .plan(_, let todos):
             ChatPlanView(todos: todos)
         case .notice(_, let note):
-            ChatNoteView(note: note)
+            if let line = note.git {
+                GitLineView(line: line) {
+                    guard let step = line.step, let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) else { return }
+                    state.git.go(step, state.gitChat(chat))
+                }
+            } else { ChatNoteView(note: note) }
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):

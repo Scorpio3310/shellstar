@@ -209,6 +209,9 @@ extension GitWork {
         guard now == tried, case .clean = tried.finding else { return .moved(now) }
         guard !fm.fileExists(atPath: into.data + "/index.lock") else { return .failed(Self.locked) }
         guard let before = await GitProof.of(into, self, writes: tried.writes), before.head == tried.base else { return .failed("git could not say what has changed.") }
+        // Let go of last, after what it stands for is gone.
+        var record: Int32 = -1
+        defer { if record >= 0 { close(record) } }
         guard let scratch = Self.scratch(in: URL(fileURLWithPath: into.data)) else { return .failed("git's folder can't be written to.") }
         defer { try? fm.removeItem(at: scratch) }
         let trace = scratch.appendingPathComponent("trace").path
@@ -222,6 +225,9 @@ extension GitWork {
             now.finding = .working
             return .moved(now)
         }
+        // For the next start of the app, if it is stopped before this is over. See GitRecover.swift.
+        guard let held = GitRecord(tried, before, kept).write(in: scratch) else { return .failed("git's folder can't be written to.") }
+        record = held
 
         let settings = ["gc.auto=0", "maintenance.auto=false", "submodule.recurse=false", "rerere.enabled=false", "user.useConfigOnly=true",
                         "i18n.commitEncoding=utf-8"].flatMap { ["-c", $0] }
@@ -234,7 +240,7 @@ extension GitWork {
                              // Asked once more right before git starts: a shell can take a second to get there.
                              guarded: ("[ \"$(\"$git\" -C \"$1\" symbolic-ref -q HEAD)\" = \"$2\" ] && [ \"$(\"$git\" -C \"$1\" rev-parse -q --verify HEAD)\" = \"$3\" ]"
                                         + " && [ \"$(\"$git\" -C \"$1\" rev-parse -q --verify \"$4\")\" = \"$5\" ]",
-                                       [into.top, "refs/heads/" + tried.target, tried.base, "refs/heads/" + tried.branch, tried.tip]))
+                                       [into.top, "refs/heads/" + tried.target, tried.base, "refs/heads/" + tried.branch, tried.tip], scratch))
         if made.end == .exit(97) {
             do { return .moved(try await tryMerge(tried.from, working: working)) } catch { return .failed(error.text) }
         }
@@ -245,6 +251,7 @@ extension GitWork {
         // Whose hook it was, and which files, is only there until it is taken back.
         let hook = made.end == .late ? nil : GitTrace.refused(trace)
         let unmerged = await ask(["diff", "--name-only", "--diff-filter=U", "-z", "--no-ext-diff"], into).fields
+        fm.createFile(atPath: scratch.appendingPathComponent(GitRecord.taking).path, contents: nil)
         let words = await takeBack(tried, to: before, kept)
         Self.sweep(into, since: began)
         if let words {
@@ -283,17 +290,11 @@ extension GitWork {
         // files are new already. Which ones the merge writes is known from the try, and that none of them had changes of
         // the person's.
         if let now = state.now, now.head == before.head, now.branch == before.branch, await commit("MERGE_HEAD", into) == nil {
-            for change in tried.writes where change.before == nil { await discard(change, before, into) }
+            for change in tried.writes where change.before == nil { await discard(change, before.folders, into) }
             // A file that the person had deleted, and git put there again.
-            for path in kept.gone {
-                let blob = await ask(["rev-parse", "--verify", "--quiet", tried.base + ":" + path.text], into)
-                guard blob.ok, !blob.line.isEmpty else { continue }
-                await discard(GitTreeChange(path: path, after: GitFile(mode: "100644", object: blob.line)), before, into)
-            }
+            for path in kept.gone { await discard(path, of: tried.base, before.folders, into) }
             // git takes a folder away with the last file in it, and the person had left it.
-            for (path, mode) in before.folders.sorted(by: { $0.key < $1.key }) where Self.kind(into.file(path)) == nil {
-                try? fm.createDirectory(atPath: into.file(path), withIntermediateDirectories: false, attributes: [.posixPermissions: mode])
-            }
+            for (path, mode) in before.folders.sorted(by: { $0.key < $1.key }) { Self.make(path, mode, into) }
             if now.index != before.index { kept.putIndexBack(into) }
             // The files come from the index as it was, by way of the copy: a git that was killed may have left its lock on
             // the index itself.
@@ -314,29 +315,49 @@ extension GitWork {
     }
     /// Takes away a file that the merge had begun to write. It was not there before the merge; what is in it now has to
     /// be the branch's, or the beginning of it, else it stays.
-    private func discard(_ change: GitTreeChange, _ before: GitProof, _ into: GitPlace) async {
-        let path = into.file(change.path)
-        guard let after = change.after, Self.kind(path) != nil, Self.kind(path) != S_IFDIR else { return }
-        let written = Self.kind(path) == S_IFLNK ? (try? fm.destinationOfSymbolicLink(atPath: path)).map { Data($0.utf8) } : fm.contents(atPath: path)
-        guard let written else { return }
-        /// Whether the file is the branch's, as far as it was written. A filter is only asked where the object alone does not
-        /// say it: it may be what git was stopped at.
-        func ours(_ arguments: [String], files: Bool) async -> Bool {
-            let whole = await ask(arguments, into, files: files)
-            return whole.ok && whole.output.starts(with: written)
-        }
-        if !written.isEmpty, await !ours(["cat-file", "blob", after.object], files: false) {
-            guard after.mode != "120000", await ours(["cat-file", "--filters", "--path=" + change.path.text, after.object], files: true) else { return }
-        }
-        try? fm.removeItem(atPath: path)
-        for parent in change.path.parents.reversed() where before.folders[parent] == nil {
+    func discard(_ change: GitTreeChange, _ folders: [GitPath: mode_t], _ into: GitPlace) async {
+        guard let after = change.after, await holds(after, change.path, into) else { return }
+        try? fm.removeItem(atPath: into.file(change.path))
+        for parent in change.path.parents.reversed() where folders[parent] == nil {
             // Not one with something in it.
             guard rmdir(into.file(parent)) == 0 else { break }
         }
     }
+    /// The same for a file that a commit has and the person had deleted.
+    func discard(_ path: GitPath, of commit: String, _ folders: [GitPath: mode_t], _ into: GitPlace) async {
+        let blob = await ask(["rev-parse", "--verify", "--quiet", commit + ":" + path.text], into)
+        guard blob.ok, !blob.line.isEmpty else { return }
+        await discard(GitTreeChange(path: path, after: GitFile(mode: "100644", object: blob.line)), folders, into)
+    }
+    /// Whether a file on the disk is what git has of it, as far as it was written, or `whole`. A filter is only asked
+    /// where the object alone does not say it: it may be what git was stopped at.
+    func holds(_ file: GitFile, _ path: GitPath, _ into: GitPlace, whole: Bool = false) async -> Bool {
+        guard let written = Self.contents(into.file(path)) else { return false }
+        func ours(_ arguments: [String], files: Bool) async -> Bool {
+            let object = await ask(arguments, into, files: files)
+            return object.ok && (whole ? object.output == written : object.output.starts(with: written))
+        }
+        if !whole, written.isEmpty { return true }
+        if await ours(["cat-file", "blob", file.object], files: false) { return true }
+        guard file.mode != "120000" else { return false }
+        return await ours(["cat-file", "--filters", "--path=" + path.text, file.object], files: true)
+    }
+    /// What is in a file, or where a link leads. Nil for a folder, and where there is nothing.
+    static func contents(_ path: String) -> Data? {
+        switch kind(path) {
+        case S_IFLNK: (try? fm.destinationOfSymbolicLink(atPath: path)).map { Data($0.utf8) }
+        case S_IFREG: try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+        default: nil
+        }
+    }
+    /// Makes a folder again that was there.
+    static func make(_ path: GitPath, _ mode: mode_t, _ into: GitPlace) {
+        guard kind(into.file(path)) == nil else { return }
+        try? fm.createDirectory(atPath: into.file(path), withIntermediateDirectories: false, attributes: [.posixPermissions: mode])
+    }
     /// The names git keeps beside the branches as they were: the person may count on `ORIG_HEAD` to go back to.
-    private func restore(_ marks: [String: String], _ place: GitPlace) async {
-        for name in GitProof.names {
+    func restore(_ marks: [String: String], _ place: GitPlace, _ names: [String] = GitProof.names) async {
+        for name in names {
             guard await object(name, place) != marks[name] else { continue }
             _ = await ask(["update-ref"] + (marks[name].map { [name, $0] } ?? ["-d", name]), place)
         }
@@ -392,10 +413,11 @@ struct GitProof: Equatable, Sendable {
 /// the same disk.
 struct GitKept: Sendable {
     let index: URL
-    private let files: [GitPath: URL]
+    let files: [GitPath: URL]
     /// What git has and the person had deleted.
     let gone: [GitPath]
 
+    init(index: URL, files: [GitPath: URL], gone: [GitPath]) { (self.index, self.files, self.gone) = (index, files, gone) }
     /// Nil when not all of it could be copied. Then there must be no merge.
     init?(_ proof: GitProof, _ place: GitPlace, in folder: URL) {
         let own = folder.appendingPathComponent("yours")
@@ -427,8 +449,8 @@ struct GitKept: Sendable {
         return was.size == now.size && fm.contentsEqual(atPath: copy.path, andPath: place.file(path))
     }
     /// Writes back the files that are not what they were. Each comes whole or not at all.
-    func putFilesBack(_ place: GitPlace) {
-        for (path, copy) in files where !same(path, place) {
+    func putFilesBack(_ place: GitPlace, only: Set<GitPath>? = nil) {
+        for (path, copy) in files where only?.contains(path) != false && !same(path, place) {
             let file = place.file(path), next = file + ".shellstar-" + UUID().uuidString
             try? fm.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             guard (try? fm.copyItem(atPath: copy.path, toPath: next)) != nil else { continue }
@@ -448,8 +470,8 @@ struct GitKept: Sendable {
         }
     }
     /// Puts the copies where the person finds them, when they could not all be put back. Gives the folder.
-    func save(beside place: GitPlace) -> String? {
-        let lost = files.filter { !same($0.key, place) }
+    func save(beside place: GitPlace, only: Set<GitPath>? = nil) -> String? {
+        let lost = files.filter { only?.contains($0.key) != false && !same($0.key, place) }
         guard !lost.isEmpty else { return nil }
         let folder = place.data + "/shellstar-kept-" + UUID().uuidString
         for (path, copy) in lost {

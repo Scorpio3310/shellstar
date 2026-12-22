@@ -98,9 +98,11 @@ struct PickerView: View {
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
+        .modifier(BlockConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
+        .gitDesk(state.git)
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
         // Shown again, by the person or by `SidebarRoom`, the sidebar is the person's to hide.
         .onChange(of: state.columns) { _, columns in if columns != .detailOnly { sidebarGaveWay = false } }

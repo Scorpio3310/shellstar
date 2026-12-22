@@ -46,6 +46,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private(set) var spoke = Date.distantPast
     /// The chat moves to its other mode once the reply that is being written has ended (see `PickerState.requestMove`).
     var movesLater = false
+    /// It starts again by itself, with switches that waited for its reply's end, while the person is elsewhere: they stay there.
+    @ObservationIgnored var aside = false
     /// What waits for that end.
     @ObservationIgnored var leaving: Task<Void, Never>?
     /// Another chat of its harness has started in its folder since this run began, or ran there as it did: the folder's

@@ -640,6 +640,8 @@ private struct Unchecked: @unchecked Sendable {
     private var asking = false
     /// The page still had something under way when settling ran out of time.
     private(set) var restless = false
+    /// Nothing that a step set going is under way, however long it takes.
+    var idle: Bool { !webView.isLoading && work.isEmpty }
     /// Trusted keyup, mousedown and mouseup events the page saw, counted in the engine's world.
     private var keyups = 0
     private var mousedowns = 0, mouseups = 0

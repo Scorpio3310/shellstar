@@ -646,7 +646,7 @@ enum OwnPlaces {
                    ".claude/shell-snapshots", ".claude/debug", ".claude/image-cache"],
         "codex": [".codex/sessions", ".codex/archived_sessions", ".codex/history.jsonl", ".codex/log", ".codex/state_*", ".codex/logs_*", ".codex/shell_snapshots"],
         "opencode": [".local/share/opencode/opencode*", ".local/share/opencode/storage", ".local/share/opencode/snapshot", ".local/share/opencode/log",
-                     ".local/share/opencode/tool-output"],
+                     ".local/share/opencode/tool-output", ".local/share/opencode/shell"],
         "pi": [".pi/agent/sessions"],
         "omp": [".omp/agent/sessions", ".omp/agent/agent.db*", ".omp/agent/history.db*", ".omp/logs"],
         "qwen": [".qwen/projects", ".qwen/tmp", ".qwen/history", ".qwen/todos", ".qwen/debug"],

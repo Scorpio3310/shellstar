@@ -256,7 +256,7 @@ struct JustChatButton: View {
     var body: some View {
         Button("Just Chat") { state.chatWithoutProject() }
             .disabled(!LooseChats.ready(state.requirements))
-            .help(LooseChats.need(state.requirements) ?? "Starts a chat without a project (⌃⌘N)")
+            .help(LooseChats.need(state.requirements) ?? "Ask something without choosing a folder (⌃⌘N)")
     }
 }
 

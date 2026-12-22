@@ -83,6 +83,8 @@ struct ChatAttachment: Equatable, Sendable, Identifiable {
     var element: ChatElement? = nil
     /// The model can't see pictures: this one goes as its path, in words.
     var blind = false
+    /// What is in the file, where the harness is handed that in the message's words (`ChatFileWords`). Only on its way there.
+    var words: String? = nil
 
     var id: String { element.map { "element:\($0.line):" + path } ?? path }
     /// "shot.png", "Pasted Image", `button "Sign In"`.

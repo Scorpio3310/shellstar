@@ -19,7 +19,7 @@ extension PickerState {
             },
             changed: { [laterGround] in await laterGround.changed($0) },
             answers: { [weak self] task in
-                guard let self, let engine = self.laterEngine(task) else { return false }
+                guard let self, let engine = await self.laterEngine(task) else { return false }
                 return [.ready, .empty, .loading].contains(await self.services.health(engine))
             },
             mac: laterMac,
@@ -36,8 +36,13 @@ extension PickerState {
     }
 
     /// The engine a task runs on, as it is set up now. Nil when it is not any more: an endpoint with another address.
-    private func laterEngine(_ task: LaterTask) -> (any Engine)? {
-        ([engine] + EngineKind.allCases.map { engines($0, store) }).first { $0.identity == task.engine }
+    private func laterEngine(_ task: LaterTask) async -> (any Engine)? {
+        // An endpoint is known by its key too, which the Keychain may not have said yet after a start.
+        if task.engine.hasPrefix(EngineKind.endpoint.rawValue + " ") { _ = await laterKey() }
+        return ([engine] + EngineKind.allCases.map { engines($0, store) }).first { $0.identity == task.engine }
+    }
+    private func laterKey() async -> EndpointKeyWord {
+        await EndpointKeys.answer(EndpointSettings.read(store)?.account ?? "", within: .seconds(2))
     }
     /// The switches a task starts with: those of a new chat in its project, and Block Internet as the list says.
     private func laterSwitches(_ task: LaterTask, _ blocked: Bool) async -> NetSwitches {
@@ -51,13 +56,14 @@ extension PickerState {
         // Asked only where the chats ask: the checks' chats have no gate.
         let asks = terminals.chatMode.trust != nil
         let place = (try? Git.plan(for: task.folder, branch: task.branches[0]))?.project
-        let engine = laterEngine(task)
+        let engine = await laterEngine(task)
         var facts = await LaterFacts.look(task, keeping: store.fence(for: task.folder), check: store.check(for: task.folder),
                                           distrust: asks ? LaterTrust.project(task.harness, task.folder) : nil,
                                           covered: !asks || place.map { LaterTrust.covers(task.harness, $0) } ?? true,
                                           host: engine.flatMap { $0.local ? nil : Self.host(of: $0) })
         guard let engine else {
-            facts.problem = "\(task.engineName) is not set up as it was when you added this."
+            let keyless = task.engine.hasPrefix(EngineKind.endpoint.rawValue + " ") ? await laterKey().trouble : nil
+            facts.problem = keyless.map { $0 + "." } ?? "\(task.engineName) is not set up as it was when you added this."
             return facts
         }
         // What would keep the chat from starting in the night, as Block Internet with a model elsewhere.
@@ -71,7 +77,7 @@ extension PickerState {
     /// Opens a task's chat in its worktree, kept to it and in Don't Ask in This Folder, without showing it.
     private func laterChat(_ task: LaterTask, _ work: LaterTask.Work, blocked: Bool) async throws(LaterFault) -> any LaterChat {
         let name = Harness.named(task.harness).name, switches = await laterSwitches(task, blocked)
-        guard let engine = laterEngine(task) else { throw .engine(task.engineName) }
+        guard let engine = await laterEngine(task) else { throw .engine(task.engineName) }
         if let problem = await startProblem(task.harness, switches, engine, [task.model]) { throw .start(name, problem) }
         // As the project says now, read from the file: the person may have changed it since the list began.
         let setting = store.fence(for: task.folder)

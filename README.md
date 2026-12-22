@@ -147,7 +147,7 @@ A chat in a worktree (⌥⌘N) works on a branch of its own, beside the others. 
 
 ### Just a question
 
-A chat needs no project. **Just Chat**, or **File › New Chat Without a Project** (⌃⌘N), opens one at once, and a shortcut you record brings up a small window for it [over any app](docs/guide.md#chats-without-a-project). When it turns into work, **Go On in a Project…** opens a chat there with a summary and the files it made.
+A chat needs no project. **Just Chat**, or **File › New Chat Without a Project** (⌃⌘N), brings a page to write your question on, and a shortcut you record brings up a small window for it [over any app](docs/guide.md#chats-without-a-project). When it turns into work, **Go On in a Project…** opens a chat there with a summary and the files it made.
 
 ### Engines, harnesses and instructions
 

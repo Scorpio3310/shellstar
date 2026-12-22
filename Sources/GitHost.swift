@@ -173,10 +173,6 @@ struct GitMenuItems: View {
         }
     }
     private func item(_ title: String, _ symbol: String, _ reason: String?, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-            if let reason { Text(GitOffer.under(reason)) }
-        }
-        .disabled(reason != nil)
+        MenuButton(title: title, symbol: symbol, note: reason.map(GitOffer.under), off: reason != nil, action: action)
     }
 }

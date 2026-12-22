@@ -193,7 +193,7 @@ struct ChatLaunch: Equatable, Sendable {
         var said = words, kept = false
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
-            ask.offline = switches.blocked
+            ask.offline = switches.enclosed
             values[Fence.Ask.variable] = ask.words
             said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil, terminal: terminal)
             kept = true

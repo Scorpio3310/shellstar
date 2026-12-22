@@ -68,7 +68,7 @@ struct LaterTask: Identifiable, Equatable, Sendable, Codable {
     var sound: Bool {
         folder.hasPrefix("/") && printable(folder) && !message.allSatisfy(\.isWhitespace) && message.count <= KeptComposer.longest
             && Harness.valid(harness) && (model.isEmpty || printable(model) && !model.hasPrefix("-")) && model.count <= 300
-            && files.count <= 100 && files.allSatisfy { $0.path.isEmpty || $0.path.hasPrefix("/") && printable($0.path) }
+            && files.count <= 100 && files.allSatisfy { ($0.path.isEmpty || $0.path.hasPrefix("/") && printable($0.path)) && ($0.copy.map { $0.hasPrefix("/") && printable($0) } ?? true) }
             && (work.map { $0.top.hasPrefix("/") && printable($0.top) && Fence.within($0.folder, $0.top) && printable($0.folder)
                     && Git.names(branch: $0.branch) && ($0.session.map(KeptChat.named) ?? true) } ?? true)
     }
@@ -78,14 +78,15 @@ struct LaterTask: Identifiable, Equatable, Sendable, Codable {
     var words: String { message.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + Self.alone }
 
     /// Its files as the worktree has them. A file of the project's would be out of the task's reach in the project's own
-    /// folder, and an edit there would be of the wrong copy. One that is not in the last commit stays as it is.
+    /// folder, and an edit there would be of the wrong copy. One that is not in the last commit goes as the copy that was made
+    /// of it when the task was added.
     func files(in work: Work) -> [KeptComposer.File] {
         files.map { file in
             guard file.path.hasPrefix(folder + "/") else { return file }
             let there = work.folder + file.path.dropFirst(folder.count)
-            guard fm.fileExists(atPath: there) else { return file }
+            guard let path = [there, file.copy].compactMap({ $0 }).first(where: fm.fileExists) else { return file }
             var file = file
-            file.path = there
+            file.path = path
             return file
         }
     }

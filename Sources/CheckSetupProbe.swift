@@ -138,17 +138,36 @@ enum ToolProbe {
         return line.count > 160 ? line.prefix(159) + "…" : line
     }
 
+    /// What came of the test, how long the answer took, and how many tokens it was, where the engine says.
+    struct Answer: Equatable, Sendable {
+        var result: Result
+        var seconds = 0.0
+        var written: Int?
+        /// Tokens a second, the short prompt's reading among them. Nil for an answer too short to tell.
+        var speed: Double? {
+            guard let written, written >= 12, seconds > 0.02 else { return nil }
+            return Double(written) / seconds
+        }
+    }
+
     /// Sends the test through the engine's own loopback link, and reads the answer.
-    static func send(_ request: Request) async -> Result {
+    static func send(_ request: Request) async -> Result { await ask(request).result }
+    static func ask(_ request: Request) async -> Answer {
         guard let link = ServerLink(base: URL(string: request.base), token: request.key, wait: request.patience, total: request.patience,
-                                    remote: request.remote) else { return .unreachable }
+                                    remote: request.remote) else { return Answer(result: .unreachable) }
         defer { link.close() }
+        let clock = SuspendingClock(), began = clock.now
         do {
             let (code, data) = try await link.send(request.route.rawValue, method: "POST", body: body(request.route, model: request.model))
-            return read(request.route, code: code, data: data)
+            return Answer(result: read(request.route, code: code, data: data), seconds: BenchRunner.seconds(clock.now - began), written: written(data))
         } catch {
-            return (error as? URLError)?.code == .timedOut ? .timeout : .unreachable
+            return Answer(result: (error as? URLError)?.code == .timedOut ? .timeout : .unreachable, seconds: BenchRunner.seconds(clock.now - began))
         }
+    }
+    /// The tokens a reply says it wrote: `completion_tokens` of chat completions, `output_tokens` of the two others.
+    static func written(_ data: Data) -> Int? {
+        let usage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["usage"] as? [String: Any]
+        return usage?["completion_tokens"] as? Int ?? usage?["output_tokens"] as? Int
     }
 
     /// Where the test goes for an engine: oMLX's address and key from its settings, as `omlx-cli` reads them, and for the

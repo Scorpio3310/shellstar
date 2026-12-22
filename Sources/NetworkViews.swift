@@ -104,6 +104,8 @@ struct NetworkStatus: Equatable {
         let unwatched = hub.unwatched.contains(chat)
         self.init(summary: hub.summary(chat), blocked: hub.blocked.contains(chat), watched: !unwatched,
                   problem: unwatched && hub.policy.watch ? hub.reasons[chat] ?? hub.problem : nil)
+        let outside = hub.outside[chat]?.count ?? 0
+        if outside > 0, hub.blocked.contains(chat) { help += outside == 1 ? " 1 program from before still runs without the block." : " \(outside) programs from before still run without the block." }
     }
 
     /// Green while online, orange while blocked, no colour of its own otherwise.

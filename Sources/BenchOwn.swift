@@ -819,7 +819,7 @@ enum OwnNote {
     /// The advice that stands: under six tasks only what went wrong with a run or the Mac, never a word that sets one
     /// harness or model against another.
     static func advice(_ advice: [BenchAdvice], for result: BenchResult) -> [BenchAdvice] {
-        compares(result) ? advice : advice.filter { [.crashes, .memory, .limits, .stale, .conditions, .mixed].contains($0.kind) }
+        compares(result) ? advice : advice.filter { [.crashes, .memory, .limits, .stale, .conditions, .mixed, .leftOut].contains($0.kind) }
     }
     /// Under the results: a task may suit the harness that solved it first. "3 of 4 tasks were kept from chats with Pi, 1
     /// from Codex. Such tasks may suit the harness they came from."

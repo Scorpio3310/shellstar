@@ -314,7 +314,7 @@ extension BrowserHub {
             self.keptOut(record, address)
         }
         tab.persons = { [weak record] in record?.isPersonal == true }
-        if offline.contains(chat) { tab.setWall(wall) }
+        if let wall = wall(of: chat) { tab.setWall(wall) }
         tab.leaves = { [weak self, weak record] in
             guard let self, let record else { return }
             self.dismissDialogs(record)
@@ -413,7 +413,7 @@ extension BrowserHub {
     /// Shift was down. It opens as the person's step.
     private func linked(_ opener: Record, _ url: URL, front: Bool) -> Bool {
         guard !barred(opener.chat, url) else {
-            refuse(opener, url, .internet)
+            refuse(opener, url, barring(opener.chat))
             return false
         }
         guard roomForTab(opener.chat) else {

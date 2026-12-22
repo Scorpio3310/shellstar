@@ -450,7 +450,8 @@ extension ChatSessionController {
     var sight: ChatVision { capabilities.images && !withheld ? vision : .blind }
     /// These give a model pictures only where they are told that it sees them, which the app says only of a model known to
     /// (`Recipe.plan`): to another Mistral Vibe sends "[Image]", Qwen Code "[image: image/png]", and the picture is lost.
-    /// They go as their paths then, and the composer says so.
+    /// They go as their paths then, and the composer says so. Hermes Agent 1.0.4 leaves none out: it has the chat's model
+    /// describe the picture in a request of its own, and says so in the message when that fails.
     static let seesWhenTold: Set<String> = ["codex", "copilot", "pi", "opencode", "omp", "qwen", "vibe"]
     private var withheld: Bool { unlisted || vision != .sees && Self.seesWhenTold.contains(harness) }
     /// Goose 1.63.0 gives pictures to the models it knows from a list of its own, and only a file in the person's settings

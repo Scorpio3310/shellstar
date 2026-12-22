@@ -168,6 +168,9 @@ struct SidebarNewChat: View {
     @ObservationIgnored private weak var table: NSTableView?
     @ObservationIgnored private var monitor: Any?
     @ObservationIgnored private var responder: NSKeyValueObservation?
+    /// A click on the row that is chosen already, of which the list says nothing. It is seen here, before the list has it: a
+    /// gesture on the row takes the click from the list, and no other row could be chosen any more (macOS 26.6).
+    @ObservationIgnored var again: () -> Void = {}
 
     func attach(_ found: NSTableView) {
         // SwiftUI may set the style again as it updates the list, so this is asked at each of its updates.
@@ -198,6 +201,7 @@ struct SidebarNewChat: View {
         guard event.type == .leftMouseDown, let window = event.window, window === table?.window, let clip = table?.enclosingScrollView?.contentView,
               clip.bounds.contains(clip.convert(event.locationInWindow, from: nil)) else { return }
         WritingField.clicked(in: window)
+        if let table, case let row = table.row(at: table.convert(event.locationInWindow, from: nil)), row >= 0, row == table.selectedRow { again() }
     }
     /// A key moves the selection. Where nothing in the window has the keyboard, the list gets it, so that Page Up, Page
     /// Down, Home and End go to it as well.
@@ -208,6 +212,14 @@ struct SidebarNewChat: View {
     }
     isolated deinit {
         if let monitor { NSEvent.removeMonitor(monitor) }
+    }
+}
+
+extension PickerState {
+    /// A click on the row of the chat on show leads to what it asks, wherever its column stands.
+    func clickedAgain() {
+        guard closeRequest == nil, let chat = terminals.shown, listSelection == SidebarRow.tag(chat.id), chat.conversation?.question != nil else { return }
+        show(chat, focus: true)
     }
 }
 

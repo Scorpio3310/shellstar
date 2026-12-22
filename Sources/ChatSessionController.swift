@@ -199,6 +199,11 @@ final class ChatSessionController {
     @ObservationIgnored private var hold: Task<Void, Never>?
     /// The program is being ended to start again (see `restart`). A message waits for the next one.
     @ObservationIgnored private var restarting: Task<Void, Never>?
+    /// The conversation is being moved here from its terminal (see `arrive`). A message waits for its turns.
+    @ObservationIgnored private var arriving: Task<Void, Never>?
+    @ObservationIgnored private var left = false
+    /// How long `end` waits for a program and what it says last. The program itself is killed after two seconds.
+    @ObservationIgnored var patience = Duration.seconds(8)
     @ObservationIgnored private var runs = 0
     /// Whether a program of the conversation has started since the app did. One whose every start failed has not.
     @ObservationIgnored private(set) var everStarted = false
@@ -496,6 +501,14 @@ final class ChatSessionController {
     static let shellSlow = "Your shell is still running its startup files. The chat starts when they are done."
     /// The next program waits for `task`.
     func hold(until task: Task<Void, Never>) { hold = task }
+    /// The conversation is on its way here from its terminal. A message sent before `task` is over starts nothing: the
+    /// turns so far are not read yet, nor is it known whether there are any.
+    func arrive(_ task: Task<Void, Never>) { arriving = task }
+    /// The chat has closed or gone to its terminal. Nothing starts here any more, also not for a message that waited.
+    func leave() {
+        left = true
+        heard = { _ in }
+    }
 
     /// A conversation from the last time the app ran whose turns no records the app reads show, as an ACP agent's: only
     /// its program says them again as it goes on with it (`ChatCapabilities.replays`, `session/load`). Nothing has run
@@ -513,7 +526,7 @@ final class ChatSessionController {
 
     /// Starts the harness on the conversation, resumed by its id when it has one. Nothing happens while a run is on.
     func begin() {
-        guard engine == nil else { return }
+        guard engine == nil, !left else { return }
         // A folder the person has not trusted yet: the card asks first, and nothing of it runs before the answer. Asked at
         // every start, as a folder that brought nothing to run at the first can bring a plugin by the next.
         if let asked = gate?.ask(harness, folder) {
@@ -598,6 +611,7 @@ final class ChatSessionController {
     /// starts its harness.
     func ready() async throws -> any ChatEngine {
         if let restarting { await restarting.value }
+        if let arriving { await arriving.value }
         if engine == nil { begin() }
         if engine == nil, let folderTrust { throw ChatEngineError.refused(folderTrust.waiting) }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
@@ -760,14 +774,13 @@ final class ChatSessionController {
         let run = runs
         stopping = true
         let listening = listening
-        await engine.stop()
-        // The program has gone. What it said last is on its way, and a stream that never ends keeps nobody waiting.
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await listening?.value }
-            group.addTask { try? await Task.sleep(for: .seconds(5)) }
-            await group.next()
-            group.cancelAll()
+        // Once the program has gone, what it said last is on its way. One that does not go, and a stream that never
+        // ends, keep nobody waiting: neither a move to the terminal, nor a quit.
+        let ending = Task {
+            await engine.stop()
+            await listening?.value
         }
+        _ = await ending.finishes(within: patience)
         // The run is over then, whatever its stream did, and the next one may begin.
         over(run)
     }
@@ -1229,5 +1242,23 @@ struct ChatChanges: Equatable, Sendable {
             files[index] = file
         }
         return files
+    }
+}
+
+extension Task where Success == Void, Failure == Never {
+    /// Whether it is over within `limit`. It goes on after that, and nobody waits for it: a task group would, as a task
+    /// that waits for another's end does not stop waiting when it is cancelled.
+    func finishes(within limit: Duration) async -> Bool {
+        let (first, say) = AsyncStream.makeStream(of: Bool.self)
+        let timer = Task<Void, Never> {
+            try? await Task<Never, Never>.sleep(for: limit)
+            say.yield(false)
+        }
+        _ = Task<Void, Never> {
+            await value
+            say.yield(true)
+        }
+        defer { timer.cancel() }
+        return await first.first { _ in true } ?? false
     }
 }

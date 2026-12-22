@@ -114,9 +114,14 @@ enum SidebarWords {
         return nil
     }
     /// A title without what its program leads every title with: OpenCode's terminal says "OC | " before its
-    /// conversation's.
+    /// conversation's. Codex says "[ ! ] Action Required" before it while it asks, with the sign blinking: the row's mark
+    /// says that.
     static func unmarked(_ title: String, harness: String) -> Substring {
-        harness == "opencode" && title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+        switch harness {
+        case "opencode": title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+        case "codex": title.prefixMatch(of: /\[ . \] Action Required(?: \| )?/).map { title[$0.range.upperBound...] } ?? Substring(title)
+        default: Substring(title)
+        }
     }
     /// The name a harness gives a conversation until it has one: OpenCode's "New session - " and the time it began.
     static func untitled(_ title: String, harness: String) -> Bool {

@@ -19,6 +19,8 @@ done
 if [[ -z "$serial" ]]; then
     exec /usr/bin/python3 -u Tests/parallel.py $render
 fi
+mkdir -p build
+/usr/bin/python3 -B Tests/library.py list > build/library-before.txt
 ./build-app.sh
 ./Tests/build-checks.sh
 # The browser's and the hooks' checks run their helpers on their own, outside the app: the copies that the app build
@@ -35,3 +37,5 @@ SHELLSTAR_SUITE_JOBS=${SHELLSTAR_SUITE_JOBS:-1} ./Tests/suite.sh
 if [[ -n "$render" ]]; then
     ./Tests/render.sh
 fi
+# Nothing of the checks stays in ~/Library that the next run would add to.
+/usr/bin/python3 -B Tests/library.py check build/library-before.txt

@@ -307,13 +307,19 @@ struct ChatComposer: View {
     /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.
     /// The terminal's program takes a moment to start, and the line waits for it.
     static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
+        // The move would stop the reply that is being written. The command waits in the field.
+        if chat.replying, let conversation = chat.conversation {
+            conversation.draft = [line, conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            state.notice = "This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended."
+            return
+        }
         await state.move(chat, to: .terminal)
         let clock = ContinuousClock(), end = clock.now + .seconds(20)
-        while clock.now < end {
-            guard let shown = state.terminals.shown, shown.folder == chat.folder else { return }
-            if shown.surface == .terminal, shown.running {
+        // The chat keeps its row as it moves. The line is for this one, whichever the person looks at by then.
+        while clock.now < end, state.terminals.chats.contains(where: { $0 === chat }) {
+            if chat.surface == .terminal, chat.running {
                 try? await Task.sleep(for: .seconds(1.5))
-                if shown.insert(line) { state.terminals.focus() }
+                if chat.insert(line), state.terminals.shownID == chat.id { state.terminals.focus() }
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
@@ -722,10 +728,11 @@ struct ChatModelMenu: View {
         }
     }
 
-    /// "128K · loaded", and the harness's own name for the model where it has one.
+    /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where
+    /// it has one.
     static func note(_ model: Model, _ conversation: ChatSessionController? = nil) -> String {
         let theirs = conversation?.models.first { $0.engineModel == model.id && $0.name != model.id }?.name
-        return [theirs, model.limit.map(Catalog.size), model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
+        return [theirs, model.limit.map(Catalog.size), model.cloud ? Model.elsewhere : model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
             .joined(separator: " · ")
     }
 

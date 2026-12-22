@@ -5,7 +5,7 @@
 #   FOLDER/run.sh HARNESS…                                in the virtual machine: a table for each (all of them without a name)
 #   FOLDER/run.sh --down                                  stops what it started there, and takes its folder away
 #
-# LIVE_VIEWS=chat or terminal, LIVE_ONLY=killed,blocked (rows), LIVE_LIMIT=170 (seconds for one harness), LIVE_BODIES=1 (keeps
+# LIVE_VIEWS=chat or terminal, LIVE_ONLY=killed,blocked (rows; ports, with LIVE_WATCH=true, for what is shut on this Mac), LIVE_LIMIT=170 (seconds for one harness), LIVE_BODIES=1 (keeps
 # every request), LIVE_WIRE=1 (no window, a made-up page: all harnesses in a minute), LIVE_SHELL='export …' (a line
 # more in the person's shell file, such as a proxy), LIVE_WATCH=true (the chats go through the app's own proxy, as at first), LIVE_TAP=1 (what the app and an ACP
 # agent say to each other, with the times, in tap/logs, and what the agent's program does when it falls silent), LIVE_RECORD=1 (with LIVE_WIRE, an ACP agent's

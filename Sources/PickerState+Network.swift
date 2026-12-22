@@ -371,6 +371,8 @@ extension PickerState {
         let others = terminals.chats.filter { $0 !== chat && !$0.over }.compactMap { chat in chat.process.map { ($0, chat.tool) } }
         let ports = others.isEmpty ? [] : await HarnessPort.listening(others)
         HarnessPort.others.withLock { $0 = ports }
+        // And those of the person's own name servers.
+        await Task.detached { LocalServices.lookForNameServers() }.value
         guard NetworkGateway.harnesses.contains(tool) else { return nil }
         let state = await services.gateway(tool)
         if case .fenced(let left) = state, !switches.blocked {

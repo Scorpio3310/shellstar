@@ -198,13 +198,15 @@ struct ChatLaunch: Equatable, Sendable {
         let run = UUID()
         let port = HarnessPort.harnesses.contains(tool) ? HarnessPort.take() : nil
         if let port { values[HarnessPort.variable] = String(port) }
+        // What of this Mac's ports the chat always reaches: that one, and its engine's.
+        let place = engine.flatMap(NetEngine.of), own = Set([port, place.flatMap { ChatNetwork.here($0.host) ? $0.port : nil }].compactMap { $0 })
         let home = values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path
         var said = words, kept = false
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
             ask.offline = switches.enclosed
             if let session { ask.session = session }
-            ask.shut = LocalServices.shut(tool: tool, home: home, own: port)
+            ask.shut = LocalServices.shut(tool: tool, home: home, own: own, closed: ask.offline || Fence.harnesses[tool]?.offline == true)
             ask.run = run.uuidString
             values[Fence.Ask.variable] = ask.words
             said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil, terminal: terminal)
@@ -221,7 +223,7 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // The app's sockets stay within reach of a chat with Block Internet.
         let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
-                                                  folder: path, home: home, temporary: values["TMPDIR"], port: port, tag: run.uuidString)
+                                                  folder: path, home: home, temporary: values["TMPDIR"], own: own, tag: run.uuidString)
         var pass: HermesBrowser.Pass?
         if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.
@@ -254,7 +256,7 @@ struct ChatLaunch: Equatable, Sendable {
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
         let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,
-                                         sealed: kept && Fence.harnesses[tool]?.offline == true, run: run)
+                                         sealed: kept && Fence.harnesses[tool]?.offline == true, kept: kept, own: own, home: home, run: run)
         if let network { values.merge(network.environment()) { $1 } }
         let begins = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),

@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import SystemConfiguration
 
 /// The ports for the servers that the app's own harnesses open for themselves, as OpenCode does. One that listens there runs
 /// any command it is sent, and a sandbox can't be told of a new port once its chat runs. So they all come from here, and a chat
@@ -63,7 +64,7 @@ enum HarnessPort {
 enum LocalServices {
     /// What is shut, and why, for the person whose command was refused.
     enum Kind: String, CaseIterable, Sendable, Codable {
-        case docker, ssh, jupyter, editor, openclaw, hermes, harness, login
+        case docker, ssh, jupyter, editor, openclaw, hermes, harness, login, names, proxy
 
         var name: String {
             switch self {
@@ -75,6 +76,8 @@ enum LocalServices {
             case .hermes: "Hermes Agent’s server"
             case .harness: "Another chat’s harness"
             case .login: "Login items"
+            case .names: "This Mac’s name server"
+            case .proxy: "Your own proxy"
             }
         }
         /// In the row's details on the Network page, for a chat that is held in one way or another.
@@ -88,6 +91,8 @@ enum LocalServices {
             case .hermes: ("The key of Hermes Agent’s server is shut", "a command it runs")
             case .harness: ("The harness of another chat is shut", "a command it runs")
             case .login: ("No login item can be added", "what it starts")
+            case .names: ("The name server on this Mac is shut", "a question that it hands on")
+            case .proxy: ("Your own proxy on this Mac is shut", "what goes through it")
             }
             return shut + " while " + why.rawValue + ": " + doer + " would " + (why == .folder ? "not be." : why == .sites ? "reach them." : "reach it.")
                 + (self == .jupyter ? " One that this chat starts works." : "")
@@ -103,7 +108,11 @@ enum LocalServices {
         }
     }
     /// The word a rule puts into macOS's log with each refusal: the chat's run and what it was.
-    static func mark(_ tag: String?, _ kind: Kind) -> String { tag.map { "(with message \"" + Fence.tag($0) + "." + kind.rawValue + "\") " } ?? "" }
+    ///
+    /// Never a rule without any. In a profile of a few lines, after a rule that opens every port of this Mac, macOS 27.3 took one that
+    /// shuts a single port only where it says something more, such as this: of 74 ports, 42 stayed open, always the same. In the
+    /// app's own profiles none did, and nobody knows why.
+    static func mark(_ tag: String?, _ kind: Kind) -> String { "(with " + (tag.map { "message \"" + Fence.tag($0) + "." + kind.rawValue + "\"" } ?? "no-report") + ") " }
     /// What one message of the log says was refused to a run, and to which program. Nil for another's.
     static func refused(_ message: String, tag: String) -> (kind: Kind, program: String)? {
         guard let at = message.range(of: Fence.tag(tag) + "."), let kind = Kind(rawValue: String(message[at.upperBound...].prefix { $0.isLetter })) else { return nil }
@@ -136,20 +145,67 @@ enum LocalServices {
     static func editor(tag: String?) -> String { "(deny file-read-data " + mark(tag, .editor) + #"(regex #"/\.claude/ide/[^/]*\.lock$"))"# }
     /// The ports a chat that is held does not reach, blocked or kept to its folder: SSH to this very Mac, Docker's where somebody
     /// has opened one, OpenClaw's gateway but for its own chats, and the servers of other harnesses: the app's, and OpenCode's
-    /// usual one, at which the person's own may listen. `own`: the port of the chat's harness.
-    static func shut(tool: String, home: String, own: Int? = nil, environment: [String: String] = env) -> [Int: Kind] {
+    /// usual one, at which the person's own may listen. `own`: the ports of the chat's harness and of its engine, which are not shut.
+    ///
+    /// `closed`: the internet is, or some of it. Then what would ask the internet for the chat is shut as well: the name servers
+    /// on this Mac, which hand a question on to others, and the person's own proxy.
+    ///
+    /// The one list for a chat: its sandbox has it, and so has its proxy, which is outside and could reach them for it.
+    static func shut(tool: String, home: String, own: Set<Int> = [], closed: Bool = false, environment: [String: String] = env) -> [Int: Kind] {
         var ports: [Int: Kind] = [:]
+        if closed {
+            if let proxy = NetUpstream.current(), ChatNetwork.mine(proxy.host) || ChatNetwork.loopback(proxy.host) { ports[proxy.port] = .proxy }
+            for port in nameServers() { ports[port] = .names }
+        }
         for port in HarnessPort.pool { ports[port] = .harness }
         for port in HarnessPort.others.withLock({ $0 }) { ports[port] = .harness }
         ports[4096] = .harness
         if tool != "openclaw" { ports[NetworkGateway.port(environment: environment, user: home)] = .openclaw }
         (ports[22], ports[2375], ports[2376]) = (.ssh, .docker, .docker)
-        if let own { ports[own] = nil }
+        for port in own { ports[port] = nil }
         return ports
     }
     /// "localhost" is this Mac by every address it has. The same port of another computer is another matter: git over ssh, for one.
+    /// By TCP and by UDP, over IPv4 and IPv6: `remote ip` has all of them.
     static func rules(_ ports: [Int: Kind], tag: String? = nil) -> [String] {
-        ports.sorted { $0.key < $1.key }.filter { (1 ... 65_535).contains($0.key) }.map { "(deny network-outbound " + mark(tag, $0.value) + "(remote tcp \"localhost:\($0.key)\"))" }
+        ports.sorted { $0.key < $1.key }.filter { (1 ... 65_535).contains($0.key) }.map { "(deny network-outbound " + mark(tag, $0.value) + "(remote ip \"localhost:\($0.key)\"))" }
+    }
+
+    /// The ports at which a name server on this Mac may listen: the usual ones, and those that this Mac is set up with.
+    static func nameServers() -> Set<Int> { usualNamePorts.union(setNamePorts()).union(named.withLock { $0 }) }
+    /// DNS and macOS's own for the local network, and where the programs that hand names on listen beside those: dnsmasq, cloudflared,
+    /// dnscrypt-proxy, unbound, stubby, CoreDNS and Tor, by their own pages.
+    private static let usualNamePorts: Set<Int> = [53, 5353, 1053, 5053, 5054, 5300, 5335, 5354, 8053, 9053, 10_053]
+    /// What macOS itself asks on this Mac: by a file in `/etc/resolver`, and by the settings of the network or a VPN.
+    private static func setNamePorts() -> Set<Int> {
+        var ports: Set<Int> = []
+        let folder = "/etc/resolver"
+        for file in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] {
+            for line in ((try? String(contentsOfFile: folder + "/" + file, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline) {
+                let words = line.split(whereSeparator: \.isWhitespace)
+                if words.count > 1, words[0] == "port", let port = Int(words[1]) { ports.insert(port) }
+            }
+        }
+        let set = SCDynamicStoreCopyMultiple(nil, nil, ["State:/Network/.*/DNS", "Setup:/Network/.*/DNS"] as CFArray) as? [String: [String: Any]] ?? [:]
+        for one in set.values {
+            guard let port = one["ServerPort"] as? Int, (one["ServerAddresses"] as? [String] ?? []).contains(where: ChatNetwork.mine) else { continue }
+            ports.insert(port)
+        }
+        return ports
+    }
+    /// Where such programs of the person's own listen now, wherever they were told to. As last looked, before each start.
+    static let named = Mutex<Set<Int>>([])
+    static func lookForNameServers() {
+        let programs: Set<String> = ["dnsmasq", "cloudflared", "dnscrypt-proxy", "unbound", "stubby", "coredns", "named", "kresd", "knot-resolver", "AdGuardHome", "nextdns", "smartdns", "tor", "dnsproxy", "routedns"]
+        let me = getuid()
+        var ports: Set<Int> = []
+        for entry in ProcessTree.table() where entry.user == me {
+            // Herd's is called dnsmasq-arm64.
+            guard let path = ProcessTree.executable(of: entry.pid), case let name = (path as NSString).lastPathComponent,
+                  programs.contains(where: { name == $0 || name.hasPrefix($0 + "-") }) else { continue }
+            ports.formUnion(NetSockets.tcp(of: entry.pid).filter { $0.tcp && $0.remotePort == 0 && $0.localPort > 0 }.map(\.localPort))
+        }
+        named.withLock { $0 = ports }
     }
     /// Where the notebooks of a chat with Block Internet keep the keys of their kernels, in its temporary folder.
     static func runtime(in temporary: String) -> String { "JUPYTER_RUNTIME_DIR=" + temporary + "/jupyter" }

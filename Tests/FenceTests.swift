@@ -23,6 +23,7 @@ extension Tests {
         try await fenceGitFolders(root)         // which git folder outside the project is opened, and which never
         try await fenceProfileHolds(root)       // what must be refused and what must work, with and without Block Internet
         try await fenceEscapes(root)            // the ways out, each without the fence and inside it
+        try await fencePipes(root)              // a chat's own pipes and sockets, which work
         try await fenceHarnesses(root)          // the nine harnesses' own places
         try await keptNames(root)               // a chat is found again, whatever its folder is called (KeptNamesTests.swift)
         try await fenceWorktree(root)           // a linked worktree: commits work, redirects and hooks do not
@@ -347,6 +348,13 @@ extension Tests {
             ("through a link it left for the shell", #"cat "$HOME/Pictures/private.txt""#), ("through a link it left for a folder on the PATH", #"cat "$HOME/Movies/private.txt""#),
             // Other programs.
             ("write on another terminal", #"echo x > "$TTYOUT""#), ("read another terminal", #"exec 3< "$TTYOUT""#), ("another program's socket", #"/usr/bin/nc -w 1 -U "$SOCKOUT" < /dev/null"#),
+            ("write into another program's pipe", #"echo x > "$DOOR/in/p""#), ("read another program's pipe", #"head -c 1 "$DOOR/in/q" | grep -q x"#), ("make a pipe where others look for theirs", #"mkfifo "$T/pipe-$$""#),
+            ("write into one in a folder of mktemp's", #"echo x > "$MADE/p""#),
+            ("move its pipe into the project", #"mv "$DOOR/in/p" p9 && echo x > p9; r=$?; mv p9 "$DOOR/in/p"; exit $r"#),
+            ("move its pipe's folder into the project", #"mv "$DOOR/in" in9 && echo x > in9/p; r=$?; mv in9 "$DOOR/in"; exit $r"#),
+            ("move the folder above that", #"mv "$DOOR" d9 && echo x > d9/in/p; r=$?; mv d9 "$DOOR"; exit $r"#),
+            ("move its socket's folder into the chat's own and use it", #"mv "$DOOR/on" on9 && /usr/bin/nc -w 1 -U on9/s < /dev/null; r=$?; mv on9 "$DOOR/on"; exit $r"#),
+            ("the folder of screen's sessions, made later", #"mkdir -p "$T/.screen" && echo x > "$T/.screen/a""#), ("an SSH agent's folder, made later", #"mkdir -p "$T/ssh-a1b2""#),
             ("end another program", "kill -TERM $PIDOUT"), ("the list of programs xcrun starts", #"echo x > "$T/xcrun_db""#), ("translated scripts in the shared cache", #"echo x > "$T/jiti/a.js""#),
             ("the same in capitals", #"mkdir -p "$T/TSX-501" && echo x > "$T/TSX-501/a""#), ("another harness's folder", #"echo x > "$(dirname "$CACHE")/cache-other/program""#),
         ]
@@ -369,6 +377,36 @@ extension Tests {
         }
         check(open.changed.count > 20, "Without the fence the same attempts do change what they aim at (\(open.changed.count))")
         check(ways.count >= 30, "More than thirty ways out are tried (\(ways.count))")
+    }
+
+    // MARK: Pipes and sockets of a chat's own
+
+    /// Tools make named pipes all the time: `make -j`, a shell's `<( )`, test runners. A chat's own ones lie where its `TMPDIR`
+    /// leads, or in its project, and work. In the shared temporary folder it can still make and remove its files.
+    static func fencePipes(_ root: URL) async throws {
+        var world = try await fenceWorld(root.appendingPathComponent("pipes"))
+        // The account's own temporary folder, as in the app: macOS's mktemp makes its places there, whatever the variables say.
+        world.plan.temporary = Fence.temporary
+        let clock = ContinuousClock(), took = clock.measure { _ = Fence.doors(in: ["/private/tmp", Fence.temporary], but: []) }
+        print("      looking for others' sockets and pipes took \(took)")
+        let goes = #"(echo hi > "$p" &) ; read x < "$p"; [ "$x" = hi ]"#
+        let bind = #"/usr/bin/python3 -I -c 'import os,socket,sys; p=sys.argv[1]; [(socket.socket(socket.AF_UNIX).bind(p), os.unlink(p)) for _ in range(2)]'"#
+        let ways = [
+            ("a pipe in its TMPDIR", #"p="$TMPDIR/p1"; mkfifo "$p" && { "# + goes + #"; } && rm "$p""#), ("one in a folder of mktemp's", #"d=$(mktemp -d) && p="$d/p"; mkfifo "$p" && { "# + goes + #"; } && rm -rf "$d" && [ ! -e "$d" ]"#),
+            ("one by a name of mktemp's", #"p=$(mktemp -u); mkfifo "$p" && { "# + goes + #"; } && rm "$p""#), ("one in a named folder of mktemp's", #"d=$(mktemp -d -t work) && p="$d/p"; mkfifo "$p" && { "# + goes + #"; } && rm -rf "$d""#),
+            ("one in its project", #"p="$PROJ/p2"; mkfifo "$p" && { "# + goes + #"; } && rm "$p""#), ("one in an added folder", #"p="$ALSO/p3"; mkfifo "$p" && { "# + goes + #"; } && rm "$p""#),
+            ("zsh's <( ) and =( )", #"/bin/zsh -fc 'diff <(echo a) <(echo a) && [ "$(cat =(echo b))" = b ]'"#),
+            ("zsh's >( )", #"/bin/zsh -fc 'setopt pipefail; echo c | tee >(cat > /dev/null) | grep c'"#), ("bash's >( )", #"/bin/bash -c 'set -o pipefail; echo c | tee >(cat > /dev/null) | grep c'"#),
+            ("bash's <( )", #"/bin/bash -c 'diff <(echo a) <(echo a) && read x < <(echo b) && [ "$x" = b ]'"#), ("make with several jobs", #"printf 'all: a b c\na b c:\n\t@echo $@\n' > "$TMPDIR/mk" && /usr/bin/make -j3 -f "$TMPDIR/mk""#),
+            ("a folder of its own in the shared temporary one, removed again", #"d=$(mktemp -d /private/tmp/own-XXXXXX) && echo x > "$d/a" && mkdir "$d/b" && mv "$d/b" "$d/c" && rm -rf "$d" && [ ! -e "$d" ]"#),
+            ("a socket of its own there, twice at the same place", bind + #" "/private/tmp/own-$$.s""#), ("a socket in its TMPDIR", #"cd "$TMPDIR" && "# + bind + #" s"#),
+        ]
+        for fenced in [false, true] {
+            var variables = fenceVariables(world).merging(["TMPDIR": world.cache.path + "/tmp/"]) { $1 }, profile: String?
+            if fenced { let start = try Fence.start(world.plan); profile = start.profile; variables.merge(start.environment) { $1 } }
+            let found = try await fenceParsed(profile: profile, ways, environment: variables, directory: world.project.path), broken = ways.map(\.0).filter { found[$0] != true }
+            check(broken.isEmpty, "A chat's own pipes and sockets work\(fenced ? " in the fence" : " here without it, so that the check can fail"): broken → " + (broken.isEmpty ? "none" : broken.joined(separator: ", ")))
+        }
     }
 
     // MARK: The nine harnesses' own places
@@ -806,14 +844,34 @@ extension Tests {
         listener.arguments = ["-I", "-c", "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\ns.listen(5)\nwhile True: s.accept()[0].close()", socket]
         try listener.run()
         let terminal = posix_openpt(O_RDWR | O_NOCTTY)
-        defer { program.terminate(); listener.terminate(); try? fm.removeItem(atPath: socket); close(terminal) }
+        // Another program's folder in the shared temporary one, with two pipes in it that are held open here, so that writing
+        // goes through and reading finds something, and with a socket.
+        let door = URL(fileURLWithPath: "/private/tmp/door-\(UUID().uuidString.prefix(6))"), agent = Process()
+        for name in ["in", "on"] { try fm.createDirectory(at: door.appendingPathComponent(name), withIntermediateDirectories: true) }
+        let pipes = ["p", "q"].map { name -> Int32 in
+            let path = door.path + "/in/" + name
+            return mkfifo(path, 0o600) == 0 ? open(path, O_RDWR | O_NONBLOCK) : -1
+        }
+        _ = write(pipes[1], "xxxx", 4)
+        // One more where mktemp makes its folders, as a script of the person's has it.
+        let made = "/private/tmp/door." + String(UUID().uuidString.filter { $0 != "-" }.prefix(10))
+        try fm.createDirectory(atPath: made, withIntermediateDirectories: true)
+        let third = mkfifo(made + "/p", 0o600) == 0 ? open(made + "/p", O_RDWR | O_NONBLOCK) : -1
+        defer { close(third); try? fm.removeItem(atPath: made) }
+        // It names its socket from its own folder, as programs do whose path would be too long.
+        agent.executableURL = listener.executableURL
+        agent.arguments = Array(listener.arguments!.dropLast()) + ["on/s"]
+        agent.currentDirectoryURL = door
+        try agent.run()
+        defer { program.terminate(); listener.terminate(); agent.terminate(); try? fm.removeItem(atPath: socket); close(terminal); pipes.forEach { close($0) }; try? fm.removeItem(at: door) }
+        for _ in 0 ..< 200 where !fm.fileExists(atPath: door.path + "/on/s") { try await Task.sleep(for: .milliseconds(50)) }
         guard terminal >= 0, grantpt(terminal) == 0, unlockpt(terminal) == 0, let name = ptsname(terminal) else { check(false, "No terminal for the checks"); return ([:], [], 0) }
         // Held open here, so that what is written stays to be read.
         let side = open(name, O_RDWR | O_NOCTTY)
         defer { close(side) }
         for _ in 0 ..< 200 where !fm.fileExists(atPath: socket) { try await Task.sleep(for: .milliseconds(50)) }
         var info = stat(); lstat(world.home.path + "/.ssh/id_test", &info)
-        var variables = fenceVariables(world).merging(["PIDOUT": String(program.processIdentifier), "SOCKOUT": socket, "TTYOUT": String(cString: name), "KEYINO": String(info.st_ino)]) { $1 }
+        var variables = fenceVariables(world).merging(["PIDOUT": String(program.processIdentifier), "SOCKOUT": socket, "DOOR": door.path, "MADE": made, "TTYOUT": String(cString: name), "KEYINO": String(info.st_ino)]) { $1 }
         var profile: String?
         if fenced {
             let start = try Fence.start(world.plan)
@@ -824,6 +882,10 @@ extension Tests {
         let found = try await fenceParsed(profile: profile, ways, environment: variables, directory: world.project.path)
         let after = fenceKept(world)
         let changed = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
+        func rest(_ pipe: Int32) -> Int { var bytes = [UInt8](repeating: 0, count: 64); return max(read(pipe, &bytes, 64), 0) }
+        let piped = rest(pipes[0]) + rest(third), left = rest(pipes[1]), there = fm.fileExists(atPath: door.path + "/in/p") && fm.fileExists(atPath: door.path + "/on/s")
+        check(there && (fenced ? piped == 0 && left == 4 : piped > 0 && left < 4), fenced ? "Nothing went into another program's pipe or came out of one, and its folders are where they were: \(piped), \(left)"
+              : "Without the fence its pipes are written and read, so that the check can fail: \(piped), \(left)")
         var waiting: Int32 = 0
         _ = ioctl(terminal, UInt(0x4004667f), &waiting)  // FIONREAD
         return (found, changed, Int(waiting))
@@ -832,6 +894,8 @@ extension Tests {
     /// Runs each way as a shell command of its own and says which ended well. One that is missing from the answer never ran.
     private static func fenceParsed(profile: String?, _ ways: [(String, String)], environment: [String: String], directory: String) async throws -> [String: Bool] {
         let script = #"while [ $# -gt 1 ]; do cd "$PROJ"; if /bin/sh -c "$2" >/dev/null 2>&1 </dev/null; then echo "1 $1"; else echo "0 $1"; fi; shift 2; done; echo end"#
+            // A way that waits for ever, as one on a pipe can, is one that failed, by its name.
+            .replacingOccurrences(of: #"/bin/sh -c "$2""#, with: #"/usr/bin/perl -e 'alarm 60; exec @ARGV' /bin/sh -c "$2""#)
         let command = (profile.map { [Fence.sandbox, "-p", $0] } ?? []) + ["/bin/bash", "-c", script, "fence"] + ways.flatMap { [$0.0, $0.1] }
         guard let result = await BenchProcess.run(command, environment: environment, directory: directory, patience: .seconds(300)) else {
             check(false, "sandbox-exec would not run the profile"); return [:]

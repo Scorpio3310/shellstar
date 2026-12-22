@@ -68,6 +68,11 @@ final class FenceRun: Sendable {
         if held != proved { held = proved }
         return proved
     }
+    /// Asks macOS now about all of the chat, before an answer that is not asked: what of it runs outside. Nil when not even the
+    /// harness is proved. `chat`: its row, by which its programs are known (`ProcessKin`).
+    func outside(_ chat: UUID) -> [NetStray]? {
+        proves() ? NetStray.look([chat], fenced: { NetworkBlock.sandboxed($0) })[chat] ?? [] : nil
+    }
     /// Looks until the harness is there and kept. Its shell's startup files and omlx-cli come first, and take what they
     /// take; an update or a first start can take minutes.
     private func watch() {

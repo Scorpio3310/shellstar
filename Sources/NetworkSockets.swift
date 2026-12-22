@@ -49,6 +49,23 @@ enum NetSockets {
         }
         return result
     }
+    /// Where a process has bound sockets in the file system, as it named the places: some name them from its own folder.
+    static func unix(of pid: pid_t) -> [String] {
+        let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return [] }
+        let stride = MemoryLayout<proc_fdinfo>.stride, size = Int32(MemoryLayout<socket_fdinfo>.size)
+        var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 16)
+        let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
+        guard filled > 0 else { return [] }
+        var places = Set<String>()
+        for item in list.prefix(Int(filled) / stride) where item.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var info = socket_fdinfo()
+            guard proc_pidfdinfo(pid, item.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size, info.psi.soi_family == AF_UNIX, info.psi.soi_kind == Int32(SOCKINFO_UN) else { continue }
+            let path = withUnsafeBytes(of: &info.psi.soi_proto.pri_un.unsi_addr.ua_sun.sun_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            if !path.isEmpty { places.insert(path) }
+        }
+        return places.sorted()
+    }
     private static func remote(_ internet: in_sockinfo) -> String {
         var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
         if internet.insi_vflag & UInt8(INI_IPV4) != 0 {

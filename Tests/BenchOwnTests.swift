@@ -540,6 +540,17 @@ extension Tests {
         coordinator.places = { tasks in OwnPlaces.Found(all: [own.root] + tasks.map { URL(fileURLWithPath: $0.origin.project) }, tried: []) }
         let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core], state: picker, own: own)
         model.model = large
+        // As a fresh app: nobody has opened the benchmark's window or asked for a benchmark, and the first thing is a turn that
+        // is to be kept. One without words is told so before anything is looked for on the disk.
+        let fresh = AppDelegate(forceWindow: true, state: picker)
+        defer { try? fm.removeItem(at: BenchOwn.standard) }
+        let wordless = await picker.ownDesk.keep(draft(world.project, world.pictures, words: " "), CheckStop()) { _ in }
+        check(wordless == .refused(OwnRefusal(OwnFault.words)) && fresh.benchmarkWindow == nil, "The benchmark is there for it: \(wordless)")
+        fresh.benchmark().coordinator.runner = runner
+        fresh.benchmark().coordinator.places = { _ in OwnPlaces.Found(all: [world.project], tried: []) }
+        let alone = await picker.ownDesk.keep(draft(world.project, world.pictures), CheckStop()) { _ in }
+        check({ if case .kept = alone { true } else { false } }() && picker.ownDesk.count() == 1 && fresh.benchmarkWindow == nil && BenchOwn.standard.path.hasPrefix(fm.temporaryDirectory.path),
+              "Tried and kept, with no window: \(alone)")
         let without = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core], state: picker)
         check(without.ownSuite == nil && without.all.map(\.id) == ["core"] && without.choice(for: ownResult(4)) == without.defaultChoice, "A window that was given none has no such choice")
 
@@ -551,8 +562,8 @@ extension Tests {
         check(model.listing.tasks.count == 2 && model.detail(.own).hasPrefix("2 tasks · about ") && model.blocker.isEmpty && model.plan?.suite.id == "own" && model.plan?.suite.tasks.map(\.id) == ["own-1", "own-2"],
               "The window has them when it is shown again: \(model.detail(.own)) \(model.blocker)")
         check(model.harnesses.count > 1 && model.weak == OwnNote.text(2) && model.power.isEmpty && model.cautions.contains(OwnNote.text(2)), "It says that two tasks compare nobody: \(model.weak)")
-        check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == "Fix pagination" && BenchGrid.name("py-gone", model.tasks) == "py-gone",
-              "In a result they have the names that the person gave them: \(["own-1", "own-9", "py-paginate", "py-gone"].map { BenchGrid.name($0, model.tasks) })")
+        check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == core.tasks.first { $0.id == "py-paginate" }?.title
+              && BenchGrid.name("nobody-knows", model.tasks) == "nobody-knows", "In a result they have the names that the person gave them: \(["own-1", "own-9", "py-paginate", "nobody-knows"].map { BenchGrid.name($0, model.tasks) })")
 
         // One more, from a chat's sheet.
         let said = Shared<[OwnTrial.Step]>([])

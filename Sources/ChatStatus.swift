@@ -395,8 +395,9 @@ struct StatusItem: Identifiable, Equatable {
         } else if let known, known.loaded {
             let memory = catalog.memory(known)
             if !memory.isEmpty {
-                items.append(StatusItem(kind: .modelMemory, text: memory, help: "Memory the model takes"
-                    + (catalog.ceiling == nil ? "" : ", of what \(catalog.engine) allows its models")))
+                items.append(StatusItem(kind: .modelMemory, text: memory, help: catalog.weighs
+                    ? "The size of the model's weights. Its context takes memory on top, which the server doesn't say"
+                    : "Memory the model takes" + (catalog.ceiling == nil ? "" : ", of what \(catalog.engine) allows its models")))
             }
         }
         return items

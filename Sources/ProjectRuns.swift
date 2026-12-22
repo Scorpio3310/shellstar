@@ -204,7 +204,7 @@ struct ProjectRunsPanel: View {
                 Text(state.loading(model) ? "Loading…" : state.unloading(model) ? "Unloading…" : ([model.cloud ? "What you write leaves this Mac" : model.availability]
                      + (model.cloud || !model.loaded ? [] : [state.catalog.memory(model)])).filter { !$0.isEmpty }.joined(separator: ", "))
                     .foregroundStyle(ChatInk.secondary).lineLimit(1).help(ModelStatus.help(state, model))
-                if state.loadable, !model.cloud, !state.loading(model), !state.unloading(model) {
+                if state.loadable(model), !model.cloud, !state.loading(model), !state.unloading(model) {
                     Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
                         .controlSize(.small).disabled(!state.canChange(model)).help(state.hint(model))
                 }

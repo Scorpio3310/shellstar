@@ -524,6 +524,10 @@ private struct Unchecked: @unchecked Sendable {
     private var signing = false
     /// Whether the page that is about to load is the person's own step.
     var persons: (() -> Bool)?
+    /// Whether the page that is about to load is waited for as the person's own is.
+    var patient: (() -> Bool)?
+    /// A page that a link or a script of the page's was to open did not come. What `open` and the like load says so itself.
+    var failed: ((URL, String) -> Void)?
     /// Block Internet kept a load of the page's back.
     var keptOut: ((URL) -> Void)?
     /// A page is there, in place of the one before.
@@ -794,7 +798,7 @@ private struct Unchecked: @unchecked Sendable {
             let inside = url.standardizedFileURL.path.hasPrefix(folder.path + "/")
             navigation = webView.loadFileURL(url, allowingReadAccessTo: inside ? folder : url.deletingLastPathComponent())
         } else {
-            navigation = webView.load(URLRequest(url: url, timeoutInterval: Self.interval(persons?() == true ? Self.patience : .seconds(60))))
+            navigation = webView.load(URLRequest(url: url, timeoutInterval: Self.interval(waits ? Self.patience : .seconds(60))))
         }
         try await follow(navigation, timeout: timeout)
     }
@@ -1602,6 +1606,8 @@ private struct Unchecked: @unchecked Sendable {
         landed = nil
         held = nil
         persons = nil
+        patient = nil
+        failed = nil
         chooses = nil
         offers = nil
         saves = nil
@@ -1705,10 +1711,12 @@ private struct Unchecked: @unchecked Sendable {
     static let patience = Duration.seconds(300)
     private static func interval(_ duration: Duration) -> TimeInterval { duration / .seconds(1) }
 
+    private var waits: Bool { persons?() == true || patient?() == true }
+
     private func follow(_ navigation: WKNavigation?, timeout: Duration) async throws {
         // The person waits as long as they like: the page is not stopped at the limit an agent's command has. Once it
         // has come, that limit is how long what it does still counts as theirs.
-        let limit = persons?() == true ? max(timeout, Self.patience) : timeout
+        let limit = waits ? max(timeout, Self.patience) : timeout
         var came = false
         let watch = Watch(navigation)
         watches.append(watch)
@@ -2119,6 +2127,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let failing = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
         if !followed, !Self.cancelled(error), (error as NSError).domain != "WebKitErrorDomain" {
             record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))")
+            if let failing { failed?(failing, Self.words(of: error)) }
         }
         activity()
         refresh()

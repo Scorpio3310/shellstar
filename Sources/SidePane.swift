@@ -67,12 +67,30 @@ struct BarChoice: ViewModifier {
     func body(content: Content) -> some View {
         content
             .font(.callout.weight(chosen ? .semibold : .regular))
-            .foregroundStyle(chosen ? .primary : .secondary)
+            // The system's secondary is too pale on the bar's glass for a thin sign that can be pressed.
+            .foregroundStyle(chosen ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatInk.secondary))
             .lineLimit(1).fixedSize()
             .padding(.horizontal, sign ? 6 : 10).frame(height: 24)
             .background { if chosen { Capsule().fill(.quaternary) } }
             .contentShape(Capsule())
     }
+}
+
+/// The tooltip of one of several buttons in an item of the bar, drawn by AppKit. SwiftUI's shows the words that changed last
+/// in the item, also when they belong to the button beside the pointer: after a press the wrong ones.
+struct BarTip: NSViewRepresentable {
+    let words: String
+
+    final class Tip: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+    }
+    func makeNSView(context: Context) -> Tip { Tip() }
+    func updateNSView(_ view: Tip, context: Context) { if view.toolTip != words { view.toolTip = words } }
+}
+extension View {
+    /// `help` for a button that shares its item of the bar with others. VoiceOver reads the words as it reads `help`.
+    func barTip(_ words: String) -> some View { overlay { BarTip(words: words) }.accessibilityHint(words) }
 }
 
 /// The pane beside the chat at the bar's end, where the pane is: a globe for its browser and the network's arrows for the
@@ -115,6 +133,6 @@ struct SidePanePicker: View {
         .accessibilityLabel(page.rawValue)
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue((!on ? "Off" : chosen ? "Open" : "Closed") + (HeaderRoom.wide ? ". " + help : ""))
-        .help(help)
+        .barTip(help)
     }
 }

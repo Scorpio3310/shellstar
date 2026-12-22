@@ -1,0 +1,56 @@
+[
+ {
+  "ask": "GET /v1/models",
+  "code": 200,
+  "note": "one model, in memory",
+  "answer": "{\"models\":[{\"name\":\"qwen3-one\",\"model\":\"qwen3-one\",\"type\":\"model\",\"capabilities\":[\"completion\"]}],\"object\":\"list\",\"data\":[{\"id\":\"qwen3-one\",\"aliases\":[\"qwen3-one\"],\"tags\":[],\"object\":\"model\",\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"created\":1797937364,\"owned_by\":\"llamacpp\",\"meta\":{\"vocab_type\":2,\"n_vocab\":151936,\"n_ctx\":40960,\"n_ctx_train\":40960,\"n_embd\":1024,\"n_params\":751632384,\"size\":516688896,\"ftype\":\"Q4_K - Medium\"}}]}"
+ },
+ {
+  "ask": "GET /v1/models",
+  "code": 200,
+  "note": "router: on disk",
+  "answer": "{\"data\":[{\"id\":\"Qwen3-split\",\"aliases\":[],\"tags\":[],\"object\":\"model\",\"owned_by\":\"llamacpp\",\"created\":1797937364,\"status\":{\"value\":\"unloaded\",\"args\":[\"/Users/person/engines/llama-b13602/llama-server\",\"--host\",\"127.0.0.1\",\"--log-colors\",\"off\",\"--port\",\"0\",\"--alias\",\"Qwen3-split\",\"--ctx-size\",\"40960\",\"--parallel\",\"2\",\"--model\",\"/Users/person/engines/gguf/Qwen3-split.gguf\"]},\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"source\":\"models_dir\",\"can_remove\":false,\"context_length\":20480},{\"id\":\"broken\",\"aliases\":[],\"tags\":[],\"object\":\"model\",\"owned_by\":\"llamacpp\",\"created\":1797937364,\"status\":{\"value\":\"unloaded\",\"args\":[\"/Users/person/engines/llama-b13602/llama-server\",\"--host\",\"127.0.0.1\",\"--log-colors\",\"off\",\"--port\",\"0\",\"--alias\",\"broken\",\"--ctx-size\",\"40960\",\"--parallel\",\"2\",\"--model\",\"/Users/person/engines/gguf/broken.gguf\"]},\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"source\":\"models_dir\",\"can_remove\":false,\"context_length\":20480}],\"object\":\"list\"}"
+ },
+ {
+  "ask": "POST /models/load",
+  "body": {
+   "model": "Qwen3-split"
+  },
+  "code": 200,
+  "note": "",
+  "answer": "{\"success\":true}"
+ },
+ {
+  "ask": "GET /v1/models",
+  "code": 200,
+  "note": "router: loading",
+  "answer": "{\"data\":[{\"id\":\"Qwen3-split\",\"aliases\":[],\"tags\":[],\"object\":\"model\",\"owned_by\":\"llamacpp\",\"created\":1797937364,\"status\":{\"value\":\"loading\",\"args\":[\"/Users/person/engines/llama-b13602/llama-server\",\"--host\",\"127.0.0.1\",\"--log-colors\",\"off\",\"--port\",\"57067\",\"--alias\",\"Qwen3-split\",\"--ctx-size\",\"40960\",\"--parallel\",\"2\",\"--model\",\"/Users/person/engines/gguf/Qwen3-split.gguf\"]},\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"source\":\"models_dir\",\"can_remove\":false,\"context_length\":20480},{\"id\":\"broken\",\"aliases\":[],\"tags\":[],\"object\":\"model\",\"owned_by\":\"llamacpp\",\"created\":1797937364,\"status\":{\"value\":\"loading\",\"args\":[\"/Users/person/engines/llama-b13602/llama-server\",\"--host\",\"127.0.0.1\",\"--log-colors\",\"off\",\"--port\",\"57070\",\"--alias\",\"broken\",\"--ctx-size\",\"40960\",\"--parallel\",\"2\",\"--model\",\"/Users/person/engines/gguf/broken.gguf\"]},\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"source\":\"models_dir\",\"can_remove\":false,\"context_length\":20480}],\"object\":\"list\"}"
+ },
+ {
+  "ask": "GET /v1/models",
+  "code": 200,
+  "note": "router: loaded, and one that failed",
+  "answer": "{\"data\":[{\"id\":\"Qwen3-split\",\"aliases\":[],\"tags\":[],\"object\":\"model\",\"owned_by\":\"llamacpp\",\"created\":1797937364,\"status\":{\"value\":\"loaded\",\"args\":[\"/Users/person/engines/llama-b13602/llama-server\",\"--host\",\"127.0.0.1\",\"--log-colors\",\"off\",\"--port\",\"57067\",\"--alias\",\"Qwen3-split\",\"--ctx-size\",\"40960\",\"--parallel\",\"2\",\"--model\",\"/Users/person/engines/gguf/Qwen3-split.gguf\"]},\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"source\":\"models_dir\",\"can_remove\":false,\"context_length\":20480,\"meta\":{\"vocab_type\":2,\"n_vocab\":151936,\"n_ctx\":20480,\"n_ctx_train\":40960,\"n_embd\":1024,\"n_params\":751632384,\"size\":516688896,\"ftype\":\"Q4_K - Medium\"}},{\"id\":\"broken\",\"aliases\":[],\"tags\":[],\"object\":\"model\",\"owned_by\":\"llamacpp\",\"created\":1797937364,\"status\":{\"value\":\"unloaded\",\"args\":[\"/Users/person/engines/llama-b13602/llama-server\",\"--host\",\"127.0.0.1\",\"--log-colors\",\"off\",\"--port\",\"57070\",\"--alias\",\"broken\",\"--ctx-size\",\"40960\",\"--parallel\",\"2\",\"--model\",\"/Users/person/engines/gguf/broken.gguf\"],\"exit_code\":1,\"failed\":true},\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"source\":\"models_dir\",\"can_remove\":false,\"context_length\":20480}],\"object\":\"list\"}"
+ },
+ {
+  "ask": "POST /models/load",
+  "body": {
+   "model": "Qwen3-split"
+  },
+  "code": 400,
+  "note": "loaded already",
+  "answer": "{\"error\":{\"code\":400,\"message\":\"model is already running\",\"type\":\"invalid_request_error\"}}"
+ },
+ {
+  "ask": "GET /slots",
+  "code": 200,
+  "note": "reading a prompt",
+  "answer": "[{\"id\":0,\"n_ctx\":40960,\"speculative\":false,\"is_processing\":true,\"id_task\":0,\"n_prompt_tokens\":2706,\"n_prompt_tokens_processed\":2048,\"n_prompt_tokens_cache\":0,\"next_token\":[{\"has_next_token\":true,\"has_new_line\":false,\"n_remain\":250,\"n_decoded\":0}]}]"
+ },
+ {
+  "ask": "GET /slots",
+  "code": 200,
+  "note": "writing",
+  "answer": "[{\"id\":0,\"n_ctx\":40960,\"speculative\":false,\"is_processing\":true,\"id_task\":0,\"n_prompt_tokens\":2785,\"n_prompt_tokens_processed\":2706,\"n_prompt_tokens_cache\":0,\"next_token\":[{\"has_next_token\":true,\"has_new_line\":false,\"n_remain\":171,\"n_decoded\":79}]}]"
+ }
+]

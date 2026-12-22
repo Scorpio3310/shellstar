@@ -55,20 +55,23 @@ extension PickerState {
             while chat.moving != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
             // The Chat view ends its program first by itself, and says on its card why another can't start.
             if chat.conversation != nil { return await chat.restartChat() }
-            let began = chat.process.map { Date(timeIntervalSince1970: Double($0.started) / 1_000_000) }
             await self.terminals.halt(chat)
             guard !Task.isCancelled, self.terminals.chats.contains(where: { $0 === chat }) else { return }
-            await self.goOn(chat, since: began, what)
+            await self.goOn(chat, what)
         }
     }
-    private func goOn(_ chat: OpenChat, since began: Date?, _ what: String) async {
+    private func goOn(_ chat: OpenChat, _ what: String) async {
         let name = harness(chat.tool).name, stopped = "\(what) is on, so \(name) was stopped here. "
         guard chatPlace == .window else {
             notice = stopped + "New chats open in Terminal: choose This Window for chats in Settings › Chats to go on with it."
             return
         }
-        let anew = await unsaid(inTerminal: chat, since: began)
-        guard anew || chat.session != nil || !goesOn(chat) || newestIsOwn(chat) else {
+        let known = switch await whose(chat) {
+        case .nobody, .own: true
+        case .several: false
+        case .untold: chat.session != nil || !goesOn(chat) || newestIsOwn(chat)
+        }
+        guard known else {
             notice = stopped + "The app does not know which conversation ran in it, as there is more than one \(name) chat here. Start a new one, or choose it with Resume."
             return
         }
@@ -79,10 +82,7 @@ extension PickerState {
             return
         }
         notice = ""
-        if anew {
-            // The mode and the effort that a move gave it stay.
-            if adopt(chat) { networkRestarts[chat.id] = again(chat); launch("new", tool: chat.tool, words: Self.unnamed(chat.moveWords), replacing: chat) }
-        } else if goesOn(chat) {
+        if goesOn(chat) {
             if adopt(chat) { networkRestarts[chat.id] = again(chat); resume(in: chat) }
         } else if adopt(chat) {
             networkRestarts[chat.id] = again(chat, note: "\(name) can't go on with the same conversation, so this is a new chat in the same project.")

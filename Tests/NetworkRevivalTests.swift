@@ -307,6 +307,45 @@ extension Tests {
             _ = chat.intercept(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
                                                 isARepeat: false, keyCode: 36)!)
         }
+        // Alone in its folder, where an older conversation is: whatever starts it again, it does not go on with that one.
+        let older = Chat(id: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", title: "Yesterday's", time: .distantPast)
+        known.withLock { $0 = [older] }
+        for returned in [false, true] {
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard let lone = state.terminals.chats.first, await until(.seconds(15), { lone.running && screen(lone).contains("RAN:") }) else { return check(false, "A chat opens") }
+            var ways: [String] = []
+            for way in 0 ..< 4 {
+                if returned { press(lone) }
+                ways.append(await start {
+                    switch way {
+                    case 0: state.network.change(lone.id, blocked: true, quiet: false)
+                    case 1: state.network.change(lone.id, blocked: false, quiet: false)
+                    case 2:
+                        await state.terminals.halt(lone)
+                        state.resume(in: lone)
+                    default:
+                        await state.terminals.halt(lone)
+                        state.launch("continue", replacing: lone)
+                    }
+                })
+                _ = await until(.seconds(15)) { lone.running && screen(lone).contains("RAN:") }
+            }
+            check(ways == ["new:terminal:blocked", "new:terminal:open", "new:terminal:open", "new:terminal:open"] && state.terminals.chats.count == 1,
+                  "A chat that said nothing begins anew, \(returned ? "after a Return that began no conversation" : "with nothing pressed"), and never goes on with an older one: \(ways)")
+            // Something was said by now.
+            known.withLock { $0 = [Chat(id: session, title: "Its own", time: Date().addingTimeInterval(60)), older] }
+            press(lone)
+            let said = await start { state.network.change(lone.id, blocked: true, quiet: false) }
+            check(said == "resume:terminal:blocked" && lone.session == session, "Once it has a conversation of its own it goes on with that one: \(said), \(lone.session ?? "none")")
+            known.withLock { $0 = [older] }
+        }
+        for chat in state.terminals.chats { state.terminals.close(chat) }
+        _ = await until { !state.terminals.busy }
+        _ = await start { state.launch("new"); await state.settled() }
+        state.terminals.chats.first?.note(session: other)
+        known.withLock { $0 = [] }
         /// Nothing runs in the chat, and nothing begins by itself.
         func stays(_ chat: OpenChat, _ program: ProcessEntry?, says: Bool = true) async -> Bool {
             let count = starts().count
@@ -334,10 +373,12 @@ extension Tests {
         state.network.change(lost.id, blocked: true, quiet: false)
         check(await stays(lost, program) && state.notice.contains("does not know which conversation"), "One whose conversation is not known stops, blocked, and the window says so: \(state.notice)")
         state.resume(in: lost)
+        _ = await until { !state.launchPending }
         let sheet = state.screen
         state.show(.projects)
         check(await stays(lost, program, says: false) && sheet == .chats, "The list that Resume opens, left with Cancel, leaves it so (\(sheet))")
         state.resume(in: lost)
+        _ = await until { !state.launchPending }
         let picked = await start { state.resumeInPicker(); await state.settled() }
         check(picked == "resume:terminal:blocked" && state.terminals.chats.count == 2, "Claude Code's own list, opened from there, runs blocked in its place: \(picked)")
         await state.terminals.halt(lost)

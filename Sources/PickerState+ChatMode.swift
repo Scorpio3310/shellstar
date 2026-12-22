@@ -41,7 +41,7 @@ extension PickerState {
             guard let self else { return nil }
             if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }
             // Switched since its engine was made: that one never starts, and the switch starts another.
-            return self.network.next(chat.id) == chat.madeWith ? nil : "Its switches changed as it was starting. Send the message again."
+            return chat.madeWith.map { $0 == self.network.next(chat.id) } ?? true ? nil : "Its switches changed as it was starting. Send the message again."
         }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }

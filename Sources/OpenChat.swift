@@ -53,6 +53,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored var mixed = false
     /// The person has pressed Return in this run's terminal.
     @ObservationIgnored private(set) var wrote = false
+    /// When its terminal's program started.
+    @ObservationIgnored private(set) var began: Date?
+    /// It began a new conversation in this run, and nobody knows which: perhaps none yet.
+    var unknown: Bool { mode == .new && session == nil && !dormant }
     /// What the terminal was called before its program took the name away, as Codex and OpenCode do while they quit.
     @ObservationIgnored private var called = ""
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
@@ -403,6 +407,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let pid = view.process.shellPid
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
+        began = Date()
         if let leader { shellNetwork?.begin(chat: id, leader: leader) }
         phase = .running
     }

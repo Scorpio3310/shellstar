@@ -3,6 +3,7 @@
 ## 1.0.1
 
 - **Block Internet closes more.** A chat with it no longer reaches a name server on this Mac, such as the one Laravel Valet and Herd install, nor your own proxy here, and its Network page lists it when a program tries. What it shuts on this Mac, such as SSH and Docker, is now shut in every way a chat can ask for it, and so it is for a chat that is kept to its folder.
+- **Ultracode stays on when you change the effort.** Turned on in a Claude Code chat with `/effort ultracode`, it went off without a word as soon as you chose another effort in the model's menu.
 
 ## 1.0.0
 

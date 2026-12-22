@@ -53,6 +53,9 @@ What the recordings settled, for the engine:
   medium, high, xhigh, max), a local model's too. The request's `output_config.effort` is the level of `--effort` and
   then of `apply_flag_settings` `{settings:{effortLevel}}`, which Claude Code answers success without a body; it
   answers success to a level it does not have too, and keeps the one before, and null goes back to the default.
+  A level sent alone turns ultracode off, whether `/effort ultracode`, `--effort ultracode` or `{ultracode:true}` turned it
+  on; sent with `ultracode: true` it stays on at that level (not in these recordings; seen with 2.1.353, `applied` of
+  `get_settings`). 2.1.280 has no `ultracodeAvailable` there, and stays at xhigh when both are sent.
   set_max_thinking_tokens answers success and changes nothing in the request.
 - TodoWrite is not among the tools in -p (2.1.353): the model's call of it fails with "No such tool available", and the
   engine shows no plan for it.

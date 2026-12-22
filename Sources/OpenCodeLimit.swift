@@ -33,11 +33,11 @@ enum OpenCodeLimit {
         return room < theirs ? room : nil
     }
 
-    /// OpenCode's inline configuration with the model's limit in it, beside what is there. Nil where there is nothing to say:
-    /// the limit is as low already, the person's own inline configuration or the project's file (`project`) has one for this
-    /// model, or what is there does not read as a configuration.
-    static func content(model: String, window: Window?, existing: String?, project: [String] = []) -> String? {
-        guard let window, let reply = reply(window) else { return nil }
+    /// OpenCode's inline configuration with the model's limit in it and the room for a reply (`reserve`), beside what is
+    /// there. Nil where there is nothing to say: the person's own inline configuration or the project's file (`project`) has
+    /// a limit for this model, or what is there does not read as a configuration. `files`: all of theirs, for the room.
+    static func content(model: String, window: Window?, existing: String?, project: [String] = [], files: [OrderedJSON] = []) -> String? {
+        guard let window, window.context > 0 else { return nil }
         let path = ["provider", provider, "models", model, "limit"]
         var config: [OrderedJSON.Member] = []
         if let existing, !existing.allSatisfy(\.isWhitespace) {
@@ -48,8 +48,26 @@ enum OpenCodeLimit {
         for text in project {
             if case .object(let members)? = OpenCodeRules.parse(text), value(at: path, in: members) != nil { return nil }
         }
-        let limit = OrderedJSON.object([.init("context", .literal(String(window.context))), .init("output", .literal(String(reply)))])
-        return put(limit, at: path[...], in: config).map { OrderedJSON.object($0).text }
+        let before = config
+        if let reply = reply(window) {
+            let limit = OrderedJSON.object([.init("context", .literal(String(window.context))), .init("output", .literal(String(reply)))])
+            guard let made = put(limit, at: path[...], in: config) else { return nil }
+            config = made
+        }
+        reserve(EngineRun.output(window.context), in: &config, files: files)
+        return config == before ? nil : OrderedJSON.object(config).text
+    }
+
+    /// How much of the window OpenCode 2 keeps free: it sums a conversation up by this (`compaction.reserved`), and not by
+    /// the model's limit as version 1 does, for which it changes nothing. By itself it keeps 16,000 tokens or 15 %: of a
+    /// window of 40K more than a third, and of one of 16K less than a reply may take. So it is told what a reply may take.
+    /// The person's own, by either of its names, stays, inline or in a file of theirs.
+    static func reserve(_ reply: Int, in config: inout [OrderedJSON.Member], files: [OrderedJSON]) {
+        for file in [OrderedJSON.object(config)] + files {
+            guard case .object(let members) = file, let known = members[member: "compaction"] else { continue }
+            guard case .object(let compaction) = known, compaction[member: "reserved"] == nil, compaction[member: "buffer"] == nil else { return }
+        }
+        if let made = put(.literal(String(reply)), at: ["compaction", "reserved"], in: config) { config = made }
     }
 
     /// The project's own configuration files of OpenCode's, as text. One that is no file, or a large one, is passed over.

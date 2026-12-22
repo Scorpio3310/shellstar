@@ -234,7 +234,7 @@ struct ChatLaunch: Equatable, Sendable {
         // On oMLX, whose launcher starts OpenCode with a limit that leaves a small window no room. The recipe names it elsewhere.
         if tool == "opencode", engine?.kind == .omlx,
            let content = OpenCodeLimit.content(model: model, window: setup.window(model), existing: values[BrowserWiring.opencodeVariable],
-                                               project: OpenCodeLimit.project(path)) {
+                                               project: OpenCodeLimit.project(path), files: OpenCodeRules.files(folder: path, environment: values)) {
             values[BrowserWiring.opencodeVariable] = content
         }
         values.merge(fenced) { $1 }

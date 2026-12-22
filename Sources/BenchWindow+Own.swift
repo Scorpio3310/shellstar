@@ -52,17 +52,12 @@ extension BenchWindowModel {
 
     func tryAgain(_ task: OwnTask) {
         guard !ownLocked else { return }
-        let stop = CheckStop(), coordinator = coordinator
+        let stop = CheckStop()
         trial = stop
         again = OwnAgain(id: task.id, title: task.title, phase: .trying(.without))
         Task {
             var end = OwnTrial.End.refused(OwnRefusal("Not tried", "The places that hold its answer are not known."))
-            if let places = await coordinator.places([task]) {
-                let runner = coordinator.runner
-                let environment = runner.environment.filter { key, _ in !ChatEnvironment.foreign.contains(key) && !ChatEnvironment.foreignPrefixes.contains(where: key.hasPrefix) }
-                let trial = OwnTrial(shell: runner.shell, environment: environment, root: runner.root, hidden: runner.hidden + places.all)
-                end = await trial.run(task, stop: stop) { [weak self] step in await self?.said(step, stop) }
-            }
+            if let trial = await tried([task]) { end = await trial.run(task, stop: stop) { [weak self] step in await self?.said(step, stop) } }
             guard trial === stop else { return }
             trial = nil
             switch end {

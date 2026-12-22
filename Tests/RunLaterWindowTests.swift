@@ -246,8 +246,9 @@ extension Tests {
         picker.git.sheet = nil
 
         // With the project's check. A failure goes back by itself, also in a project that sends none back, and only the run
-        // that saw the last change counts. The command names no file of the task's: one that did would be a test it changed.
-        try bench.store.assign(shop.path, check: ProjectCheck(command: "grep -rq right .", tries: 0))
+        // that saw the last change counts. The command names no file of the task's: one that did would be a test it changed. Nor
+        // is its word in the task's: the worktree is named after those.
+        try bench.store.assign(shop.path, check: ProjectCheck(command: "grep -rq plum .", tries: 0))
         engine = LaterEngine()
         let sure = LaterTask(folder: shop.path, message: "Make it right", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
         _ = picker.later.add(sure)
@@ -268,7 +269,7 @@ extension Tests {
         for _ in 0 ..< 400 where back.count < 2 { try? await Task.sleep(for: .milliseconds(25)); back = await engine.sent }
         check(back.count == 2 && CheckMessage.isOne(back.last ?? "") && picker.later.running && picker.later.list[sure.id]?.result == nil,
               "Its failure goes back to the model, and the task goes on: \(back.count), \(String(describing: picker.laterChat(of: picker.later.list[sure.id]?.work ?? work)?.conversation?.checker?.last))")
-        try await turn("t2", "right\n")
+        try await turn("t2", "plum\n")
         check(await until(.seconds(40)) { !picker.later.running }, "It is over once its check has passed")
         check(picker.later.list[sure.id]?.result?.kind == .passed && notices.last?.body == "1 of 1 passed its check", "and says so: \(picker.later.list[sure.id]?.result?.words() ?? "-"), \(notices.last?.body ?? "-")")
 

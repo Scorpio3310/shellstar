@@ -276,7 +276,7 @@ struct GetStarted: View {
             HStack {
                 Text("Or drop a folder on this window.").foregroundStyle(.secondary)
                 Spacer()
-                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(nil, nil) }
+                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(nil, nil, nil) }
                     .help("Checks the engine, the model, the harnesses and this Mac (⇧⌘K)")
                 Button("Open Folder…") { state.chooseFolder() }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

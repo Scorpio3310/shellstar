@@ -65,6 +65,7 @@ actor CodexAppServerEngine: ChatEngine {
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
+    private let kept: Bool
     private let patience: Duration, grace: Duration
     /// What the ids of the person's messages begin with. Each engine has its own, so that a chat that goes on in a new
     /// program does not give a message the id of an earlier one.
@@ -201,9 +202,11 @@ actor CodexAppServerEngine: ChatEngine {
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
     /// `patience` is how long a request waits for its response, and `grace` how long a stopped turn waits for Codex to
     /// say it has ended, before the program is ended.
-    init(messages: String? = nil, patience: Duration = .seconds(60), grace: Duration = .seconds(5),
+    /// `kept`: the chat runs in the app's fence (Keep to This Folder), so Codex runs none of its own (see `kept(_:)`).
+    init(messages: String? = nil, kept: Bool = false, patience: Duration = .seconds(60), grace: Duration = .seconds(5),
          connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.connect = connect
+        self.kept = kept
         self.patience = patience
         self.grace = grace
         tag = messages ?? "message-" + UUID().uuidString.prefix(8).lowercased()
@@ -220,7 +223,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     func start(_ start: ChatStart) async throws {
         guard connection == nil, !ended else { throw ChatEngineError.refused("This chat has started already.") }
-        guard let policy = Self.policy(start.permission) else {
+        guard let policy = policy(for: start.permission) else {
             throw ChatEngineError.unsupported("run in the permission mode “\(start.permission.rawValue)”")
         }
         folder = start.folder
@@ -307,7 +310,8 @@ actor CodexAppServerEngine: ChatEngine {
         let reply: CodexAppServer.Reply
         do {
             reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message) + more, model: model, effort: effort,
-                                                       approvalPolicy: policy?.approval, sandboxPolicy: policy.map { .init($0.sandbox) },
+                                                       approvalPolicy: policy?.approval,
+                                                       sandboxPolicy: kept ? .external : policy.map { .init($0.sandbox) },
                                                        clientUserMessageId: id)), carrying: id)
         } catch {
             undo()
@@ -440,7 +444,7 @@ actor CodexAppServerEngine: ChatEngine {
     /// From the next turn on, as the model.
     func setPermission(_ permission: ChatPermission) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
-        guard let policy = Self.policy(permission) else {
+        guard let policy = policy(for: permission) else {
             throw ChatEngineError.unsupported("run in the permission mode “\(permission.rawValue)”")
         }
         let changes = permission != self.permission
@@ -527,7 +531,7 @@ actor CodexAppServerEngine: ChatEngine {
     /// once the thread has opened.
     private func startThread() async throws {
         guard turn == nil, sending.isEmpty else { throw ChatEngineError.refused("Stop the turn that runs before starting a new thread.") }
-        guard let policy = nextPolicy ?? Self.policy(permission) else {
+        guard let policy = nextPolicy ?? policy(for: permission) else {
             throw ChatEngineError.unsupported("run in the permission mode “\(permission.rawValue)”")
         }
         clearing = true
@@ -1010,7 +1014,12 @@ actor CodexAppServerEngine: ChatEngine {
         }
         thread = opened.thread.id
         threadPolicy = Self.policy(approval: opened.approvalPolicy, sandbox: opened.sandbox) ?? threadPolicy
-        let now = Self.policy(approval: opened.approvalPolicy, sandbox: opened.sandbox).map { Self.permission($0, asked: permission) }
+        let now = Self.policy(approval: opened.approvalPolicy, sandbox: opened.sandbox).map { said in
+            // In the fence every mode has the same sandbox, none: the mode is told by when Codex asks.
+            kept ? policy(for: permission)?.approval == said.approval ? permission
+                : Self.policies.first { Self.kept($0.policy).approval == said.approval }?.permission ?? .ask
+                : Self.permission(said, asked: permission)
+        }
         if let now { permission = now }
         emit(.session(id: opened.thread.id, model: opened.model ?? opened.thread.model, permission: now))
         for earlier in opened.thread.turns ?? [] {
@@ -1363,6 +1372,25 @@ actor CodexAppServerEngine: ChatEngine {
 // MARK: Codex's words in the app's
 
 extension CodexAppServerEngine {
+    /// The policy this chat runs a mode with.
+    private func policy(for permission: ChatPermission) -> Policy? {
+        Self.policy(permission).map { kept ? Self.kept($0) : $0 }
+    }
+    /// A mode's policy in a chat that is kept to its folder. Codex's own sandbox can't start in the fence, so it is off: the
+    /// fence is stricter than its workspace-write, and closes the internet as that does. But nothing there holds a mode
+    /// that is only to read. Codex asks before each command it does not know to be safe and each change then, where its
+    /// read-only sandbox would have refused them.
+    static func kept(_ policy: Policy) -> Policy {
+        Policy(approval: policy.sandbox == .readOnly ? .untrusted : policy.approval, sandbox: .dangerFullAccess)
+    }
+    /// The mode of a conversation's records, for a chat that goes on with it. One that ran in the fence has no sandbox in
+    /// them, while Codex still asked: outside the fence that would be a chat that nothing holds, so it goes on in the mode
+    /// with Codex's own sandbox that asks alike. `kept`: whether chats of its project have run in the fence.
+    static func unkept(_ said: ChatPermission?, kept: Bool) -> ChatPermission? {
+        guard kept, let said, let policy = policy(said), policy.sandbox == .dangerFullAccess, policy.approval != .never else { return said }
+        return policy.approval == .untrusted ? .ask : .auto
+    }
+
     /// The policy of a permission mode, or nil for one that is not Codex's.
     static func policy(_ permission: ChatPermission) -> Policy? {
         if let known = policies.first(where: { $0.permission == permission }) { return known.policy }

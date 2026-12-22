@@ -561,6 +561,7 @@ final class ChatPipeRun: Sendable {
         var leader: ProcessEntry?
         var network: ChatNetwork?
         var pass: HermesBrowser.Pass?
+        var pipe: ChatPipe?
         var over = false
     }
 
@@ -575,6 +576,8 @@ final class ChatPipeRun: Sendable {
     var network: ChatNetwork? { state.withLock { $0.network } }
     var browserPass: HermesBrowser.Pass? { state.withLock { $0.pass } }
     var over: Bool { state.withLock { $0.over } }
+    /// How the newest program ended, once it has.
+    var status: Int32? { state.withLock { $0.pipe }?.status }
 
     /// Starts the chat's launch on pipes, with the harness's `words` and `extra` variables (see `ChatLaunch.piped`).
     /// A run that is over starts nothing: the chat was closed or moved meanwhile. What the launch holds, its proxy and
@@ -596,6 +599,7 @@ final class ChatPipeRun: Sendable {
             state.leader = pipe.leader
             state.network = launch.network
             state.pass = launch.browserPass
+            state.pipe = pipe
             // Within the lock, so that a run that ends meanwhile never leaves a proxy that counts as begun.
             if let leader = pipe.leader { launch.network?.begin(chat: chat, leader: leader) }
             return (false, before)

@@ -341,6 +341,7 @@ extension Tests {
         let sent = Shared<[ToolProbe.Request]>([]), answer = Shared<ToolProbe.Result>(.called), loads = Shared<[String]>([])
         let health = Shared<Catalog.State>(.ready), files = Shared<[HarnessFile]>([]), trial = Shared<NetworkBlock.Trial?>(nil)
         var probes = CheckProbes()
+        probes.fence = { .held }
         probes.health = { _ in (health.get(), .milliseconds(3)) }
         probes.version = { _ in "0.9.2" }
         probes.request = { _, tool, model in ToolProbe.Request(base: "http://127.0.0.1:1", key: "", route: ToolProbe.route(for: tool, kind: .omlx), model: model) }
@@ -348,8 +349,10 @@ extension Tests {
             sent.update { $0.append(request) }
             return answer.get()
         }
-        probes.load = { _, id in
+        let loadedOn = Shared<[String]>([])
+        probes.load = { engine, id in
             loads.update { $0.append(id) }
+            loadedOn.update { $0.append(engine.identity) }
             current.update { $0.mark(id, loaded: true) }
             return .done
         }
@@ -380,10 +383,10 @@ extension Tests {
         check(sent.get().map(\.route) == [.responses] && sent.get().map(\.model) == [medium] && row("tools")?.verdict == .passed
               && row("engine")?.detail == "On this Mac, in 3 ms." && row("model")?.title == "\(medium) is loaded"
               && row("window")?.title == "Codex knows the model's window" && row("memory")?.verdict == .passed
-              && row("harness-codex")?.title == "Codex is installed" && row("pressure")?.verdict == .passed && row("block") == nil,
+              && row("harness-codex")?.title == "Codex is installed" && row("pressure")?.verdict == .passed && row("block") == nil && row("fence")?.verdict == .passed,
               "Check Setup: a loaded model is sent the test once, through the Responses API Codex uses, and every check passes")
         check(model.report?.headline == "Everything checks out"
-              && model.report?.tally == "7 checks passed · checked for app with Codex on oMLX"
+              && model.report?.tally == "8 checks passed · checked for app with Codex on oMLX"
               && model.report?.sections.map(\.title) == ["Engine", "Model", "Harnesses", "This Mac"],
               "Check Setup: the summary says everything checks out, for what and with what")
 
@@ -469,6 +472,23 @@ extension Tests {
         check(model.subject.tool == "opencode" && sent.get().last?.route == .chat && model.report?.tally.hasSuffix("with OpenCode on oMLX") == true,
               "Check Setup: a project can be checked with another harness")
 
+        // From a chat that runs on another engine than its project's: that engine and the chat's model, until a project is chosen.
+        let their = "qwen3:8b"
+        let elsewhere = FakeEngine(kind: .ollama, answer: { _ in
+            Catalog(state: .ready, models: [Model(id: their, alias: "", loaded: false, loading: false, favorite: false, limit: 65_536, reason: "", blocked: false, estimated: false)])
+        })
+        model.show(path: app, tool: "pi", chat: CheckedChat(engine: elsewhere, model: their))
+        await idle()
+        check(model.report?.engine == "Ollama" && model.subject.model == their && model.subject.kind == .ollama && row("model")?.actions == [.load(their)]
+              && model.report?.tally.hasSuffix("for app with Pi on Ollama") == true,
+              "Check Setup: for a chat on another engine it checks that one and the chat's model: \(model.report?.tally ?? "-")")
+        model.perform(.load(their))
+        await idle()
+        check(loadedOn.get().last == elsewhere.identity && loads.get().last == their && model.report?.engine == "Ollama", "Check Setup: Load is that engine's, and it is checked again")
+        model.choose(path: app, tool: "pi")
+        await idle()
+        check(model.report?.engine == "oMLX" && model.subject.model == medium, "Check Setup: the project, chosen, is checked with its own engine and model")
+
         // A newer harness: Update… asks in the main window, as the project's own Update… does.
         versions.set(("0.177.4", "0.180.0"))
         model.choose(path: app)
@@ -513,6 +533,7 @@ extension Tests {
         var fronted: [NSWindow] = []
         delegate.front = { window, _ in fronted.append(window) }
         var probes = CheckProbes()
+        probes.fence = { .held }
         probes.health = { _ in (.offline, .milliseconds(1)) }
         probes.version = { _ in nil }
         probes.toolCall = { _ in fatalError("Unexpected test request") }
@@ -522,7 +543,7 @@ extension Tests {
         probes.files = { _ in [] }
         probes.trial = { nil }
         delegate.checkProbes = probes
-        state.openCheckSetup(app, "codex")
+        state.openCheckSetup(app, "codex", nil)
         guard let shown = delegate.checkSetupWindow, let model = delegate.checkSetupModel else { fatalError("FAILED: Check Setup… opens its window") }
         defer { shown.contentViewController = nil; shown.close() }
         let minimum = shown.contentMinSize
@@ -555,6 +576,7 @@ extension Tests {
         let saved = Date().addingTimeInterval(5)
         while state.extras["codex:" + project] == nil && Date() < saved { turn(0.05) }
         var probes = CheckProbes()
+        probes.fence = { .held }
         probes.health = { _ in (.ready, .milliseconds(3)) }
         probes.version = { _ in "0.9.2" }
         probes.request = { _, tool, model in ToolProbe.Request(base: "http://127.0.0.1:1", key: "", route: ToolProbe.route(for: tool, kind: .omlx), model: model) }

@@ -119,6 +119,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var network: ChatNetwork? { shellNetwork ?? piped?.network }
     @ObservationIgnored private var shellNetwork: ChatNetwork?
     @ObservationIgnored private var leader: ProcessEntry?
+    /// Keep to This Folder for the run that goes on, or the last one. Nil before any.
+    var fence: ChatFence?
+    /// What the person chose of it for this chat alone, in its mode menu. Nil: as its project says.
+    var fenceChoice: Fence.Setting?
+    /// The next run starts without it, and only that one: the card of a chat that could not be kept.
+    @ObservationIgnored var unfencedOnce = false
+    /// How the program on pipes ended, until the next one starts.
+    var pipeStatus: Int32? { piped?.status }
     /// The run's program in the Chat view, on pipes, with its proxy and pass (see `ChatPipeRun`).
     @ObservationIgnored private var piped: ChatPipeRun?
     /// The chat's shell while it runs in its terminal, or in the Chat view the program on pipes. Everything the chat
@@ -509,6 +517,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private func endNetwork() {
         shellNetwork?.end()
         shellNetwork = nil
+        fence?.end()
     }
 
     // MARK: Chat mode
@@ -570,6 +579,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private func endPipeRun() {
         piped?.end()
         piped = nil
+        fence?.end()
     }
     /// Takes the chat out of Chat mode, and returns what ran it, for the caller to end. The chat has ended, unless it
     /// goes on in its terminal: then it is about to run there.

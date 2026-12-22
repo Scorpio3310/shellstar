@@ -123,7 +123,7 @@ enum Recipe {
 
     /// Claude Code's settings for a chat in the window on an engine with a key: the app's hooks' settings with
     /// `apiKeyHelper`, which asks the app for the key through its helper. In the app's folder.
-    static let claudeFile = "claude-endpoint-settings.json"
+    static let claudeFile = "claude-endpoint-settings.json", claudeKeptFile = "claude-kept-endpoint-settings.json"
     /// What Claude Code's `apiKeyHelper` runs: the app's helper, by the variable that names it in a chat with hooks.
     static let keyCommand = HookWiring.command + " key"
 
@@ -328,11 +328,13 @@ enum Recipe {
         // own come after it, and win.
         var asking = false
         if let folder, asks(target, environment: environment) {
-            let hooks = "--settings=" + folder.appendingPathComponent("hooks").appendingPathComponent(HookWiring.claudeFile).path
+            func hooks(_ name: String) -> String { "--settings=" + folder.appendingPathComponent("hooks").appendingPathComponent(name).path }
             let last = words.lastIndex { $0 == "--settings" || $0.hasPrefix("--settings=") }
-            if last == nil || words[last!] == hooks {
-                guard let data = HookWiring.claude(key: keyCommand) else { throw CocoaError(.fileWriteUnknown) }
-                let file = folder.appendingPathComponent(claudeFile)
+            // A chat that is kept to its folder has settings of its own, with the key in a file of its own too.
+            let kept = last.map { words[$0] == hooks(HookWiring.claudeKeptFile) } ?? false
+            if last == nil || kept || words[last!] == hooks(HookWiring.claudeFile) {
+                guard let data = HookWiring.claude(key: keyCommand, kept: kept) else { throw CocoaError(.fileWriteUnknown) }
+                let file = folder.appendingPathComponent(kept ? claudeKeptFile : claudeFile)
                 try write(data, to: file)
                 if let last { words[last] = "--settings=" + file.path } else { words.insert("--settings=" + file.path, at: 0) }
                 asking = true

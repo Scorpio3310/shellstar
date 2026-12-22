@@ -1282,6 +1282,31 @@ enum ChatEffort {
     }
     private static let own = "default"
 
+    /// The effort's name where it is not the harness's own, for the composer's button: "Low". Nil while the harness goes by its
+    /// own, whichever that is.
+    static func named(_ choices: [Choice], standing: Standing) -> String? {
+        guard let id = choices.first(where: \.on)?.id, id != own, id != standing.own else { return nil }
+        return title(id)
+    }
+
+    /// What each harness last said its own effort is, for each model. Claude Code's records, Pi's and an agent's have the level
+    /// of each reply and not whether it was chosen, and none of them says its own in a chat that goes on at a level: without
+    /// this every chat from last time would read as one where an effort was chosen. The app keeps it; the checks don't.
+    @MainActor final class Owns {
+        static let shared = Owns()
+        static let key = "ChatOwnEfforts"
+        /// Nil: for as long as the app runs.
+        var defaults: UserDefaults? { didSet { said = defaults?.dictionary(forKey: Self.key) as? [String: String] ?? [:] } }
+        private var said: [String: String] = [:]
+
+        func own(_ harness: String, _ model: String) -> String? { said[harness + " " + model] }
+        func keep(_ level: String?, _ harness: String, _ model: String) {
+            guard !model.isEmpty, own(harness, model) != level else { return }
+            said[harness + " " + model] = level
+            defaults?.set(said, forKey: Self.key)
+        }
+    }
+
     static func title(_ effort: String) -> String {
         switch effort.lowercased() {
         case "xhigh": "XHigh"

@@ -540,15 +540,17 @@ struct ChatComposerFoot: View, @MainActor Equatable {
         static let name: CGFloat = 150, cut: CGFloat = 110
 
         /// `mode` and `short`: how wide the mode's menu is with its name, and without. Nothing for a harness that has none.
-        static func of(_ width: CGFloat, mode: CGFloat, short: CGFloat) -> Room {
-            let left = width - adding - ending
+        /// `effort`: how much the effort takes after the model's name. It stays whole, and the name gives way.
+        static func of(_ width: CGFloat, mode: CGFloat, short: CGFloat, effort: CGFloat = 0) -> Room {
+            let left = width - adding - ending - effort
             return left - mode >= name ? .whole : left - short >= cut ? .narrow : .least
         }
     }
 
     var body: some View {
         let room = width.map {
-            Room.of($0, mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, short: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0)
+            Room.of($0, mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, short: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0,
+                    effort: ChatMenuLabel.width(after: conversation.effortNamed))
         } ?? .whole
         HStack(spacing: 2) {
             Button(action: attach) {
@@ -834,13 +836,15 @@ struct ChatModelMenu: View {
                                    small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
+        // The effort only while it isn't the harness's own: that one goes without saying.
+        let named = conversation.effortNamed
         Menu { ChatModelItems(state: state, chat: chat, conversation: conversation) } label: {
-            ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube", badges: telling)
+            ChatMenuLabel(title: current.isEmpty ? "Model" : current, after: named, symbol: "cube", badges: telling)
         }
         .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(fixed)
-        .help((fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
+        .help((fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message" + (named.map { ", at the effort " + $0 } ?? ""))
               + (telling.contains { $0.kind == .blind } ? ". This one can’t see pictures" : ""))
         .accessibilityLabel("Model")
         .accessibilityValue(said.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
@@ -1008,6 +1012,8 @@ struct ChatModeMenu: View {
 struct ChatMenuLabel: View {
     /// Nil leaves the symbol alone, in a narrow column.
     let title: String?
+    /// What stands whole after a title that gives way: the effort.
+    var after: String? = nil
     let symbol: String
     /// What the model can do, after its name (`ModelProfile.badges`).
     var badges: [ModelProfile.Badge] = []
@@ -1021,6 +1027,7 @@ struct ChatMenuLabel: View {
             Image(systemName: symbol).imageScale(.small)
             // A long name keeps its start and its end: models of one family differ there.
             if let title { Text(title).lineLimit(1).truncationMode(.middle) }
+            if let after { Text("· " + after).lineLimit(1).fixedSize().padding(.leading, -1) }
             if let mark { Image(systemName: mark).font(.system(size: 10, weight: .medium)) }
             if !badges.isEmpty { ChatModelBadges(badges: badges) }
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
@@ -1037,8 +1044,11 @@ struct ChatMenuLabel: View {
         // The padding, the symbol, the chevrons and the gap between them, and the mark with its gap.
         let around: CGFloat = 12 + 15 + 5 + 9 + (mark == nil ? 0 : 15)
         guard let title else { return around }
-        return around + 5 + ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width)
+        return around + 5 + wide(title)
     }
+    /// What `after` adds to it, with its gap.
+    static func width(after: String?) -> CGFloat { after.map { 4 + wide("· " + $0) } ?? 0 }
+    private static func wide(_ words: String) -> CGFloat { ceil((words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width) }
 }
 
 /// A model's badges (`ModelProfile.badges`): eye, eye with a slash, brain and hammer, then its window ("32K"), each

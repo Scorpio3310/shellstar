@@ -36,15 +36,16 @@ extension Tests {
             return all.firstIndex { $0.title == "Effort" }.map { Array(all[($0 + 1)...]) } ?? []
         }
         func said(_ conversation: ChatSessionController) -> [String] { efforts(conversation).map { ($0.on ? "✓ " : "") + $0.title } }
-        func running(_ engine: FakeChatEngine, effort: String? = nil) async throws -> ChatSessionController {
-            let conversation = ChatSessionController(harness: "claude", folder: folder, model: sees) { _ in engine }
+        let owns = ChatEffort.Owns()
+        func running(_ engine: FakeChatEngine, _ owns: ChatEffort.Owns = ChatEffort.Owns()) async throws -> ChatSessionController {
+            let conversation = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: owns) { _ in engine }
             conversation.begin()
             _ = await chatModelSoon { conversation.running }
             return conversation
         }
 
         let levels = ["low", "medium", "high", "xhigh", "max"]
-        let engine = FakeChatEngine(efforts: levels, standing: .init(now: "high", own: "high", returns: true)), conversation = try await running(engine)
+        let engine = FakeChatEngine(efforts: levels, standing: .init(now: "high", own: "high", returns: true)), conversation = try await running(engine, owns)
         let first = items(conversation), models = first.filter { [sees, blind, unknown].contains($0.title) }
         check(models.map(\.title) == [sees, blind, unknown] && models.map(\.on) == [true, false, false] && first.allSatisfy(\.drawn),
               "Each model has its name alone for a title, which leaves the line under it in: \(first.map(\.title))")
@@ -54,10 +55,12 @@ extension Tests {
         check(said(conversation) == ["Low", "Medium", "✓ High · default", "XHigh", "Max"], "Before one is chosen the harness's own effort is marked, and named as the default: \(said(conversation))")
         try await conversation.setEffort("low")
         check(said(conversation) == ["✓ Low", "Medium", "High · default", "XHigh", "Max"] && conversation.effort == "low", "The one chosen is marked then: \(said(conversation))")
+        check(conversation.effortNamed == "Low", "The composer's button names it")
         try await conversation.setEffort("high")
         let asked = await engine.asked.filter { $0.hasPrefix("effort") }
         check(said(conversation) == ["Low", "Medium", "✓ High · default", "XHigh", "Max"] && conversation.effort == nil && asked == ["effort low", "effort of its own"],
               "Its own chosen again is its own: the chat asks for none any more: \(asked)")
+        check(owns.own("claude", sees) == "high", "What it said its own is, is kept")
         await engine.stand(.init(now: "max", own: "max", returns: true))
         check(await chatModelSoon { said(conversation) == ["Low", "Medium", "High", "XHigh", "✓ Max · default"] }, "A harness that is at another by itself has that one marked: \(said(conversation))")
         await conversation.end()
@@ -71,13 +74,37 @@ extension Tests {
         try await codex.setEffort(nil)
         await silent.stand(.init(returns: true))
         check(await chatModelSoon { said(codex) == ["✓ Default", "Low", "Medium", "High"] } && codex.effort == nil, "And going back marks it again: \(said(codex))")
+        check(codex.effortNamed == nil, "The button names no Default")
+        try await codex.setEffort("medium")
+        check(codex.effortNamed == "Medium", "And the effort chosen, as long as it is on")
         await codex.end()
 
         // After a quit nothing runs, and which efforts there are isn't known: the one of the records stands alone.
-        let resting = ChatSessionController(harness: "claude", folder: folder, model: sees) { _ in FakeChatEngine(efforts: levels) }
+        let resting = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: ChatEffort.Owns()) { _ in FakeChatEngine(efforts: levels) }
         check(said(resting).isEmpty, "Before a new chat's program has said its efforts, there are none")
         resting.load(ChatHistory(turns: [], effort: "low"))
         check(said(resting) == ["✓ Low"] && efforts(resting)[0].line?.hasSuffix("once Claude Code runs") == true, "A chat from last time says the one it goes on with: \(said(resting))")
+        check(resting.effortNamed == "Low", "And so does the composer's button")
+
+        // Its own, as the last chat heard it: the records of a chat at that level don't say whether it was chosen.
+        owns.keep("high", "claude", sees)
+        for (level, returns) in [("high", true), ("high", false), ("low", true), ("low", false)] {
+            let late = FakeChatEngine(efforts: levels, standing: .init(now: level, own: nil, returns: returns))
+            let back = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: owns) { _ in late }
+            back.load(ChatHistory(turns: [], effort: level))
+            check(said(back) == [level == "high" ? "✓ High · default" : "✓ Low"] && back.effortNamed == (level == "high" ? nil : "Low"),
+                  "After a quit the button names an effort only where it isn't the harness's own: \(said(back)) \(back.effortNamed ?? "-")")
+            back.begin()
+            check(await chatModelSoon { back.running && said(back) == (level == "high" ? ["Low", "Medium", "✓ High · default", "XHigh", "Max"] : ["✓ Low", "Medium", "High · default", "XHigh", "Max"]) },
+                  "And once it runs the menu knows its own too: \(said(back))")
+            try await back.setEffort("high")
+            let last = await late.asked.last { $0.hasPrefix("effort") }
+            check(last == (returns ? "effort of its own" : "effort high") && back.effort == nil && back.effortNamed == nil,
+                  "Its own is asked for as such, or by its name where the harness has no other way back: \(last ?? "-")")
+            check(owns.own("claude", sees) == (returns ? nil : "high"), "What was kept goes once the harness is at its own and says it anew")
+            owns.keep("high", "claude", sees)
+            await back.end()
+        }
 
         // What another effort costs is under the one that is on, once there is something to read again.
         check(ChatEffort.again(turns: 0, local: true) == nil && ChatEffort.again(turns: 3, local: false) == nil && ChatEffort.again(turns: 1, local: true) != nil,

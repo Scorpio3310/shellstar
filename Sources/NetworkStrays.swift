@@ -47,6 +47,7 @@ extension PickerState {
     func noticeStrays() async {
         func blocked() -> [UUID] { terminals.chats.map(\.id).filter(network.blocked.contains) }
         func kept() -> [UUID] { terminals.chats.filter { $0.fence?.on == true }.map(\.id) }
+        ProcessKin.shared.serve(Set((watchedEngines + [engine]).filter(\.local).compactMap { $0.port() }))
         if network.stopOutside == nil { network.stopOutside = { [weak self] chat, id in self?.stopStray(id, of: chat) } }
         let ones = blocked(), others = kept()
         guard !ones.isEmpty || !others.isEmpty else {

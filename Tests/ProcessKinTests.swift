@@ -83,6 +83,13 @@ extension Tests {
                       ("/opt/homebrew/bin/python3.12", ["python3.12", "/Users/me/.local/bin/hermes", "gateway", "run"], "hermes"),
                       ("/opt/homebrew/bin/node", ["node", "/opt/homebrew/lib/node_modules/openclaw/openclaw.mjs", "gateway"], "openclaw")]
         for (path, words, id) in shared { check(ProcessKin.kind(path, words) == .shared(id), "A harness's background program is its other chats' as well: \(words.joined(separator: " "))") }
+        for (path, words) in [("/opt/homebrew/bin/python3.12", ["python3.12", "pi.py"]), ("/opt/homebrew/bin/node", ["node", "/Users/me/shop/pi.js"]), ("/opt/homebrew/bin/node", ["node", "/Users/me/omp/server.js"])] {
+            check(ProcessKin.kind(path, words) == nil, "A script of the project's that is called like a harness is the chat's own: \(words.joined(separator: " "))")
+        }
+        check(ProcessKin.kind("/opt/homebrew/bin/node", ["node", "/opt/homebrew/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"]) == .shared("pi"), "and Pi itself is known by its package")
+        check(ProcessKin.engine("/Applications/Ollama.app/Contents/Resources/ollama", ["ollama", "serve"]) && ProcessKin.engine("/opt/homebrew/bin/ollama", ["ollama", "runner"])
+              && ProcessKin.engine("/Applications/oMLX.app/Contents/Resources/Python/bin/python3", ["python3", "-m", "omlx.cli", "serve"]) && !ProcessKin.engine("/usr/bin/python3", ["python3", "ollama_test.py"]),
+              "oMLX and Ollama are known by their programs")
         check(!ProcessKin.app(xcode) && ProcessKin.app(person[0]), "macOS's python3 is no app of the person's, though it is in one")
     }
 
@@ -107,6 +114,8 @@ extension Tests {
             guard let entry = started[one.name] else { continue }
             check(ProcessTree.alive(entry) && strays.contains { $0.entry == entry && $0.kind == .own }, "\(one.name): it has lost its parent, and is known as the chat's own")
             check(ProcessTree.members(of: leader.pid, in: table).contains(entry) || kin.owns(entry, leader: leader, in: table), "\(one.name): the watch and the chat's proxy count it as the chat's")
+            let origin = NetChain.origin(entry.pid, leader: leader.pid, table: table, tool: "claude")
+            check(origin.chain.count > 1 && origin.chain.first == "claude", "\(one.name): and its connections as those of a command, not of the harness itself: \(origin.chain)")
         }
         // How they were looked for before: by the mark in the environment, which macOS does not show of its own programs, and
         // leaving out whatever is in an app's folder, as macOS's own python3 is.
@@ -156,6 +165,28 @@ extension Tests {
         check(await NetStray.outside([id], kin: late, fenced: { _ in true }).isEmpty, "What a sandbox keeps off the network is not")
         await OpenChats.sweep(id, kin: late)
         check(ProcessTree.alive(daemon) && !ProcessTree.alive(group), "The switch ends the chat's own, and never what is not clear")
+
+        // An engine that the app itself started, which went into the background before anybody looked.
+        let (reserved, port) = try BenchProxy.listen()
+        close(reserved)
+        let engine = Process()
+        engine.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        engine.arguments = ["-MSocket", "-MPOSIX", "-e", "exit if fork; setsid(); exit if fork; socket(S,PF_INET,SOCK_STREAM,0); setsockopt(S,SOL_SOCKET,SO_REUSEADDR,1); bind(S,sockaddr_in(\(port),INADDR_LOOPBACK)); listen(S,1); open(F,'>',\"$ENV{KIN}/engine\"); print F \"$$\\n\"; close F; sleep 120"]
+        engine.environment = ["PATH": "/usr/bin:/bin", "KIN": folder.path]
+        try engine.run()
+        engine.waitUntilExit()
+        guard let serving = await number("engine", in: folder).flatMap(ProcessTree.entry) else { return check(false, "The engine runs") }
+        defer { end(serving) }
+        let theirs = ProcessKin(responsible: { ours.contains($0) || $0 == serving.pid ? app : $0 })
+        theirs.start()
+        defer { theirs.stop() }
+        theirs.follow(leader, chat: id, folder: folder.path)
+        let mistaken = theirs.strays(of: id).contains { $0.entry == serving }
+        theirs.serve([port])
+        let page = await NetStray.outside([id], kin: theirs, fenced: { _ in false })[id] ?? []
+        await OpenChats.sweep(id, kin: theirs)
+        check(mistaken && !theirs.strays(of: id).contains { $0.entry == serving } && !page.contains { $0.id == NetStray.id(serving) } && ProcessTree.alive(serving),
+              "An engine that the app started is no chat's, is not named and is never ended, by the port it serves at")
 
         // Without macOS's word nothing breaks, and the app says that it is not sure.
         let blind = ProcessKin(responsible: { _ in nil })

@@ -76,8 +76,9 @@ enum NetChain {
         }
         path.reverse()
         let names = path.map { name(of: $0) }
-        // The launchers above the harness go: the first other program is the harness.
-        let start = harness ? -1 : names.firstIndex { !launchers.contains($0) && $0 != helper } ?? names.count
+        // The launchers above the harness go: the first other program is the harness. One that has left the chat's tree has no
+        // harness above it, and all of it is what the harness ran.
+        let start = harness || current != leader ? -1 : names.firstIndex { !launchers.contains($0) && $0 != helper } ?? names.count
         var chain = [tool]
         var command: String?
         var shell = false

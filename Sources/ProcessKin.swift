@@ -68,6 +68,8 @@ final class ProcessKin: Sendable {
         var whose: [pid_t: UUID] = [:]
         /// From the app's earlier run.
         var before: [ProcessLeft] = []
+        /// The ports the engines listen at.
+        var engines: Set<Int> = []
         /// The chats' programs, as last told of.
         var told: Set<ProcessLeft> = []
         var tell: (@Sendable ([ProcessLeft]) -> Void)?
@@ -126,6 +128,9 @@ final class ProcessKin: Sendable {
             if family.members[leader.pid]?.entry != leader { take(leader, root: leader.pid, under: nil, into: chat, &state) }
         }
     }
+    /// The ports that the person's engines listen at. The app can start one itself, and what serves there is never a chat's to
+    /// end, nor one that anybody has to look at: the chat's own model runs in it.
+    func serve(_ ports: Set<Int>) { state.withLock { $0.engines = ports } }
     /// Whether nothing can have slipped away unseen: forks are told of, and macOS says whose a program is.
     var certain: Bool {
         let app = state.withLock { $0.queue >= 0 ? $0.app : 0 }
@@ -249,7 +254,18 @@ final class ProcessKin: Sendable {
             found.append(ProcessStray(entry: now, kind: .unclear))
         }
         for entry in unknown(in: table, state) where entry.started >= family.began && !tree.contains(entry.pid) { found.append(ProcessStray(entry: entry, kind: .unclear)) }
-        return found.sorted { $0.entry.started < $1.entry.started }
+        guard !found.isEmpty else { return [] }
+        // The engine, and what works below it.
+        var engine = Set(found.filter { stray in
+            Self.engine(ProcessTree.executable(of: stray.entry.pid) ?? "", ProcessTree.arguments(of: stray.entry.pid))
+                || !state.engines.isEmpty && NetSockets.tcp(of: stray.entry.pid).contains { $0.tcp && $0.remotePort == 0 && state.engines.contains($0.localPort) }
+        }.map(\.entry.pid))
+        var grew = !engine.isEmpty
+        while grew {
+            grew = false
+            for stray in found where engine.contains(stray.entry.parent) && engine.insert(stray.entry.pid).inserted { grew = true }
+        }
+        return found.filter { !engine.contains($0.entry.pid) }.sorted { $0.entry.started < $1.entry.started }
     }
     /// Takes in what nobody saw start: whatever a known program has started, and one whose parent has gone, by its group or
     /// session or by the chat's mark. Only with macOS's word that it is ours, where macOS gives that.
@@ -353,6 +369,12 @@ final class ProcessKin: Sendable {
         let name = (path as NSString).lastPathComponent.lowercased()
         return holders.contains(name) || name.hasPrefix("qemu-system-") ? .person : nil
     }
+    /// Whether a program is oMLX or Ollama, or one that they start.
+    static func engine(_ path: String, _ words: [String]) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return ["ollama", "omlx", "omlx-cli"].contains(name) || ["/ollama.app/", "/omlx.app/"].contains(where: path.lowercased().contains)
+            || words.dropFirst().prefix(2).contains { $0 == "omlx.cli" || ($0 as NSString).lastPathComponent == "omlx" }
+    }
     /// A terminal's server, which the person may be attached to, and virtual machines, whose disk a kill can damage.
     private static let holders: Set<String> = ["tmux", "screen", "zellij", "abduco", "dtach", "colima", "lima", "limactl", "vfkit", "krunkit", "podman", "docker", "orbstack", "orb"]
     /// An app from an Applications folder, or a part of it. Not a tool that an app only brings along, as Xcode has its Python.
@@ -367,10 +389,12 @@ final class ProcessKin: Sendable {
         if let id = known[name] { return id }
         // Claude Code's file is called after its version.
         if parts.contains("claude"), parts.contains("versions") { return "claude" }
+        // A script of the chat's own can be called pi.py: only the command itself counts, or the harness's package.
         guard NetChain.interpreters.contains(where: { name.lowercased().hasPrefix($0) }) else { return nil }
         for word in words.dropFirst().prefix(3) {
-            let script = (word as NSString).lastPathComponent
-            if let id = known[script] ?? known[(script as NSString).deletingPathExtension] { return id }
+            if let id = known[(word as NSString).lastPathComponent] { return id }
+            let npm = "npm install -g "
+            if let one = Harness.known.first(where: { $0.install.hasPrefix(npm) && word.contains("/node_modules/" + $0.install.dropFirst(npm.count) + "/") }) { return one.id }
         }
         return nil
     }

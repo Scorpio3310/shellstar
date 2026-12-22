@@ -1353,6 +1353,21 @@ else:
             press("\r")
         stop()
         assert (root/"probed").exists() == (not asked), words
+    # A project may keep its new chats off the internet, or have sites blocked for them.
+    networks = config/"network-sites.json"
+    for project, asked in (({"blocked": True}, True), ({"sites": [{"name": "youtube.com", "on": False}]}, True), ({"sites": [{"name": "youtube.com", "on": True}]}, False)):
+        (root/"probed").unlink(missing_ok=True)
+        networks.write_text(json.dumps({str(one): project}))
+        start("--native", "new", str(one), "Qwen4", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        if asked:
+            assert "This project keeps its new chats off the internet or off some sites" in wait_for("[y/N]"), project
+            press("n")
+        else:
+            assert "off some sites" not in wait_for("session ended"), project
+            press("\r")
+        stop()
+        assert (root/"probed").exists() == (not asked), project
+    networks.unlink()
     # So is one that Keep to This Folder was switched on for alone.
     switches.write_text(json.dumps([{"harness": "claude", "session": kept, "folder": str(one), "own": {"kept": True}, "time": "2026-12-22T00:00:00Z"}]))
     for words, asked in ((["resume", str(one), "Qwen4", "claude", kept], True), (["new", str(one), "Qwen4", "claude"], False)):

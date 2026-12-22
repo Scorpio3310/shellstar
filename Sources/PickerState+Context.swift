@@ -72,13 +72,14 @@ extension PickerState {
         let begin = { [self] in
             let next = openInChat(in: chat.folder, model: model, tool: chat.tool, engine: chat.engine ?? engine, switches: switches, fence: chat.fenceChoice)
             next.limit = chat.limit
+            network.listed[next.id] = network.listed[chat.id]
             next.conversation?.draft = text
             started(in: chat.folder)
         }
-        guard switches.blocked else { return begin() }
+        guard switches.enclosed else { return begin() }
         // A chat that is kept off the internet starts only once the sandbox is known to hold here, as a new one does.
         enqueue {
-            if let problem = await self.blockProblem(chat.engine ?? self.engine, [model]) { self.notice = problem; return }
+            if let problem = await self.startProblem(chat.tool, switches, chat.engine ?? self.engine, [model], for: chat) { self.notice = problem; return }
             begin()
         }
     }

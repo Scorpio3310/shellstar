@@ -1847,6 +1847,10 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   if ((ASKS_BLOCK && !EMBEDDED)); then
     printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, with the whole internet?" n || return 1
+  # A project may have it so for its own new chats, or have sites blocked for them.
+  elif ((!EMBEDDED)) && [ "$mode" = new ] && [ "$("$HELPER" --offline "$dir" 2>/dev/null)" = offline ]; then
+    printf '\n  %sThis project keeps its new chats off the internet or off some sites, and that holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Start this chat here, with the whole internet?" n || return 1
   # So does an earlier chat that ran with it, whatever Settings says of new ones.
   elif ((!EMBEDDED)) && [ "$mode" != new ] && [ "$("$HELPER" --offline "$TOOL" "$session" "$dir" 2>/dev/null)" = offline ]; then
     printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"

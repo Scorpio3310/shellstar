@@ -133,7 +133,7 @@ extension BrowserHub {
         name = Self.name(suggestedFilename)
         guard let hub, let record, let url = response.url else { return nil }
         if hub.barred(chat, url) {
-            end(BrowserWall.refused(url))
+            end(hub.barredWords(chat, url))
             return nil
         }
         if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
@@ -156,7 +156,7 @@ extension BrowserHub {
         }
         // Switched on while the person was choosing.
         if hub.barred(chat, url) {
-            end(BrowserWall.refused(url))
+            end(hub.barredWords(chat, url))
             return nil
         }
         do {
@@ -174,7 +174,7 @@ extension BrowserHub {
         guard let url = request.url else { return .cancel }
         source = url
         guard hub?.barred(chat, url) != true else {
-            end(BrowserWall.refused(url))
+            end(hub?.barredWords(chat, url) ?? BrowserWall.refused(url))
             return .cancel
         }
         return .allow

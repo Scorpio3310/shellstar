@@ -11,6 +11,7 @@ extension Tests {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         networkOwnSwitches(root)
         try await networkWaits(root)
+        try await networkSites(root)
         try await networkBeginsAgain(root)
         try await networkGateways(root)
         try await networkGatewayCommands(root)

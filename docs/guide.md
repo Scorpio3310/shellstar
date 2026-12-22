@@ -59,24 +59,29 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 ### In the window
 
-A chat opens in the window, as a conversation in [the Chat view](#the-chat-view) or in a built-in terminal, and is listed in the sidebar under its project until you close it. The sidebar is one list: each project with its open chats under it, newest first. A chat's row has its state, its title and, on the right, the harness it runs in, so that several chats of one project tell apart. A second line says what a chat waits for or why it stopped, and the branch of a chat in a git worktree, which is listed under its repository. You can run several at once and switch between them, or go back to a project and start another. Each folder remembers its engine, harness and model.
+A chat opens in the window, as a conversation in [the Chat view](#the-chat-view) or in a built-in terminal, and is listed in the sidebar under its project until you close it. The sidebar is one list: each project with its open chats under it, newest first. A chat's row has its title, and a sign when something goes on in it: a green ring at work, a bell when it waits for you, a red octagon when it stopped, a blue check when it finished and you haven't looked, orange arrows when it may be going in circles, and an hourglass, with **In line**, while it waits its turn for the engine. A quiet chat has no sign, and one whose harness has ended is grey. The harness's name stands on the right only when it isn't the one the project uses. A second line says what a chat asks, such as "Run npm test?", or why it stopped, and for how long, and the branch of a chat in a git worktree, which is listed under its repository. You can run several at once and switch between them, or go back to a project and start another. Each folder remembers its engine, harness and model.
 
 Pinned projects come first, then the others by when you last started a chat in them. A project moves only when you start a chat in it or open it as a new folder: a chat that waits, ends or closes moves nothing. Besides the pinned projects and those with chats, the list shows the five newest. **File › Open Recent** lists every folder you worked in, and the search finds a project by its name or path and a chat by its title or branch, and, once you turn that on, [what was said](#search-inside-chats) in it.
 
-- **Many chats.** Point at a project for **+**, a new chat in it, and a chevron that folds its chats away. Option-click the chevron to fold or open every project; ← and → do the same for the selected project, and with Option for all of them. A folded project still shows the chats that wait or stopped and the one you look at, and says how many it leaves out. Only you fold a project, and it stays folded until you open it again, after a restart too.
+- **The bell**, over the list, says how many chats need you: those that wait, stopped or may be going in circles, in view or not. A click shows the next of them. It is there only while there is one. With the sidebar hidden, the bell and New Chat stand at the start of the window's toolbar.
+- **New Chat**, beside it, starts a chat where you are. Hold it for its menu: a new worktree, no project at all, another project, or a folder you open.
+- **Many chats.** Point at a project for **+**, a new chat in it, and a chevron that folds its chats away; the project that is chosen always has its **+**. Option-click the chevron to fold or open every project; ← and → do the same for the selected project, and with Option for all of them. A folded project still shows the chats that need you and the one you look at, and says how many it leaves out and whether one of them is at work or has finished. Only you fold a project, and it stays folded until you open it again, after a restart too.
 - **Close Finished Chats**, in a project's right-click menu, closes its chats that have ended and those from the last run that you did not start again. A chat that runs stays.
-- When a chat that waits or stopped is scrolled out of view, a capsule above **Open Folder…** says how many, such as "1 waiting · 1 stopped", with an arrow up or down to where they are. A click on it shows the nearest one. The rows do not move for it.
 
-- **A project's page** has two cards: what its chats run on (engine, harness and model), and what each of them is given ([instructions](#instructions) and [launch options](#launch-options)). Its recent chats are under them.
-- **New Chat** (Return) starts an empty conversation; it sits under the recent chats, with **Continue**, or at the window's foot when the window is too short for the page. **Continue** (C) reopens the folder's most recent one of the project's harness, with its full history. **Recent Chats** lists the earlier ones of every harness, newest first, and R shows them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
+- **A project's page** begins with the field for your next task. Write it and press Return: the chat opens with it. The field takes files, pictures, `@` for the project's files and `/` for commands, as in [the Chat view](#the-chat-view), and it keeps what you wrote while you look at another project or quit.
+- **Harness, model and engine** stand in the field, such as `Claude Code · Qwen4-35B · oMLX`. Click there to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. Beside it are the harness's mode, and the branch: work there, or in a new worktree.
+- **The line under the field** says how the chat would begin: that the model is loaded, that it loads first and for how long, that it runs in the cloud, or what is in the way, with the button that helps. A message sent while the engine is stopped starts it, and goes once it answers.
+- **Project Settings…** has what every chat of the project is given: [instructions](#instructions), [Keep to This Folder](#keep-to-this-folder), [Check After Each Turn](#check-after-each-turn) and [launch options](#launch-options).
+- **The project's chats** are under that: the open ones first, those that need you at the top, then the earlier ones of every harness, newest first. **Show All** (⇧⌘O) lists them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
+- **New Chat** (⌘N, or Return with nothing written) starts an empty chat, which looks like the page. **Continue Last Chat** (⇧⌘N) reopens the folder's most recent one of the project's harness, with its full history.
 - The chats that were open when you quit are listed again at the next start, each one click away from going on.
-- **Worktree…** (⌥⌘N) starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
+- **In a New Worktree…**, in the branch's menu (⌥⌘N), starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
 - **The toolbar** names the chat's folder, with its harness and its path under it, such as `Claude Code · ~/Sites/shop`. At its end are **Chat | Terminal**, for every harness but OpenClaw (which stays in its terminal), and the chat's switches in one group: **Keep Mac Awake** (the cup, filled and blue while it is on), **Network** and the browser's globe. While the engine is stopped, not installed or not answering, a capsule in the middle of the toolbar says so with an orange dot, and offers **Start** or **Reload**, which says **Checking…** while the engine is asked again; while it runs the toolbar has no capsule. In a narrow window Chat | Terminal shows symbols, and gives way altogether while the capsule needs the room; **View › Show in Chat View** (⌘J) moves the chat at any width. **Open Terminal Menu** is in the File menu.
 - Terminal.app is still there if you prefer it, and so is a keyboard-driven Terminal menu with the same launcher.
 
 ### New Chat, Continue and Resume
 
-Every harness but OpenClaw keeps its conversations on your Mac and says which folder each was started in. **New Chat** starts an empty conversation (earlier ones stay where they are). **Continue** reopens the folder's most recent conversation of the project's harness. **Resume** is any earlier one: the six newest chats appear under **Recent Chats** in a project's details, and **Show All** or R lists them all, with a search that also finds a harness by its name.
+Every harness but OpenClaw keeps its conversations on your Mac and says which folder each was started in. **New Chat** starts an empty conversation (earlier ones stay where they are). **Continue** reopens the folder's most recent conversation of the project's harness. **Resume** is any earlier one: the newest appear under **Chats** on a project's page, and **Show All** (⇧⌘O) lists them all, with a search that also finds a harness by its name.
 
 - The list holds the chats of every harness whose records the launcher reads, whichever harness the project uses now, so a folder you worked in with Claude Code, Pi and Hermes shows all three. A tag beside each chat names its harness, and a click goes on with it in that harness, by the chat's own id. The project keeps its harness.
 - Each row shows the chat's name, or its first prompt when it has no name. A warning marks a chat that is larger than the selected model's context window, because the harness has to compact it before it can go on.
@@ -89,10 +94,10 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 
 ### Chats without a project
 
-To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. The chat opens in **Chats**, a project that Shellstar keeps itself. It is first in the sidebar once there is a first chat, and its page has an engine, a harness, a model and recent chats like any other. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the page's rows say what runs.
+To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. The chat opens in **Chats**, a project that Shellstar keeps itself. It is first in the sidebar once there is a first chat, and its page has a field for the next question, with its harness, model and engine, and the chats under it, like any other. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the names in the page's field say what runs.
 
 - **The folder** is `~/Library/Application Support/Shellstar/Chats`. All these chats share it, so one can read what another wrote. What they write there is yours: Shellstar never cleans it up, and removing Chats from the history leaves it where it is. **Show in Finder** on the page opens it.
-- **Keep to This Folder** is on for these chats, as their folder starts empty, unless you switch it off on the page. With a harness that has never run on this Mac it comes on after its first chat, once it has set itself up. While it is on, a file you add from elsewhere is copied into the folder as you send the message, and yours stays where it is. The chat says once which name the copy has.
+- **Keep to This Folder** is on for these chats, as their folder starts empty, unless you switch it off under **Settings…** on the page. With a harness that has never run on this Mac it comes on after its first chat, once it has set itself up. While it is on, a file you add from elsewhere is copied into the folder as you send the message, and yours stays where it is. The chat says once which name the copy has.
 - **When it becomes work**, choose **Go On in a Project…** on the card of what a turn changed, in the Chat menu or in the chat's right-click menu. A new chat opens in the project you choose, with a summary of this one in its composer to read, change and send. The files you tick are copied along. One whose name the project has already is not copied, and neither are links and files that a harness or git would run, such as `.mcp.json`. The first chat stays where it is.
 - **From any app.** Record a shortcut in **Settings › General › Shortcut for a New Chat**, with ⌃, ⌥ or ⌘ among the keys. It opens a small window over whatever you are doing. Return sends the message and shows the chat in Shellstar; Esc closes the window, and what you wrote is there the next time, until you quit. Pictures and files can be dropped or pasted on it. macOS needs no permission for this. It says when another program has the keys for itself, but not when one only listens for them too: if both answer, choose other keys. In another keyboard layout the shortcut stays on the same keys.
 
@@ -112,11 +117,11 @@ When a chat's harness asks for permission, has a question or has finished while 
 
 The item in the menu bar counts the waiting chats too. Its menu lists the open chats, says what each is doing, and brings the window back with the one you choose. **Settings › Chats › Notify When a Chat Is Waiting** turns the notifications off. The bell and the number stay.
 
-The mark before a chat says how it is doing: a green dot while its harness runs, a pulsing green ring while the harness works (for those that say so), a bell when the chat waits for you, a blue check when it finished while you were elsewhere, a red exclamation mark when it stopped by itself (filled until you have seen it), and a grey tick when it has ended. macOS asks once whether the app may notify.
+The mark before a chat says how it is doing: a pulsing green dot in a ring while the harness works (for those that say so), a bell when the chat waits for you, a blue check when it finished while you were elsewhere, a red octagon when it stopped by itself (filled until you have seen it), and none when nothing goes on. A chat whose harness has ended has its title in grey. macOS asks once whether the app may notify.
 
 ### When a chat stops
 
-A chat that stops by itself is told the same way, with a red exclamation mark in the sidebar and the reason: oMLX's memory guard refused a long prompt, the engine did not answer, or the harness quit with an error. The reason shows in its row, in the menu bar and in the notification:
+A chat that stops by itself is told the same way, with a red octagon in the sidebar and the reason: oMLX's memory guard refused a long prompt, the engine did not answer, or the harness quit with an error. The reason shows in its row, in the menu bar and in the notification:
 
 - a Claude Code turn that ended in an error of the model's server. Claude Code reports such a turn as finished, so the app reads the newest record of the conversation: oMLX's memory guard refusing a long prompt reads "The prompt is too long for this Mac's memory", a lost connection (as when the Mac slept) "oMLX did not answer", with the name of the chat's engine, and any other error the server's own first line;
 - a Codex, Copilot CLI, OpenCode, Pi, Qwen Code or Oh My Pi turn that ended in an error, as the harness's hooks or its own reports say, with the harness's words: "Codex stopped", "We're currently experiencing high demand", or the app's words above for oMLX's memory guard and a refused connection. Copilot CLI tries a failed request again without saying when it gives up, so its chat is marked at once, and the mark goes when the turn then ends well or with the next prompt;
@@ -131,7 +136,7 @@ When the turn stops while the harness runs on, a bar over the terminal says why 
 - **Resume with Another Model…** goes on with the same conversation on a model you choose, in the same row.
 - **Check Setup…** checks the chat's project and harness: its engine, its model and the Mac ([Check Setup](#check-setup)).
 
-The bar goes when the program is at work again, after Compact or Resume with Another Model, or with its close button. Until then the chat's row and the menu bar keep a hollow exclamation mark and the reason, also once you have looked at it.
+The bar goes when the program is at work again, after Compact or Resume with Another Model, or with its close button. Until then the chat's row keeps a hollow octagon, the menu bar a hollow exclamation mark, and both the reason, also once you have looked at it.
 
 ### When a chat may be stuck
 
@@ -235,11 +240,23 @@ What it does not promise:
 - **Other things a program can see** stay open: the names of files that change on this Mac, the variables that other programs of yours were started with, and perhaps macOS's own list of background jobs.
 - It is for chats in the window. A chat that opens in Terminal can't be kept: with **Open Chats In** set to Terminal, a new chat in such a project does not start and the window says why, and the Terminal menu asks first.
 
+### Check After Each Turn
+
+"Done" is the model's word. A project can have a command of its own that says so too: its tests, a build, a linter. Shellstar runs it after each turn in the Chat view that changed files, and the turn's card ends with what came of it: "Checked `npm test` · 13 passed · 12 s". A failure is open, with the end of what it printed. The project's page has it under **Project Settings… › Check After Each Turn**.
+
+- **The command** is one line, which your login shell runs in the chat's folder. The field offers what the project's files name, such as the `test` script in `package.json`. **Try Now** runs it before you save. It is a program with your rights that nobody is asked about each time, so take one that you would run yourself.
+- **When it runs.** After a turn that changed files, also ones that only a command changed. Not after a turn that you stopped or that failed, one in plan mode, or while a message of yours waits; the next turn's end sees to it then. **Chat › Run Check**, and **Run Again** on the line, run it at any time in between.
+- **Send Failure Back** sends the end of the output to the chat and asks it to fix the cause, without changing or skipping tests. With **Send Failures Back by Itself** on, nobody has to press it, up to as many times as you choose, and you are told once, at the end. It stops when the check passes, after the last try, or when the same failure comes twice. It also stops for you: when you send a message or have one begun in the composer, undo a turn, or press **Stop** over the composer.
+- **"Tests changed"** stands on the line when the chat changed the project's tests, or the file the command comes from, since your last message. A pass is not green then: look at what it changed.
+- **What holds the chat holds its check.** With Keep to This Folder or Block Internet on, it runs in the same sandbox. When that can't be made, or you have not trusted the folder yet, it does not run and the line says so.
+- **It ends** after the minutes you chose, when you press Stop, and with the chat, together with everything it started. What it wrote itself, such as a coverage report, belongs to the turn, and **Undo** takes it back too.
+- Before a commit, **Commit…** says how the last check went. After **Merge Back…**, **Run Check** runs it in the folder that was merged into.
+
 ### Run Later
 
 A list of tasks for the night. Shellstar works through it, one task after the other, each as a chat of its own in a git worktree of its own, and says in the morning what came of each.
 
-- **Add a task.** Write the first message of a new chat in the Chat view, then hold the Send button, or click it with the other button, and choose **Run Later**. **Chat › Run Later** (⌥⌘Return) does the same. The list shows itself the first time. Later it is under **File › Run Later…**: drag tasks into order, or right-click one to move or remove it.
+- **Add a task.** Write the first message of a new chat, on a project's page or in the chat, then hold the Send button, or click it with the other button, and choose **Run Later**. **Chat › Run Later** (⌥⌘Return) does the same. The list shows itself the first time. Later it is under **File › Run Later…**: drag tasks into order, or right-click one to move or remove it.
 - **What a task needs.** A project in Git with a commit, and [Keep to This Folder](#keep-to-this-folder) set to **Keep to this folder, and don't ask**, because nobody is there to answer. The list says at each task what is missing, and **Turn On…** opens the project's choice, which stays yours. Hermes Agent and OpenClaw can't be kept to a folder, so their tasks don't start.
 - **When, and how long.** **Start** has the hours of the evening and the night, or **Now**. **Give Each at Most** is 30 minutes to 4 hours of work: waiting for the engine and the Mac's sleep don't count. **Internet** is blocked unless you choose **As in the Project**. Servers on this Mac stay in reach.
 - **While it runs** the tasks are chats like any other: open one, stop it or answer it. If you write in one, it is yours, and the list goes on without it. Your own chats go before the list on the engine. The Mac stays awake until the list is done, but not with its lid closed.
@@ -262,20 +279,21 @@ A list of tasks for the night. Shellstar works through it, one task after the ot
 | Action | Window | Terminal menu |
 | --- | --- | --- |
 | New chat | Return or ⌘N | Return |
-| New chat in a git worktree | ⌥⌘N, or **Worktree…** | |
+| New chat in a git worktree | ⌥⌘N, or the branch's menu in the field | |
 | New chat without a project | ⌃⌘N, or a shortcut of your own from any app | |
-| Continue the last chat | C or ⇧⌘N | C |
-| Resume an earlier chat | R or ⇧⌘O, or click a chat | R |
-| Change the model for the folder | M or ⌘K | M |
-| Change the harness for the folder | **Harness** in the project's details | T |
+| Continue the last chat | ⇧⌘N | C |
+| Resume an earlier chat | ⇧⌘O, or click a chat | R |
+| Change the model for the folder | ⌘K, or click the names in the field | M |
+| Change the harness or the engine for the folder | Click the names in the field | T |
 | Put a new chat's first message on the list for the night | ⌥⌘Return, or hold **Send** | |
-| Extra arguments for the folder | **Launch Options** in the project's details | |
-| What every agent should know about the folder | **Instructions** in the project's details | |
-| Load or unload the model | L or ⌘L | |
-| Choose a folder | N or ⌘O | N |
-| Pin or unpin | F or ⌘D | F |
-| Show in Finder | O | O |
-| Open in your editor | E | E |
+| Extra arguments for the folder | **Project Settings…** on the project's page | |
+| What every agent should know about the folder | **Project Settings…** on the project's page | |
+| A command that checks each turn | **Project Settings…** on the project's page | |
+| Load or unload the model | ⌘L, and L in the model list | |
+| Choose a folder | ⌘O | N |
+| Pin or unpin | ⌘D | F |
+| Show in Finder | **Project › Show in Finder** | O |
+| Open in your editor | **Project › Open in Editor** | E |
 | Close the chat that is shown | ⌘W | |
 | Close the browser's tab, while the keyboard is in the browser and it has two tabs or more | ⌘W | |
 | Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
@@ -292,13 +310,14 @@ A list of tasks for the night. Shellstar works through it, one task after the ot
 | Load the browser's page again, or find in it, while the keyboard is in it | ⌘R or ⌘F | |
 | Show the next or previous tab | ⌥⌘→ or ⌥⌘← | |
 | Filter, or find in the chat that is shown | ⌘F or / | B, then type |
-| Undo a removal | U or ⌘Z | U |
+| Undo a removal | ⌘Z | U |
+| From the page's field to the list of projects | Esc | |
 | Settings | ⌘, | , |
 | Check Setup | ⇧⌘K | |
 | Switch to the other interface once | File › Open Terminal Menu | G |
 | More commands | The menu bar, or right-click a project | ? |
 
-The single-letter keys work while neither a text field nor a chat has the keyboard. Every command is also in the menu bar. The Chat view's own keys are in [The Chat view](#the-chat-view).
+In the window a letter is never a command, because you write on a project's page. Every command is in the menu bar. The Chat view's own keys are in [The Chat view](#the-chat-view).
 
 ## The status bar
 
@@ -315,7 +334,7 @@ The status bar under a running chat says what the chat is running on and how bus
 
 ## Models and memory
 
-Under **Model** in a project's details, one line says whether the model is loaded, how large a context window the harness gets, the memory the model takes and how fast it answers, with **Load** or **Unload** beside it:
+The line under a project's field says whether the model is loaded, or how long it takes to load, with **Load Now**. The panel of harness, model and engine has the memory it takes, with **Load** or **Unload**; how large a context window each model has stands beside its name:
 
 - **Loaded**, with the memory it uses out of the limit set in oMLX. **Unload** frees that memory.
 - **On disk**, with the memory it needs. **Load** asks the engine to load it now, so that the first reply does not wait for it, and shows roughly how many seconds are left.
@@ -329,7 +348,7 @@ A harness sends its own instructions and its tools before your first word: about
 
 ## Engines
 
-oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. **Engine** is the first row of every project's details, above the harness, and chooses the engine of that project alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
+oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. **Engine** is at the top of the panel that opens from the field on every project's page, and chooses the engine of that project alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/engine-dark.png">
@@ -359,7 +378,7 @@ On every engine Claude Code gets a reply limit of a quarter of the context windo
 
 ## Harnesses
 
-Claude Code is what a folder starts until you choose otherwise. **Harness** in a project's details lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
+Claude Code is what a folder starts until you choose otherwise. The panel that opens from the names in a project's field lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">
@@ -368,7 +387,7 @@ Claude Code is what a folder starts until you choose otherwise. **Harness** in a
 
 - On oMLX, oMLX configures the harnesses it has an integration for (Claude Code to Copilot CLI) and starts them. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. Qwen Code, Oh My Pi and Goose are not among oMLX's, so the app sets them up itself on oMLX too, with oMLX's address, key and models. On Ollama and on a custom endpoint the app sets every harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).
 - A harness the engine does not find on your `PATH` is listed under **Not Installed**. Choosing it shows the command that installs it, to copy. The launcher installs nothing itself.
-- **Continue** appears for the harnesses that can go on with a chat. **Recent Chats** lists the folder's earlier conversations of every harness but OpenClaw, read from each harness's own records, with each chat's name, its model and its size where the harness keeps them, and the branch for Codex, Hermes and Copilot CLI. A click goes on with that very conversation, in its own harness: `claude --resume <id>`, `codex resume <id>`, `opencode --session <id>`, `pi --session <id>`, `hermes chat --resume <id>`, `vibe --resume <id>`, `copilot --resume=<id>`, `qwen --resume <id>`, `omp --resume <id>`, `goose session --resume --session-id <id>`. The list leaves out what the harness itself would: archived chats, the ones a helper or a background agent ran, a chat app's sessions, empty ones, and `codex exec` runs. **Codex Picker** opens Codex's own list in a chat, and so does the picker of the other harnesses that have one.
+- **Continue** appears for the harnesses that can go on with a chat. The project's page lists the folder's earlier conversations of every harness but OpenClaw, read from each harness's own records, with each chat's name, its model and its size where the harness keeps them, and the branch for Codex, Hermes and Copilot CLI. A click goes on with that very conversation, in its own harness: `claude --resume <id>`, `codex resume <id>`, `opencode --session <id>`, `pi --session <id>`, `hermes chat --resume <id>`, `vibe --resume <id>`, `copilot --resume=<id>`, `qwen --resume <id>`, `omp --resume <id>`, `goose session --resume --session-id <id>`. The list leaves out what the harness itself would: archived chats, the ones a helper or a background agent ran, a chat app's sessions, empty ones, and `codex exec` runs. **Codex Picker** opens Codex's own list in a chat, and so does the picker of the other harnesses that have one.
 - The status bar under a running Codex or OpenCode chat shows the model of the newest reply and how much of the context window the conversation takes, and for Codex the effort, when the model has one. A chat that was open when you quit goes on with its own conversation at the next start, as with Claude Code.
 - A running Codex chat is matched with its conversation by the file it holds open; OpenCode says nothing, so the launcher takes the conversation that changed last in the folder since the chat began. With two OpenCode chats running in one folder it cannot tell them apart and keeps what it knew of each, and an OpenCode that you run in the same folder outside the launcher can be taken for the chat's. [Codex and OpenCode](how-it-works.md#codex-and-opencode) says more.
 - For the harnesses other than Claude Code, Codex and OpenCode the status bar shows the model the chat was started with and what the engine measures, and a chat that was open when you quit goes on with its own conversation at the next start only when it was opened from the list.
@@ -388,7 +407,7 @@ Claude Code is what a folder starts until you choose otherwise. **Harness** in a
 
 oMLX starts a harness with the harness's own updater switched off. Claude Code, for one, neither updates itself nor says that it could when it is started that way, so a harness you only ever start from here stays at the version you installed. The app fills that gap:
 
-- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, the line under **Harness** says so, "2.1.354 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
+- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, a line under the field says so, "Claude Code 2.1.354 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
 - **Update…** on that line runs the harness's own update command in the window, after asking: `claude update`, `codex update`, `opencode upgrade`, and so on. You see what it prints and can answer when it asks. **Update *Harness*…** in the Harness menu and in the Project menu does the same at any time, and the Harness menu also shows the installed version.
 - The update is for your whole account, not for one project. Chats that are running keep the version they started with. When it has finished, **New Chat** under it starts one with the new version.
 - Hermes, Mistral Vibe and Goose are not on npm, so the app cannot say when they have something newer. Their update command is offered all the same: `hermes update`, `vibe update`, `goose update`. Qwen Code and Oh My Pi are asked for at npm (`@qwen-code/qwen-code`, `@oh-my-pi/pi-coding-agent`) and updated with `qwen update` and `omp update`.
@@ -397,12 +416,12 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 A harness that changes can change how it speaks, too:
 
 - The Chat view was checked with Claude Code 2.1.353, Codex 0.179.0, Pi 1.10.0, Copilot CLI 1.0.129, Qwen Code 0.30.3, Mistral Vibe 3.2.4, Oh My Pi 19.7, Goose 1.63.0, OpenCode 1.19.6 and Hermes Agent 1.0.4, and the terminal with OpenClaw 2026.12.12. A newer version usually works. The Harness row's tooltip and **Check Setup** say when yours is newer.
-- When the Chat view can't follow a version, the chat says so on a card, with **Open in Terminal**, where the conversation goes on. That harness's new chats then begin in the terminal, and the line under **Harness** says so, until the harness or Shellstar is updated or you press **Try Chat Again** there.
+- When the Chat view can't follow a version, the chat says so on a card, with **Open in Terminal**, where the conversation goes on. That harness's new chats then begin in the terminal, and the line under the project's field says so, until the harness or Shellstar is updated or you press **Try Chat Again** there.
 - **Copy Details** on that card copies the versions and the names of the messages that were not understood, never anything of the conversation, for a report.
 
 ### Launch options
 
-**Launch Options** in a project's details (**Project › Launch Options…**) takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
+**Launch Options**, under **Project Settings…** on a project's page (**Project › Launch Options…**), takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
 
 - Every word goes to the harness as it is. For Claude Code that could be `--permission-mode plan` or `--add-dir ~/Sites/shared`.
 - A few options are oMLX's own, and those go to oMLX instead: with Claude Code `--cross-session`, `--opus <model>`, `--sonnet <model>` and `--haiku <model>`, and with OpenClaw `--tools-profile <minimal|coding|messaging|full>`. To hand one of these words to the harness itself, write `--` first: everything after it is the harness's.
@@ -415,7 +434,7 @@ A harness that changes can change how it speaks, too:
 
 ### Instructions
 
-**Instructions**, on a project's page, is what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. The row says which file the project has and how long it is, `AGENTS.md · 15 lines`, and **Edit…** (or **Add…**, for a project without one) opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
+**Instructions**, under **Project Settings…** on a project's page, is what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. The row says which file the project has and how long it is, `AGENTS.md · 15 lines`, and a click on it opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/instructions-dark.png">
@@ -440,13 +459,13 @@ oMLX starts Claude Code with its own address, key and model in the environment. 
 - the project's `.claude/settings.json` and `.claude/settings.local.json`,
 - managed settings in `/Library/Application Support/ClaudeCode/managed-settings.json`.
 
-When one of them sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, an `ANTHROPIC_DEFAULT_…_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or a similar variable, the project's details list the file and the names it sets, with **Show in Finder** and **Open**. For a base URL they say whether it points at this Mac. So does the welcome screen for the files that apply to every project, and a bar over a Claude Code chat that starts while such a file is there. The chat starts either way; what to change is yours to decide. The files are read when the app starts or comes to the front and when you choose another project, and again only if they have changed.
+When one of them sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, an `ANTHROPIC_DEFAULT_…_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or a similar variable, the line under the project's field names the file and what it sets, with **Show in Finder**. For a base URL it says whether that points at this Mac. So does the welcome screen for the files that apply to every project, and a bar over a Claude Code chat that starts while such a file is there. The chat starts either way; what to change is yours to decide. The files are read when the app starts or comes to the front and when you choose another project, and again only if they have changed.
 
 ## Git, worktrees and your editor
 
 After the folder's path, the project's header shows the current branch and the number of uncommitted changes. A new folder counts as one change, whatever it holds. The count needs git from the Command Line Tools or Xcode. The window shows the branch alone without git. It does the same where a true count would mean running the repository's own filters (Git LFS, CRLF conversion and the like), and for a repository that belongs to another user.
 
-**Worktree…**, beside New Chat (⌥⌘N), starts a chat on a branch of its own. It asks for the name of a new branch and shows where the worktree will go. Then git makes the branch from the commit you are on and checks it out in a folder beside the repository:
+**In a New Worktree…**, in the branch's menu on a project's page (⌥⌘N), starts a chat on a branch of its own. What you wrote in the field goes with it. It asks for the name of a new branch and shows where the worktree will go. Then git makes the branch from the commit you are on and checks it out in a folder beside the repository:
 
 ```
 ~/Sites/shop                          the project
@@ -486,6 +505,7 @@ A chat in the window can have a browser beside it (⌥⌘B), in the Chat view an
 - **In the page, the keys are a browser's.** While the keyboard is in the page or its address, ⌘R loads it again, ⌘F finds words in it, and ⌘+, ⌘− and ⌘0 make it larger, smaller or its own size. Anywhere else these keys do what they always did.
 - **Point at Element.** Press the button beside the address, or choose **View › Point at Element** (⇧⌘C), and move over the page: the element under the pointer is outlined, with its role and name. Click the one you mean, and a line that describes it is typed into the chat's input, such as `[Browser: button "Sign In" [e7] · #signin · localhost:5173/login]`. Nothing is sent: add your own words, such as "this does nothing when I click it", and press Return. The agent can act on the ref in the line at once; in a tab other than the first it reads like `t2:e7`. Option-click also attaches a picture of the element, for a model that reads images. Esc or a right-click stops. The page sees none of this, and pointing does not take the browser from the agent. An `@` at the start of a word from the page becomes `＠`, so that Claude Code does not take it for a file.
 - **Page sizes.** The menu beside the address lays the page out at a device's size: Small Phone (375 × 667), Phone (390 × 844), Large Phone (430 × 932), Tablet (820 × 1180), Tablet, Landscape (1180 × 820), Laptop (1280 × 800) or Desktop (1440 × 900), a size of your own with **Custom Size…**, or the pane's own with **Fit to Pane**. A fixed size is shown whole: centred, drawn smaller when the pane is smaller and never larger, with its size and scale under it. **Rotate** swaps its width and height. The agent can do the same with `browser_resize` to check a phone layout, and hears from `browser_status` when the page is not at the pane's size. Only the width and the height change: the page still sees a Mac, with no touch.
+- **Open in Default Browser.** The button beside New Tab, or **View › Open in Default Browser**, opens the page you see in your own browser; in a narrow pane it is in **⋯**. The page here stays as it is. Your own browser has its own sign-ins, so a page you signed in to here may ask again there. Asked to open a page "in Safari", an agent on a small model often opens it here all the same: this button is the way then.
 - **Dev servers open beside the chat.** A page on your Mac that a program in the chat reaches for opens in the chat's browser instead of your default browser:
   - a link to it that you ⌘-click in the chat's terminal;
   - a page that a program opens the way it opens a web browser, such as `vite --open`, Create React App, Python's `webbrowser` or `gh`. The chat's `BROWSER` names a script of Shellstar's, which hands pages on your Mac to the chat's browser and anything else to your own browser;
@@ -505,7 +525,7 @@ A chat in the window can have a browser beside it (⌥⌘B), in the Chat view an
 - **Website Data**, in the same pane: **Manage…** lists what each project's browser keeps, by site, and **Remove** removes what you choose. A project whose folder is gone, such as a worktree you removed, is listed too and can be removed whole. **Remove All…** signs every project's browser out of every site. Nothing is removed on its own, and Safari and your other browsers keep theirs.
 - **Use Browser Tools Without Asking**, there too and off at first, starts new chats with the browser's tools allowed, so that Claude Code, Codex, Copilot CLI, Mistral Vibe, Qwen Code, Pi, Oh My Pi and Goose stop asking you before every step in the browser. It allows those tools and nothing else: the harness asks about everything else as it did. Chats that are already open keep asking, and a site beyond your Mac still asks in the pane.
 - **Open Dev Servers Beside the Chat**, on at first, is what sends a chat's dev servers to its browser. Turn it off, and their pages open in your default browser as before.
-- Each harness is told of the browser in its own words when the chat starts, for that chat alone: Claude Code, Codex, OpenCode, Copilot CLI, Qwen Code and Goose get MCP tools, as does Hermes Agent in the Chat view. Pi and Oh My Pi get the same tools from an extension of the app's, and Mistral Vibe a skill for the `shellstar-browser` command. Your own MCP servers go on working beside it. Only OpenClaw has no browser yet: its agent runs outside the chat, in OpenClaw's own gateway, and takes servers from its own settings alone. You can still open pages in the pane by typing an address. Goose passes no pictures on to a model it does not know, so its agent reads a page and cannot look at it. Should the browser's tools fail with words such as "Transport closed", start the chat again: most harnesses start them only once. Nothing is written into a harness's own settings, so a harness you start yourself in Terminal is as it always was. [What each harness is told](how-it-works.md#what-each-harness-is-told) has the words.
+- Each harness is told of the browser in its own words when the chat starts, for that chat alone: Claude Code, Codex, OpenCode, Copilot CLI, Qwen Code and Goose get MCP tools, as does Hermes Agent in the Chat view. Pi and Oh My Pi get the same tools from an extension of the app's, and Mistral Vibe a skill for the `shellstar-browser` command. Your own MCP servers go on working beside it. Only OpenClaw has no browser yet: its agent runs outside the chat, in OpenClaw's own gateway, and takes servers from its own settings alone. You can still open pages in the pane by typing an address. A subagent works in its chat's browser too, except in Copilot CLI, which does not give it the tools. Goose passes no pictures on to a model it does not know, so its agent reads a page and cannot look at it. Should the browser's tools fail with words such as "Transport closed", start the chat again: most harnesses start them only once. Nothing is written into a harness's own settings, so a harness you start yourself in Terminal is as it always was. [What each harness is told](how-it-works.md#what-each-harness-is-told) has the words.
 - **Hermes Agent** has the browser in the Chat view without more ado. In its terminal it learns of it only from a skill in its own folder, so it gets the browser there once you turn on **Settings › Browser for Agents › Browser Skill for Hermes Agent**. That puts one skill, `shellstar-browser`, in `~/.hermes/skills` (or in the active profile's), and turning it off removes it again; nothing else of Hermes's changes. Hermes lists the skill with its others and loads it when it needs a page, then opens pages with the `shellstar-browser` command. Its own browser tools still drive a browser you don't see: ask for "the browser beside the chat" if it reaches for those. Each Hermes chat gets a pass of its own, so two Hermes chats, in one project too, each drive their own pane. Hermes runs the commands of all its sessions in one gateway, outside the chats, so the app takes a pass only from a command that gateway runs. What it cannot keep out: another session of the same Hermes gateway, also one Shellstar did not start, can read a chat's script and use that chat's browser while the chat runs. A conversation that a later chat goes on with (Continue, Resume) keeps the earlier chat's way to the browser, which has gone with it, and Hermes uses its own browser tools there. [Hermes Agent](how-it-works.md#hermes-agent) in How it works says why.
 - The tools are `browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_wait`, `browser_console`, `browser_network`, `browser_resize`, `browser_tabs`, `browser_clear_data` and thirteen more. Every tool that works in a page takes a `tab`, so the agent can read one tab while it works in another. [The browser for agents](how-it-works.md#the-browser-for-agents) in How it works lists them all. Only chats in the window get the browser: one in Terminal.app or from the Terminal menu does not.
 
@@ -534,7 +554,7 @@ At the top the window says how many things there are to look at, or that everyth
   - **Tool calls work.** The model gets one short request with a single test tool and a fixed prompt that asks it to call the tool, sent the way the project's harness asks: Anthropic's Messages API for Claude Code, OpenAI's Responses API for Codex, chat completions for most others. It passes when the engine reads the model's call as a tool call. A call that comes back as text is the usual reason a harness seems to do nothing: it sees no call, so it runs no command and edits no file. The test goes only to a model that is loaded already; otherwise the row offers **Load and Test**, or **Test** on an engine that says nothing of loading.
   - **The window.** The context window the harness is told the model holds, against the one the engine gives it. The row shows only where both are known ([How it works](how-it-works.md#check-setup) says where). Told a larger window, a harness keeps sending the whole chat until a request no longer fits, and long chats fail instead of compacting; told a smaller one, it compacts early. When the project's launch options set Codex's window, **Use 256K**, with the model's own window, puts it right there. Codex's own `config.toml` is not changed.
   - **Fits in memory.** The model's memory against the engine's limit and the Mac's, with what is free. The cache a chat builds up grows with it and is not counted: no engine says enough to estimate it.
-- **Harnesses.** The project's harness and its version, with **Update…** when a newer one is out, and any other installed harness that has an update. Settings files that can send chats elsewhere or change their window: Claude Code's `env` blocks, as in the project's details, Codex's `~/.codex/config.toml` and the project's `.codex/config.toml`, and OpenCode's `opencode.json`, yours and the project's. Only the names of their keys are read, never a value. Each gets **Show in Finder** and **Open**; the app never edits them.
+- **Harnesses.** The project's harness and its version, with **Update…** when a newer one is out, and any other installed harness that has an update. Settings files that can send chats elsewhere or change their window: Claude Code's `env` blocks, as on the project's page, Codex's `~/.codex/config.toml` and the project's `.codex/config.toml`, and OpenCode's `opencode.json`, yours and the project's. Only the names of their keys are read, never a value. Each gets **Show in Finder** and **Open**; the app never edits them.
 - **This Mac.** Memory pressure as macOS says it, and, once a chat with Block Internet has started in this run of the app, whether its sandbox held. The sandbox of Keep to This Folder is tried here, in throwaway folders.
 
 Check Setup changes only what is the app's own: it loads a model when you ask, runs a harness's update after asking in the main window, and sets a project's launch options. The test sends nothing of yours, and the window keeps only its verdicts, while it is open.
@@ -555,14 +575,12 @@ Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi, Goose, Mistral Vibe, Copi
 
 ### Asking from a project
 
-A project's rows can open the window already set up for a question. Each opens it with the **Quick** tier and one repeat:
+**Compare**, at the foot of a project's panel of harness, model and engine, opens the window already set up for a question, with the **Quick** tier and one repeat:
 
-- **Harness** row:
-  - **Compare Harnesses on *model*…** runs every harness that can on the project's model.
-  - **Compare Models for *harness*…** runs the project's harness on its model and on up to two more that it can use, your favourites first, then those nearest in size. It is there when the project's harness is one the benchmark runs.
-- **Model** row: **Which Harness Suits *model*?…** asks the same as Compare Harnesses.
+- **Harnesses on *model*…** runs every harness that can on the project's model.
+- **Models for *harness*…** runs the project's harness on its model and on up to two more that it can use, your favourites first, then those nearest in size. It is there when the project's harness is one the benchmark runs.
 
-When a result names a best harness, as Likely or Clear, **Use *harness* for *project*** beside that sentence makes it the project's harness, as the Harness row does.
+When a result names a best harness, as Likely or Clear, **Use *harness* for *project*** beside that sentence makes it the project's harness, as choosing it on the project's page does.
 
 ### Choosing what runs
 

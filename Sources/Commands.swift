@@ -10,7 +10,7 @@ enum Command: Int, CaseIterable {
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
     case updateHarness, launchOptions, worktreeChat
     case newTab, reopenTab, previousTab, nextTab
-    case chatView, nextNeeding
+    case chatView, nextNeeding, runCheck
     case findNext, findPrevious
     case looseChat, goOn
     case commit, mergeBack, removeWorktree
@@ -53,6 +53,7 @@ enum Command: Int, CaseIterable {
         // Named after the other mode: the one the chat shown would move to. See `PickerState.title`.
         case .chatView: "Show in Chat View"
         case .nextNeeding: "Next Chat Needing You"
+        case .runCheck: "Run Check"
         case .looseChat: "New Chat Without a Project"
         case .goOn: GoOnButton.title
         case .commit: "Commit…"
@@ -104,7 +105,7 @@ enum Command: Int, CaseIterable {
         // Beside the Return that sends it.
         case .sendLater: ("\r", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree, .runLater: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck, .runLater: nil
         }
     }
 }
@@ -332,6 +333,11 @@ enum MainMenu {
         let clear = view.addItem(withTitle: BrowserDataMenu.title, action: #selector(BrowserDataMenu.clear(_:)), keyEquivalent: "")
         clear.target = clearing
         clear.representedObject = clearing
+        // The page the pane shows, in the person's own browser.
+        let outside = BrowserOutsideMenu(state: browser)
+        let leaving = view.addItem(withTitle: BrowserOutside.title, action: #selector(BrowserOutsideMenu.openOutside(_:)), keyEquivalent: "")
+        leaving.target = outside
+        leaving.representedObject = outside
         // The chat's connections, in the browser's place.
         let networking = NetworkMenu(state: browser)
         let network = view.addItem(withTitle: "Show Network", action: #selector(NetworkMenu.toggleNetwork(_:)), keyEquivalent: "")
@@ -359,6 +365,8 @@ enum MainMenu {
         add(.sendLater, to: chat)
         chat.addItem(.separator())
         add(.commit, .mergeBack, .removeWorktree, to: chat)
+        chat.addItem(.separator())
+        add(.runCheck, to: chat)
         chat.addItem(.separator())
         add(.goOn, to: chat)
 

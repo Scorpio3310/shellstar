@@ -10,6 +10,17 @@ struct ChatComposer: View {
     @Bindable var conversation: ChatSessionController
     /// A notice stands over the composer: the one about the model's context, on the composer itself, waits for it.
     var noticed = false
+    /// On a project's page, where the harness and the engine are chosen in the foot too, and Return begins the chat. Nil
+    /// in a chat.
+    var page: ProjectField?
+    /// It stands at the top, on a project's page and in a chat that has no message yet: an empty field is taller, and its
+    /// lists hang down from it.
+    var high = false
+    @Environment(\.chatFoot) private var foot
+    /// Where the composer ends, in the window's content.
+    @State private var bottom: CGFloat = 0
+    /// For a list that hangs down from it.
+    private var room: CGFloat { high ? foot.map { $0 - bottom - 8 - 12 } ?? .infinity : .infinity }
     @FocusState private var focused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.chatType) private var type
@@ -94,13 +105,15 @@ struct ChatComposer: View {
             // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
             // taken out.
             if !conversation.queued.isEmpty { queue }
-            if !noticed { ChatContextNote(state: state, chat: chat, conversation: conversation) }
+            if !noticed, page == nil { ChatContextNote(state: state, chat: chat, conversation: conversation) }
             ChatAttachmentTray(conversation: conversation)
             TextField("Message", text: $conversation.draft, prompt: Text(hint).foregroundStyle(ChatInk.secondary), axis: .vertical)
                 .textFieldStyle(.plain)
                 // As large as the bubble it becomes.
                 .font(.system(size: type.words))
-                .lineLimit(1 ... 10)
+                .lineLimit((high ? ProjectField.lines : 1) ... 10)
+                // As wide as the column, whatever the hint says: the hint is chosen by this width.
+                .frame(maxWidth: .infinity, alignment: .leading)
                 // In steps, so that a column that is dragged wider does not make the composer again for each point.
                 .onGeometryChange(for: CGFloat.self) { ($0.size.width / 8).rounded(.down) * 8 } action: { fieldWidth = $0 }
                 .focused($focused)
@@ -156,6 +169,12 @@ struct ChatComposer: View {
                 .onKeyPress(.escape, phases: .down) { _ in
                     if panel != nil { panel = nil; return .handled }
                     if self.menu != nil || self.mentions != nil { closedAt = conversation.draft; return .handled }
+                    // On a project's page it gives the keyboard back to the list of projects.
+                    if page != nil {
+                        guard !ChatComposerKeys.composing() else { return .ignored }
+                        focused = false
+                        return .handled
+                    }
                     // A message written again is left as it was, as the banner's Cancel leaves it.
                     if conversation.editing != nil { conversation.cancelEdit(); return .handled }
                     guard ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.held != nil,
@@ -171,39 +190,48 @@ struct ChatComposer: View {
                     returnKey()
                 }
                 .accessibilityLabel("Message to \(chat.harness.name)")
-            ChatComposerFoot(state: state, chat: chat, conversation: conversation,
-                             mode: conversation.capabilities.modes ? conversation.permissionMode : nil,
-                             running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
-                             // A command does what it does at once, also while a turn runs.
-                             sending: conversation.sending.map { commands ? .send : $0 },
-                             later: state.canRunLater(chat), attach: attach, send: enter, runLater: { state.runLater(chat) })
-                .equatable()
+            if let page {
+                ProjectFieldFoot(state: state, chat: chat, conversation: conversation, field: page, attach: attach, send: enter)
+            } else {
+                ChatComposerFoot(state: state, chat: chat, conversation: conversation,
+                                 mode: conversation.capabilities.modes ? conversation.permissionMode : nil,
+                                 running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
+                                 // A command does what it does at once, also while a turn runs.
+                                 sending: conversation.sending.map { commands ? .send : $0 },
+                                 later: state.canRunLater(chat), attach: attach, send: enter, runLater: { state.runLater(chat) })
+                    .equatable()
+            }
         }
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 9)
         // Lifted off the conversation as the popovers over it are; its edge darker where the keys go.
         .chatLifted(radius: ChatRadius.composer,
                     edge: contrast == .increased || focused ? Color.primary.opacity(contrast == .increased ? (focused ? 0.75 : 0.5) : 0.2) : nil)
-        // The `/` menu and the panels hang over the composer, left-aligned with it.
-        .overlay(alignment: .topLeading) {
+        // The `/` menu and the panels hang over the composer, left-aligned with it; under one that stands at
+        // the top.
+        .overlay(alignment: high ? .bottomLeading : .topLeading) {
             Group {
                 if let panel {
                     ChatPanelView(panel: panel, state: state, chat: chat, conversation: conversation,
                                   insert: { conversation.draft = $0; focused = true }, close: { self.panel = nil; focused = true })
                 } else if let mentions {
-                    ChatMentionMenuView(menu: mentions, chosen: chosen, loading: files == nil && ChatFileIndex.of(cached: chat.folder) == nil,
+                    ChatMentionMenuView(menu: mentions, chosen: chosen, loading: files == nil && ChatFileIndex.of(cached: chat.folder) == nil, room: room,
                                         hover: { chosen = $0 }) { mention($0) }
                 } else if let menu {
-                    ChatSlashMenuView(menu: menu, selected: chosen, hover: { chosen = $0 }, choose: { index in
+                    ChatSlashMenuView(menu: menu, none: page == nil ? nil : "\(chat.harness.name) says its commands once it runs. Return sends this as it is.", selected: chosen, room: room, hover: { chosen = $0 }, choose: { index in
                         guard let row = row(index, of: menu) else { return }
                         if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
                     })
                 }
             }
-            .alignmentGuide(.top) { $0[.bottom] + 8 }
+            // Off the composer's edge by 8 points. Only the guide that is asked for is another: each would move the other.
+            .alignmentGuide(high ? .bottom : .top) { high ? -8 : $0.height + 8 }
         }
-        .defaultFocus($focused, true)
+        .zIndex(high ? 1 : 0)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom = $0 }
+        .defaultFocus($focused, page == nil)
         .onAppear {
-            focused = true
+            // A page comes into view also while one goes through the projects with the arrow keys, which stay in the list.
+            if page == nil || state.drafts.passing != chat.folder { focused = true }
             // A composer shown again with an @ being typed reads the files it lists.
             if mentions != nil { readFiles() }
         }
@@ -293,34 +321,57 @@ struct ChatComposer: View {
 
     /// Does what a command is for: the app's panel, the move to the terminal, or the harness's own (`ChatEngine.run`).
     private func perform(_ command: ChatCommand, arguments: String) {
+        closedAt = nil
+        // On a project's page the chat begins with it, and does it then.
+        if let page {
+            conversation.draft = command.line(arguments)
+            return page.begin()
+        }
+        Self.perform(command, arguments: arguments, state: state, chat: chat, conversation: conversation) { panel = $0 }
+    }
+    private static func perform(_ command: ChatCommand, arguments: String, state: PickerState, chat: OpenChat,
+                                conversation: ChatSessionController, open: (ChatPanel) -> Void) {
         let words = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         conversation.draft = ""
-        closedAt = nil
+        func act(_ work: @escaping @MainActor () async throws -> Void) { Self.act(command, words, conversation, work) }
         switch command.kind {
         case .app(let opened):
             switch opened {
             case .model where !words.isEmpty:
-                act(command, words) { try await conversation.setModel(words) }
+                act { try await conversation.setModel(words) }
             case .rename where !words.isEmpty:
-                act(command, words) { try await conversation.rename(words) }
+                act { try await conversation.rename(words) }
             case .review where !words.isEmpty:
-                act(command, words) { try await conversation.review(ChatReviewPanel.target(.custom, words)) }
+                act { try await conversation.review(ChatReviewPanel.target(.custom, words)) }
             default:
-                panel = opened
+                open(opened)
             }
         case .terminal:
             Task { await Self.typeInTerminal(command.line(words), state: state, chat: chat) }
         // Compact with nothing after it goes the way the context's popover compacts (`ChatSessionController.compact`).
         case .engine where command.name == "compact" && words.isEmpty && conversation.compacts:
-            act(command, words) { try await conversation.compact() }
+            act { try await conversation.compact() }
         case .engine, .prompt, .skill:
-            act(command, words) { try await conversation.run(command, arguments: words) }
+            act { try await conversation.run(command, arguments: words) }
         }
+    }
+
+    /// Sends what the composer of a chat holds, as Return in it does: a chat begun on its project's page, whose own
+    /// composer is not on screen yet. With nothing in it the chat waits for its first message.
+    static func send(state: PickerState, chat: OpenChat) {
+        guard let conversation = chat.conversation else { return }
+        if conversation.attachments.isEmpty, let typed = ChatSlashMenu.split(conversation.draft),
+           let command = conversation.commands.first(where: { $0.named(typed.name) }) {
+            perform(command, arguments: typed.arguments, state: state, chat: chat, conversation: conversation) { conversation.requestedPanel = $0 }
+            return
+        }
+        Task { await conversation.asked { try await conversation.enter() } }
     }
 
     /// Runs what a command does. What fails goes back into the field, before what is written there since, and the line
     /// under the chat says why.
-    private func act(_ command: ChatCommand, _ words: String, _ work: @escaping @MainActor () async throws -> Void) {
+    private static func act(_ command: ChatCommand, _ words: String, _ conversation: ChatSessionController,
+                            _ work: @escaping @MainActor () async throws -> Void) {
         Task {
             if await !conversation.asked(work) {
                 conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -358,6 +409,7 @@ struct ChatComposer: View {
             Task { if await ChatAdding.done(conversation) { enter() } }
             return
         }
+        if let page { return page.begin() }
         if conversation.attachments.isEmpty, let typed = ChatSlashMenu.split(conversation.draft),
            let command = conversation.commands.first(where: { $0.named(typed.name) }) {
             perform(command, arguments: typed.arguments)

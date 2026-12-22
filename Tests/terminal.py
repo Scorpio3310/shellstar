@@ -36,6 +36,20 @@ subprocess.run([HELPER, "--version"], stdin=subprocess.DEVNULL, stdout=subproces
 ANSI = re.compile(rb"\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\a]*\a)")
 # One menu frame as the script draws it: cursor home, the lines, erase to the end of the screen.
 FRAME = re.compile(rb"\x1b\[H((?:(?!\x1b\[H).)*?)\x1b\[J", re.S)
+
+
+def own_address():
+    """An address this Mac has in a network, or None. Nothing is sent: a datagram socket only looks up its way."""
+    import socket   # a name that this file has for something else further down
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as way:
+        try:
+            way.connect(("192.0.2.1", 9))
+            found = way.getsockname()[0]
+        except OSError:
+            return None
+    return None if found.startswith("127.") or found == "0.0.0.0" else found
+
+
 def executable(path, text):
     path.write_text("#!/bin/bash\n" + text)
     path.chmod(0o700)
@@ -1241,8 +1255,11 @@ else:
         print("SKIPPED  No Python 3.11 or newer here to run a stand-in for omlx-cli with")
     # A cloud provider that the person's shell files choose for Claude Code would win over the engine's address.
     clouds = {name: "1" for name in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_GATEWAY")}
+    address = own_address()
+    if address:
+        (root/"fixture").write_text(json.dumps({"server": {"host": address, "port": 99999}}))
     for way in ("terminal", "window", "pipes"):
-        given = dict(clouds, AWS_PROFILE="work", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        given = dict(clouds, AWS_PROFILE="work", SHELLSTAR_OMLX_CLI=str(root/"probe"), HTTP_PROXY="http://127.0.0.1:1", NO_PROXY="intranet")
         if way == "pipes":
             said = subprocess.run([str(script), "--native", "new", str(one), "Qwen4", "claude"], cwd=temp, input="", capture_output=True, text=True,
                                   env=dict(env, **given, SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="--piped"))
@@ -1258,7 +1275,13 @@ else:
         found = json.loads((root/"probed").read_text())["environment"]
         (root/"probed").unlink()
         assert not set(clouds) & set(found) and found["AWS_PROFILE"] == "work", (way, set(clouds) & set(found))
+        # The app watches no traffic here, so a proxy from the shell files stays, and what is on this Mac is reached around it.
+        around = ["intranet", "localhost", ".localhost", "127.0.0.1", "0.0.0.0", "::1"] + ([address] if address else [])
+        assert found["HTTP_PROXY"] == "http://127.0.0.1:1" and "HTTPS_PROXY" not in found, way
+        assert found["NO_PROXY"].split(",") == around and found["no_proxy"] == found["NO_PROXY"], (way, found["NO_PROXY"], found["no_proxy"])
+    (root/"fixture").write_text('{"server":{"port":99999}}')
     print("PASS  A cloud provider in the person's shell files doesn't take Claude Code away from the engine, and their other variables stay")
+    print("PASS  Nor does a proxy there take a harness away from this Mac, in the terminal, the window and on pipes" + (", with oMLX at the Mac's own address in a network" if address else ""))
 
     # Block Internet and Quiet for new chats are the window's to give. The menu starts none that is to be blocked without
     # a yes, and says that Quiet is left out.

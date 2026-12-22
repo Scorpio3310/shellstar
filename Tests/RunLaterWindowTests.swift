@@ -121,6 +121,28 @@ extension Tests {
             terminals.close(lost)
         }
 
+        // From the project's page, whose field holds a chat that is in no list yet.
+        picker.select(Project(path: folder.path))
+        picker.settleDraft()
+        guard let page = picker.draft, let field = page.conversation else { return check(false, "The project's page has a field") }
+        check(!picker.enabled(.sendLater), "With nothing written on the page there is nothing for the list")
+        field.draft = "Write the changelog"
+        check(picker.enabled(.sendLater), "What is written there can go on the list")
+        picker.perform(.sendLater)
+        check(picker.later.list.tasks.last?.message == "Write the changelog" && picker.later.list.tasks.last?.folder == folder.path && field.draft.isEmpty
+              && picker.draft === page && !terminals.chats.contains { $0 === page }, "It does, the field is empty again, and no chat began")
+        if let last = picker.later.list.tasks.last { picker.later.remove(last.id) }
+
+        // The list is of every project, so it opens with none selected, and asks for no folder.
+        picker.show(.projects)
+        terminals.show(nil)
+        let kept = picker.path
+        picker.path = ""
+        let asked = ScreenGuard.noting { picker.perform(.runLater) }
+        check(asked.isEmpty && picker.screen == .later, "File › Run Later… opens the list also with no project selected: \(asked)")
+        picker.show(.projects)
+        picker.path = kept
+
         // A quit, and one that did not come to it.
         picker.look(later: 2)
         _ = await until { picker.later.starting == 2 }

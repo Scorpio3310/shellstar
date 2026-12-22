@@ -1,0 +1,568 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Synchronization
+
+/// A project's page: the panel of harness, model and engine, the one line under the field, the chat that is written there
+/// before it begins, and the list of chats. SHELLSTAR_TEST_ONLY=page runs these alone, and SHELLSTAR_RENDER_ONLY=page draws
+/// the page in its states.
+extension Tests {
+    static func projectPage(_ root: URL) async throws {
+        pageRuns()
+        try pageWords()
+        try pageKept(root)
+        pageRoom()
+        try await pageDrafts(root)
+        try await pageWaits(root)
+        try await pageKeys(root)
+        try await pageWorktree(root)
+        try await pageTerminal(root)
+        try await pageLoose(root)
+        try await pageChats(root)
+    }
+
+    private static func soon(_ limit: Duration = .seconds(20), _ done: () async -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while await !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    // MARK: The panel
+
+    private static func model(_ id: String, _ limit: Int?, loaded: Bool = false, remote: String? = nil, blocked: String? = nil) -> Model {
+        Model(id: id, alias: "", loaded: loaded, loading: false, favorite: false, limit: limit.map { $0 * 1024 }, reason: blocked ?? "", blocked: blocked != nil,
+              estimated: false, remote: remote)
+    }
+
+    private static func pageRuns() {
+        var known = Harness.known
+        for index in known.indices { known[index].installed = !["goose", "omp"].contains(known[index].id) }
+        known[known.firstIndex { $0.id == "openclaw" }!].unavailable = "OpenClaw needs its gateway."
+        var catalog = Catalog(state: .ready)
+        catalog.models = [model("Qwen4-35B-A3B-oQ6e-mtp", 1024, loaded: true), model("Qwen3-4B", 32, blocked: "Requires 48K"), model("kimi-k3:cloud", 256, remote: "ollama.com")]
+        let claude = ProjectRuns(harnesses: known, chosen: "claude", used: ["pi"], model: catalog.models[0], catalog: catalog, engine: "oMLX")
+        check(claude.harnesses.map(\.title) == ["Used Here", "Others", "Not Installed", "Not Available on oMLX"]
+              && claude.harnesses[0].rows.map(\.id) == ["claude", "pi"] && claude.harnesses[0].rows[0].chosen,
+              "The harnesses used in the project come first, then the others, then what is not installed or can't run on the engine")
+        check(claude.harnesses.flatMap(\.rows).count == known.count, "and none is left out")
+        let goose = claude.harnesses[2].rows.first { $0.id == "goose" }
+        check(goose?.installs == true && goose?.refusal == nil && goose?.grey == true && goose?.note == "Install…", "One that is not installed is grey and can be chosen: that shows how it is installed")
+        check(claude.harnesses[3].rows.first?.refusal == "OpenClaw needs its gateway.", "One the engine can't set up says why")
+        check(claude.models[1].refusal == "Claude Code needs 48K, Qwen3-4B has 32K" && claude.models[1].note == "32K, Claude Code needs 48K" && claude.models[0].note == "1M",
+              "A model that is too small for the harness is grey and says who needs what")
+        check(claude.models[2].cloud && claude.models[2].note == "in the cloud" && !claude.models[2].loaded, "A model in the cloud says so in the list")
+
+        catalog.models[0].traits.vision = false
+        let blind = ProjectRuns(harnesses: known, chosen: "claude", used: [], model: catalog.models[0], catalog: catalog, engine: "oMLX")
+        check(blind.models[0].blind && blind.models[0].about.contains("Can't see pictures") && !claude.models[0].blind, "A model that can't see pictures has the sign for it")
+        catalog.models[1].blocked = false
+        let pi = ProjectRuns(harnesses: known, chosen: "pi", used: [], model: catalog.models[1], catalog: catalog, engine: "oMLX")
+        let rows = pi.harnesses.flatMap(\.rows)
+        check(rows.first { $0.id == "hermes" }?.note == "needs 64K" && rows.first { $0.id == "hermes" }?.refusal?.contains("Qwen3-4B has 32K") == true
+              && rows.first { $0.id == "codex" }?.refusal == nil && rows.first { $0.id == "pi" }?.refusal == nil,
+              "Beside a small model a harness that needs more is grey, with the reason")
+        check(pi.harnesses[0].title == "Harness", "With one harness used, the list needs no heading for it")
+
+        // The arrow keys.
+        let start = claude.moved(nil)
+        check(start == .init(column: 0, id: "claude"), "The arrows begin at the harness that is chosen")
+        check(claude.moved(start, down: 1)?.id == "pi" && claude.moved(start, down: -1) == start, "They go to the next row and stop at the end")
+        check(claude.moved(start, across: 1) == .init(column: 1, id: "Qwen4-35B-A3B-oQ6e-mtp") && claude.moved(claude.moved(start, across: 1), down: 1)?.id == "kimi-k3:cloud",
+              "Across to the model that is chosen, and past one that can't be")
+        check(claude.moved(.init(column: 1, id: "gone"), down: 1)?.id == "Qwen4-35B-A3B-oQ6e-mtp", "A row that has gone meanwhile leads back to the chosen one")
+
+        let ids = ["Qwen4-35B-A3B-oQ6e-mtp", "Qwen3-4B", "mlx-community/gpt-oss-20b-MXFP4", "Nemotron-3-Nano-30B", "llama3.3"]
+        check(ProjectRuns.short(ids[0], among: ids) == "Qwen4-35B" && ProjectRuns.short(ids[2], among: ids) == "gpt-oss-20b"
+              && ProjectRuns.short(ids[1], among: ids) == "Qwen3-4B" && ProjectRuns.short(ids[4], among: ids) == "llama3.3",
+              "The field has a model's name as far as its size")
+        check(ProjectRuns.short(ids[0], among: ids + ["Qwen4-35B-A3B-Dflash2"]) == ids[0], "and the whole name where another build of it is there")
+        check(ProjectRuns.short("Mixtral-8x7Bold", among: []) == "Mixtral-8x7Bold", "A B that goes on in a word is no size")
+    }
+
+    // MARK: The line under the field
+
+    private static func pageWords() throws {
+        let store = Store(fm.temporaryDirectory.appendingPathComponent("shellstar-page-words-" + UUID().uuidString))
+        scratch.append(store.dir)
+        let folder = store.dir.appendingPathComponent("shop")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        var services = inert
+        services.harnesses = { _, _ in nil }
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
+        state.projects = [Project(path: folder.path)]
+        state.path = folder.path
+        func word(_ catalog: Catalog.State, _ models: [Model] = [], chosen: String = "") -> ProjectWord {
+            var list = Catalog(state: catalog, engine: "oMLX")
+            list.models = models
+            state.catalog = list
+            state.saved[folder.path] = chosen
+            return ProjectWord.of(state)
+        }
+        let big = model("big-30B", 256, loaded: true), cold = model("cold-30B", 256), small = model("small-4B", 32, blocked: "Requires 48K"), far = model("far:cloud", 256, remote: "ollama.com")
+        let stopped = word(.offline, [], chosen: "big-30B")
+        check(stopped.text == "oMLX is stopped" && stopped.act == .start && stopped.tone == .warning, "A stopped engine comes first, with Start")
+        check(word(.empty).act == .source && word(.empty).tone == .warning, "Then that there is no model, with the way to one")
+        let none = word(.ready, [big])
+        check(none.text == "Choose a model first" && none.act == .choose, "Then that none is chosen")
+        check(word(.ready, [big], chosen: "gone").text == "gone is not on oMLX any more", "or that the chosen one is gone")
+        let tight = word(.ready, [big, small], chosen: "small-4B")
+        check(tight.text == "Claude Code needs 48K, small-4B has 32K" && tight.act == .choose && tight.tone == .warning, "One that is too small says who needs what")
+        let cloud = word(.ready, [big, far], chosen: "far:cloud")
+        check(cloud.text == "In the cloud: what you write leaves this Mac" && cloud.tone == .quiet && cloud.button == nil, "A model in the cloud is said each time, and not as a warning")
+        let asleep = word(.ready, [big, cold], chosen: "cold-30B")
+        check(asleep.text.hasPrefix("Loads first") && asleep.act == .load && asleep.sign == .asleep, "One that is not loaded says that it loads first, with Load Now")
+        let ready = word(.ready, [big], chosen: "big-30B")
+        check(ready.text == "Loaded" && ready.sign == .ready && ready.button == nil && ready.tone == .quiet, "And one that is loaded says no more than that")
+        check(HarnessNote.unfollowed("9.9").lowered == "opens in the terminal: the Chat view can't follow 9.9", "What is said of a harness goes on after its name")
+        check(PickerState.seconds(18) == "20 s" && PickerState.seconds(200) == "3 min", "A wait is said in steps of five seconds, or in minutes")
+    }
+
+    private static func pageRoom() {
+        func room(_ width: CGFloat) -> ProjectFieldFoot.Room { .of(width, runs: 240, mode: 110, symbol: 42, branch: 70) }
+        check(room(700) == .whole && room(480) == .short && room(380) == .least, "In a narrow field the mode gives up its name first, then the engine its own")
+        check(ChatSlashMenuView.tall(900, in: .infinity) == ChatSlashMenuView.tallest && ChatSlashMenuView.tall(100, in: .infinity) == 100
+              && ChatSlashMenuView.tall(900, in: 270) == 238 && ChatSlashMenuView.tall(900, in: 40) == 90, "A list that hangs down from the field ends with the page, and shows three rows at least")
+        let ages: [(TimeInterval, String)] = [(30, "now"), (240, "4 min"), (10_800, "3 h"), (172_800, "2 d"), (3_456_000, "5 wk"), (69_120_000, "2 y")]
+        for (ago, words) in ages {
+            check(ProjectAge.words(now.addingTimeInterval(-ago), now: now) == words, "How long ago a chat was used is a number and a word: \(words)")
+        }
+        check(ProjectAge.words(now.addingTimeInterval(60), now: now) == "now", "and never below nothing")
+    }
+
+    // MARK: Kept across a quit
+
+    private static func pageKept(_ root: URL) throws {
+        let store = Store(root.appendingPathComponent("page-kept"))
+        let words = KeptComposer.Message(text: "Round the total", files: [.init(path: "/tmp/notes.md")])
+        func kept(_ folder: String, _ message: KeptComposer.Message) throws -> KeptDraft {
+            // Written as the app writes it, since a composer is only made from a conversation.
+            let data = try JSONEncoder().encode(["folder": folder]), draft = try JSONEncoder().encode(message)
+            let text = String(decoding: data, as: UTF8.self).dropLast() + #","composer":{"draft":"# + String(decoding: draft, as: UTF8.self) + #","queued":[]}}"#
+            return try JSONDecoder().decode(KeptDraft.self, from: Data(text.utf8))
+        }
+        let one = try kept("/tmp/shop", words)
+        try store.keep(drafts: [one])
+        check(store.drafts() == [one], "What is written on a project's page is kept and read again")
+        check((try? store.keep(drafts: [kept("relative", words)])) == nil && store.drafts() == [one], "A folder that is no whole path is not written")
+        try store.setRestoresChats(false)
+        check(store.drafts().isEmpty, "Turned off with the chats from last time, it is gone with them")
+        try store.keep(drafts: [])
+        try Data("not a list".utf8).write(to: store.file(Store.drafts))
+        check(store.drafts().isEmpty, "A file that can't be read counts as nothing")
+    }
+
+    // MARK: The chat that has not begun
+
+    @MainActor private final class PageMac {
+        let state: PickerState, root: URL
+        var engines: [FakeChatEngine] = []
+        let answers: Shared<Catalog.State>
+        let repositories = Shared<Set<String>>([])
+        let started = Shared(0)
+
+        init(_ root: URL, _ name: String, projects: [String], catalog: Catalog.State = .ready, surface: ChatSurface = .chat) async throws {
+            self.root = root.appendingPathComponent(name)
+            for project in projects { try fm.createDirectory(at: self.root.appendingPathComponent(project), withIntermediateDirectories: true) }
+            var setup = ChatSetup()
+            setup.script = { "/usr/bin/false" }
+            setup.shell = ChatShell(path: "/bin/sh", flags: [])
+            setup.release = "1.0.0"
+            setup.environment = ["HOME": self.root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
+            setup.browser = { nil }
+            setup.hooks = { nil }
+            setup.network = { nil }
+            var services = inert
+            let repositories = repositories
+            services.repository = { repositories.get().contains($0) ? Repository(branch: "main") : nil }
+            services.harnesses = { _, _ in Harness.known }
+            services.worktree = { plan in try? fm.createDirectory(atPath: plan.project, withIntermediateDirectories: true); return nil }
+            services.plan = { path, branch in WorktreePlan(source: path, folder: path + "-" + branch, project: path + "-" + branch, branch: branch) }
+            let answers = Shared(catalog)
+            self.answers = answers
+            let answer: @Sendable (String) -> Catalog = { tool in
+                answers.get() == .ready ? (try? Catalog.parse(list, tool: tool, settings: LocalSettings(), defaultID: large)) ?? Catalog(state: .invalid) : Catalog(state: answers.get())
+            }
+            let store = Store(self.root.appendingPathComponent("settings"))
+            for (index, project) in projects.enumerated() {
+                try store.record(self.root.appendingPathComponent(project).path, time: 1000 - index, limit: 20)
+                try store.assign(self.root.appendingPathComponent(project).path, model: large)
+            }
+            state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, tool in answer(tool) }, services: services, setup: setup)
+            state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+            state.optionHeld = { false }
+            state.reload()
+            state.catalog = answer(Harness.standard)
+            state.setNewChats(surface)
+            await state.settled()
+            await state.survey()
+            state.terminals.chatMode.engine = { [weak self] chat, _ in
+                let made = FakeChatEngine(harness: chat.tool)
+                self?.engines.append(made)
+                return made
+            }
+        }
+        func path(_ project: String) -> String { root.appendingPathComponent(project).path }
+        /// Shows a project's page, as a click on it does.
+        func open(_ project: String) {
+            state.select(state.projects.first { $0.path == path(project) }!)
+            state.settleDraft()
+        }
+        var words: String { get { state.draft?.conversation?.draft ?? "" } set { state.draft?.conversation?.draft = newValue } }
+        func end() async {
+            state.terminals.endAll()
+            _ = await soon { !self.state.terminals.busy }
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await soon { !self.state.terminals.busy }
+        }
+    }
+
+    private static func pageDrafts(_ root: URL) async throws {
+        let mac = try await PageMac(root, "page-drafts", projects: ["shop", "site"]), state = mac.state
+        mac.open("shop")
+        let first = state.draft
+        check(first?.conversation?.fresh == true && first?.tool == "claude" && first?.model == large && state.terminals.chats.isEmpty && mac.engines.isEmpty,
+              "A project's page has a chat to write in, which is in no list and runs nothing")
+        state.settleDraft()
+        check(state.draft === first, "It stays the same chat while the project's choices do")
+        check(first?.conversation?.commands.contains { if case .app = $0.kind { true } else { $0.kind == .terminal } } == false,
+              "Its / menu has no panel of a conversation and nothing that needs the terminal")
+        mac.words = "Round the total"
+        first?.conversation?.attachments = [ChatAttachment(path: "/tmp/notes.md", kind: .file)]
+        try await first?.conversation?.setPermission(.plan)
+        state.pickModel(medium)
+        await state.settled()
+        state.settleDraft()
+        check(state.draft !== first && state.draft?.model == medium && mac.words == "Round the total" && state.draft?.conversation?.attachments.count == 1
+              && state.draft?.conversation?.permission == .plan && first?.conversation?.draft.isEmpty == true,
+              "Another model makes the chat again, and the words, the files and the mode go with it")
+        state.pickHarness("codex")
+        await state.settled()
+        state.settleDraft()
+        check(state.draft?.tool == "codex" && mac.words == "Round the total" && state.draft?.conversation?.permission == ChatSessionController.standard("codex"),
+              "Another harness keeps the words, and has its own mode")
+        mac.open("site")
+        check(mac.words.isEmpty, "Another project has a field of its own")
+        mac.words = "Fix the header"
+        mac.open("shop")
+        check(mac.words == "Round the total", "and each keeps what was written in it")
+
+        // Return.
+        let draft = state.draft!, conversation = draft.conversation!
+        conversation.attachments = []
+        state.begin(draft)
+        await state.settled()
+        check(state.terminals.shown === draft && draft.conversation === conversation && conversation.page == nil, "Return puts that same chat into the window")
+        check(await soon { await mac.engines.first?.asked.contains(where: { $0.hasPrefix("send") }) == true }, "The first message goes")
+        let asked = await mac.engines[0].asked
+        check(asked.filter { $0.hasPrefix("send") } == ["send Round the total"] && mac.engines.count == 1, "and what was written goes once: \(asked)")
+        check(await soon { conversation.turns.count == 1 } && conversation.draft.isEmpty && conversation.queued.isEmpty, "It stands in the conversation, and nowhere else")
+        mac.open("shop")
+        check(state.draft != nil && state.draft !== draft && mac.words.isEmpty, "The project's next chat starts with an empty field")
+
+        // Twice in a row, and with nothing written.
+        let empty = state.draft!
+        state.begin(empty)
+        state.begin(empty)
+        await state.settled()
+        check(state.terminals.chats.count == 2 && state.terminals.shown === empty && empty.conversation?.turns.isEmpty == true, "Return with nothing written begins one empty chat, also when it is pressed twice")
+        // A chat without a message has the page's things to begin with, once its folder was read.
+        try #"{"scripts":{"test":"vitest"}}"#.write(toFile: mac.path("shop") + "/package.json", atomically: true, encoding: .utf8)
+        _ = await soon { empty.conversation?.active == true }
+        check(ChatDock.opens(empty.conversation!, empty: true) && !ChatDock.opens(conversation, empty: false), "A new chat looks as the page does, until something stands in it")
+        let host = NSHostingView(rootView: ChatOpening(state: state, chat: empty, conversation: empty.conversation!).frame(width: 600))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        check(await soon { host.layoutSubtreeIfNeeded(); return host.fittingSize.height >= 60 }, "and shows what one can begin with there: \(host.fittingSize.height)")
+        window.contentView = nil
+        window.close()
+        // New Chat leaves the words where they are.
+        mac.open("site")
+        state.perform(.newChat)
+        await state.settled()
+        check(state.terminals.shown?.conversation?.draft.isEmpty == true && state.terminals.shown?.folder == mac.path("site"), "New Chat begins an empty chat beside something written")
+        mac.open("site")
+        check(mac.words == "Fix the header", "and what was written stays in the project's field")
+
+        // A command goes as a command.
+        mac.open("shop")
+        state.pickHarness("claude")
+        await state.settled()
+        state.settleDraft()
+        mac.words = "/status"
+        state.begin(state.draft!)
+        await state.settled()
+        check(await soon { state.terminals.shown?.conversation?.requestedPanel == .status } && state.terminals.shown?.conversation?.draft.isEmpty == true,
+              "A command of the app's that was typed there opens its panel in the chat")
+
+        // Across a quit.
+        mac.open("site")
+        await state.remember()
+        state.restoreDrafts()
+        state.keepDrafts()
+        await state.settled()
+        check(state.store.drafts().map(\.folder) == [mac.path("site")] && state.store.drafts().first?.composer.draft.text == "Fix the header", "What is written is kept for the next start")
+        let next = try await PageMac(root, "page-drafts", projects: ["shop", "site"])
+        next.state.restoreDrafts()
+        next.open("shop")
+        check(next.words.isEmpty, "At the next start a project without any has an empty field")
+        next.open("site")
+        check(next.words == "Fix the header", "and the other one has its words back")
+        await mac.end()
+        await next.end()
+    }
+
+    private static func pageWaits(_ root: URL) async throws {
+        // A folder that is not trusted yet.
+        let mac = try await PageMac(root, "page-waits", projects: ["shop"]), state = mac.state
+        let trusted = Shared<[String]>([])
+        state.terminals.chatMode.trust = ChatFolderGate(ask: { harness, folder in trusted.get().contains(folder) ? nil : ChatFolderTrust(harness: harness, folder: folder) },
+                                                        keep: { asked in trusted.update { $0.append(asked.folder) } })
+        mac.open("shop")
+        mac.words = "Explain this"
+        let draft = state.draft!, conversation = draft.conversation!
+        state.begin(draft)
+        await state.settled()
+        check(conversation.folderTrust != nil && state.terminals.chats.isEmpty && mac.engines.isEmpty && mac.words == "Explain this" && conversation.sending == nil,
+              "In a folder that is not trusted yet the question stands on the page, and nothing starts")
+        conversation.putOffFolder()
+        check(conversation.folderTrust == nil && mac.words == "Explain this" && mac.engines.isEmpty, "Not Now leaves the words in the field")
+        state.begin(draft)
+        conversation.trustFolder()
+        await state.settled()
+        check(await soon { await mac.engines.first?.asked.contains("send Explain this") == true } && state.terminals.shown === draft, "Trust and Continue begins the chat with them")
+        await mac.end()
+
+        // An engine that is stopped, or still being asked.
+        let slow = try await PageMac(root, "page-slow", projects: ["shop", "site"], catalog: .checking)
+        slow.open("shop")
+        slow.words = "Run the tests"
+        slow.state.begin(slow.state.draft!)
+        await slow.state.settled()
+        check(slow.state.terminals.chats.isEmpty && slow.words == "Run the tests", "While the engine is being asked the words wait in the field")
+        slow.answers.set(.ready)
+        await slow.state.refresh()
+        await slow.state.settled()
+        check(await soon { await slow.engines.first?.asked.contains("send Run the tests") == true }, "and go with its first answer")
+        await slow.end()
+        let left = try await PageMac(root, "page-left", projects: ["shop", "site"], catalog: .checking)
+        left.open("shop")
+        left.words = "Run the tests"
+        left.state.begin(left.state.draft!)
+        left.open("site")
+        left.answers.set(.ready)
+        await left.state.refresh()
+        await left.state.settled()
+        check(left.state.terminals.chats.isEmpty && left.engines.isEmpty, "Whoever goes to another project meanwhile takes that back")
+        left.open("shop")
+        check(left.words == "Run the tests", "and the words are still there")
+        // Another folder that is dropped on the app to start a chat takes the place of the one that waits.
+        left.answers.set(.checking)
+        left.state.catalog = Catalog(state: .checking)
+        left.state.begin(left.state.draft!)
+        left.state.open([URL(fileURLWithPath: left.path("site"))], launch: true)
+        left.answers.set(.ready)
+        await left.state.refresh()
+        await left.state.settled()
+        check(await soon { left.state.terminals.chats.count == 1 } && left.state.terminals.shown?.folder == left.path("site")
+              && left.state.terminals.shown?.conversation?.draft.isEmpty == true, "A folder dropped on the app begins its own chat, not the one that waited")
+        left.open("shop")
+        check(left.words == "Run the tests", "whose words stay in their project")
+        await left.end()
+
+        // Nothing that would start the program starts it outside the window.
+        let still = try await PageMac(root, "page-still", projects: ["shop"], catalog: .empty)
+        still.open("shop")
+        let held = still.state.draft?.conversation
+        held?.begin()
+        check(still.engines.isEmpty && held?.active == false, "A chat on a page starts nothing by itself")
+        await still.end()
+    }
+
+    private static func pageKeys(_ root: URL) async throws {
+        let mac = try await PageMac(root, "page-keys", projects: ["shop"]), state = mac.state
+        var quits = 0
+        state.quit = { quits += 1 }
+        func press(_ code: UInt16, _ letter: String = "") async -> Bool {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: letter,
+                                         charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code)!
+            let taken = state.key(event)
+            await state.settled()
+            return taken
+        }
+        mac.open("shop")
+        mac.words = "Fix it"
+        _ = await press(36, "\r")
+        check(state.terminals.chats.isEmpty && state.drafts.focus == mac.path("shop"), "Return in the list gives the keyboard to the field when something is written there")
+        _ = await press(53)
+        check(quits == 0, "Escape does not quit the app while something is written")
+        mac.words = ""
+        _ = await press(36, "\r")
+        check(state.terminals.chats.count == 1, "With nothing written Return begins a chat, as ever")
+        check([Command.changeModel, .load, .continueChat, .resume, .openFolder, .pin, .find].allSatisfy { $0.shortcut?.modifiers.contains(.command) == true },
+              "What the bare letters did has a key with ⌘")
+        let menu = MainMenu.make(target: NSObject(), action: #selector(NSText.copy(_:))).bar
+        let titles = menu.items.compactMap(\.submenu).flatMap(\.items).map(\.tag)
+        check([Command.showInFinder, .editor, .pin, .launchOptions].allSatisfy { titles.contains($0.rawValue) }, "or its place in the menu bar")
+        await mac.end()
+    }
+
+    private static func pageWorktree(_ root: URL) async throws {
+        let mac = try await PageMac(root, "page-worktree", projects: ["shop"]), state = mac.state
+        mac.repositories.set([mac.path("shop"), mac.path("shop-totals")])
+        mac.open("shop")
+        state.inspect()
+        await state.settled()
+        mac.words = "Round the total"
+        check(state.enabled(.worktreeChat), "In a repository the field offers a new worktree")
+        state.perform(.worktreeChat)
+        state.worktreeDraft = "totals"
+        state.createWorktree()
+        check(await soon { await mac.engines.first?.asked.contains("send Round the total") == true }, "What was written goes along to the worktree, and its chat begins there")
+        check(state.terminals.shown?.folder == mac.path("shop-totals") && state.terminals.chats.count == 1, "in the new folder")
+        mac.open("shop")
+        check(mac.words.isEmpty, "and not a second time")
+        await mac.end()
+    }
+
+    private static func pageTerminal(_ root: URL) async throws {
+        let mac = try await PageMac(root, "page-terminal", projects: ["shop"], surface: .terminal), state = mac.state
+        mac.open("shop")
+        check(state.opensInTerminal, "Where new chats begin in the terminal, the page says so")
+        state.setNewChats(.chat)
+        await state.settled()
+        check(!state.opensInTerminal, "and takes the first message where they begin in the Chat view")
+        state.pickHarness("openclaw")
+        await state.settled()
+        check(state.opensInTerminal && !ChatSurface.offered("openclaw"), "OpenClaw has no Chat view: its page opens the terminal")
+        state.settleDraft()
+        state.pickHarness("claude")
+        await state.settled()
+        state.settleDraft()
+        check(state.draft?.tool == "claude", "Back on another harness the field is there again")
+        await mac.end()
+    }
+
+    /// The page of the chats without a project, whose folder is the app's own.
+    private static func pageLoose(_ root: URL) async throws {
+        let mac = try await PageMac(root, "page-loose", projects: ["shop"]), state = mac.state
+        setenv(LooseChats.variable, root.appendingPathComponent("page-loose/Chats").path, 1)
+        defer { setenv(LooseChats.variable, root.appendingPathComponent("loose-chats").path, 1) }
+        let folder = try LooseChats.prepare()
+        state.choose(folder)
+        await state.settled()
+        state.settleDraft()
+        check(state.draft?.folder == folder && state.draft?.conversation?.hint("Claude Code") == "Ask anything" && ChatOpening.question("Claude Code", folder: folder) == "What do you want to ask?",
+              "The page of the chats without a project asks for a question, not for a task")
+        check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its settings have no instructions: there is no project for them to be about")
+        // No model is chosen there yet: Return asks for one, and goes on with what was written.
+        try fm.removeItem(atPath: folder)
+        mac.words = "What is a monad?"
+        state.begin(state.draft!)
+        await state.settled()
+        check(state.screen == .models && state.terminals.chats.isEmpty && mac.words == "What is a monad?", "Without a model Return shows the models, and the words stay")
+        state.pickModel(large)
+        await state.settled()
+        check(await soon { await mac.engines.first?.asked.contains("send What is a monad?") == true } && fm.fileExists(atPath: folder) && state.terminals.shown?.folder == folder,
+              "A chat begins there with what was written, and the folder is made again when it is gone")
+        await mac.end()
+    }
+
+    // MARK: The list
+
+    private static func pageChats(_ root: URL) async throws {
+        func chat(_ title: String, _ phase: OpenChat.Phase = .running, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil) -> OpenChat {
+            OpenChat.still(folder: "/tmp/shop", model: large, phase: phase, title: title, attention: call != nil, call: call, activity: activity, trouble: trouble)
+        }
+        let idle = chat("Idle"), works = chat("Works", activity: .working), over = chat("Over", .ended(0)), waits = chat("Waits", call: ChatCall(headline: "Claude Code asks for permission", text: "npm install"))
+        let shown = ProjectChats.entries(open: [idle, over, works, waits], earlier: sample, most: 6)
+        check(shown.open.map { SidebarWords.title($0) } == ["Waits", "Works", "Idle", "Over"], "What needs the person stands first, then what works, then the rest")
+        check(shown.earlier.count == 3 && shown.earlier.map(\.id) == sample.prefix(3).map(\.id), "Then the earlier ones, newest first, and always a few of them")
+        let same = OpenChat.still(folder: "/tmp/shop", model: large, phase: .running, title: "Fix the login redirect loop")
+        same.note(session: sample[0].id)
+        check(!ProjectChats.entries(open: [same], earlier: sample).earlier.contains { $0.id == sample[0].id }, "A chat that is open is not listed a second time among the earlier ones")
+    }
+}
+
+// MARK: Pictures
+
+extension Tests {
+    /// The page in its states, in the window: build/Preview-Page-<name>-<Light or Dark>.png, and its panels alone.
+    static func renderProjectPage(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let shop = state.projects.first { $0.path.hasSuffix("/coffee-store") }!.path, before = (state.path, state.chats, state.catalog)
+        let saved = state.saved, speeds = state.speeds
+        defer { (state.path, state.chats, state.catalog) = before; state.saved = saved; state.speeds = speeds; state.uses[shop] = nil }
+        // Something to explain and to test, in the pictures' own home.
+        try #"{"scripts":{"test":"vitest"}}"#.write(toFile: shop + "/package.json", atomically: true, encoding: .utf8)
+        try "# Coffee store\n\nRun npm test before you are done.\n".write(toFile: shop + "/AGENTS.md", atomically: true, encoding: .utf8)
+        state.path = shop
+        state.saved[shop] = large
+        func settle(_ time: TimeInterval = 0.4) { RunLoop.current.run(until: Date(timeIntervalSinceNow: time)) }
+        settle(1)
+        func still(_ title: String, _ tool: String = "claude", in folder: String? = nil, attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil,
+                   phase: OpenChat.Phase = .running) -> OpenChat {
+            OpenChat.still(folder: folder ?? shop, model: large, tool: tool, mode: .resume, phase: phase, title: title, attention: attention, call: call, activity: activity, trouble: trouble)
+        }
+        let open = [still("Write tests for the cart", "pi", activity: .working),
+                    still("Add dark mode to the settings page", "codex", trouble: ChatCall(headline: "Codex stopped", text: "exit code 1"), phase: .ended(1)),
+                    still("An expired code still takes money off", attention: true, call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm install"))]
+        let earlier = [("Fix the login redirect loop", "claude", 10_900.0), ("Explain the build script", "pi", 90_000), ("Sort the menu by price", "claude", 180_000),
+                       ("Write tests for the model catalog", "codex", 270_000), ("Why is the cart slow on phones?", "claude", 350_000), ("Rename the shop’s routes", "qwen", 520_000)].map {
+            Chat(id: UUID().uuidString.lowercased(), title: $0.0, time: Date(timeIntervalSinceNow: -$0.2), model: large, branch: "", tokens: 9000, harness: $0.1)
+        }
+        let more = (0 ..< 18).map { Chat(id: UUID().uuidString.lowercased(), title: "Older \($0)", time: Date(timeIntervalSinceNow: -900_000), model: large, branch: "", tokens: 100) }
+        let root = AnyView(PickerView(state: state).environment(\.appearsActive, true))
+        func page(_ name: String, _ size: CGSize = LauncherLayout.standard) throws {
+            settle()
+            try render(root, "Page-" + name + "-" + suffix, size)
+        }
+
+        for chat in open { state.terminals.add(chat) }
+        state.terminals.show(nil)
+        state.chats = earlier + more
+        try page("Full")
+        try page("Smallest", LauncherLayout.minimum)
+        try page("Wide", CGSize(width: 1500, height: 760))
+        state.settleDraft()
+        state.draft?.conversation?.draft = "The cart rounds each line. Round the total instead, and add a test."
+        try page("Written")
+        state.draft?.conversation?.draft = "/"
+        try page("Commands")
+        state.draft?.conversation?.draft = ""
+        state.draft?.conversation?.attachments = []
+        // One thing after another that is wrong.
+        let whole = state.catalog
+        state.catalog = Catalog(state: .offline)
+        try page("Stopped")
+        state.catalog = whole
+        state.saved[shop] = "Qwen4-35B-A3B-Dflash2"
+        try page("NotLoaded")
+        state.saved[shop] = "mini"
+        try page("TooSmall")
+        state.saved[shop] = large
+        state.setNewChats(.terminal)
+        settle()
+        try page("Terminal")
+        state.setNewChats(.chat)
+        settle()
+        for chat in open { state.terminals.close(chat) }
+        settle()
+        state.chats = []
+        try page("New")
+
+        // The panels, which macOS does not draw off screen where they hang.
+        func alone(_ name: String, _ view: some View, _ width: CGFloat? = nil) throws {
+            let whole = view.background(ChatLift.ground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ChatLift.edge)).padding(24)
+                .background(ChatColumn.tone(NSColor(white: 0.945, alpha: 1), NSColor(white: 0.075, alpha: 1))).environment(\.appearsActive, true)
+            try render(AnyView(whole), "PagePanel-" + name + "-" + suffix, NSHostingView(rootView: whole).fittingSize)
+        }
+        state.chats = earlier
+        try alone("Runs", ProjectRunsPanel(state: state) {})
+        try alone("Settings", ProjectSettingsPanel(state: state) { _ in })
+        state.chats = []
+    }
+}

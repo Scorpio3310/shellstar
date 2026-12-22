@@ -98,9 +98,11 @@ extension PickerState {
 
     // MARK: What the person does
 
+    /// The chat whose first message Chat › Run Later takes: the one shown, or what is written on the project's page.
+    var laterChat: OpenChat? { terminals.shown ?? draft }
     /// Run Later is offered for a new chat's first message, in a project.
     func canRunLater(_ chat: OpenChat) -> Bool {
-        guard let conversation = chat.conversation, conversation.fresh, !conversation.busy, conversation.queued.isEmpty, conversation.editing == nil,
+        guard let conversation = chat.conversation, conversation.fresh, !conversation.model.isEmpty, !conversation.busy, conversation.queued.isEmpty, conversation.editing == nil,
               !LooseChats.is(chat.folder), chat.mode != .update else { return false }
         return !conversation.draft.allSatisfy(\.isWhitespace)
     }

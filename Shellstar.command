@@ -59,6 +59,8 @@ OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
 # Whether Settings asks new chats to start with Block Internet and with Quiet, which only the app's window has.
 ASKS_BLOCK=0; ASKS_QUIET=0
+# The engine's address when it is one of this Mac's own in a network and not 127.0.0.1 (around_proxy). Empty otherwise.
+ENGINE_HERE=""
 # What tells the harness of the chat's browser, from the app: only a chat in its window has one.
 BROWSER_WORDS=()
 # What gives the harness the app's hooks, which tell the app what the chat is doing. Also only in its window.
@@ -568,7 +570,7 @@ check_server() {
   # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
   case $data in *$'\ntool\t'*)
     USES_PATHS=(); USES_IDS=(); ON_PATHS=(); ON_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
-    OWN_IDS=(); ASKS_BLOCK=0; ASKS_QUIET=0
+    OWN_IDS=(); ASKS_BLOCK=0; ASKS_QUIET=0; ENGINE_HERE=""
     OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=() ;;
   esac
   while IFS=$'\t' read -r kind a b c d e f; do
@@ -587,7 +589,8 @@ check_server() {
       # list the earlier ones, then how it is installed, then what stands before a conversation's
       # id to open that one. A dash is "it has none", and so is a helper that does not say.
       tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e"); TOOL_OPENS+=("${f:--}") ;;
-      net) case $a in block) ASKS_BLOCK=1 ;; quiet) ASKS_QUIET=1 ;; esac ;;
+      net) case $a in block) ASKS_BLOCK=1 ;; quiet) ASKS_QUIET=1 ;;
+             here) [[ -z $b || $b == *[!0-9A-Fa-f.:]* ]] || ENGINE_HERE=$b ;; esac ;;
       own) OWN_IDS+=("$a") ;;   # a harness oMLX has no integration for: on oMLX the helper starts it
       uses) USES_PATHS+=("$a"); USES_IDS+=("$b"); sig+="$a=$b;" ;;
       # One extra word for a folder and harness, in the order the words are passed. The word is the
@@ -848,6 +851,24 @@ network_words() {  # → NET_PROXY NET_NO_PROXY
   unset SHELLSTAR_NET_PROXY SHELLSTAR_NET_NO_PROXY
 }
 
+# Where the harness keeps a proxy of the person's, what is on this Mac is reached around it: the engine, a server the chat
+# starts, and one a harness runs for itself. A proxy elsewhere would look for them on its own computer. The names are added
+# to the person's list, never put in its place, and only when there is a proxy: with a list alone, Python's programs forget
+# the proxy of System Settings. Some programs read NO_PROXY first and some no_proxy, so both have it. ::1 has no brackets,
+# as Python's httpx takes such an entry for a bad address and stops; Node.js doesn't know ::1 without them.
+around_proxy() {
+  local name list host theirs=${NO_PROXY:-${no_proxy:-}}
+  for name in NO_PROXY no_proxy; do
+    list=${!name:-$theirs}
+    if [[ ",${list//[[:space:]]/,}," != *",*,"* ]]; then   # "*" is every host already, and for some only by itself
+      for host in localhost .localhost 127.0.0.1 0.0.0.0 ::1 $ENGINE_HERE; do
+        [[ ",${list//[[:space:]]/,}," == *",$host,"* ]] || list=${list%,}${list:+,}$host
+      done
+    fi
+    export "$name=$list"
+  done
+}
+
 # Puts the chat's proxy into the environment the harness starts with. Run in the subshell that becomes the harness.
 #
 # A proxy the person's shell files set is not lost: the app says whether the chat's proxy goes on through it, and the
@@ -855,14 +876,13 @@ network_words() {  # → NET_PROXY NET_NO_PROXY
 # the address without a name and a password, which stay here. A chat with Block Internet always gets its own proxy, as the
 # person's, when it runs on this Mac, would take the chat to the internet.
 network_proxy() {
-  local theirs
-  [ -n "$NET_PROXY" ] || return 0
-  theirs=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}
+  local theirs=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}
+  if [ -z "$NET_PROXY" ]; then [ -z "$theirs" ] || around_proxy; return 0; fi
   if [ -n "$theirs" ]; then
     theirs=$(printf '%s' "$theirs" | /usr/bin/sed -E 's#^([A-Za-z0-9+.-]+://)?[^/]*@#\1@#')
     theirs=$(printf '%s\n%s\n' "$theirs" "${NO_PROXY:-${no_proxy:-}}" |
       /usr/bin/curl -q -s --noproxy '*' --max-time 3 --data-binary @- "$NET_PROXY/upstream" 2>/dev/null)
-    [ "$theirs" != leave ] || ((NET_BLOCKED)) || return 0
+    if [ "$theirs" = leave ] && ((!NET_BLOCKED)); then around_proxy; return 0; fi
   fi
   export HTTPS_PROXY="$NET_PROXY" HTTP_PROXY="$NET_PROXY" ALL_PROXY="$NET_PROXY"
   export https_proxy="$NET_PROXY" http_proxy="$NET_PROXY" all_proxy="$NET_PROXY"

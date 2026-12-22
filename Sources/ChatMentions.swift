@@ -258,6 +258,7 @@ struct ChatMentionMenuView: View {
     let menu: ChatMentionMenu
     let chosen: Int
     let loading: Bool
+    var room: CGFloat = .infinity
     var hover: (Int) -> Void = { _ in }
     let choose: (ChatMentionMenu.Row) -> Void
 
@@ -286,7 +287,7 @@ struct ChatMentionMenuView: View {
                         .padding(6)
                     }
                     .scrollIndicators(.automatic)
-                    .frame(height: min(ChatSlashMenuView.tallest, height))
+                    .frame(height: ChatSlashMenuView.tall(height, in: room))
                     .onChange(of: chosen) { _, now in
                         guard rows.indices.contains(now) else { return }
                         proxy.scrollTo(rows[now].id)

@@ -535,7 +535,7 @@ extension Tests {
         walk.sentence("README: the harnesses", readme, from: "The harnesses are ", to: "; where npm", all, "`Harness.known`")
         walk.sentence("README: what it uses", readme, from: "- The harnesses it starts:", to: "\n", all, "`Harness.known`")
 
-        walk.sentence("Guide: the harnesses", guide, from: "in a project's details lists the others:", to: ".", others, "`Harness.known`")
+        walk.sentence("Guide: the harnesses", guide, from: "from the names in a project's field lists the others:", to: ".", others, "`Harness.known`")
         walk.sentence("Guide: Compact", guide, from: "It is offered for", to: ", whose own command",
                       Set(known.filter { !$0.compact.isEmpty }.map(\.id)), "`Harness.compact`")
         walk.sentence("Guide: Interrupt", guide, from: "It is not offered for", to: ", which stop a turn", Set(walk.ids.filter { StuckKeys.escapes($0) == nil }),
@@ -579,6 +579,7 @@ extension Tests {
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
+        "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]
 
     private static func tablesNobodyWalks(_ walk: inout HarnessWalk) {

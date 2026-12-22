@@ -37,6 +37,7 @@ extension PickerState {
         host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.checker = { [weak self] chat, conversation in self?.checker(for: chat, conversation) }
         host.keptTo = { [weak self] chat in
             // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
             // chat that was started without it.
@@ -173,12 +174,21 @@ extension PickerState {
     }
 
     /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
-    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone. `quietly`: for a task
-    /// of Run Later. It is listed and not shown, and calls nobody. `trust`: a question of its own about the folder.
+    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone. `draft`: the chat
+    /// written on the project's page, which is that new chat unless the project's choices have changed since. `quietly`:
+    /// for a task of Run Later. It is listed and not shown, and calls nobody. `trust`: a question of its own about the
+    /// folder.
     func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil,
-                    quietly: Bool = false, trust: ChatFolderGate? = nil) -> OpenChat {
+                    draft: OpenChat? = nil, quietly: Bool = false, trust: ChatFolderGate? = nil) -> OpenChat {
         if !quietly { notice = "" }
-        let chat = OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
+        let held = draft.flatMap { $0.folder == path && $0.model == model && $0.tool == tool && $0.engine?.identity == engine.identity ? $0 : nil }
+        let chat = held ?? OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
+        if let held {
+            leaveDraft(held)
+            // The text size and the colours may have changed since the page made it.
+            held.setFont(terminals.font)
+            held.setTheme(terminals.theme)
+        }
         terminals.add(chat)
         // Its engine is made with the chat's switches, as it begins.
         network.set(chat.id, switches)

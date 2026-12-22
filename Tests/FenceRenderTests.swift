@@ -19,17 +19,17 @@ extension Tests {
         let sites = (folder as NSString).deletingLastPathComponent
         defer { state.fences = [:] }
 
-        // Its row on the project page.
+        // Its line under Project Settings….
         let gateway = Fence.availability("hermes")
-        let rows = Form {
-            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.off))
-            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.keep))
-            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.keepUnasked))
-            FenceRowContent(name: "Hermes Agent", availability: gateway, setting: .init(.off))
-            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.keep), terminal: true)
-            FenceRowContent(name: "Claude Code", availability: .firstStart("Start Goose once with this off first. It sets up its own files at its first start."), setting: .init(.keep))
+        let rows = VStack(spacing: 0) {
+            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.off))) {}
+            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.keep))) {}
+            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.keepUnasked))) {}
+            ProjectSettingRow(row: .fence(name: "Hermes Agent", availability: gateway, setting: .init(.off))) {}
+            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.keep), terminal: true)) {}
+            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .firstStart("Start Goose once with this off first. It sets up its own files at its first start."), setting: .init(.keep))) {}
         }
-        try draw("project-row", rows.formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden).frame(height: 350)
+        try draw("project-row", rows.padding(.vertical, 6)
             .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
 
         // The sheet: as approved, for Codex, and for a project that is the home folder.

@@ -24,8 +24,8 @@ enum NetworkBlock {
     /// The profile, for the launcher script, which starts the harness under it. The app's word to the script: the
     /// script takes it out before the harness starts.
     static let profileVariable = "SHELLSTAR_BLOCK_PROFILE"
-    /// A variable of the harness's own, `NAME=/a/path`, which the script sets inside the sandbox alone (see
-    /// `NetworkGateway.realm`).
+    /// Variables that the script sets inside the sandbox alone, one `NAME=/a/path` a line: the chat's temporary folder, and
+    /// where a background program of the harness's own lives (see `NetworkGateway.realm`).
     static let setsVariable = "SHELLSTAR_BLOCK_SETS"
     /// Where the self-test tries to connect: an address set aside for examples, which no one answers. A sandbox that
     /// holds refuses it at once, before any packet leaves; one that does not would wait for it in vain.
@@ -44,8 +44,8 @@ enum NetworkBlock {
     /// The profile a chat with Block Internet runs under. `sockets` are the app's own sockets that the chat's programs
     /// talk to: the hooks' and the browser's. `gateway` are the sockets of a gateway that the chat's harness runs its tools
     /// in, which is made in the sandbox too (see `NetworkGateway`): the chat may listen there as well. So it may at any
-    /// socket in `realm`, a folder that only chats with Block Internet use.
-    static func profile(sockets: [String], gateway: [String] = [], realm: String? = nil, with helpers: [String] = BenchSandbox.helpers) throws -> String {
+    /// socket in `realms`: the folders that only chats with Block Internet use, and its project.
+    static func profile(sockets: [String], gateway: [String] = [], realms: [String] = [], with helpers: [String] = BenchSandbox.helpers) throws -> String {
         // The sandbox compares the path as the disk resolves it: /tmp is /private/tmp. Both spellings are allowed.
         func named(_ sockets: [String]) throws -> [String] {
             var paths: [String] = []
@@ -61,10 +61,10 @@ enum NetworkBlock {
         }
         let allowed = try named(sockets + gateway).map { "(allow network-outbound (remote " + $0 + "))" }
             + named(gateway).map { "(allow network-bind (local " + $0 + "))" }
-            + (realm.map { folder in
+            + realms.flatMap { folder in
                 guard let quoted = try? BenchSandbox.quoted(BenchSandbox.real(folder)) else { throw Fault.unsafe(folder) }
                 return ["(allow network-outbound (remote unix-socket (subpath " + quoted + ")))", "(allow network-bind (local unix-socket (subpath " + quoted + ")))"]
-            } ?? [])
+            }
         return ([
             "(version 1)",
             "; Written by \(appName) for a chat with Block Internet. Its programs reach this Mac and the app's own sockets,",
@@ -76,22 +76,45 @@ enum NetworkBlock {
             "(allow network-outbound (remote ip \"localhost:*\"))",
             "(allow network-bind (local ip \"localhost:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
-        ] + allowed + helpers).joined(separator: "\n") + "\n"
+        ] + databases + allowed + helpers).joined(separator: "\n") + "\n"
+    }
+    /// The sockets of a database on this Mac, where `psql` and `mysql` look first. Their ports are open to the chat anyway.
+    /// No others in the shared folders: Docker's starts containers that have the internet, tmux's and an editor's run
+    /// commands outside, and the agents that hold keys for ssh and gpg take settings that name a program.
+    private static let databases = [
+        "(allow network-outbound (remote unix-socket (path-regex #\"^/private/tmp/\\.s\\.PGSQL\\.[0-9]+$\")))",
+        "(allow network-outbound (remote unix-socket (path-literal \"/private/tmp/mysql.sock\")))",
+    ]
+    /// The temporary folder of the chats with Block Internet, in the account's own, which macOS clears up: tools such as tsx
+    /// and Turborepo listen at sockets there, and in the account's own any program's would be within reach. Short, as a
+    /// socket's path may have 103 bytes.
+    static func temporaryFolder(in base: String?) throws -> String {
+        let base = base.flatMap { $0.hasPrefix("/") && printable($0) ? $0 : nil } ?? NSTemporaryDirectory()
+        let folder = BenchSandbox.real(base) + "/shellstar-block"
+        try fm.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var info = stat()
+        // Not a link, nor someone else's: the account's own temporary folder is no place for either, but a `TMPDIR` can name any.
+        guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() else { throw Fault.unsafe(folder) }
+        return folder
     }
 
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
-    /// harness's own switches. `sockets` are the app's sockets the chat may talk to.
-    static func environment(tool: String, switches: NetSwitches, sockets: [String], home: String = homeURL.path) throws -> [String: String] {
+    /// harness's own switches. `sockets` are the app's sockets the chat may talk to, `folder` its project, and `temporary`
+    /// the account's temporary folder.
+    static func environment(tool: String, switches: NetSwitches, sockets: [String], folder: String? = nil, home: String = homeURL.path,
+                            temporary: String? = nil) throws -> [String: String] {
         var result: [String: String] = [:]
         if switches.quiet {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
             if let words = NetworkQuiet.words[tool], !words.isEmpty { result[NetworkQuiet.wordsVariable] = words.joined(separator: "\n") }
         }
         if switches.blocked {
-            let realm = try NetworkGateway.realm(tool, home: home)
-            result[profileVariable] = try profile(sockets: sockets, gateway: tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current) : [],
-                                                  realm: realm?.folder)
-            if let realm { result[setsVariable] = realm.variable + "=" + realm.folder }
+            let realm = try NetworkGateway.realm(tool, home: home), temporary = try temporaryFolder(in: temporary)
+            // A project that holds the home folder, or the places of keys and settings in it, holds other programs' sockets too.
+            let project = folder.flatMap { Fence.holdsHome($0, home: home) || Fence.holdsKeys($0, home: home) ? nil : $0 }
+            let gateway = tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current, environment: env.merging(["TMPDIR": temporary]) { $1 }) : []
+            result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 })
+            result[setsVariable] = (["TMPDIR=" + temporary + "/"] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
         }
         return result
     }

@@ -156,6 +156,9 @@ final class ChatNetwork: Sendable, Equatable {
         var report: @Sendable (NetFlow) -> Void = { _ in }
         /// Whether the chat runs with Block Internet, asked at each request.
         var blocked: @Sendable (UUID) -> Bool = { _ in false }
+        /// The chat is kept to its folder with the internet closed to its harness and its commands, as Codex's own sandbox
+        /// closes it (`FenceHarness.offline`). Its sandbox lets it reach this Mac, and so this proxy.
+        var sealed = false
         /// The chat's shell started, and the chat ended.
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
         var ended: @Sendable (ChatNetwork) -> Void = { _ in }
@@ -484,8 +487,10 @@ final class ChatNetwork: Sendable, Equatable {
             var flow = NetFlow(id: NetworkWatch.newID(), chat: chat, run: run, started: started, host: target.host,
                                address: ChatNetwork.joined(target.host, target.port), port: target.port, seenBy: .proxy, chain: origin.chain,
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
-            if setup.blocked(chat) && !ChatNetwork.here(target.host) {
-                refuse(client, 403, "Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable.")
+            if (setup.sealed || setup.blocked(chat)) && !ChatNetwork.here(target.host) {
+                refuse(client, 403, setup.sealed && !setup.blocked(chat)
+                    ? "Keep to This Folder is on for this chat in \(appName), which closes the internet to \(Harness.named(setup.tool).name) and its commands."
+                    : "Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable.")
                 flow.outcome = .blocked
                 flow.ended = Date()
                 setup.report(flow)
@@ -562,7 +567,7 @@ final class ChatNetwork: Sendable, Equatable {
         private func learn(_ client: Int32, _ text: String, chat: UUID) {
             let lines = text.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
             var leave: String?
-            if !setup.blocked(chat), let theirs = NetUpstream.theirs(lines[0], bypass: lines.count > 1 ? lines[1] : "") {
+            if !setup.sealed, !setup.blocked(chat), let theirs = NetUpstream.theirs(lines[0], bypass: lines.count > 1 ? lines[1] : "") {
                 state.withLock { state in
                     // Once, and before any program of the chat has connected: no program sends the others elsewhere.
                     guard !state.settled else { return }

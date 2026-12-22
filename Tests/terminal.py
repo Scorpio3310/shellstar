@@ -1077,9 +1077,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert fenced("codex", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + ["--no-daemon"] + own
     assert fenced("codex")["args"] == plain + own
     (root/"bin/codex").unlink()
-    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "XDG_STATE_HOME=/ours/Block"
+    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
-    assert found["XDG_STATE_HOME"] == "/ours/Block" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
+    assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS="PATH=/evil", **theirs)["environment"]
     assert found["XDG_STATE_HOME"] == "/theirs" and "/evil" not in found["PATH"]
     found = fenced("claude", SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]

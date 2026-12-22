@@ -1962,7 +1962,7 @@ private struct Unchecked: @unchecked Sendable {
     }
     /// The same address over a secure connection, to be typed: without a name and a password in it, and only the site where the
     /// whole would be long. Nil with a port of its own, at which a server speaks one of the two.
-    static func secured(_ url: URL) -> String? {
+    nonisolated static func secured(_ url: URL) -> String? {
         guard url.scheme?.lowercased() == "http", url.port == nil || url.port == 80, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host?.isEmpty == false else { return nil }
         (parts.scheme, parts.port, parts.user, parts.password) = ("https", nil, nil, nil)
         if (parts.string?.count ?? 0) > 80 { (parts.path, parts.query, parts.fragment) = ("/", nil, nil) }
@@ -2081,7 +2081,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let allowed = await admit(url) && !outside
         deciding -= 1
         guard !closed else { return .cancel }
-        if !allowed { for watch in watches { watch.refusal = outside ? wall?.crowded(url) == true ? BrowserWall.crowd : wall?.sites == nil ? wall?.near == false && BrowserWall.device(url) ? BrowserWall.unreached : BrowserWall.reason(near: wall?.near == true) : "\(Self.short(url)) is blocked for this chat." : "Not allowed to open \(Self.short(url))." } }
+        if !allowed { for watch in watches { watch.refusal = outside ? wall?.crowded(url) == true ? BrowserWall.crowd : wall?.sites == nil ? wall?.near == false && BrowserWall.device(url) ? BrowserWall.unreached : BrowserWall.reason(near: wall?.near == true, some: wall?.allowed.isEmpty == false) : "\(Self.short(url)) is blocked for this chat." : "Not allowed to open \(Self.short(url))." } }
         return allowed ? .allow : .cancel
     }
 

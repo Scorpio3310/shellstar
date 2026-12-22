@@ -24,7 +24,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The engine its conversation runs on, as it was when the chat started. The watch asks it whether it answers
     /// (see `ChatWatch`). Nil for a harness's update, which needs none, and for a row from the last run until it goes on.
     private(set) var engine: (any Engine)?
-    private(set) var phase = Phase.starting
+    private(set) var phase = Phase.starting { didSet { if phase == .starting { halted = false } } }
+    /// The app stopped this run itself (`OpenChats.halt`), as for Block Internet: it did not stop by itself, whatever the
+    /// signal that ended it says.
+    var halted = false
     /// What the program called its terminal (OSC 0 and 2), cleaned up. Empty until it does.
     private(set) var title = ""
     /// What the conversation it went on with is called in its harness's records, when it was chosen from the list.
@@ -276,9 +279,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var over: Bool { if case .ended = phase { true } else { false } }
     /// What to tell the person about how the run ended by itself. Nil while it runs, when it ended well or by a key
     /// the person pressed, and for a row from the last run. A run that the app ended never gets this far: closing a
-    /// chat or quitting takes its terminal down first.
+    /// chat or quitting takes its terminal down first. One that the app stopped, to go on with other switches, has none too.
     var stop: ChatCall? {
-        guard case .ended(let code) = phase, !dormant else { return nil }
+        guard case .ended(let code) = phase, !dormant, !halted else { return nil }
         return ChatStop.call(code: code, failure: failure, harness: harness.name, update: mode == .update)
     }
     /// The second line of the chat's row. A chat that waits says what it waits for, and one that stopped says why.

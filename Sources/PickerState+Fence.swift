@@ -95,6 +95,22 @@ extension PickerState {
             fence.ended = { [fenceLog] in fenceLog.leave(run) }
         }
         chat.fence = fence
+        // What was started before the fence stays outside it. The lock waits for the first look since this start.
+        network.unkept[chat.id] = nil
+        if run != nil { Task { await noticeStrays() } }
+    }
+
+    // MARK: What the lock may say
+
+    /// The programs that a kept chat started before and that still run outside its fence, or that may be the chat's.
+    func unkept(_ chat: OpenChat) -> [NetStray] { chat.fence?.on == true ? network.unkept[chat.id] ?? [] : [] }
+    /// Whether the lock shows: macOS says that the harness is kept, and the app has looked and found nothing of the chat
+    /// outside. Before the first look (nil) it would say more than is known.
+    func locked(_ chat: OpenChat) -> Bool { chat.fence?.held == true && network.unkept[chat.id]?.isEmpty == true }
+    /// The programs a notice names now: not those that the person has put away. A new one brings it back.
+    func unkeptNotice(_ chat: OpenChat) -> [NetStray] {
+        let all = unkept(chat), away = chat.fence?.putAway ?? []
+        return all.allSatisfy { away.contains($0.id) } ? [] : all
     }
 
     /// What a chat's conversation asks of its fence.
@@ -103,7 +119,8 @@ extension PickerState {
             guard let self, let chat else { return false }
             if let fence = chat.fence, !fence.over { return fence.on }
             return self.fence(of: chat).on
-        }, held: { [weak chat] in chat?.fence?.held == true },
+        }, held: { [weak self, weak chat] in chat.map { self?.locked($0) == true } ?? false },
+           loose: { [weak self, weak chat] in chat.map { self?.unkept($0).count ?? 0 } ?? 0 },
            look: { [weak chat] in chat?.fence?.proves() == true },
            refused: { [weak self, weak chat] in
             guard let self, let run = chat?.fence?.run else { return [] }
@@ -156,10 +173,13 @@ extension PickerState {
         let before = chat.fenceChoice, project = fence(for: chat.folder)
         chat.fenceChoice = Fence.Setting(on: on, unasked: on && project.unasked, also: project.also)
         if !on { chat.conversation?.asksAgain() }
-        guard !chat.over else { return }
-        if chat.conversation != nil { Task { await chat.restartChat() }; return }
-        // In its terminal, as with Block Internet: switched on, it counts whatever comes after.
+        // As with Block Internet: switched on, it counts whatever comes after, also for what the chat left running.
+        guard !chat.over else {
+            if on { Task { await OpenChats.sweep(chat.id) } }
+            return
+        }
         if on { return shut(chat, nil, "Keep to This Folder") }
+        if chat.conversation != nil { Task { await chat.restartChat() }; return }
         if !startAgain(chat, with: network.next(chat.id)) { chat.fenceChoice = before }
     }
     /// Start Without It and Start Once Without It on a card of the fence: the chat starts this once as if it were off.
@@ -175,6 +195,7 @@ extension PickerState {
         let git = Fence.gitFencing(for: chat.folder)
         let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path, short: Fence.shortRoot.path,
                                               tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree,
+                                              shut: LocalServices.shut(tool: "", home: Fence.home),
                                               offline: network.switches(of: chat.id).enclosed || Fence.harnesses[chat.tool]?.offline == true))
         return ([Fence.sandbox, "-p", start.profile], start.environment)
     }

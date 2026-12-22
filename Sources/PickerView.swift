@@ -119,7 +119,7 @@ struct PickerView: View {
             })
         }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
-        .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, actions: state.laterActions(), fixes: PickerState.laterFixes) }
+        .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, room: detail.height > 0 ? detail.height : .infinity, actions: state.laterActions(), fixes: PickerState.laterFixes) }
         // Asked for by a task that needs it. The list comes back after it.
         .sheet(isPresented: $state.fencing, onDismiss: { state.show(.later) }) { FenceSheet(state: state) }
         .modifier(CloseConfirmation(state: state))

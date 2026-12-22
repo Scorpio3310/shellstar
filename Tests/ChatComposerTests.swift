@@ -13,6 +13,7 @@ extension Tests {
         try composerStarters(temp)
         try await composerInChat(temp)
         try await composerInWindow(temp)
+        try await typedStays(temp)              // AsTypedTests.swift
     }
 
     private static func soon(_ done: () async -> Bool) async -> Bool {
@@ -61,7 +62,7 @@ extension Tests {
 
     private static func composerNotices() {
         func first(_ moment: ChatDockNotice.Moment, _ says: ChatDockNotice...) -> ChatDockNotice? { .first(at: moment) { says.contains($0) } }
-        check(ChatDockNotice.allCases == [.folder, .edit, .hooks, .stuck, .check, .context, .note, .undo]
+        check(ChatDockNotice.allCases == [.folder, .edit, .unkept, .hooks, .stuck, .check, .context, .note, .undo]
               && first(.resting, .note, .context, .hooks, .folder) == .folder && first(.running, .note, .stuck, .hooks) == .hooks
               && first(.running, .context, .note, .check, .stuck) == .stuck && first(.running, .context, .note, .check) == .check && first(.resting, .note, .context) == .context && first(.resting) == nil,
               "One notice at a time stands over the composer: trust, then a stuck chat, then the check, then the context, then the rest")

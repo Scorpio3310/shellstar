@@ -12,6 +12,7 @@ extension Tests {
         headerPlan()
         await headerPlaces()
         headerPane()
+        headerMenus()
         try await headerWindow(temp)
     }
 
@@ -261,6 +262,7 @@ extension Tests {
         let run = FenceRun(project: folder, harness: "pi")
         _ = run.ask()
         chat.fence = ChatFence(run, pause: .milliseconds(20), leader: { 1 }, keeps: { _, _ in held.get() })
+        state.network.unkept[chat.id] = []
         try await settled()
         check(!state.headerLine(chat).kept, "Nor does a run that is asked to be kept and is not proved")
         held.set(true)
@@ -479,12 +481,16 @@ extension Tests {
         for apart in [false, true] {
             let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
             list.isReleasedWhenClosed = false
-            list.contentView = NSHostingView(rootView: VStack { MenuSwitch(title: "Keep to This Folder", note: "Changes files only in shop", on: .constant(true), apart: apart) })
+            list.contentView = NSHostingView(rootView: VStack {
+                MenuSwitch(title: "Keep to This Folder", note: "Changes files only in shop", on: .constant(true), apart: apart)
+                MenuButton(title: "In a New Worktree…", note: "On a branch of its own", off: true, apart: apart) {}
+            })
             defer { list.contentView = nil; list.close() }
             try await settle(list)
-            let parts = elements(list), own = parts.filter { $0.text == "Changes files only in shop" }
-            check(parts.contains { $0.role == "AXCheckBox" && $0.text.hasPrefix("Keep to This Folder") } && own.isEmpty != apart,
-                  "A switch in a menu has its second line \(apart ? "as a line of its own" : "in it"): \(parts.map { "\($0.role) \($0.text)" })")
+            let parts = elements(list), own = parts.filter { ["Changes files only in shop", "On a branch of its own"].contains($0.text) }
+            check(parts.contains { $0.role == "AXCheckBox" && $0.text.hasPrefix("Keep to This Folder") } && own.count == (apart ? 2 : 0)
+                  && parts.contains { $0.role == "AXButton" && $0.text.hasPrefix("In a New Worktree…") && !$0.enabled },
+                  "A switch and a button in a menu have their second line \(apart ? "as a line of its own" : "in them"): \(parts.map { "\($0.role) \($0.text)" })")
         }
         // The menu under the name, drawn as a column, as a menu is only there while it is open.
         func menu(_ chat: OpenChat) async throws -> [Element] {
@@ -664,6 +670,7 @@ extension Tests {
             if facts { state.network.blocked.insert(shown.id) } else { state.network.blocked.remove(shown.id) }
             shown.fence = facts ? ChatFence(run, leader: { 1 }, keeps: { _, _ in true }) : nil
             shown.fence?.proves()
+            state.network.unkept[shown.id] = []
             // git answers away from the main thread.
             let end = Date(timeIntervalSinceNow: 5)
             Task { await state.places.look(folder, state.services) }

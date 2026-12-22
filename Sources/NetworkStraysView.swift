@@ -53,8 +53,13 @@ struct NetStrays: View {
         }
         if framed { rows.networkGroup() } else { rows }
     }
+    /// Its name, with its number where another has the same: two programs that Python runs from a line are both just Python.
+    static func title(_ stray: NetStray, among all: [NetStray]) -> String {
+        guard all.contains(where: { $0.id != stray.id && $0.name == stray.name }), let number = stray.id.split(separator: "-").first else { return stray.name }
+        return "\(stray.name) (\(number))"
+    }
     private func row(_ stray: NetStray) -> some View {
-        let name = ChatMarks.shown(stray.name), state = stops[stray.id]
+        let name = ChatMarks.shown(Self.title(stray, among: strays)), state = stops[stray.id]
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)

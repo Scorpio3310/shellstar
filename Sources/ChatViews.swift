@@ -106,7 +106,7 @@ struct ChatDetail: View {
     /// Whether the terminal side shows a bar for the person under the terminal.
     static func asks(_ state: PickerState, _ chat: OpenChat) -> Bool {
         state.startWarnings[chat.id]?.isEmpty == false || (chat.running && chat.trouble != nil) || chat.stuck != nil
-            || says(state, chat)
+            || chat.conversation == nil && !state.unkeptNotice(chat).isEmpty || says(state, chat)
     }
     /// Whether there is a line or a way on right under the chat.
     private static func says(_ state: PickerState, _ chat: OpenChat) -> Bool {
@@ -127,6 +127,11 @@ struct ChatDetail: View {
                 Divider()
             } else if let stuck = StuckBar.finding(chat) {
                 StuckBar(state: state, chat: chat, finding: stuck)
+                Divider()
+            }
+            // Beside any of those: it says what is not so. In the Chat view it stands over the composer.
+            if chat.conversation == nil, case let strays = state.unkeptNotice(chat), !strays.isEmpty {
+                UnkeptNotice(state: state, chat: chat, strays: strays).environment(\.chatDocked, true)
                 Divider()
             }
             if let conversation = chat.conversation {

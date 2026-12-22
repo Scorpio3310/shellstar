@@ -86,9 +86,11 @@ struct BenchEngine: Sendable {
     /// environment.
     var prepare: @Sendable (_ tool: String, _ model: String, _ window: Int?, _ cell: BenchSandbox.Cell,
                             _ environment: [String: String]) async -> BenchStart = { _, _, _, _, _ in BenchStart() }
-    /// Asks a loaded model for one tool call, outside the runs, and says what came of it and how fast (`ToolProbe`). Nil
-    /// where the engine can't be asked, as in the checks: no question is then asked.
-    var question: (@Sendable (_ model: String) async -> ToolProbe.Answer?)?
+    /// Asks a loaded model for one tool call, outside the runs, and says what came of it (`ToolProbe`). Nil where the
+    /// engine can't be asked, as in the checks: no question is then asked.
+    var question: (@Sendable (_ model: String) async -> ToolProbe.Result)?
+    /// How many tokens a second a loaded model writes, outside the runs (`BenchPace`). Nil as `question`, or untimed.
+    var pace: (@Sendable (_ model: String) async -> Double?)?
     /// Seconds the question may take: a model that thinks first writes up to `ToolProbe.limit` tokens, a slow one for minutes.
     static let questionPatience = 240.0
     /// Files outside the run's folders that a run must not read: oMLX's settings, which hold its key.
@@ -151,9 +153,9 @@ struct BenchEngine: Sendable {
             })
         if made.local, let target = engine.target {
             let route: ToolProbe.Route = target.wires.contains(.chat) ? .chat : target.wires.contains(.messages) ? .messages : .responses
-            made.question = { model in
-                await ToolProbe.ask(ToolProbe.Request(base: target.base, key: target.key, route: route, model: model, patience: BenchEngine.questionPatience))
-            }
+            let asking = BenchEngine.asking(base: target.base, key: target.key, route: route)
+            made.question = asking.question
+            made.pace = asking.pace
         }
         guard !direct, made.local, let port = made.port else { return made }
         let host: String, key: String, extra: Set<BenchProxy.Route>
@@ -169,6 +171,15 @@ struct BenchEngine: Sendable {
             // The app's helper, inside the run, asks the proxy in place of the engine, with the run's token as its key.
             { _ in BenchOutside(environment: [Recipe.keyVariable: proxy.token, proxyVariable: "http://127.0.0.1:\(proxy.port)"]) }
         }
+    }
+
+    /// The two questions the app asks of a loaded model before its runs, at the engine itself.
+    private static func asking(base: String, key: String, route: ToolProbe.Route)
+        -> (question: @Sendable (String) async -> ToolProbe.Result, pace: @Sendable (String) async -> Double?) {
+        @Sendable func request(_ model: String) -> ToolProbe.Request {
+            ToolProbe.Request(base: base, key: key, route: route, model: model, patience: questionPatience)
+        }
+        return ({ await ToolProbe.send(request($0)) }, { await BenchPace.measure(request($0)) })
     }
 
     /// Why the benchmark can't start a harness on an engine other than oMLX, nil when it can: a chat's reason, but for
@@ -223,13 +234,7 @@ struct BenchEngine: Sendable {
                      instructions: CodexInstructions = .shared) -> BenchEngine {
         let found = settings()
         // By the settings it was given, as every other request of the benchmark's to oMLX.
-        var question: (@Sendable (_ model: String) async -> ToolProbe.Answer?)?
-        if let found, ServerLink.loopback(found.host) {
-            let base = found.address, key = found.token
-            question = { model in
-                await ToolProbe.ask(ToolProbe.Request(base: base, key: key, route: .chat, model: model, patience: BenchEngine.questionPatience))
-            }
-        }
+        let asking = found.flatMap { ServerLink.loopback($0.host) ? BenchEngine.asking(base: $0.address, key: $0.token, route: .chat) : nil }
         let made = BenchEngine(
             name: "oMLX",
             port: found?.port,
@@ -264,7 +269,7 @@ struct BenchEngine: Sendable {
                 await BenchEngine.ready(tool, model, engine: OMLXEngine(cli: cli), environment: environment)
                 return BenchStart()
             },
-            question: question)
+            question: asking?.question, pace: asking?.pace)
         guard !direct, let found, ServerLink.loopback(found.host) else { return made }
         // The proxy holds oMLX's key, which also opens its admin routes; a run gets the proxy's token, and never reads
         // oMLX's settings. oMLX's launcher and the app's helper read the run's own in their place, which name the

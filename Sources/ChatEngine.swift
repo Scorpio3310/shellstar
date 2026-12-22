@@ -145,6 +145,11 @@ protocol ChatEngine: AnyObject, Sendable {
     /// it went (the engine shows it as it shows a message sent); false when the harness can't take one mid-turn, or no
     /// turn runs, and the caller sends it its own way.
     func steer(_ message: ChatUserMessage) async throws -> Bool
+    /// Answers a question with a message the person wrote in the composer, in place of the question's choices: the model
+    /// reads it as their answer, in the turn that waits for it. `ticked`: what they had chosen themselves in each part,
+    /// which goes along. The engine shows the message as the person's, after the question. False when the harness takes no
+    /// words there, or no files: nothing was answered then, and the caller takes the question back and sends the message.
+    func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool
     /// Ends the command of the call `id`, which goes on though the person stopped its turn (`ChatNote.running`). False
     /// while it still runs.
     func end(command id: String) async -> Bool
@@ -201,6 +206,8 @@ extension ChatEngine {
     }
     /// An engine that says nothing of it takes no message mid-turn: Send Now stops the turn and sends it after.
     func steer(_ message: ChatUserMessage) async throws -> Bool { false }
+    /// An engine that says nothing of it takes only what its questions offer.
+    func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool { false }
 }
 
 /// What a harness can take back of a conversation: the person's messages and what came after them, and the changes

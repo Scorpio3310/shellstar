@@ -16,6 +16,7 @@ extension Tests {
         try await networkRulesHeld()
         try await networkRulesPorts(root)
         try await networkRulesPortsKept(root)
+        try await networkFuzz(root)
         try await networkRulesSandbox(root)
     }
 

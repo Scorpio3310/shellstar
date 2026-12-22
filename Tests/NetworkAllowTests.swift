@@ -11,6 +11,7 @@ extension Tests {
         networkAllowWriter()
         await networkAllowTry()
         try await networkAllowRecord(base)
+        try await networkAllowLocked(base)
         try await networkAllowKeychain(base)
         try await networkAllowProxy()
         try await networkAllowTakenBack()
@@ -159,6 +160,67 @@ extension Tests {
         let bare = (try? JSONEncoder().encode(["/p": whole, "chat\u{0}claude\u{0}one\u{0}/p": whole])).flatMap(NetworkBook.withoutPasses).flatMap { try? JSONDecoder().decode([String: ProjectNetwork].self, from: $0) }
         check(bare?.count == 2 && bare?.values.allSatisfy { $0 == whole.filed && $0.passes.isEmpty && $0.blocked == true } == true, "What nobody can vouch for closes, and lets nothing through: \(bare ?? [:])")
     }
+    /// The Keychain is locked while the screen is, as through a night of Run Later: what was read before counts, nothing is taken for gone or for
+    /// another's, and what is said meanwhile is written once it is open. Nobody is asked anything.
+    private static func networkAllowLocked(_ root: URL) async throws {
+        let base = root.appendingPathComponent("locked-book"), store = Store(base), place = store.file(NetworkBook.file), shop = "/projects/coffee-store", other = "/projects/studio", pass = SitePass(commands: true)
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let vault = NetworkVaultStandIn(), lock = { (locked: Bool) in vault.state.withLock { $0.locked = locked } }
+        func held(_ blocked: Bool) -> HeldChat { HeldChat(folder: shop, network: ProjectNetwork(blocked: blocked ? true : nil)) }
+        func book() -> (NetworkBook, () -> [String]) {
+            let book = NetworkBook(store, vault: vault)
+            var said: [String] = []
+            book.patience = .milliseconds(20)
+            book.trouble = { said.append($0) }
+            book.answered = { said.append("answered") }
+            return (book, { said })
+        }
+        func until(_ done: () -> Bool) async -> Bool { await networkWaitUntil(.seconds(20)) { done() } }
+        let (day, told) = book()
+        await day.ready()
+        day.save(shop) { $0.allow("example.org", pass); $0.set("youtube.com", on: false) }
+        day.hold([("claude", "open", held(true))])
+        await day.settled()
+
+        // Locked in the evening. What was read counts, and a chat that starts blocked at night is noted once it is open.
+        lock(true)
+        let before = vault.now.word
+        day.hold([("claude", "night", held(true))])
+        day.save(other) { $0.allow("example.com", pass); $0.set("a.example", on: false) }
+        await day.settled()
+        check(day.reading == .read && day.locked && day.of(shop).network.passes["example.org"] == pass && day.word("claude", "open") == .said(held(true).network) && day.word("claude", "none") == .nothing && day.newChats == false,
+              "Locked, what was read before counts as before")
+        check(vault.now.word == before && told() == ["answered"] && day.keeping("example.com", in: other) == .waiting && day.keepingChats == .waiting && !day.replaced, "What is said meanwhile waits, nothing is lost, and nothing is said to have failed: \(told())")
+        check(try String(contentsOf: place, encoding: .utf8).contains("a.example"), "What it closes is in the file at once, should the app go before")
+        lock(false)
+        let written = await until { day.keepingChats == .kept }
+        check(written && day.keeping("example.com", in: other) == .kept && !day.locked, "Open again it is written")
+        let (next, _) = book()
+        await next.ready()
+        check(next.of(other).network.passes["example.com"] == pass && next.word("claude", "night") == .said(held(true).network) && next.word("claude", "open") == .said(held(true).network), "and all of it is there after the next start")
+
+        // The app started while it is locked: nobody knows, which is neither nothing nor another program's.
+        lock(true)
+        let (early, heard) = book(), clock = ContinuousClock(), took = await clock.measure { await early.ready(within: .seconds(20)) }
+        check(took < .seconds(10) && early.reading == .reading && early.locked && early.word("claude", "open") == .unknown && early.newChats == nil && early.of(other).network.passes.isEmpty && !early.of(other).doubted && early.of(other).network.off == ["a.example"],
+              "Started while it is locked, a chat waits for nothing: what the file closes counts, nothing is let through, and the person is asked nothing: \(took)")
+        early.save(shop) { $0.set("b.example", on: false) }
+        early.hold([("claude", "early", held(true))])
+        await early.settled()
+        check(heard().isEmpty && vault.now.word != .empty && early.keepingChats == .waiting, "and nothing is written over what nobody could read: \(heard())")
+        lock(false)
+        let read = await until { early.reading == .read && early.keepingChats == .kept }
+        check(read && heard() == ["answered"] && early.word("claude", "open") == .said(held(true).network) && early.word("claude", "early") == .said(held(true).network) && early.of(shop).network.passes["example.org"] == pass
+              && early.of(shop).network.off == ["b.example", "youtube.com"], "Open, it is read, and what was said meanwhile is said of what was there: \(heard()), \(early.of(shop).network)")
+        // Locked just as it is written.
+        vault.state.withLock { $0.locked = true }
+        early.hold([("claude", "late", held(true))])
+        await early.settled()
+        lock(false)
+        let late = await until { early.keepingChats == .kept }
+        check(late && heard() == ["answered"], "So is what came in between")
+    }
+
     /// The record's keychain, attacked by a blocked chat's program. In a program of its own, whose HOME has throwaway keychains: there macOS
     /// reads and keeps the list of keychains, and this Mac's own is not touched.
     private static func networkAllowKeychain(_ root: URL) async throws {
@@ -185,7 +247,7 @@ extension Tests {
         func foreign() -> String {
             let place = KeychainFile(path: theirs)
             guard case .item(let found) = place.find(vault.service, "projects") else { return "nothing" }
-            return "\(place.writer(of: found)) \(place.data(of: found).map { String(decoding: $0, as: UTF8.self) } ?? "unread")"
+            return "\(place.writer(of: found)) \(place.data(of: found, asking: false).map { String(decoding: $0, as: UTF8.self) } ?? "unread")"
         }
         guard try await netRun("/usr/bin/security", ["create-keychain", "-p", "throwaway", login], environment: ["HOME": home]).0 == 0 else { return check(false, "A keychain for the check is made") }
         // A keychain of the program's own, whose password it knows: there it can write that the app wrote the item, as macOS keeps that note
@@ -202,6 +264,13 @@ extension Tests {
         check(vault.write(mine[1]) && vault.read() == .holds(mine[1]) && foreign() == before, "also written again")
         check(vault.write(nil) && foreign() == before && vault.read() == .replaced, "It is deleted there alone too")
         check(vault.write(mine[2]) && vault.read() == .holds(mine[2]), "and written once more it counts")
+
+        // Locked, as while the screen is: neither gone nor another's, nothing hangs, and what was there is there when it is open again.
+        _ = try await free("lock-keychain", login)
+        let clock = ContinuousClock(), began = clock.now, shut = [vault.read() == .locked, !vault.write(mine[0]), !vault.write(nil), !vault.open]
+        let took = clock.now - began
+        _ = try await free("unlock-keychain", "-p", "throwaway", login)
+        check(shut == [true, true, true, true] && took < .seconds(10) && vault.open && vault.read() == .holds(mine[2]), "Locked it says so at once, and a write takes nothing away: \(shut), \(took), \(vault.read() == .holds(mine[2]))")
 
         // One of a blocked chat gets to none of it: macOS has a program write the keychain's file itself, and it may not.
         let folder = home + "/Library/Keychains", aside = root.path + "/aside"

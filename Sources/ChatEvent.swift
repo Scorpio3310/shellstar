@@ -118,6 +118,9 @@ struct ChatElement: Equatable, Sendable {
 struct ChatUserMessage: Equatable, Sendable {
     var text: String
     var attachments: [ChatAttachment] = []
+    /// It answered a question of the harness's in the person's own words (`ChatEngine.answer(_:saying:with:)`): the harness
+    /// has it as the question's answer and as no message, so that it can't go back to before it.
+    var answer = false
 }
 
 /// The model's words, whole or still coming.
@@ -331,6 +334,9 @@ struct ChatQuestion: Equatable, Sendable {
     enum Resolution: Equatable, Sendable {
         /// What was answered to each part, in the order of `parts`: labels of choices, or the person's own words.
         case answered([[String]])
+        /// The person wrote a reply of their own in the composer instead, which comes after it as their message. `with`:
+        /// what they had ticked in each part, which went along.
+        case said(with: [[String]])
         case cancelled
     }
     var parts: [Part]

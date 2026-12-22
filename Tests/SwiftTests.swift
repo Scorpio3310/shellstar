@@ -452,6 +452,8 @@ struct Tests {
         state.path = state.projects[0].path
         state.saved = [state.path:large]
         state.chats = sample
+        // SHELLSTAR_RENDER_ONLY=words draws a question answered from the composer, into build/words.
+        if only == "words" { try renderWords(state); return }
         func children(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { children($0) }
         }
@@ -1123,6 +1125,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychain" { try await keychain(temp); return }
         // SHELLSTAR_TEST_ONLY=chatclaude runs the checks of Claude Code's stream for the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatclaude" { try await chatClaude(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "ownwords" { try await chatOwnWords(); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }
@@ -7364,13 +7367,13 @@ extension Tests {
                   .allSatisfy { $0.hasPrefix("A program running in Shellstar wants to ") && $0.hasSuffix(".") }
               && local.hasPrefix("Shellstar connects to a model server") && local.contains("programs running in its chats") && local.hasSuffix("."),
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself, and for the local network both")
-        // 1.0.0 or a prerelease of it, such as 1.0.0-beta.1, as the updater reads a version. Shellstar.command repeats it.
+        // 1.0.1 or a prerelease of it, such as 1.0.1-beta.1, as the updater reads a version. Shellstar.command repeats it.
         let short = plist["CFBundleShortVersionString"] as? String ?? ""
         let menuScript = (try? String(contentsOfFile: "Shellstar.command", encoding: .utf8)) ?? ""
-        check(AppVersion(short).map { "\($0.major).\($0.minor).\($0.patch)" } == "1.0.0"
+        check(AppVersion(short).map { "\($0.major).\($0.minor).\($0.patch)" } == "1.0.1"
               && (plist["CFBundleVersion"] as? String).flatMap { Int($0) }.map { $0 > 0 } == true
               && menuScript.components(separatedBy: "\n").contains("VERSION=\"\(short)\""),
-              "This is version 1.0.0, or a prerelease of it, its build a whole number, and the Terminal menu says the same version")
+              "This is version 1.0.1, or a prerelease of it, its build a whole number, and the Terminal menu says the same version")
         check(plist["CFBundleName"] as? String == "Shellstar" && plist["CFBundleDisplayName"] as? String == "Shellstar"
               && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.shellstar",
               "The app is Shellstar")

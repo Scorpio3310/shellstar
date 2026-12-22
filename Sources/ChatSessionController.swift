@@ -967,6 +967,11 @@ final class ChatSessionController {
         if engine != nil { transcript.stop() }
         await engine?.interrupt()
     }
+    /// Takes a question back whose harness takes no words for an answer: its turn stops, and what the person wrote goes next.
+    func takeBack(question id: String, with ticked: [[String]]) async {
+        transcript.apply(.questionResolved(id: id, .said(with: ticked)))
+        await stop()
+    }
     /// Stop on the note about a command that outlived its turn.
     func end(command id: String) async { _ = await engine?.end(command: id) }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }

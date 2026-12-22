@@ -328,7 +328,7 @@ final class NetworkHistory: @unchecked Sendable {
         }
     }
     /// Of the newest chats of a harness in a folder, the newest first and at most `count`, whether Block Internet was on: as
-    /// noted, or as a connection of theirs shows that it stopped. Version 0.6.0 noted none that was switched on while it ran.
+    /// noted, or as a connection of theirs shows that it stopped. An older version noted none that was switched on while it ran.
     func blocked(harness: String, project: String, newest count: Int) -> [Bool] {
         queue.sync {
             write()

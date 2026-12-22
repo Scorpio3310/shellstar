@@ -34,7 +34,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 ### Better than in the betas
 
 - **Safer to say yes.** A command is there whole, and ⌘↩ allows a long one only at its end. A command with a key in it is never remembered. In the Chat view, nothing a project brings along runs before you trust its folder.
-- **Block Internet holds in more places:** background downloads, web views, Hermes Agent's tools and the browser beside the chat. It stays with a chat after a quit, and never stops a reply without asking.
+- **Block Internet holds in more places:** background downloads, web views, Hermes Agent's tools and the browser beside the chat. It stays with a chat after a quit, holds from the click on, and never stops a reply without asking. If you used it before this version, the app asks once about each older chat.
 - **A browser for ten harnesses,** and quicker: a step is answered as soon as the page is ready. **Open in Default Browser** takes the page to your own.
 - **Easier to read.** One quiet line for each step, one for a finished turn's work, signs in the sidebar only where something goes on, and a status bar in words.
 - **Nothing gets lost.** What you write is there after a quit, Resume opens the right conversation, and moving a chat asks before it stops a reply.

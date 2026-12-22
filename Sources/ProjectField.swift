@@ -129,10 +129,7 @@ struct ProjectBranchMenu: View {
 
     var body: some View {
         Menu {
-            Toggle(isOn: .constant(true)) {
-                Text("Here, on \(branch)")
-                Text(Self.changes(state.repository))
-            }
+            MenuSwitch(title: "Here, on \(branch)", note: Self.changes(state.repository), on: .constant(true))
             Button { state.perform(.worktreeChat) } label: {
                 Text("In a New Worktree…")
                 Text("On a branch of its own, beside the others")

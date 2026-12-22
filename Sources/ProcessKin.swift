@@ -30,7 +30,7 @@ struct ProcessStray: Hashable, Sendable {
     func hash(into hasher: inout Hasher) { hasher.combine(entry) }
 }
 
-/// One that ran on as the app was last heard of, for the next one: its number and its start tell that it is the same.
+/// A chat's program as the app last knew of it, for the app's next run: its number and its start tell that it is the same.
 struct ProcessLeft: Codable, Hashable, Sendable {
     var pid: Int32
     var started: Int64
@@ -68,7 +68,7 @@ final class ProcessKin: Sendable {
         var whose: [pid_t: UUID] = [:]
         /// From the app's earlier run.
         var before: [ProcessLeft] = []
-        /// What left the chats' trees, as last told of.
+        /// The chats' programs, as last told of.
         var told: Set<ProcessLeft> = []
         var tell: (@Sendable ([ProcessLeft]) -> Void)?
     }
@@ -78,8 +78,9 @@ final class ProcessKin: Sendable {
 
     // MARK: Following
 
-    /// Begins to follow the app's own programs, before any chat starts. `tell`: each time what has left the chats' trees is
-    /// another, for the next run of the app.
+    /// Begins to follow the app's own programs, before any chat starts. `tell`: the chats' programs each time those are others,
+    /// for the next run of the app. Told while the app runs, as an app that is stopped or crashes has no last word, and macOS
+    /// no longer says whose they are then.
     func start(app: pid_t = getpid(), before: [ProcessLeft] = [], tell: (@Sendable ([ProcessLeft]) -> Void)? = nil) {
         let queue = kqueue()
         state.withLock { state in
@@ -142,24 +143,22 @@ final class ProcessKin: Sendable {
         _ = kevent(queue, &event, 1, nil, 0, nil)
     }
     private func listen(_ queue: Int32) {
-        var events = [Event](repeating: Event(), count: 256), looked = ContinuousClock.now, exits = false
+        var events = [Event](repeating: Event(), count: 256), looked = ContinuousClock.now, busy = looked
         while true {
-            // After programs have ended, a look at what they left, at most once in two seconds.
+            // While programs start and end, and until the newest has lived long enough to be told of, a look at what there is
+            // every two seconds. Else it waits for the next one.
             var wait = timespec(tv_sec: 2, tv_nsec: 0)
-            let count = exits ? kevent(queue, nil, 0, &events, 256, &wait) : kevent(queue, nil, 0, &events, 256, nil)
+            let count = ContinuousClock.now < busy ? kevent(queue, nil, 0, &events, 256, &wait) : kevent(queue, nil, 0, &events, 256, nil)
             if count < 0 { if errno == EINTR { continue } else { return } }
+            if count > 0 { busy = .now + Self.settled + .seconds(3) }
             state.withLock { state in
                 for event in events.prefix(Int(count)) {
                     let pid = pid_t(truncatingIfNeeded: event.ident)
                     if event.fflags & Self.forked != 0 { look(under: pid, &state) }
-                    if event.fflags & Self.exited != 0 {
-                        exits = true
-                        if let chat = state.whose.removeValue(forKey: pid) { state.families[chat]?.members[pid] = nil }
-                    }
+                    if event.fflags & Self.exited != 0, let chat = state.whose.removeValue(forKey: pid) { state.families[chat]?.members[pid] = nil }
                 }
             }
-            if exits, ContinuousClock.now - looked > .seconds(2) {
-                exits = false
+            if ContinuousClock.now - looked > .seconds(2) {
                 looked = .now
                 report()
             }
@@ -295,16 +294,18 @@ final class ProcessKin: Sendable {
                 && !state.before.contains { $0.pid == entry.pid && $0.started == entry.started }
         }
     }
-    /// Tells of what has left the chats' trees, when that is another than before.
-    private func report() {
-        let table = ProcessTree.table()
+    /// How long a program has lived before it is worth telling of: a build starts thousands that don't.
+    private static let settled: Duration = .seconds(10)
+    /// Tells of the chats' programs, when those are others than before. `all`: also of the newest, as the app quits.
+    func report(all: Bool = false) {
+        let table = ProcessTree.table(), young = all ? Int64.max : Int64((Date().timeIntervalSince1970 - Self.settled / .seconds(1)) * 1_000_000)
         let news: (tell: @Sendable ([ProcessLeft]) -> Void, left: [ProcessLeft])? = state.withLock { state in
             find(in: table, &state)
             state.before.removeAll { left in !table.contains { $0.pid == left.pid && $0.started == left.started } }
             var left = Set(state.before)
             for (chat, family) in state.families where chat != apps {
-                for stray in strays(of: chat, in: table, state) {
-                    left.insert(ProcessLeft(pid: stray.entry.pid, started: stray.entry.started, folder: family.folder))
+                for member in state.families[chat]?.members.values ?? [:].values where member.entry.started < young {
+                    left.insert(ProcessLeft(pid: member.entry.pid, started: member.entry.started, folder: family.folder))
                 }
             }
             guard left != state.told else { return nil }

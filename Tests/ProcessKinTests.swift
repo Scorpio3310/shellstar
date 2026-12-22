@@ -178,6 +178,14 @@ extension Tests {
             next.follow(one, chat: here, folder: folder.path)
             next.follow(two, chat: there, folder: root.appendingPathComponent("elsewhere").path)
         }
+        let told = Shared<[ProcessLeft]>([]), teller = ProcessKin(responsible: { $0 })
+        teller.start(tell: { told.set($0) })
+        defer { teller.stop() }
+        if let one = new.leader { teller.follow(one, chat: UUID(), folder: folder.path) }
+        teller.report()
+        let young = told.get()
+        teller.report(all: true)
+        check(young.isEmpty && told.get().contains { $0.pid == new.pid && $0.folder == folder.path }, "As the app quits it tells of all its chats' programs, and before that of those that stay")
         check(next.strays(of: here).map(\.entry) == [daemon] && next.strays(of: here).allSatisfy { $0.kind == .unclear } && next.strays(of: there).isEmpty,
               "It is named again in the chats of its folder, as not clear, and one whose number is another's by now is not")
         await new.stop(grace: .milliseconds(200))

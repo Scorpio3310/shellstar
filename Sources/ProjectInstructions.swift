@@ -28,7 +28,8 @@ enum ProjectInstructions {
         // A worktree's data is in <repository>/.git/worktrees/<name>.
         guard data.count > 3, data[data.count - 2] == "worktrees", data[data.count - 3] == ".git", names(place.data, place.top) else { return path }
         let repository = NSString.path(withComponents: Array(data.dropLast(3)))
-        let inside = String(path.dropFirst(place.top.path.count))
+        // As git's place has it: without the /private that /tmp and /var are links into.
+        let inside = String(URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path.dropFirst(place.top.path.count))
         return repository + inside
     }
     /// Whether git's data of a worktree names the folder back: its `gitdir` has the path of the folder's `.git`.

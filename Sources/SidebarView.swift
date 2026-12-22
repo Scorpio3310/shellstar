@@ -4,39 +4,50 @@ import AppKit
 extension EnvironmentValues {
     /// The project whose row the checks' pictures draw as if the pointer were over it.
     @Entry var sidebarPointer: String? = nil
+    /// The sidebar's width in the checks' pictures. Nil: as wide as it begins, and as the person drags it.
+    @Entry var sidebarWidth: CGFloat? = nil
 }
 
 /// The window's sidebar: the projects, each with its open chats under it, in one list. What it lists, and in which
-/// order, is `PickerState.sidebar`. Search stays at the top and Open Folder… at the bottom. When a chat that waits or
-/// stopped is out of view, a capsule over Open Folder… says so, and which way it is.
+/// order, is `PickerState.sidebar`. Search stays at the top and Open Folder… at the bottom. How many chats need the
+/// person, in view or not, the bell over the list says (`SidebarBell`).
 struct SidebarList: View {
     let state: PickerState
     let selection: Binding<String?>
     /// Follows which rows are in view. One for the list, for as long as it is there.
     @State private var watch = SidebarWatch()
+    @Environment(\.controlActiveState) private var active
 
     var body: some View {
         ScrollViewReader { proxy in
             let groups = state.sidebar, rows = PickerState.rows(of: groups)
-            let edges = PickerState.outOfView(rows, inView: PickerState.inView(state.sidebarSpan, rows: rows))
+            let chosen = state.sidebarSelection, lit = watch.keys.lead && active == .key
             List(selection: selection) {
                 ForEach(rows) { row in
                     switch row {
                     case .project(let group):
-                        SidebarProjectRow(group: group, available: state.available(group.project.path),
-                                          newChat: group.unlisted ? nil : { newChat(in: group.project) },
+                        SidebarProjectRow(group: group, available: state.available(group.project.path), chosen: row.id == chosen,
+                                          newChat: group.unlisted ? nil : { state.newChat(in: group.project) },
                                           fold: { every in state.fold(group.project.path, !group.folded, every: every) })
                             .background(SidebarWatchSpot(watch: watch))
+                            .environment(\.sidebarLit, lit && row.id == chosen)
+                            .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit))
                             .tag(row.id)
                             .selectionDisabled(group.unlisted)
-                    case .chat(let chat, _):
-                        SidebarChatRow(chat: chat) { state.requestClose(chat) }
+                    case .chat(let chat, let group):
+                        SidebarChatRow(chat: chat, named: state.namesHarness(chat, in: group), chosen: row.id == chosen,
+                                       since: state.terminals.waits.since[chat.id]) { state.requestClose(chat) }
+                            .environment(\.sidebarLit, lit && row.id == chosen)
+                            .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit))
                             .tag(row.id)
                     }
                 }
                 if groups.isEmpty, state.inside.below != .chats {
-                    Text(state.filter.isEmpty ? "No projects" : "No results")
-                        .foregroundStyle(.secondary).selectionDisabled()
+                    if state.filter.isEmpty {
+                        SidebarStart { state.perform(.openFolder) }.selectionDisabled()
+                    } else {
+                        Text("No results").foregroundStyle(.secondary).selectionDisabled()
+                    }
                 }
                 ChatSearchRows(search: state.inside, project: projectName, available: state.available, open: state.open(found:)) {
                     Task { await state.inside.showAll() }
@@ -49,18 +60,17 @@ struct SidebarList: View {
                 if let chat = row.chat {
                     state.show(chat, focus: true)
                 } else if !row.group.unlisted {
-                    newChat(in: row.group.project)
+                    state.newChat(in: row.group.project)
                 }
             }
             .task(id: state.path) {
-                // AppKit must finish updating the list before a scroll request.
-                await Task.yield()
+                await listed()
                 guard !Task.isCancelled, !state.path.isEmpty, state.terminals.shownID == nil else { return }
                 reveal(state.sidebarSelection ?? state.path, proxy)
             }
-            // A chat shown from the menu bar, a notification, the capsule or the keys is scrolled to where it is.
+            // A chat shown from the menu bar, a notification, the bell or the keys is scrolled to where it is.
             .task(id: state.terminals.shownID) {
-                await Task.yield()
+                await listed()
                 guard !Task.isCancelled, let id = state.terminals.shownID else { return }
                 reveal(SidebarRow.tag(id), proxy)
             }
@@ -75,39 +85,34 @@ struct SidebarList: View {
             }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
             // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
-            // under it. The capsules are in it, over Open Folder…: there one takes its room without moving a row, and
-            // covers none in view. Floating under the search field, the capsule for chats above covered the first row's
-            // title; in a bar of its own there, it pushed every row down under the pointer as it came.
+            // under it.
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    if edges.above.any {
-                        SidebarCapsule(tally: edges.above, up: true) { reach(edges.above.nearest) }
-                            .padding(.top, 6)
-                    }
-                    if edges.below.any {
-                        SidebarCapsule(tally: edges.below, up: false) { reach(edges.below.nearest) }
-                            .padding(.top, edges.above.any ? 4 : 6)
-                    }
-                    HStack {
-                        Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
-                            .buttonStyle(.borderless).foregroundStyle(.secondary)
-                            .help("Open Folder (⌘O)")
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                HStack {
+                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary)
+                        .help("Open Folder (⌘O)")
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 14).padding(.vertical, 10)
             }
             // Rows that come, go or fold above the rows in view move them without a scroll: the list is measured again.
             .onChange(of: rows.map(\.id), initial: true) { _, ids in watch.listed(ids) }
             .onChange(of: state.inside.below != .nothing, initial: true) { _, more in watch.more = more }
             .onAppear {
                 watch.changed = { span in if state.sidebarSpan != span { state.sidebarSpan = span } }
+                state.sidebarKeys = { [weak keys = watch.keys] in keys?.moved() }
                 // The list may have been found before this: it is measured again for the state.
                 watch.soon()
             }
         }
     }
 
+    /// Until the list can be asked to scroll: AppKit has finished updating it, and a new one has said which rows are in
+    /// view. Asked before, it would move for a row that is there.
+    private func listed() async {
+        await Task.yield()
+        await watch.measured()
+    }
     /// Scrolls a row into the middle of the list, unless it is in view already. The list's own scrolling would leave a
     /// row at its edge under the bar at the bottom, and the list would move under the pointer for a row that is there.
     private func reveal(_ id: String, _ proxy: ScrollViewProxy) {
@@ -119,17 +124,6 @@ struct SidebarList: View {
     /// A folder's project, as its row is called.
     private func projectName(_ path: String) -> String {
         state.projects.first { $0.path == path }?.name ?? (path as NSString).lastPathComponent
-    }
-
-    private func newChat(in project: Project) {
-        state.select(project)
-        state.launch("new")
-    }
-
-    /// The capsule's click: the chat it counts that is nearest to the rows in view is shown, and scrolled to.
-    private func reach(_ id: OpenChat.ID?) {
-        guard let chat = state.terminals.chats.first(where: { $0.id == id }) else { return }
-        state.show(chat, focus: true)
     }
 
     @ViewBuilder
@@ -166,7 +160,7 @@ struct SidebarList: View {
         let item = state.projects.first { $0.path == group.project.path }
         let path = group.project.path, finished = state.finishedChats(in: path)
         if let item {
-            Button("New Chat", systemImage: "plus") { newChat(in: item) }
+            Button("New Chat", systemImage: "plus") { state.newChat(in: item) }
             Button("Change Model…", systemImage: "cube") {
                 state.select(item)
                 state.show(.models)
@@ -198,11 +192,29 @@ struct SidebarList: View {
     }
 }
 
-/// A project's row: its folder and name, and on the right a pin when it is pinned and, while it is folded, how many of
-/// its chats are out of sight. Under the pointer the right side offers a new chat in it, and folds it.
+/// What stands in the list before there is a project: what to do, where the projects will be.
+struct SidebarStart: View {
+    let openFolder: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("No projects yet").fontWeight(.medium)
+            Text("Open a folder, and its chats are listed under it.")
+                .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            Button("Open Folder…", action: openFolder).buttonStyle(.bordered).controlSize(.small).padding(.top, 5)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+/// A project's row: its folder, thin and grey, and its name, and on the right while it is folded what goes on in the
+/// chats out of sight and how many they are. Under the pointer the right side folds it and offers a new chat in it; the
+/// project that is chosen offers that always.
 struct SidebarProjectRow: View {
     let group: SidebarGroup
     let available: Bool
+    /// It is the row the list has selected.
+    var chosen = false
     /// Nil for a folder that is not listed: it is there for its chats.
     let newChat: (() -> Void)?
     /// Folds the project, or opens it. True: every project, as an Option-click asks.
@@ -210,39 +222,44 @@ struct SidebarProjectRow: View {
     @State private var hovering = false
     @Environment(\.sidebarPointer) private var pointer
     @Environment(\.sidebarRowSize) private var size
+    @Environment(\.sidebarLit) private var lit
 
     var body: some View {
         let project = group.project, over = hovering || pointer == project.path
-        HStack(spacing: 4) {
-            Label(project.name, systemImage: group.loose ? LooseChats.symbol : available ? "folder" : "externaldrive.badge.exclamationmark")
-                .lineLimit(1).truncationMode(.middle)
-                // On the folder and its name alone. Over the whole row it was the only tooltip, also over the buttons
-                // that come under the pointer, which have their own.
-                .help(shortened(project.path))
+        HStack(spacing: 6) {
+            Label {
+                Text(project.name).fontWeight(.medium)
+                    // One without chats is there to begin one in: it steps back behind those where something goes on.
+                    .foregroundStyle(lit ? .white : group.chats.isEmpty && !chosen ? quiet : .primary)
+            } icon: {
+                Image(systemName: group.loose ? LooseChats.symbol : available ? "folder" : "externaldrive.badge.exclamationmark").fontWeight(.light)
+                    .foregroundStyle(available || lit ? quiet : ChatInk.warning)
+            }
+            .lineLimit(1).truncationMode(.middle)
+            // On the folder and its name alone. Over the whole row it was the only tooltip, also over the buttons that
+            // come under the pointer, which have their own.
+            .help(project.pinned ? shortened(project.path) + " · Pinned" : shortened(project.path))
             Spacer(minLength: 4)
-            if over {
-                if let newChat {
-                    Button("New Chat in \(project.name)", systemImage: "plus", action: newChat)
-                        .labelStyle(.iconOnly).buttonStyle(.borderless)
-                        .help("New Chat in \(project.name)")
+            if over, !group.chats.isEmpty {
+                // As Finder's disclosure triangle: Option-click folds or opens every project.
+                Button(group.folded ? "Expand" : "Collapse", systemImage: "chevron.right") {
+                    fold(NSEvent.modifierFlags.contains(.option))
                 }
-                if !group.chats.isEmpty {
-                    // As Finder's disclosure triangle: Option-click folds or opens every project.
-                    Button(group.folded ? "Expand" : "Collapse", systemImage: "chevron.right") {
-                        fold(NSEvent.modifierFlags.contains(.option))
-                    }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(group.folded ? 0 : 90))
-                    .help(group.folded ? "Expand (Option-click to expand all)" : "Collapse (Option-click to collapse all)")
+                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(quiet)
+                .rotationEffect(.degrees(group.folded ? 0 : 90))
+                .help(group.folded ? "Expand (Option-click to expand all)" : "Collapse (Option-click to collapse all)")
+            } else if group.hidden > 0 {
+                HStack(spacing: 4) {
+                    ForEach(group.hiddenMoods, id: \.self) { SidebarSign(mood: $0).imageScale(.small) }
+                    Text("\(group.hidden)").fontWeight(.regular).monospacedDigit().foregroundStyle(quiet)
                 }
-            } else {
-                if group.hidden > 0 {
-                    Text("\(group.hidden)").font(SidebarText.small(size)).monospacedDigit().foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                if project.pinned, !group.loose {
-                    Image(systemName: "pin").font(SidebarText.small(size)).foregroundStyle(.secondary).accessibilityHidden(true)
-                }
+                .font(SidebarText.small(size)).accessibilityHidden(true)
+            }
+            // At the row's end, so that it stays where it is as the pointer comes.
+            if over || chosen, let newChat {
+                Button("New Chat in \(project.name)", systemImage: "plus", action: newChat)
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(lit ? .white : .primary)
+                    .help("New Chat in \(project.name)")
             }
         }
         .onHover { hovering = $0 }
@@ -252,6 +269,8 @@ struct SidebarProjectRow: View {
         .accessibilityAction(named: "New Chat") { newChat?() }
         .accessibilityAction(named: group.folded ? "Expand" : "Collapse") { fold(false) }
     }
+
+    private var quiet: Color { SidebarTone.quiet(lit) }
 
     /// What the row's marks say, for VoiceOver.
     private var words: String {
@@ -263,45 +282,63 @@ struct SidebarProjectRow: View {
     }
 }
 
-/// An open chat, under its project: its mark and title, the harness on the right, and only for a chat that waits, for the
-/// person or for the engine, that stopped or that is in a worktree, a second line that says what it waits for, why it
-/// stopped, or its branch.
+/// An open chat, under its project: its sign, when something goes on in it, and its title; on the right the harness,
+/// when it isn't the project's usual one. Only a chat that needs the person or is in a worktree has a second line: what
+/// it asks or why it stopped and for how long, or its branch.
 struct SidebarChatRow: View {
     let chat: OpenChat
+    /// Its harness is named: it isn't the one its project uses.
+    let named: Bool
+    /// It is the row the list has selected.
+    var chosen = false
+    /// Since when it needs the person. Nil while it does not.
+    var since: Date?
     let close: () -> Void
     @State private var hovering = false
     /// Where the middle of the mark is, from where the chat's words begin under its project's name.
     @State private var markCentre: CGFloat = 0
     @Environment(\.sidebarRowSize) private var size
+    @Environment(\.sidebarLit) private var lit
 
     var body: some View {
         let mood = SidebarMood.of(chat), title = SidebarWords.title(chat), words = SidebarWords.words(chat)
-        let branch = SidebarWorktree.of(chat.folder)?.branch, small = SidebarText.small(size)
+        let branch = SidebarWorktree.of(chat.folder)?.branch, small = SidebarText.small(size), quiet = SidebarTone.quiet(lit)
         // What a chat waits for or why it stopped can be longer than the row. The tooltip has all of it. It is on the
         // row's words and mark, not on the whole row, where it would be the only one, also over the close button.
-        let help = tooltip(title: title, branch: branch, words: mood.needs || mood == .stuck ? words : nil)
+        let help = tooltip(title: title, branch: branch, words: mood.calls || mood == .held ? words : nil)
         // The outer label's place for an icon stays empty: it is as wide as a project's folder, so that the chat's mark
         // stands under its project's name, a level in, at every sidebar size.
         Label {
             Label {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(title).lineLimit(1).truncationMode(.tail).help(help)
+                        Text(title).fontWeight(chosen ? .medium : .regular).lineLimit(1).truncationMode(.tail).help(help)
+                            // Its program runs no more: it is there to go on with.
+                            .foregroundStyle(lit ? .white : mood.over && !chosen ? quiet : .primary)
                         Spacer(minLength: 4)
                         if chat.wakeful {
-                            Image(systemName: KeepAwakeToggle.symbol(on: true)).font(small).foregroundStyle(.secondary)
+                            Image(systemName: KeepAwakeToggle.symbol(on: true)).font(small).foregroundStyle(quiet)
                                 .help("Keeps the Mac awake while it runs")
                         }
                         if hovering {
                             Button("Close Chat", systemImage: "xmark", action: close)
-                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                                .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(quiet)
                                 .imageScale(.small).help("Close Chat")
-                        } else {
-                            Text(chat.harness.short).font(small).foregroundStyle(.secondary).lineLimit(1).fixedSize().help(help)
+                        } else if let right = mood == .held ? SidebarWords.inLine : named ? chat.harness.short : nil {
+                            Text(right).font(small).fontWeight(.regular).foregroundStyle(quiet).lineLimit(1).fixedSize().help(help)
                         }
                     }
-                    if let second = second(mood, branch: branch) {
-                        second.font(small).lineLimit(1).truncationMode(.tail).help(help)
+                    if mood.calls {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(SidebarWords.ask(chat)).fontWeight(.regular).lineLimit(1).truncationMode(.tail).help(help)
+                                .foregroundStyle(lit ? .white : SidebarTone.text(mood, chosen: chosen))
+                            Spacer(minLength: 4)
+                            if let since { SidebarAge(since: since).foregroundStyle(quiet) }
+                        }
+                        .font(small)
+                    } else if let branch {
+                        Text("\(Image(systemName: "arrow.triangle.branch")) \(branch)").fontWeight(.regular).foregroundStyle(quiet)
+                            .font(small).lineLimit(1).truncationMode(.tail).help(help)
                     }
                 }
             } icon: {
@@ -322,6 +359,8 @@ struct SidebarChatRow: View {
         }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .ignore)
+        // Without a kind the row is an unknown element to VoiceOver, and what its value says is lost.
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("\(title), \(chat.harness.name), \(words)")
         .accessibilityValue(chat.wakeful ? chat.status + ", keeps the Mac awake" : chat.status)
         .accessibilityAction(named: "Close Chat", close)
@@ -333,32 +372,58 @@ struct SidebarChatRow: View {
         if let branch { parts.append("branch " + branch) }
         if !chat.model.isEmpty { parts.append(chat.model) }
         parts.append(chat.status)
-        if let words { parts.append(words) }
+        if let words, words != chat.status { parts.append(words) }
         return parts.joined(separator: " · ")
     }
+}
 
-    /// What it waits for or repeats in orange, why it stopped in red, and in grey for whom its message waits, or for a chat
-    /// in a worktree its branch. Nothing for the others: a sidebar's rows are one line.
-    private func second(_ mood: SidebarMood, branch: String?) -> Text? {
-        if mood.needs || mood == .stuck { return Text(SidebarWords.line(chat)).foregroundStyle(SidebarTone.text(mood)) }
-        // Grey: nothing is needed from the person.
-        if mood == .held { return Text(SidebarWords.line(chat)).foregroundStyle(.secondary) }
-        if let branch { return Text("\(Image(systemName: "arrow.triangle.branch")) \(branch)").foregroundStyle(.secondary) }
-        return nil
+/// For how long a chat has needed the person: nothing in the first minute, then "4 min". It looks at the clock twice a
+/// minute, as the card in the conversation does (`ChatAskedAgo`), so that the two say the same.
+struct SidebarAge: View {
+    let since: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 30)) { context in
+            if let words = Self.words(context.date.timeIntervalSince(since)) {
+                Text(words).fontWeight(.regular).monospacedDigit().lineLimit(1).fixedSize()
+            }
+        }
+    }
+
+    static func words(_ waited: TimeInterval) -> String? {
+        let minutes = Int(waited / 60)
+        return switch minutes {
+        case ..<1: nil
+        case ..<60: "\(minutes) min"
+        case ..<(24 * 60): "\(minutes / 60) h"
+        default: "\(minutes / (24 * 60)) d"
+        }
     }
 }
 
 /// The colours of the marks and of the words beside them. Plain colours, not the system's: in a sidebar those are drawn
-/// with vibrancy, which a picture made off screen leaves out.
+/// with vibrancy, which a picture made off screen leaves out. In light the orange, the green and the grey are darker than
+/// the system's, which have 2:1 on a sidebar: a sign needs 3:1.
 enum SidebarTone {
-    static let green = Color(red: 0.2, green: 0.78, blue: 0.35)
-    static let orange = Color(red: 1, green: 0.58, blue: 0)
+    static let green = ChatColumn.tone(rgb(0.11, 0.58, 0.26), rgb(0.2, 0.78, 0.35))
+    static let orange = ChatColumn.tone(rgb(0.85, 0.42, 0), rgb(1, 0.58, 0))
     static let red = Color(red: 0.92, green: 0.26, blue: 0.24)
     static let blue = Color(red: 0.04, green: 0.49, blue: 1)
-    /// What has ended or not started: a mark that says nothing is going on.
-    static let grey = Color(red: 0.56, green: 0.56, blue: 0.58)
-    /// Words have the window's own inks, which read as text where their mark's colour does not.
-    static func text(_ mood: SidebarMood) -> Color { mood == .stopped ? ChatInk.critical : ChatInk.warning }
+    /// What waits without needing anybody, or has not begun.
+    static let grey = ChatColumn.tone(rgb(0.5, 0.5, 0.5), rgb(0.56, 0.56, 0.58))
+    /// Quiet words and the folders. White on the blue that a row has while the list has the keyboard.
+    static func quiet(_ lit: Bool) -> Color { lit ? .white : ChatInk.secondary }
+    /// Words have the window's own inks, which read as text where their mark's colour does not. On the grey of the row
+    /// that is chosen they take the stronger pair, which `ChatInk` has for Increase Contrast.
+    static func text(_ mood: SidebarMood, chosen: Bool = false) -> Color {
+        switch (mood == .stopped, chosen) {
+        case (true, false): ChatInk.critical
+        case (true, true): ChatColumn.tone(rgb(0.65, 0.08, 0.06), rgb(1, 0.55, 0.52))
+        case (false, false): ChatInk.warning
+        case (false, true): ChatColumn.tone(rgb(0.52, 0.24, 0), rgb(1, 0.7, 0.25))
+        }
+    }
+    private static func rgb(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: 1) }
 }
 
 /// The text a step smaller than a row's own, for second lines, harness names and counts, at each of the sidebar sizes
@@ -373,76 +438,42 @@ enum SidebarText {
     }
 }
 
-/// A chat's mark. Each state has a shape of its own, so that the colour is not the only thing that tells them apart: a
-/// green dot that runs, with a ring while it works; an orange bell that waits; orange arrows in a circle that may be
-/// going in circles; a red exclamation mark that stopped, filled until it is seen; a blue check that finished while
-/// nobody looked; a grey clock whose message waits for the engine.
+/// A chat's mark, as its mood has it (`SidebarSign`).
 struct SidebarMark: View {
     let chat: OpenChat
-
-    var body: some View {
-        switch SidebarMood.of(chat) {
-        case .stopped:
-            Image(systemName: chat.attention ? "exclamationmark.circle.fill" : "exclamationmark.circle").foregroundStyle(SidebarTone.red)
-        case .waiting:
-            Image(systemName: "bell.badge.fill").foregroundStyle(SidebarTone.orange)
-        case .stuck:
-            Image(systemName: StuckWords.symbol).foregroundStyle(SidebarTone.orange)
-        case .done:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(SidebarTone.blue)
-        case .working:
-            // The dot breathes in its ring, which stays.
-            let mark = Image(systemName: "smallcircle.filled.circle").symbolRenderingMode(.palette)
-            mark.foregroundStyle(.clear, SidebarTone.green)
-                .overlay { mark.foregroundStyle(SidebarTone.green, .clear).breathing() }
-        case .running:
-            // As wide as the other marks, so that the titles line up: only what it draws is smaller.
-            Image(systemName: "circle.fill").scaleEffect(0.5).foregroundStyle(SidebarTone.green)
-        case .held:
-            Image(systemName: "clock").foregroundStyle(SidebarTone.grey)
-        case .starting:
-            Image(systemName: "circle.dotted").foregroundStyle(SidebarTone.grey)
-        case .ended:
-            Image(systemName: "checkmark.circle").foregroundStyle(SidebarTone.grey)
-        case .dormant:
-            Image(systemName: "clock.arrow.circlepath").foregroundStyle(SidebarTone.grey)
-        }
-    }
+    var body: some View { SidebarSign(mood: SidebarMood.of(chat), seen: !chat.attention) }
 }
 
-/// What is over Open Folder… while chats that wait or stopped are out of view above or below the rows in view: "1 waiting ·
-/// 1 stopped", with a chevron that points that way. A click shows the nearest of them.
-struct SidebarCapsule: View {
-    let tally: PickerState.OutOfView
-    let up: Bool
-    let action: () -> Void
-    @Environment(\.sidebarRowSize) private var size
+/// The sign of what goes on in a chat, and none where nothing does. Each has an outline of its own, so that the colour is
+/// not the only thing that tells them apart: an orange bell that waits; a red octagon that stopped, filled until it is
+/// seen; orange arrows in a circle that may be going in circles; a green dot in a ring at work; a blue check that finished
+/// while nobody looked; a grey hourglass whose message waits for the engine; a dotted circle that starts.
+struct SidebarSign: View {
+    let mood: SidebarMood
+    var seen = false
+    @Environment(\.sidebarLit) private var lit
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: up ? "chevron.up" : "chevron.down").foregroundStyle(.secondary)
-                if tally.waiting > 0 { Text("\(tally.waiting) waiting").foregroundStyle(SidebarTone.text(.waiting)) }
-                if tally.waiting > 0 && tally.stopped > 0 { Text("·").foregroundStyle(.secondary) }
-                if tally.stopped > 0 { Text("\(tally.stopped) stopped").foregroundStyle(SidebarTone.text(.stopped)) }
-            }
-            .font(SidebarText.small(size).weight(.semibold))
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .contentShape(Capsule())
+        // Each sign stands in the middle of the same place, and so does none: the titles line up.
+        Image(systemName: "circle.fill").foregroundStyle(.clear).overlay { sign.fixedSize() }
+    }
+    @ViewBuilder private var sign: some View {
+        switch mood {
+        case .stopped: Image(systemName: seen ? "exclamationmark.octagon" : "exclamationmark.octagon.fill").foregroundStyle(tone(SidebarTone.red))
+        case .waiting: Image(systemName: "bell.badge.fill").foregroundStyle(tone(SidebarTone.orange))
+        case .stuck: Image(systemName: StuckWords.symbol).foregroundStyle(tone(SidebarTone.orange))
+        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(tone(SidebarTone.blue))
+        case .working:
+            // The dot breathes in its ring, which stays.
+            let mark = Image(systemName: "smallcircle.filled.circle").symbolRenderingMode(.palette), green = tone(SidebarTone.green)
+            mark.foregroundStyle(.clear, green).overlay { mark.foregroundStyle(green, .clear).breathing() }
+        case .held: Image(systemName: "hourglass").foregroundStyle(tone(SidebarTone.grey))
+        case .starting: Image(systemName: "circle.dotted").foregroundStyle(tone(SidebarTone.grey))
+        case .running, .ended, .dormant: EmptyView()
         }
-        .buttonStyle(.plain)
-        // A control that floats over the list, in glass of its own, as Apple's guide has it for such controls.
-        .modifier(BrowserGlass(shape: Capsule()))
-        .help(up ? "Show the chat above that needs you" : "Show the chat below that needs you")
-        .accessibilityLabel(words)
     }
-
-    private var words: String {
-        var parts: [String] = []
-        if tally.waiting > 0 { parts.append("\(tally.waiting) waiting") }
-        if tally.stopped > 0 { parts.append("\(tally.stopped) stopped") }
-        return parts.joined(separator: ", ") + (up ? " above" : " below")
-    }
+    /// On the blue that a row has while the list has the keyboard, a sign is white as the row's words are.
+    private func tone(_ colour: Color) -> Color { lit ? .white : colour }
 }
 
 /// Follows which rows of the sidebar's list are in view: the outline view behind the list, found from a row, is asked
@@ -451,6 +482,8 @@ struct SidebarCapsule: View {
 /// as in view while a line of it shows, or half of a row of one line.
 @MainActor final class SidebarWatch {
     var changed: (SidebarSpan?) -> Void = { _ in }
+    /// The list's keyboard, which needs the same outline view.
+    let keys = SidebarKeys()
     private weak var table: NSTableView?
     private var observers: [NSObjectProtocol] = []
     private var pending = false
@@ -460,8 +493,25 @@ struct SidebarCapsule: View {
     var more = false { didSet { if more != oldValue { soon() } } }
     /// Measures that wait for the outline view to have the rows it was given, and for its rows to settle.
     private var later: Task<Void, Never>?
+    /// It has said which rows are in view, and who waits for the first time it does.
+    private var told = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// Until the list has said for the first time which rows are in view.
+    func measured() async {
+        guard !told else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    private func tell(_ span: SidebarSpan?) {
+        changed(span)
+        told = true
+        let all = waiting
+        waiting = []
+        all.forEach { $0.resume() }
+    }
 
     func attach(_ found: NSTableView) {
+        keys.attach(found)
         guard found !== table else { soon(); return }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers = []
@@ -474,7 +524,9 @@ struct SidebarCapsule: View {
                                                      (NSView.frameDidChangeNotification, found), (NSView.frameDidChangeNotification, scroll)]
         for (name, view) in watched {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: view, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.measure() }
+                // Not at once: on the main thread the block runs in the middle of what posted it, and the outline view must
+                // not be asked about its rows while it is putting them in place.
+                MainActor.assumeIsolated { self?.soon() }
             })
         }
         soon()
@@ -510,7 +562,7 @@ struct SidebarCapsule: View {
     }
     func measure() {
         guard let table, let scroll = table.enclosingScrollView else { return }
-        guard !ids.isEmpty, table.numberOfRows > 0 else { changed(nil); return }
+        guard !ids.isEmpty, table.numberOfRows > 0 else { tell(nil); return }
         // The outline view has not been given the rows yet. What was said before still names rows by what they are.
         guard more ? table.numberOfRows >= ids.count : table.numberOfRows == ids.count else { return }
         let clip = scroll.contentView, insets = scroll.contentInsets
@@ -520,10 +572,9 @@ struct SidebarCapsule: View {
         area.size.height = max(0, area.height - insets.top - insets.bottom)
         let visible = table.convert(area, from: clip)
         let found = table.rows(in: visible)
-        guard found.length > 0 else { changed(nil); return }
+        guard found.length > 0 else { tell(nil); return }
         var first = found.location, last = found.location + found.length - 1
-        // The second line of a chat that stopped, alone under the search field, is in view: its words are there to read,
-        // and a capsule must not count it as out of view.
+        // The second line of a chat that stopped, alone under the search field, is in view: its words are there to read.
         func shows(_ row: Int) -> Bool {
             let rect = table.rect(ofRow: row)
             return rect.height == 0 || rect.intersection(visible).height >= min(rect.height / 2, Self.line)
@@ -531,16 +582,17 @@ struct SidebarCapsule: View {
         if first < last && !shows(first) { first += 1 }
         if last > first && !shows(last) { last -= 1 }
         if more {
-            guard first < ids.count else { changed(nil); return }
+            guard first < ids.count else { tell(nil); return }
             last = min(last, ids.count - 1)
         }
         guard first >= 0, last < ids.count else { return }
-        changed(SidebarSpan(first: ids[first], last: ids[last]))
+        tell(SidebarSpan(first: ids[first], last: ids[last]))
     }
     /// How much of a row shows for it to be in view: a line of the smaller words, as a chat's second line has them.
     static let line: CGFloat = 12
     isolated deinit {
         later?.cancel()
+        waiting.forEach { $0.resume() }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 }

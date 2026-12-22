@@ -332,6 +332,8 @@ final class PickerState {
     var folded: Set<String> = []
     /// The first and the last row of the sidebar in view. Nil until the list has said. See `SidebarWatch`.
     var sidebarSpan: SidebarSpan?
+    /// Tells the sidebar's list that a key moves its selection (see `SidebarKeys`).
+    @ObservationIgnored var sidebarKeys: () -> Void = {}
     var saved: [String:String] = [:]
     var catalog = Catalog(state: .checking)
     /// The harness per folder, as saved. A project without one uses the config's.
@@ -3711,6 +3713,9 @@ final class PickerState {
         // A held key repeats. Where its first press was a command here, the repeats are taken and do nothing:
         // no second chat, no second step of Escape. Any other key repeats as usual, so a held Page Down still scrolls.
         let held = event.isARepeat
+        // The arrows, Page Up, Page Down, Home and End move through the sidebar's list.
+        if screen == .projects, focus == .window, !inSearch, [115, 116, 119, 121, 123, 124, 125, 126].contains(event.keyCode),
+           event.modifierFlags.intersection([.command, .control]).isEmpty { sidebarKeys() }
         if event.modifierFlags.contains(.command) {
             // Close Window cannot close a sheet, so that one shortcut stays here.
             guard key == "w", screen != .projects else { return false }

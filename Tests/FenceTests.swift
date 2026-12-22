@@ -30,6 +30,7 @@ extension Tests {
         try await fenceAnswer(root)             // what the launcher gets, and the trial's receipt
         try await fenceSockets(root)            // a socket's path in a home folder with a long name
         try await fenceProofs(root)             // the two proofs: the trial, and the check on the running process
+        try await fenceStrays(root)             // what ran before the fence, and what the lock may say (FenceStraysTests.swift)
         try await fenceWiring(root)             // the launcher, the window and the conversation (FenceWiringTests.swift)
         try await givenCopies(root)             // files from elsewhere, as copies (ChatCopiesTests.swift)
     }
@@ -199,6 +200,14 @@ extension Tests {
               "Pi gets links to its settings and not to its keys, and a link in the folder's place is not followed")
         check(start.environment["PI_CODING_AGENT_DIR"] == cache.path + "/pi" && start.environment["PI_CODING_AGENT_SESSION_DIR"]?.hasPrefix(home.path + "/.pi/agent/sessions/--") == true
               && start.environment["UV_CACHE_DIR"]?.hasPrefix(cache.path) == true, "Its variables lead into the fence, and its chats stay where the app reads them")
+        // npm warns of each name it doesn't know, and pnpm up to 10 reads its folders only by those.
+        func npm() -> [String] { Fence.environment(plan).keys.filter { $0.hasPrefix("npm_config_") }.sorted() }
+        check(npm() == ["npm_config_cache"], "A project that is not pnpm's gets no name that npm warns of: \(npm())")
+        for (file, text) in [("pnpm-lock.yaml", "lockfileVersion: 9\n"), ("package.json", "{\"packageManager\": \"pnpm@10.4.1\"}")] {
+            try Data(text.utf8).write(to: project.appendingPathComponent(file))
+            check(npm().count == 4 && npm().contains("npm_config_store_dir"), "One of pnpm's has its store in the fence, by \(file)")
+            try fm.removeItem(at: project.appendingPathComponent(file))
+        }
         // Oh My Pi's background program outlives its chat, so another fence has another place for it.
         func state(_ change: (inout FencePlan) -> Void) -> String? {
             var plan = plan; plan.harness = "omp"; change(&plan); return Fence.environment(plan)["XDG_STATE_HOME"]

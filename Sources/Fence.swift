@@ -794,7 +794,6 @@ enum Fence {
             "TMPDIR": S + "/tmp/", "TMPPREFIX": F + "/tmp/zsh", "CLAUDE_CODE_TMPDIR": F + "/tmp",
             "npm_config_cache": F + "/npm", "BUN_INSTALL_CACHE_DIR": C + "/bun", "YARN_CACHE_FOLDER": C + "/yarn", "YARN_GLOBAL_FOLDER": F + "/yarn",
             "pnpm_config_store_dir": F + "/pnpm/store", "pnpm_config_cache_dir": C + "/pnpm", "pnpm_config_state_dir": F + "/pnpm/state",
-            "npm_config_store_dir": F + "/pnpm/store", "npm_config_cache_dir": C + "/pnpm", "npm_config_state_dir": F + "/pnpm/state",
             "PIP_CACHE_DIR": C + "/pip", "PYTHONPYCACHEPREFIX": C + "/python", "PYTHONUSERBASE": F + "/python",
             "UV_CACHE_DIR": C + "/uv", "UV_PYTHON_INSTALL_DIR": F + "/uv/python", "UV_TOOL_DIR": F + "/uv/tools",
             "UV_PYTHON_BIN_DIR": F + "/uv/bin", "UV_TOOL_BIN_DIR": F + "/uv/bin",
@@ -802,12 +801,28 @@ enum Fence {
             "GOCACHE": C + "/go-build", "GOPATH": F + "/go", "GOTELEMETRY": "off", "GOENV": "off", "GOTOOLCHAIN": "local",
             "CLANG_MODULE_CACHE_PATH": C + "/clang",
         ]
+        // pnpm up to 10 knows them only by npm's prefix, and npm warns of each at every run: only for a project of pnpm's.
+        if usesPNPM(plan.project) {
+            result.merge(["npm_config_store_dir": F + "/pnpm/store", "npm_config_cache_dir": C + "/pnpm", "npm_config_state_dir": F + "/pnpm/state"]) { $1 }
+        }
         let slug = real(plan.project).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
         for (key, value) in plan.harnesses[plan.harness]?.env ?? [:] {
             result[key] = value.replacingOccurrences(of: "{fence}", with: F).replacingOccurrences(of: "{short}", with: S).replacingOccurrences(of: "{home}", with: plan.home)
                 .replacingOccurrences(of: "{slug}", with: slug).replacingOccurrences(of: "{state}", with: state(plan))
         }
         return result
+    }
+
+    /// Whether a project's packages are pnpm's, by what lies in it or in the folders above it in its repository.
+    private static func usesPNPM(_ project: String) -> Bool {
+        let top = Git.place(for: project)?.top.path ?? project
+        var at = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL.path
+        while true {
+            if ["pnpm-lock.yaml", "pnpm-workspace.yaml"].contains(where: { fm.fileExists(atPath: at + "/" + $0) }) { return true }
+            if let text = try? String(contentsOfFile: at + "/package.json", encoding: .utf8), text.contains("\"pnpm@") { return true }
+            guard at != top, within(at, top), at != "/" else { return false }
+            at = (at as NSString).deletingLastPathComponent
+        }
     }
 
     // MARK: The proof before it is trusted

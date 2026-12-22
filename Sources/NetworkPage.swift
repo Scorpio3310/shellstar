@@ -419,7 +419,7 @@ struct NetworkPage: View {
     /// Keep to This Folder while the chat runs with it: where it was kept out of so far, and the way to its sheet.
     private var kept: some View {
         let places = Set((chat.conversation?.keptOut ?? [:]).values.joined().map(\.path)).count
-        let line = places == 0 ? "On." : "On. Kept out of \(places) place\(places == 1 ? "" : "s")."
+        let line = FenceWords.page(places: places, loose: state.unkept(chat).count)
         return Button { fencing = true } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {

@@ -251,8 +251,9 @@ enum ChatRevert {
             guard hunks == file.hunks, let last = file.hunks.last, last.newCount == 0 else { throw Failure.missing(name) }
             var text = last.lines.filter { $0.kind != .added }.map { Row(text: $0.text, windows: $0.windows).whole }.joined()
             for hunk in file.hunks.dropLast().reversed() { text = try undo(text, hunk, numbered: file.numbered, name: name) }
-            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileMask.makeFolder(url.deletingLastPathComponent())
             try text.write(to: url, atomically: true, encoding: .utf8)
+            FileMask.open(url)
             return
         }
         // A file the chat did not make, written whole: all its lines are new, and what it held before is not known. The
@@ -283,7 +284,7 @@ enum ChatRevert {
         }
         try (mark + Data(text.utf8)).write(to: url.resolvingSymlinksInPath(), options: .atomic)
         if let old {
-            try manager.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileMask.makeFolder(old.deletingLastPathComponent())
             try manager.moveItem(at: url, to: old)
         }
     }

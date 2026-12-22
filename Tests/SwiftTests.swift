@@ -845,6 +845,10 @@ struct Tests {
                 try renderChatWindow(Store(store.dir.appendingPathComponent("window-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "writing" {
+                try renderWriting(Store(store.dir.appendingPathComponent("writing-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "slash" {
                 try renderSlash(state, suffix) { try render($0, $1, $2, appearance) }
                 continue

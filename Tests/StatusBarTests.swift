@@ -155,14 +155,13 @@ extension Tests {
             state.onScreen = true
             func speed() -> StatusItem? { state.status(of: chat).first { $0.kind == .speed } }
             try await talk.send("Hi")
-            check(await until { talk.turnBegan != nil } && state.followEvery == .seconds(1) && speed() == nil, "\(words): a turn begins, and the bar is looked at every second")
+            check(await until { talk.turnBegan != nil && talk.transcript.openTurn?.items.isEmpty == false } && state.followEvery == .seconds(1) && speed() == nil, "\(words): a turn begins, and the bar is looked at every second")
             // Forty tokens a second for ten, in time of the check's own: the window looks once a second.
-            let began = Date(), meter = talk.meter
+            let began = Date(), meter = talk.meter, turn = talk.transcript.openTurn?.id
             var shown: [String] = [], now = began
-            meter.take(.turnStarted(id: "t"), turn: "t", at: now)
             for index in 1 ... 400 {
                 now = began.addingTimeInterval(2 + Double(index) / 40)
-                meter.take(.textDelta(id: "m", index % 2 == 0 ? " so" : " far"), turn: "t", at: now)
+                meter.take(.textDelta(id: "m", index % 2 == 0 ? " so" : " far"), turn: turn, at: now)
                 guard index % 40 == 0 else { continue }
                 if let says, index == 40 { pace.set([medium: says]) }
                 await state.follow(at: now)
@@ -173,14 +172,13 @@ extension Tests {
             check(shown == wanted, "\(words): \(says != nil ? "the engine's own figure and never the app's" : "the app's count, and one that should say it is waited for"): \(shown)")
             check(asked.get() == (engine.kind == .ollama ? 5 : 10), "\(words): an engine that never says is not asked every second: \(asked.get())")
             pace.set(engine.kind == .ollama ? nil : [:])
-            meter.take(.usage(ChatUsage(input: 4000, output: 410)), turn: "t", at: now)
+            meter.take(.usage(ChatUsage(input: 4000, output: 400)), turn: turn, at: now)
             meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: now)
             await state.follow(at: now.addingTimeInterval(1))
-            check(speed()?.text == "41 tok/s" && speed()?.live == false && speed()?.help == "Tokens generated a second, as Shellstar measured with the newest reply",
+            check(speed()?.text == "40 tok/s" && speed()?.live == false && speed()?.help == "Tokens generated a second, as Shellstar measured with the newest reply",
                   "\(words): the measured speed takes its place: \(speed()?.text ?? "-"), \(speed()?.help ?? "-")")
             // The window away, or the bar without its speed: nobody counts for nothing.
             state.onScreen = false
-            meter.take(.turnStarted(id: "u"), turn: "u", at: now)
             for index in 1 ... 200 { meter.take(.textDelta(id: "n", " so"), turn: "u", at: now.addingTimeInterval(Double(index) / 40)) }
             await state.follow(at: now.addingTimeInterval(5))
             check(meter.counted == nil, "\(words): while nobody sees the window nothing is worked out")

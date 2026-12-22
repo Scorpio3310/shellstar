@@ -330,12 +330,13 @@ private final class LiveLaunch: Sendable {
         return true
     }
     /// Sends a prompt and answers what it asks with `option`, until its turn has ended. Returns how many it asked.
-    func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once, with attachments: [ChatAttachment] = []) async -> (asked: Int, ended: Bool) {
+    func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once, with attachments: [ChatAttachment] = [],
+              within limit: Duration = .seconds(90)) async -> (asked: Int, ended: Bool) {
         // A harness that says the turns so far again as it goes on has them all ended: they are heard out first.
         _ = try? await chat.ready()
         let before = Self.ended(chat, prompt)
         do { try await chat.send(prompt, attachments: attachments) } catch { if !attachments.isEmpty { print("LIVE \(harness) could not send: \(error)") }; return (0, false) }
-        return await answer(chat, option, after: before, of: prompt)
+        return await answer(chat, option, after: before, of: prompt, within: limit)
     }
     /// How many turns have ended that have this prompt, or any. A harness may say something before the first, in a turn of its own.
     private static func ended(_ chat: ChatSessionController, _ prompt: String?) -> Int {
@@ -344,9 +345,10 @@ private final class LiveLaunch: Sendable {
         }
     }
     /// Answers what a turn asks until one more than `before` have ended.
-    func answer(_ chat: ChatSessionController, _ option: ChatApproval.Option = .once, after before: Int, of prompt: String? = nil) async -> (asked: Int, ended: Bool) {
+    func answer(_ chat: ChatSessionController, _ option: ChatApproval.Option = .once, after before: Int, of prompt: String? = nil,
+                within limit: Duration = .seconds(90)) async -> (asked: Int, ended: Bool) {
         var asked = 0
-        let ended = await until {
+        let ended = await until(limit) {
             if let pending = chat.pendingApproval, !answered.contains(pending.id) {
                 answered.insert(pending.id)
                 approvals.append(pending.approval)
@@ -461,6 +463,10 @@ extension Tests {
             if run.harness == "codex" { await liveOutlived(run); await liveUnallowed(run) }
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "speed" {
+            await liveSpeed(run)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "files" {
             try await liveFiles(run, given)
             try run.finish(shape: nil, compared: false)
@@ -523,6 +529,63 @@ extension Tests {
 
         await liveStop(run, command)
         await liveFence(run, command)
+    }
+
+    /// How fast a real model writes, by the app's count, once a second while its replies come, against what the server sent in
+    /// the same seconds (Tests/live/speed-proxy.js): prose, code, a language with accents, and a turn with a tool.
+    @MainActor private static func liveSpeed(_ run: LiveRun) async {
+        struct Sent: Decodable {
+            var path: String, began: Double, times: [Double], letters: Int, output: Int?, speed: Double?
+            /// Tokens to a piece, by the server's own count.
+            var each: Double { output.map { Double($0) / Double(max(1, times.count)) } ?? 1 }
+            /// What went by in the five seconds before `now`, a second.
+            func rate(before now: Double) -> Double? {
+                let last = times.filter { $0 > now - WritingPace.window && $0 <= now + 0.05 }
+                guard last.count > 5, let first = last.first, let end = last.last, end - first >= 1 else { return nil }
+                return Double(last.count - 1) * each / (end - first)
+            }
+            var whole: Double? { times.count > 20 ? Double(times.count - 1) * each / max(0.001, times[times.count - 1] - times[0]) : nil }
+        }
+        func sent(since: Double) -> [Sent] {
+            let lines = (try? String(contentsOfFile: run.out + "/server/speed.jsonl", encoding: .utf8)) ?? ""
+            return lines.split(separator: "\n").compactMap { try? JSONDecoder().decode(Sent.self, from: Data($0.utf8)) }.filter { $0.began >= since }
+        }
+        func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
+        let chat = run.chat()
+        chat.begin()
+        _ = await run.until { chat.running || !chat.active }
+        run.say("start", chat.running && chat.unfollowed == nil, "\(chat.phase)")
+        for (name, prompt) in [("prose", "Explain in about 250 words how a hash table works. Use no tools."),
+                               ("code", "Write a Python class for a bank account with deposits, withdrawals and a history. Answer with the code alone, and use no tools."),
+                               ("slovenian", "Napiši približno 150 besed o jeseni v Ljubljani, v slovenščini. Ne uporabljaj orodij."),
+                               ("prose again", "Explain in about 250 words how a binary search works. Use no tools."),
+                               ("tool", "Run the command `ls -la` in the shell, then say in one sentence what is there.")] {
+            var looks: [(at: Double, speed: Double)] = []
+            let began = Date().timeIntervalSince1970
+            let looking = Task { @MainActor in
+                while !Task.isCancelled {
+                    chat.meter.look()
+                    if let counted = chat.meter.counted, counted.now { looks.append((Date().timeIntervalSince1970, counted.speed.generation)) }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+            let went = await run.turn(chat, prompt, within: .seconds(900))
+            looking.cancel()
+            try? await Task.sleep(for: .milliseconds(300))
+            let replies = sent(since: began), figures = chat.turns.last.flatMap { chat.meter.figures[$0.id] }
+            let shares = looks.compactMap { look in replies.compactMap { $0.rate(before: look.at) }.max().map { look.speed / $0 } }.sorted()
+            let long = replies.compactMap { reply in reply.whole.map { (reply, $0) } }.max { $0.0.times.count < $1.0.times.count }
+            let middle = shares.isEmpty ? nil : shares[shares.count / 2]
+            let after = figures?.generation.flatMap { speed in long.map { speed / $0.1 } }
+            // A small model may say next to nothing: then there is nothing to hold against each other.
+            let fine = went.ended && (long == nil || shares.count < 3 || shares.allSatisfy { abs($0 - 1) <= 0.25 } && abs((middle ?? 1) - 1) <= 0.1)
+            let scale = TokenScales.shared[run.harness, "demo-model"]
+            func rounded(_ values: [Double]) -> String { values.map { String(format: "%.2f", $0) }.joined(separator: " ") }
+            run.say("speed, " + name, fine, "asked \(went.asked), \(looks.count) looks, live " + (shares.isEmpty ? "nothing" : "\(percent(shares[0])) to \(percent(shares[shares.count - 1])), middle \(percent(middle ?? 0))")
+                    + ", the server sent " + replies.map { "\($0.times.count) pieces of \($0.output.map(String.init) ?? "?") tokens" + ($0.whole.map { String(format: " at %.1f", $0) } ?? "") + ($0.speed.map { String(format: " (says %.1f)", $0) } ?? "") }.joined(separator: " + ")
+                    + ", after \(figures?.speed ?? "-")" + (after.map { " \(percent($0))" } ?? "") + ", tokens for a piece \(rounded(scale.pieces)), for the text's \(rounded(scale.texts))")
+        }
+        await run.end(chat)
     }
 
     /// A command that runs when the turn is stopped: it goes no further, and reads as stopped, not as refused, failed or

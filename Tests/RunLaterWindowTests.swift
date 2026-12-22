@@ -54,14 +54,19 @@ extension Tests {
         check(LaterFile.read(bench.store.file(LaterFile.name)).list == picker.later.list, "and it is written down")
         picker.show(.projects)
         composer.draft = "And tidy up"
-        picker.runLater(new)
+        picker.show(new)
+        check(picker.enabled(.sendLater) && Command.sendLater.shortcut?.modifiers == [.command, .option], "Chat › Run Later (⌥⌘Return) does the same")
+        picker.perform(.sendLater)
         check(picker.screen == .projects && picker.notice == "Added to Run Later, 2nd in the list.", "The next one says its place: \(picker.notice)")
         composer.draft = "Hello"
         try await composer.enter()
         await engine.say(.turnStarted(id: "t1"))
         _ = await until { composer.busy }
         composer.draft = "More"
-        check(!picker.canRunLater(new), "A chat that has begun goes on by itself, and not on the list")
+        check(!picker.canRunLater(new), "A chat at work does not go on the list")
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { !composer.busy }
+        check(!composer.busy && composer.draft == "More" && !picker.canRunLater(new) && !picker.enabled(.sendLater), "Nor does one that has begun, once it rests")
         picker.perform(.runLater)
         check(picker.screen == .later, "File › Run Later… shows it")
         picker.show(.projects)
@@ -102,14 +107,14 @@ extension Tests {
         check(window.sight().doing == .gone, "One that was closed is gone")
 
         // A harness that goes by itself, with and without a turn.
-        for turn in [true, false] {
+        for (turn, why) in [(true, "the model runner has stopped"), (true, nil), (false, "the model runner has stopped")] as [(Bool, String?)] {
             let lost = open(true), seen = LaterWindowChat(picker, lost)
             _ = await until { lost.conversation?.running == true }
             _ = await seen.send("Go", [])
             if turn { await engine.say(.turnStarted(id: "t1")); _ = await until { seen.sight().doing == .working } }
-            await engine.die("the model runner has stopped")
+            await engine.die(why)
             let failed = await until { if case .resting(let rest) = seen.sight().doing, case .error = rest.stop { rest.turn != nil } else { false } }
-            check(failed, "A harness that went away \(turn ? "in its turn" : "before one") is an error, and nothing the person stopped: \(seen.sight().doing)")
+            check(failed, "A harness that went away \(turn ? "in its turn" : "before one")\(why == nil ? ", without a word," : "") is an error, and nothing the person stopped: \(seen.sight().doing)")
             terminals.close(lost)
         }
 
@@ -182,6 +187,13 @@ extension Tests {
         check(!chat.unattended && chat.conversation?.active == false && SidebarWords.title(chat) == "Write two", "Its chat is in the sidebar under its name, with nothing running: \(SidebarWords.title(chat))")
         picker.laterActions().show(picker.later.list.tasks[0])
         check(terminals.shown === chat, "and Open shows it")
+        picker.show(.later)
+        picker.laterActions().act(picker.later.list.tasks[0], .review)
+        check(await until { picker.laterReview === chat } && picker.screen == .projects, "Review opens its changes, once the list has closed")
+        picker.laterReview = nil
+        picker.laterActions().act(picker.later.list.tasks[0], .commit)
+        check(await until { picker.git.sheet != nil }, "and Commit… the sheet that asks before anything is committed")
+        picker.git.sheet = nil
 
         // The project's setting is taken away before the next one: nothing of it starts.
         let next = LaterTask(folder: shop.path, message: "Write three", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)

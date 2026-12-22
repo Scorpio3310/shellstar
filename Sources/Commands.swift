@@ -13,7 +13,8 @@ enum Command: Int, CaseIterable {
     case chatView, nextNeeding
     case findNext, findPrevious
     case looseChat, goOn
-    case runLater
+    case commit, mergeBack, removeWorktree
+    case runLater, sendLater
 
     var title: String {
         switch self {
@@ -54,7 +55,11 @@ enum Command: Int, CaseIterable {
         case .nextNeeding: "Next Chat Needing You"
         case .looseChat: "New Chat Without a Project"
         case .goOn: GoOnButton.title
+        case .commit: "Commit…"
+        case .mergeBack: "Merge Back…"
+        case .removeWorktree: "Remove Worktree…"
         case .runLater: "Run Later…"
+        case .sendLater: "Run Later"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -96,7 +101,10 @@ enum Command: Int, CaseIterable {
         case .chatView: ("j", .command)
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
-        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn, .runLater: nil
+        // Beside the Return that sends it.
+        case .sendLater: ("\r", [.command, .option])
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
+             .commit, .mergeBack, .removeWorktree, .runLater: nil
         }
     }
 }
@@ -269,10 +277,10 @@ enum MainMenu {
         opening.representedObject = recents
         add(.terminal, to: file)
         file.addItem(.separator())
-        // The list of tasks for the night. A new chat's Send button puts one on it.
+        // The list of tasks for the night. A new chat's Send button and the Chat menu put one on it.
         add(.runLater, to: file)
-        // For the chat that is shown, with a checkmark while it is on, and from a chat without a project into one.
-        add(.keepAwake, .goOn, to: file)
+        // For the chat that is shown, with a checkmark while it is on.
+        add(.keepAwake, to: file)
         file.addItem(.separator())
         // The browser beside the chat shown.
         add(.newTab, .reopenTab, to: file)
@@ -345,6 +353,14 @@ enum MainMenu {
         add(.pin, .showInFinder, .editor, to: project)
         project.addItem(.separator())
         add(.remove, to: project)
+
+        // What comes of the chat that is shown: its changes into the project, and a chat without a project into one.
+        let chat = menu("Chat")
+        add(.sendLater, to: chat)
+        chat.addItem(.separator())
+        add(.commit, .mergeBack, .removeWorktree, to: chat)
+        chat.addItem(.separator())
+        add(.goOn, to: chat)
 
         let windows = menu("Window")
         standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: windows)

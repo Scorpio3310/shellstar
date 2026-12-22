@@ -107,6 +107,11 @@ extension PickerState {
     /// Puts what the composer holds on the list and empties it. The words stay when they could not be written down.
     func runLater(_ chat: OpenChat) {
         guard canRunLater(chat), let conversation = chat.conversation else { return }
+        // A picture just pasted goes with it.
+        if ChatAdding.busy(conversation) {
+            Task { if await ChatAdding.done(conversation) { runLater(chat) } }
+            return
+        }
         let runs = chat.engine ?? engine, first = later.list.tasks.isEmpty
         let message = KeptComposer.Message(conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines), conversation.attachments)
         let task = LaterTask(folder: chat.folder, message: message.text, files: message.files, harness: chat.tool, model: conversation.model,
@@ -119,7 +124,7 @@ extension PickerState {
     }
 
     func laterActions() -> LaterActions {
-        LaterActions(fix: { [weak self] in self?.laterFix($0, $1) }, act: { [weak self] task, _ in self?.laterShow(task) },
+        LaterActions(fix: { [weak self] in self?.laterFix($0, $1) }, act: { [weak self] in self?.laterAct($0, $1) },
                      show: { [weak self] in self?.laterShow($0) }, list: { [weak self] in self?.show(.later) },
                      close: { [weak self] in self?.show(.projects) })
     }
@@ -133,13 +138,27 @@ extension PickerState {
             fencing = true
         }
     }
-    /// Shows a task's chat. Review and Commit… are on its turns' cards. One that was closed since is among its worktree's
-    /// earlier chats.
-    private func laterShow(_ task: LaterTask) {
-        guard let work = task.work else { return }
-        if let chat = laterChat(of: work) { return show(chat, focus: true) }
+    /// Review and Commit… of a result: its chat, with the sheet its turn's card has. Nothing is committed without that sheet.
+    private func laterAct(_ task: LaterTask, _ action: LaterResult.Action) {
+        guard let chat = laterShow(task), action == .review || action == .commit else { return }
+        Task {
+            // The list's sheet closes first: a window has one sheet at a time.
+            try? await Task.sleep(for: .milliseconds(50))
+            guard terminals.shown === chat else { return }
+            if action == .commit { git.commit(gitChat(chat)) } else if chat.conversation != nil { laterReview = chat }
+        }
+    }
+    /// Shows a task's chat, and returns it. One that was closed since is among its worktree's earlier chats.
+    @discardableResult
+    private func laterShow(_ task: LaterTask) -> OpenChat? {
+        guard let work = task.work else { return nil }
+        if let chat = laterChat(of: work) {
+            show(chat, focus: true)
+            return chat
+        }
         if screen != .projects { show(.projects) }
         choose(work.folder)
+        return nil
     }
     func laterChat(of work: LaterTask.Work) -> OpenChat? {
         terminals.chats.last { chat in

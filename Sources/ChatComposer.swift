@@ -107,11 +107,6 @@ struct ChatComposer: View {
                 // Return sends, and queues while a turn runs; Shift-Return and Option-Return start a new line. Keys
                 // that an input method takes to finish what it composes are its own.
                 .onKeyPress(.return, phases: .down) { press in
-                    // ⌥⌘Return puts a new chat's first message on the list Run Later.
-                    if press.modifiers.isSuperset(of: [.command, .option]), !ChatComposerKeys.composing(), state.canRunLater(chat) {
-                        later()
-                        return .handled
-                    }
                     switch ChatComposerKeys.enter(press.modifiers, composing: ChatComposerKeys.composing()) {
                     case .send:
                         returned = .now
@@ -181,7 +176,7 @@ struct ChatComposer: View {
                              running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
                              // A command does what it does at once, also while a turn runs.
                              sending: conversation.sending.map { commands ? .send : $0 },
-                             later: state.canRunLater(chat), attach: attach, send: enter, runLater: later)
+                             later: state.canRunLater(chat), attach: attach, send: enter, runLater: { state.runLater(chat) })
                 .equatable()
         }
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 9)
@@ -369,12 +364,6 @@ struct ChatComposer: View {
             return
         }
         Task { await conversation.asked { try await conversation.enter() } }
-    }
-
-    /// Puts what the composer holds on the list Run Later, with a picture just pasted.
-    private func later() {
-        guard ChatAdding.busy(conversation) else { return state.runLater(chat) }
-        Task { if await ChatAdding.done(conversation) { state.runLater(chat) } }
     }
 
     private func sendNow(_ id: UUID) {

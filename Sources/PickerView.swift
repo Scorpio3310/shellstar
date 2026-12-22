@@ -92,6 +92,9 @@ struct PickerView: View {
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, actions: state.laterActions(), fixes: PickerState.laterFixes) }
+        .sheet(item: $state.laterReview, onDismiss: { state.git.dismissed() }) { chat in
+            if let conversation = chat.conversation { ChatReviewSheet(state: state, conversation: conversation) }
+        }
         // Asked for by a task that needs it. The list comes back after it.
         .sheet(isPresented: $state.fencing, onDismiss: { state.show(.later) }) { FenceSheet(state: state) }
         .modifier(CloseConfirmation(state: state))
@@ -99,6 +102,7 @@ struct PickerView: View {
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
+        .gitDesk(state.git)
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
         // Shown again, by the person or by `SidebarRoom`, the sidebar is the person's to hide.
         .onChange(of: state.columns) { _, columns in if columns != .detailOnly { sidebarGaveWay = false } }

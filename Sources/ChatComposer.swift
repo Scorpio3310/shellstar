@@ -461,7 +461,8 @@ struct ChatComposer: View {
             perform(command, arguments: typed.arguments)
             return
         }
-        Task { await conversation.asked { try await conversation.enter() } }
+        // At once: what is typed right behind Return is no part of the message.
+        Task.immediate { await conversation.asked { try await conversation.enter() } }
     }
 
     private func sendNow(_ id: UUID) {
@@ -833,6 +834,18 @@ enum ChatComposerKeys {
         text.setSelectedRange(NSRange(location: length, length: 0))
     }
 
+    /// The draft was emptied, as Return does. SwiftUI writes a draft into the field where it isn't the one it drew last. Words
+    /// that were typed and sent before it drew any of them, as on a Mac at work, had gone from the draft and stayed in the field:
+    /// they looked unsent, the next Return found nothing to send, and what was typed next stood behind them. They are taken out
+    /// of the field here, and what was typed after them stays.
+    @MainActor static func emptied(of words: String) {
+        guard let text = writing(), text.isEditable, text.string.hasPrefix(words) else { return }
+        // Not within the key's own event, which may still be at the field.
+        Task {
+            guard text.window?.firstResponder === text, text.string.hasPrefix(words), !text.hasMarkedText() else { return }
+            text.insertText("", replacementRange: NSRange(location: 0, length: words.utf16.count))
+        }
+    }
     /// A new line where the text is being written, or at its end when the field cannot say where that is.
     @MainActor static func newline(in draft: Binding<String>) {
         if let text = writing(), text.isEditable, text.string == draft.wrappedValue {

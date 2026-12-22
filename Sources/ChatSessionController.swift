@@ -114,7 +114,9 @@ final class ChatSessionController {
     private(set) var refusal: String?
     @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
-    var draft = ""
+    var draft = "" {
+        didSet { if draft.isEmpty, !oldValue.isEmpty { ChatComposerKeys.emptied(of: oldValue) } }
+    }
     /// The files to send with it.
     var attachments: [ChatAttachment] = []
     /// A panel over the composer asked for from outside it, such as the model's from the small-context note: the

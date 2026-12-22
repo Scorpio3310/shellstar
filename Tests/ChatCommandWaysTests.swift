@@ -9,6 +9,7 @@ extension Tests {
         commandChoice()
         commandLists()
         try await commandAtWork(root)
+        await commandTyped(root)
         try await commandCost()
     }
 
@@ -153,6 +154,76 @@ extension Tests {
         check(asked == ["send /tidy up"] && queue().isEmpty, "At rest it goes at once: \(asked)")
         await conversation.end()
         state.terminals.close(chat)
+    }
+
+    /// Typed so fast, or on a Mac so busy, that SwiftUI draws nothing between the first letter and Return.
+    @MainActor private static func commandTyped(_ root: URL) async {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        let state = PickerState(store: Store(root.appendingPathComponent("command-typed")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+        let folder = root.appendingPathComponent("command-typed-project").path, fake = FakeChatEngine(efforts: ["low", "high"])
+        ChatSessionController.remembered["claude\u{0}" + folder] = [
+            ChatCommand(name: "compact", description: "", argumentHint: "<optional custom summarization instructions>", kind: .engine)]
+        defer { ChatSessionController.remembered["claude\u{0}" + folder] = nil }
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: nil) { _ in fake }
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .new, phase: .running, activity: .idle)
+        chat.enterChat(conversation, resting: true)
+        state.terminals.add(chat)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let composer = NSHostingView(rootView: ChatComposer(state: state, chat: chat, conversation: conversation))
+        window.contentView = composer
+        let writing = ChatComposerKeys.writing
+        ChatComposerKeys.writing = { window.firstResponder as? NSTextView }
+        defer { ChatComposerKeys.writing = writing; window.contentView = nil; window.close(); state.terminals.close(chat) }
+        func field() -> NSView? {
+            func find(_ view: NSView) -> NSView? {
+                if let field = view as? NSTextField, field.isEditable { return field }
+                if let text = view as? NSTextView, text.isEditable { return text }
+                return view.subviews.lazy.compactMap(find).first
+            }
+            return find(composer)
+        }
+        _ = await commandSoon { composer.layoutSubtreeIfNeeded(); return field() != nil }
+        window.makeFirstResponder(field())
+        try? await Task.sleep(for: .milliseconds(200))
+        func shown() -> String { (window.firstResponder as? NSTextView)?.string ?? "no text has the keys" }
+        /// All of it in one go, with nothing drawn between.
+        func type(_ words: String) {
+            for letter in words {
+                window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                                  characters: String(letter), charactersIgnoringModifiers: String(letter), isARepeat: false, keyCode: letter == "\r" ? 36 : 0)!)
+            }
+        }
+        func notes() -> [String] { conversation.transcript.turns.flatMap(\.items).compactMap { if case .notice(let note) = $0.content { note.text } else { nil } } }
+        var after: [String] = []
+        for level in ["Low", "High"] {
+            type("/effort \(level)\r")
+            _ = await commandSoon { notes().last == "Effort: \(level)." }
+            try? await Task.sleep(for: .milliseconds(150))
+            after.append(shown())
+        }
+        check(notes() == ["Effort: Low.", "Effort: High."] && after == ["", ""] && conversation.draft.isEmpty,
+              "A command typed and run at once leaves the field, and the next one runs too: \(notes()), \(after), \(conversation.refusal ?? "-")")
+        // The first Return runs /compact and opens /effort: they once wrote themselves into the field again, with a space.
+        type("/compact\r")
+        _ = await commandSoon { await fake.asked.last == "send /compact" }
+        try? await Task.sleep(for: .milliseconds(150))
+        let compact = (await fake.asked.last, shown(), conversation.draft)
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        let before = await fake.asked.count
+        type("/effort\r")
+        try? await Task.sleep(for: .milliseconds(250))
+        let bare = (await fake.asked.count - before, shown(), conversation.draft)
+        check(compact == ("send /compact", "", "") && bare == (0, "", "") && conversation.refusal == nil, "/compact and /effort alone do what they do at the first Return: \(compact), \(bare)")
+        // A message as well, and what is typed right behind its Return stays.
+        type("Say hello\rAnd th")
+        _ = await commandSoon { await fake.asked.last == "send Say hello" }
+        try? await Task.sleep(for: .milliseconds(150))
+        let message = shown()
+        check(await fake.asked.last == "send Say hello" && message == "And th" && conversation.draft == "And th", "So does a message, and what is typed behind it stays: \(message.debugDescription), \(conversation.draft.debugDescription)")
+        await conversation.end()
     }
 
     /// Claude Code is asked for the cost beside the turn, and only once more in the old way where it doesn't know that.

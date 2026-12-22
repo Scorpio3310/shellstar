@@ -28,7 +28,9 @@ struct GitRecord: Codable, Sendable {
     var gone: [GitPath]
     var writes: [GitTreeChange]
 
-    static let name = "merge", process = "git", taking = "taking"
+    /// The files beside it: git's number, the one whose date is when git was over, and the one that says that the app had
+    /// begun to take the merge back.
+    static let name = "merge", process = "git", over = "over", taking = "taking"
 
     init(_ tried: GitMergeTry, _ before: GitProof, _ kept: GitKept) {
         (branch, target, tip, base) = (tried.branch, tried.target, tried.tip, tried.base)
@@ -45,7 +47,8 @@ struct GitRecord: Codable, Sendable {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let next = folder.appendingPathComponent(Self.name + ".new").path
-        guard let data = try? encoder.encode(self) else { return nil }
+        guard let data = try? encoder.encode(self), fm.createFile(atPath: folder.appendingPathComponent(Self.over).path, contents: nil),
+              (try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: folder.appendingPathComponent(Self.over).path)) != nil else { return nil }
         let descriptor = open(next, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
@@ -135,7 +138,7 @@ extension GitWork {
         let descriptor = open(path(GitRecord.name), O_RDWR | O_CLOEXEC)
         guard descriptor >= 0 else {
             // git never started on a merge here: a commit's own index, its message, its list of files.
-            let known: Set = ["index", "index.lock", "trace", "paths", "message", "yours", GitRecord.name + ".new"]
+            let known: Set = ["index", "index.lock", "trace", "paths", "message", "yours", GitRecord.over, GitRecord.name + ".new"]
             if let made = (try? fm.attributesOfItem(atPath: left.path))?[.modificationDate] as? Date, made < Date(timeIntervalSinceNow: -86_400),
                let names = try? fm.contentsOfDirectory(atPath: left.path), known.isSuperset(of: names) { try? fm.removeItem(at: left) }
             return nil
@@ -147,24 +150,22 @@ extension GitWork {
         // git is a program of its own, and may be at work still, or about to begin: a shell can take its time. It is let
         // come to its end.
         let begun = Self.changed(path(GitRecord.name)) ?? .distantPast
-        func waits() -> Bool {
-            if fm.fileExists(atPath: path(GitRecord.process)) { return working(path(GitRecord.process)) }
-            return begun > booted && Date().timeIntervalSince(begun) < 300
-        }
+        func waits() -> Bool { working(path(GitRecord.process)) ?? (begun > booted && Date().timeIntervalSince(begun) < 300) }
         while waits() {
             guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return nil }
         }
         guard let first = try? await worktrees(place).first, let into = await self.place(first.path), !into.linked, into.common == place.common else { return nil }
-        return await GitQueue.shared.alone(into) { await takeBack(record, left, into, booted: booted, slack: slack) }
+        return await GitQueue.shared.alone(into) { await takeBack(record, left, into, begun: begun, booted: booted, slack: slack) }
     }
-    /// Whether the git with the number in this file is still there. A program that got the number later began later.
-    private func working(_ file: String) -> Bool {
-        guard let text = try? String(contentsOfFile: file, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let written = Self.changed(file), let entry = ProcessTree.entry(pid), !entry.zombie else { return false }
+    /// Whether the git with the number in this file is still there. A program that got the number later began later. Nil
+    /// while there is no number: the file is there for a moment before what is in it.
+    private func working(_ file: String) -> Bool? {
+        guard let text = try? String(contentsOfFile: file, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        guard let written = Self.changed(file), let entry = ProcessTree.entry(pid), !entry.zombie else { return false }
         return Double(entry.started) / 1_000_000 <= written.timeIntervalSince1970 + 0.01
     }
 
-    private func takeBack(_ record: GitRecord, _ left: URL, _ into: GitPlace, booted: Date, slack: TimeInterval) async -> GitRecovery? {
+    private func takeBack(_ record: GitRecord, _ left: URL, _ into: GitPlace, begun: Date, booted: Date, slack: TimeInterval) async -> GitRecovery? {
         func path(_ name: String) -> String { left.appendingPathComponent(name).path }
         var told = GitRecovery(shop: into.name, branch: record.branch, target: record.target)
         let own = left.appendingPathComponent("yours")
@@ -192,11 +193,12 @@ extension GitWork {
             return leave(other())
         }
 
-        // Until when what was written is git's own. git notes its own end; where it could not, it is at most the three
-        // minutes that a merge is given, and never past the start of this Mac.
+        // Until when what was written is git's own. Its end is noted; where there was no one left to note it, it is at most the
+        // three minutes that a merge is given, and never past the start of this Mac.
         let trace = Self.changed(path("trace")), taking = Self.changed(path(GitRecord.taking))
         guard let last = [trace, taking, Self.changed(path(GitRecord.process))].compactMap(\.self).max() else { return leave(other()) }
-        let end = taking == nil && code != nil ? last + slack : min(last + 180, booted > last ? booted : .distantFuture)
+        let noted = (try? fm.attributesOfItem(atPath: path(GitRecord.over)))?[.modificationDate] as? Date, over = noted.flatMap { $0 > begun ? $0 : nil }
+        let end = taking == nil && over != nil ? over! + slack : min(last + 180, booted > last ? booted : .distantFuture)
         /// Whether a file, or what took it away, is later than that.
         func newer(_ file: String) -> Bool {
             var path = file

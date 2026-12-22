@@ -239,9 +239,8 @@ extension GitWork {
                              variables: options.merging(["GIT_TRACE2_EVENT": trace]) { $1 }, fenced: [into.top, into.common],
                              // Asked once more right before git starts: a shell can take a second to get there.
                              guarded: ("[ \"$(\"$git\" -C \"$1\" symbolic-ref -q HEAD)\" = \"$2\" ] && [ \"$(\"$git\" -C \"$1\" rev-parse -q --verify HEAD)\" = \"$3\" ]"
-                                        + " && [ \"$(\"$git\" -C \"$1\" rev-parse -q --verify \"$4\")\" = \"$5\" ] && echo $$ > \"$6\"",
-                                       [into.top, "refs/heads/" + tried.target, tried.base, "refs/heads/" + tried.branch, tried.tip,
-                                        scratch.appendingPathComponent(GitRecord.process).path]))
+                                        + " && [ \"$(\"$git\" -C \"$1\" rev-parse -q --verify \"$4\")\" = \"$5\" ]",
+                                       [into.top, "refs/heads/" + tried.target, tried.base, "refs/heads/" + tried.branch, tried.tip], scratch))
         if made.end == .exit(97) {
             do { return .moved(try await tryMerge(tried.from, working: working)) } catch { return .failed(error.text) }
         }

@@ -75,7 +75,10 @@ extension Tests {
         let done = Shared(false), waiting = Task { let told = await work.recover(shop); done.set(true); return told }
         try await Task.sleep(for: .milliseconds(400))
         check(!done.get(), "A git that is still at work is let come to its end")
-        end(shop + "/.git/" + left(shop)[0] + "/git"); end(root + "/filter")
+        // The one that waits for git goes first, as all go at once when the power does: nobody notes that git is over.
+        let git = number(shop + "/.git/" + left(shop)[0] + "/git")
+        if let parent = ProcessTree.entry(git)?.parent, parent > 1 { kill(parent, SIGKILL) }
+        kill(git, SIGKILL); end(root + "/filter")
         let first = await waiting.value
         check(first == [GitRecovery(shop: "shop", branch: "fix", target: "main", lock: shop + "/.git/index.lock")] && left(shop).count == 1,
               "Nothing is touched while git's lock is there: \(first)")
@@ -100,12 +103,14 @@ extension Tests {
     /// The disk was full, git set the folder back and could not put the person's changes on again, and the app went before
     /// it could.
     private static func crashedWithCutFiles(_ temp: URL) async throws {
-        for what in ["cut", "edited", "committed"] {
+        for what in ["cut", "edited", "put back", "committed"] {
             let (lab, shop, tree) = try shop(temp, what), work = lab.work, root = lab.root.path, mine = lab.read(shop + "/c.txt")
             lab.program("while [ \"$1\" != -c ]; do shift; done\nshift; script=$1; shift 2\n(trap '' XFSZ; ulimit -f 30; eval \"$script\")\necho $$ > \"\(root)/shell\"\nwhile :; do sleep 0.05; done", lab.bin + "/full")
             let before = whole(lab, shop, tree)
             try await crash(lab, tree, shell: lab.bin + "/full", at: "shell")
             end(root + "/shell")
+            let over = (try? fm.attributesOfItem(atPath: shop + "/.git/" + left(shop)[0] + "/over"))?[.modificationDate] as? Date
+            check(over.map { $0 > Date(timeIntervalSinceNow: -3600) } == true, "When git was over is noted, though the disk is full")
             check(lab.read(shop + "/c.txt").count < mine.count && mine.hasPrefix(lab.read(shop + "/c.txt")), "git leaves the person's file cut off: \(lab.read(shop + "/c.txt").count) of \(mine.count)")
             switch what {
             case "cut":
@@ -122,6 +127,12 @@ extension Tests {
                 check(told[0].title == "A merge did not come to its end" && told[0].text.contains("c.txt changed since, so it was left alone. A copy of your own changes is in "), "And it is said: \(told[0].text)")
                 let again = await work.recover(shop, slack: 0)
                 check(again.isEmpty && lab.read((told[0].copies ?? "") + "/c.txt") == mine, "The copy stays")
+            case "put back":
+                // It looks as git may have left it. By its date it is the person's.
+                lab.git("checkout", "--", "c.txt", in: shop)
+                let told = await work.recover(shop, slack: 0)
+                check(lab.read(shop + "/c.txt") == "c\n" && told.count == 1 && told[0].back.isEmpty && told[0].left == [GitPath("c.txt")] && lab.read((told[0].copies ?? "") + "/c.txt") == mine,
+                      "What the person put back themselves is not changed again: \(told)")
             default:
                 lab.write("other\n", shop + "/b.txt"); lab.git("commit", "-qm", "Later", "b.txt", in: shop)
                 let after = lab.all(shop), told = await work.recover(shop, slack: 0)
@@ -134,17 +145,32 @@ extension Tests {
 
     /// The app goes before git has even begun, and git does it all alone.
     private static func crashedAndGitWentOn(_ temp: URL) async throws {
-        let (lab, shop, tree) = try shop(temp, "alone"), work = lab.work, root = lab.root.path, mine = lab.read(shop + "/c.txt")
-        lab.program("while [ \"$1\" != -c ]; do shift; done\nshift; script=$1; shift 2\necho waits > \"\(root)/waits\"\nwhile [ ! -e \"\(root)/go\" ]; do sleep 0.05; done\neval \"$script\"", lab.bin + "/late")
-        try await crash(lab, tree, shell: lab.bin + "/late", at: "waits")
-        let done = Shared(false), waiting = Task { let told = await work.recover(shop); done.set(true); return told }
-        try await Task.sleep(for: .milliseconds(400))
-        check(!done.get() && left(shop).count == 1, "A shell that takes its time is waited for")
-        lab.write("", root + "/go")
-        let told = await waiting.value
-        check(told.isEmpty && left(shop).isEmpty, "A merge that came to its end alone is no news: \(told)")
-        check(lab.git("log", "-1", "--format=%s", in: shop) == "Merge branch 'fix'" && fm.fileExists(atPath: shop + "/m.bin") && lab.read(shop + "/c.txt") == mine
-              && !fm.fileExists(atPath: shop + "/gone/only.txt"), "It is merged, and the person's changes are there")
+        for edited in [false, true] {
+            let (lab, shop, tree) = try shop(temp, edited ? "alone, then edited" : "alone"), work = lab.work, root = lab.root.path, mine = lab.read(shop + "/c.txt")
+            lab.program("while [ \"$1\" != -c ]; do shift; done\nshift; script=$1; shift 2\necho waits > \"\(root)/waits\"\nwhile [ ! -e \"\(root)/go\" ]; do sleep 0.05; done\neval \"$script\"", lab.bin + "/late")
+            try await crash(lab, tree, shell: lab.bin + "/late", at: "waits")
+            let done = Shared(false), waiting = Task { let told = await work.recover(shop); done.set(true); return told }
+            try await Task.sleep(for: .milliseconds(400))
+            check(!done.get() && left(shop).count == 1, "A shell that takes its time is waited for")
+            if edited {
+                // It is over, and the person has gone on, before the next start.
+                waiting.cancel()
+                _ = await waiting.value
+                lab.write("", root + "/go")
+                await lab.until { number(shop + "/.git/" + (left(shop).first ?? "") + "/git") > 1 }
+                let git = number(shop + "/.git/" + left(shop)[0] + "/git")
+                await lab.until { ProcessTree.entry(git).map(\.zombie) ?? true }
+                lab.write("less\n", shop + "/c.txt")
+                let told = await work.recover(shop, slack: 0)
+                check(told.isEmpty && left(shop).isEmpty && lab.read(shop + "/c.txt") == "less\n" && fm.fileExists(atPath: shop + "/m.bin"), "After a merge that went well, what the person does is no matter for the app: \(told)")
+                continue
+            }
+            lab.write("", root + "/go")
+            let told = await waiting.value
+            check(told.isEmpty && left(shop).isEmpty, "A merge that came to its end alone is no news: \(told)")
+            check(lab.git("log", "-1", "--format=%s", in: shop) == "Merge branch 'fix'" && fm.fileExists(atPath: shop + "/m.bin") && lab.read(shop + "/c.txt") == mine
+                  && !fm.fileExists(atPath: shop + "/gone/only.txt"), "It is merged, and the person's changes are there")
+        }
     }
 
     /// The app goes while a hook runs, and the hook says no.
@@ -182,7 +208,11 @@ extension Tests {
         let place = await work.place(tree)!, tried = try await work.tryMerge(place)
         let merging = Task { await work.merge(tried) }
         await lab.until { fm.fileExists(atPath: root + "/began") }
-        let during = left(shop), told = await work.recover(shop, booted: Date())
+        let during = left(shop), done = Shared(false), looking = Task { let told = await work.recover(shop, booted: Date()); done.set(true); return told }
+        // It comes back at once. Should it wait for the merge, both would wait for ever.
+        for _ in 0 ..< 1200 where !done.get() { try await Task.sleep(for: .milliseconds(50)) }
+        if !done.get() { lab.write("", root + "/release"); check(false, "A merge that is going on is not waited for") }
+        let told = await looking.value
         check(told.isEmpty && during.count == 1 && left(shop) == during && fm.fileExists(atPath: data + "MERGE_HEAD"), "A merge that is going on is not touched")
         lab.write("", root + "/release")
         let end = await merging.value

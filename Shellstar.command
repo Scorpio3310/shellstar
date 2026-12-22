@@ -996,10 +996,10 @@ model_info() {
 
 ensure_server() {  # [checked] when check_server has just asked
   [ "${1:-}" = checked ] || check_server
-  ((SERVER_UP)) && return 0
-  # A folder of its own may run on oMLX while new projects run on another engine.
+  # What starts a chat on oMLX, also when its server answers already. Only here is it known that the folder runs on it.
   [ "$ENGINE" != omlx ] || [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
     "Install oMLX in /Applications, or point OMLX_CLI in $CONFIG_FILE at it."
+  ((SERVER_UP)) && return 0
   # A custom endpoint is someone else's server: there is nothing here to start.
   if [ "$SERVER_STATE" = offline ] && [ "$ENGINE" != endpoint ]; then
     printf '\n  %s○ %s is offline%s\n' "$WARN" "$ENGINE_NAME" "$RST"

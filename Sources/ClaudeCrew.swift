@@ -74,13 +74,22 @@ struct ClaudeCrew: Sendable {
     private var live: Set<String> = []
     /// Those that have ended since the turn began.
     private var over = ChatCrew()
+    /// Those that left the list before Claude Code said how they ended, as versions before 2.1.284 do.
+    private var unsaid: [String: Task] = [:]
 
     static let lines: Set<String> = ["background_tasks_changed", "task_started", "task_progress", "task_updated", "task_notification"]
     static let kinds: Set<String> = ["local_agent", "local_workflow"]
 
     var isEmpty: Bool { live.isEmpty }
     /// A turn begins: what ended before it is not of it.
-    mutating func begin() { over = ChatCrew() }
+    mutating func begin() { over = ChatCrew(); unsaid = [:] }
+    /// What works on now, by Claude Code's names.
+    var all: [String] { live.sorted() }
+    /// None of them is waited for any longer.
+    mutating func forget() {
+        for id in live { tasks[id] = nil }
+        live = []
+    }
 
     /// How the agents are, those that have ended in this turn among them.
     var roll: ChatCrew {
@@ -113,8 +122,12 @@ struct ClaudeCrew: Sendable {
     /// Takes one of `lines`. Returns the calls whose work has ended with it.
     mutating func take(_ line: String, _ raw: ClaudeStreamJSON) -> [Ended] {
         guard line == "background_tasks_changed" else {
-            if let id = raw["task_id"]?.string { tell(id, line, raw) }
-            return []
+            guard let id = raw["task_id"]?.string else { return [] }
+            guard let task = unsaid[id] else { tell(id, line, raw); return [] }
+            guard let end = Self.end(raw) else { return [] }
+            unsaid[id] = nil
+            if !task.workflow, end != .done { over.done -= 1; if end == .failed { over.failed += 1 } }
+            return task.call.map { [Ended(call: $0, end: end, says: task.workflow || end == .stopped ? nil : raw["summary"]?.string)] } ?? []
         }
         let now = Set((raw["tasks"]?.array ?? []).compactMap { entry -> String? in
             guard let id = entry["task_id"]?.string, let kind = entry["task_type"]?.string, Self.kinds.contains(kind), entry["ambient"]?.bool != true else { return nil }
@@ -125,6 +138,7 @@ struct ClaudeCrew: Sendable {
         for id in live.subtracting(now).sorted() {
             guard var task = tasks.removeValue(forKey: id) else { continue }
             let end = task.end ?? .done
+            if task.end == nil { unsaid[id] = task }
             if task.workflow {
                 // What a stopped workflow had not done never will be, and an agent that was stopped with it did not fail.
                 task.agents = task.agents.filter { $0.value.state == .done || $0.value.state == .failed && end != .stopped }
@@ -155,12 +169,15 @@ struct ClaudeCrew: Sendable {
             task.agents[place] = Agent(id: entry["agentId"]?.string ?? task.agents[place]?.id, state: state)
         }
         if line == "task_notification", let says = raw["summary"]?.string, !says.isEmpty { task.says = says }
-        switch raw["status"]?.string ?? raw["patch"]?["status"]?.string {
-        case "completed": task.end = .done
-        case "failed": task.end = .failed
-        case "stopped", "killed": task.end = .stopped
-        default: break
-        }
+        task.end = Self.end(raw) ?? task.end
         tasks[id] = task
+    }
+    private static func end(_ raw: ClaudeStreamJSON) -> End? {
+        switch raw["status"]?.string ?? raw["patch"]?["status"]?.string {
+        case "completed": .done
+        case "failed": .failed
+        case "stopped", "killed": .stopped
+        default: nil
+        }
     }
 }

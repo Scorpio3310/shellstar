@@ -356,6 +356,7 @@ extension Tests {
         try await chatClaudeRecordedCrew()
         chatClaudeCrew()
         try await chatClaudeCrewLulls()
+        try await chatClaudeCrewEnds()
         try chatClaudeRecordedUnanswered()
         chatClaudeNewConversation()
     }
@@ -597,6 +598,182 @@ extension Tests {
         check(recording.done && log.chat.session.status == .idle && log.chat.turns.map(\.stop) == [.endTurn],
               "A turn whose agents are done ends also when Claude Code says nothing more: \(log.chat.session.status) \(log.chat.turns.map { $0.stop.map { "\($0)" } ?? "open" })")
         await engine.stop()
+    }
+
+    /// Claude Code as a check plays it, line by line, with what the engine wrote to it.
+    private final class Played: Sendable {
+        let output: AsyncStream<ChatPipe.Output>
+        private let continuation: AsyncStream<ChatPipe.Output>.Continuation
+        private let state = Mutex<(wrote: [ClaudeStreamJSON], signals: Int)>(([], 0))
+        init() { (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self) }
+        var wrote: [ClaudeStreamJSON] { state.withLock { $0.wrote } }
+        var signals: Int { state.withLock { $0.signals } }
+        var link: ClaudeStreamLink {
+            ClaudeStreamLink(output: output, send: { data in
+                let line = ClaudeStreamJSON.parse(String(decoding: data, as: UTF8.self)) ?? .null
+                self.state.withLock { $0.wrote.append(line) }
+                // Each request of the app's is answered with yes.
+                if let id = line["request_id"]?.string { self.say(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"commands":[],"models":[]}}}"#) }
+                return true
+            }, interrupt: { self.state.withLock { $0.signals += 1 }; return true }, stop: { self.continuation.finish() })
+        }
+        func say(_ lines: String...) { for line in lines { continuation.yield(.line(Data(line.utf8))) } }
+        func exit(_ status: Int32) { continuation.yield(.ended(status)); continuation.finish() }
+
+        static let begins = #"{"type":"system","subtype":"init","session_id":"s","model":"demo-model","cwd":"/p","tools":[],"capabilities":["interrupt_cancel_queued_v1"]}"#
+        static let idle = #"{"type":"system","subtype":"session_state_changed","state":"idle"}"#
+        static func words(_ id: String, _ text: String, under parent: String? = nil) -> String {
+            #"{"type":"assistant","parent_tool_use_id":\#(parent.map { "\"\($0)\"" } ?? "null"),"message":{"id":"\#(id)","role":"assistant","content":[{"type":"text","text":"\#(text)"}]}}"#
+        }
+        static func call(_ id: String, _ name: String, _ input: String = "{}", under parent: String? = nil) -> String {
+            #"{"type":"assistant","parent_tool_use_id":\#(parent.map { "\"\($0)\"" } ?? "null"),"message":{"id":"m-\#(id)","role":"assistant","content":[{"type":"tool_use","id":"\#(id)","name":"\#(name)","input":\#(input)}]}}"#
+        }
+        static func answer(_ id: String, _ text: String, failed: Bool = false, under parent: String? = nil) -> String {
+            #"{"type":"user","parent_tool_use_id":\#(parent.map { "\"\($0)\"" } ?? "null"),"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"\#(id)","is_error":\#(failed),"content":"\#(text)"}]}}"#
+        }
+        static func live(_ agents: String...) -> String {
+            #"{"type":"system","subtype":"background_tasks_changed","tasks":[\#(agents.map { #"{"task_id":"\#($0)","task_type":"local_agent"}"# }.joined(separator: ","))]}"#
+        }
+        static func begun(_ agent: String, by call: String) -> String { #"{"type":"system","subtype":"task_started","task_id":"\#(agent)","task_type":"local_agent","tool_use_id":"\#(call)"}"# }
+        static func ended(_ agent: String, _ status: String) -> String { #"{"type":"system","subtype":"task_updated","task_id":"\#(agent)","patch":{"status":"\#(status)"}}"# }
+        static func result(_ turns: Int, ofTasks: Bool = false, failed: Bool = false) -> String {
+            #"{"type":"result","subtype":"success","is_error":\#(failed),"num_turns":\#(turns),"stop_reason":\#(turns > 0 ? "\"end_turn\"" : "null")\#(ofTasks ? #","origin":{"kind":"task-notification"}"# : "")}"#
+        }
+        /// A turn with two agents at work, each at a command of its own, whose reply is over.
+        static let atWork = [begins, call("one", "Agent", #"{"description":"a"}"#), live("a"), begun("a", by: "one"), answer("one", "Async agent launched successfully."),
+                             call("two", "Agent", #"{"description":"b"}"#), live("a", "b"), begun("b", by: "two"), answer("two", "Async agent launched successfully."),
+                             words("m1", "Two agents look at it."), result(3), call("c1", "Bash", #"{"command":"sleep 9"}"#, under: "one")]
+        /// What Claude Code's agents say once they were stopped.
+        static let refused = [answer("c1", "The user doesn't want to proceed with this tool use.", failed: true, under: "one"),
+                              #"{"type":"user","parent_tool_use_id":"one","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#]
+    }
+    private static func played(_ lines: [String], to message: String = "Look at both", grace: Duration = .seconds(60), resume: String? = nil) async throws -> (Played, ClaudeStreamEngine, RecordedLog) {
+        let played = Played()
+        let engine = ClaudeStreamEngine(patience: .seconds(5), grace: grace) { _, _ in played.link }
+        let log = RecordedLog(engine)
+        try await engine.start(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask, resume: resume))
+        await log.settle()
+        try await engine.send(ChatUserMessage(text: message))
+        for line in lines { played.say(line) }
+        await log.settle()
+        return (played, engine, log)
+    }
+
+    /// Every way a turn with agents could stay open for ever, or end while they work.
+    static func chatClaudeCrewEnds() async throws {
+        func how(_ log: RecordedLog) -> String { "\(log.chat.session.status) \(log.chat.turns.map { $0.stop.map { "\($0)" } ?? "open" }) \(log.chat.crew?.words ?? "-")" }
+        // Stop: the agents' last lines come after Claude Code has said that it is idle.
+        var (claude, engine, log) = try await played(Played.atWork)
+        check(log.chat.session.status == .working && log.chat.crew?.words == "2 agents at work", "Two agents work on after the reply: \(how(log))")
+        await engine.interrupt()
+        claude.say(Played.ended("a", "killed"), Played.live("b"), Played.ended("b", "killed"), Played.live(), Played.idle)
+        for line in Played.refused { claude.say(line) }
+        await log.settle()
+        check(log.chat.session.status == .idle && log.chat.turns.map(\.stop) == [.cancelled], "A stopped agent's last lines begin no turn, which nothing would end: \(how(log))")
+        try await engine.send(ChatUserMessage(text: "Go on"))
+        claude.say(Played.begins, Played.words("m2", "On it."), Played.result(1), Played.idle)
+        await log.settle()
+        check(log.chat.turns.map(\.stop) == [.cancelled, .endTurn] && log.chat.turns.last?.items.count == 2, "And the next message is a turn as any other: \(how(log))")
+        await engine.stop()
+
+        // Stop, and Claude Code says yes but never that the agents are gone.
+        (claude, engine, log) = try await played(Played.atWork, grace: .milliseconds(60))
+        await engine.interrupt()
+        await log.settle(.milliseconds(250))
+        let told = claude.wrote.filter { $0["request"]?["subtype"]?.string == "stop_task" }.compactMap { $0["request"]?["task_id"]?.string }
+        check(log.chat.turns.map(\.stop) == [.cancelled] && claude.signals == 0 && told == ["a", "b"],
+              "Stop ends the turn also then, each agent is told to end, and Claude Code goes on running: \(how(log)) \(claude.signals)")
+        await engine.stop()
+
+        // A version that calls itself idle as soon as its reply is over, and drops an agent from its list before it says how it ended.
+        (claude, engine, log) = try await played(Played.atWork + [Played.idle])
+        check(log.chat.session.status == .working, "Idle right after the reply is not the agents' end: \(how(log))")
+        claude.say(Played.live("b"), Played.ended("a", "failed"), Played.live(), Played.ended("b", "completed"))
+        await log.settle()
+        let agents: [ChatToolCall.Status] = log.chat.recordedCalls.filter { $0.name == "Agent" }.map(\.status)
+        check(log.chat.crew == ChatCrew(done: 1, failed: 1) && agents == [.failed, .done], "How each ended counts also when it is said afterwards: \(how(log))")
+        claude.say(Played.begins, Played.words("m2", "Both are done."), Played.result(1, ofTasks: true), Played.idle)
+        await log.settle()
+        check(log.chat.session.status == .idle && log.chat.turns.map(\.stop) == [.endTurn], "The turn ends with what Claude Code says of them: \(how(log))")
+        await engine.stop()
+
+        // A command of Claude Code's own, sent with Send Now while the agents work.
+        for ends in [true, false] {
+            (claude, engine, log) = try await played(Played.atWork)
+            let taken = try await engine.steer(ChatUserMessage(text: "/compact"))
+            claude.say(Played.begins, Played.result(0))
+            await log.settle()
+            check(taken && log.chat.session.status == .working && log.chat.crew?.words == "2 agents at work", "After /compact the turn waits for its agents as before: \(how(log))")
+            if ends { claude.say(Played.live(), Played.idle) } else { await engine.interrupt(); claude.say(Played.live(), Played.idle) }
+            await log.settle()
+            check(log.chat.turns.map(\.stop) == [ends ? .endTurn : .cancelled], "And ends with them, or with Stop: \(how(log))")
+            await engine.stop()
+        }
+
+        // /clear: the agents work on in the new conversation.
+        (claude, engine, log) = try await played(Played.atWork)
+        _ = try await engine.steer(ChatUserMessage(text: "/clear"))
+        claude.say(#"{"type":"conversation_reset","new_conversation_id":"t"}"#, Played.live("a", "b"), Played.begins, Played.result(0))
+        await log.settle()
+        check(log.chat.session.status == .working && log.chat.crew?.words == "2 agents at work" && log.chat.recordedItems.isEmpty, "A cleared chat is at work until its agents are done: \(how(log))")
+        claude.say(Played.answer("c1", "ok", under: "one"), Played.live(), Played.begins, Played.words("m2", "Both are done."), Played.result(1, ofTasks: true), Played.idle)
+        await log.settle()
+        check(log.chat.session.status == .idle && log.chat.turns.count == 1 && log.chat.recordedTexts == ["Both are done."], "And ends as another: \(how(log))")
+        await engine.stop()
+
+        // Gone on with after a crash: Claude Code first tells the model what became of the agents, and says nothing of it.
+        (claude, engine, log) = try await played([Played.result(0, ofTasks: true)], to: "Hello again", resume: "s")
+        check(log.chat.session.status == .working, "That is not the end of what the person just sent: \(how(log))")
+        claude.say(Played.begins, Played.words("m2", "Hello."), Played.result(1), Played.idle)
+        await log.settle()
+        check(log.chat.turns.map(\.stop) == [.endTurn] && log.chat.turns.first?.items.count == 2, "The reply is: \(how(log))")
+        await engine.stop()
+
+        // A version that keeps no list of them: the turn is over with its reply, and an agent that then asks has its answer.
+        (claude, engine, log) = try await played(Played.atWork.filter { !$0.contains("background_tasks_changed") }, grace: .milliseconds(60))
+        check(log.chat.turns.map(\.stop) == [.endTurn], "Without a list a turn ends with its reply, and what an agent says begins none: \(how(log))")
+        claude.say(#"{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"c2","agent_id":"a","input":{"command":"make"}}}"#)
+        await log.settle(.milliseconds(200))
+        let asked = log.chat.recordedItems.last { if case .approval(let approval) = $0.content { approval.pending } else { false } }
+        check(asked != nil && log.chat.session.status == .waitingApproval, "What it asks waits for the person: \(how(log))")
+        try await engine.respond(to: asked?.id ?? "", with: .once)
+        await log.settle(.milliseconds(200))
+        check(log.chat.session.status == .idle && !log.chat.turns.contains { $0.stop == nil }, "And once it is answered nothing holds the chat: \(how(log))")
+        claude.say(#"{"type":"control_request","request_id":"which","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"c3","agent_id":"a","input":{"questions":[{"question":"Which?","header":"Which","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}],"multiSelect":false}]}}}"#)
+        await log.settle(.milliseconds(200))
+        let question = log.chat.recordedItems.last { if case .question = $0.content { true } else { false } }
+        check(log.chat.session.status == .waitingQuestion, "Its question waits too: \(how(log))")
+        _ = try await engine.answer(question?.id ?? "", saying: ChatUserMessage(text: "Neither"), with: [])
+        await log.settle(.milliseconds(200))
+        check(log.chat.session.status == .idle && !log.chat.turns.contains { $0.stop == nil }, "And the person's own words end that wait as well: \(how(log))")
+        await engine.stop()
+
+        // A command alone in the background is most often a server.
+        (claude, engine, log) = try await played([Played.begins, Played.call("run", "Bash", #"{"command":"npm start","run_in_background":true}"#),
+                                                  #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"x","task_type":"local_bash"}]}"#,
+                                                  Played.answer("run", "Command running in background with ID: x"), Played.words("m1", "It runs."), Played.result(2), Played.idle])
+        check(log.chat.session.status == .idle && log.chat.turns.map(\.stop) == [.endTurn], "It leaves the chat done, as ever: \(how(log))")
+        await engine.stop()
+
+        // The engine goes away: the agents fail, and so does what Claude Code would say of them.
+        (claude, engine, log) = try await played(Played.atWork)
+        claude.say(Played.ended("a", "failed"), Played.live("b"), Played.ended("b", "failed"), Played.live(), Played.begins, Played.result(1, ofTasks: true, failed: true), Played.idle)
+        await log.settle()
+        var wrong = false
+        if case .error? = log.chat.turns.last?.stop { wrong = true }
+        check(log.chat.session.status == .idle && log.chat.turns.count == 1 && wrong, "A turn whose agents failed with the engine ends with that: \(how(log))")
+        await engine.stop()
+
+        // Claude Code goes, by itself or killed, while they work.
+        for status in [Int32(0), 137] {
+            (claude, engine, log) = try await played(Played.atWork)
+            claude.exit(status)
+            await log.settle()
+            var ended = false
+            if case .ended = log.chat.session.status { ended = true }
+            let open = log.chat.turns.contains { $0.stop == nil }, runs = log.chat.recordedCalls.contains { $0.status == .runsOn }
+            check(ended && log.chat.crew == nil && !open && !runs, "Its agents went with it, and the turn is over: \(how(log)) \(log.chat.recordedCalls.map(\.status))")
+        }
     }
 
     /// A session of plain turns: thinking, the model changed, /context, /cost and /compact as messages.

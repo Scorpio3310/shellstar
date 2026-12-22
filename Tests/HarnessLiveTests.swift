@@ -297,9 +297,16 @@ private final class LiveLaunch: Sendable {
             fences[ObjectIdentifier(chat)] = fence
             chat.keeping = ChatKeeping(on: { true }, held: { fence.held }, look: { [row] in fence.outside(row)?.isEmpty == true }, refused: { refusals.refused(run) })
         }
+        leaders[ObjectIdentifier(chat)] = leader
         return chat
     }
     private var fences: [ObjectIdentifier: ChatFence] = [:]
+    private var leaders: [ObjectIdentifier: LiveLeader] = [:]
+    /// Kills the chat's own program, with all of its session, as a crash would.
+    func kill(_ chat: ChatSessionController) {
+        guard let pid = leaders[ObjectIdentifier(chat)]?.pid.withLock({ $0 }), pid > 1 else { return }
+        Darwin.kill(-pid, SIGKILL)
+    }
     /// Runs a command as one of the chat's row that no harness has started.
     func leave(_ command: String) async {
         guard let pipe = try? ChatPipe.start(["/bin/sh", "-c", "sleep 0.5; \(command); sleep 1"], environment: environment, directory: project), let first = pipe.leader else { return }
@@ -1473,6 +1480,44 @@ extension Tests {
         try? await Task.sleep(for: .seconds(9))
         run.say("stop a workflow", went.ended && !chat.busy && chat.turns.last?.stop == .cancelled && run.file("begun-agents.txt") != nil && run.file("ended-agents.txt") == nil && chat.running,
                 "went on \(run.file("ended-agents.txt") != nil) \(chat.turns.last?.stop.map { "\($0)" } ?? "open") running \(chat.running) \(run.last(chat))")
+        // Subagents at a command each: what they say once they were stopped comes after Claude Code is idle again.
+        let subagents = Task { @MainActor in await run.turn(chat, "[agents 2 echo begun >> begun-subagents.txt; sleep 8; echo ended >> ended-subagents.txt] Do it") }
+        _ = await run.until(.seconds(40)) { run.file("begun-subagents.txt")?.split(separator: "\n").count == 2 && chat.transcript.crew != nil }
+        let clock = ContinuousClock(), stopped = clock.now
+        await chat.stop()
+        went = await subagents.value
+        let took = clock.now - stopped
+        try? await Task.sleep(for: .seconds(9))
+        var next = await run.turn(chat, "After the stop, say hello")
+        run.say("stop subagents", went.ended && next.ended && !chat.busy && run.file("begun-subagents.txt") != nil && run.file("ended-subagents.txt") == nil && !chat.turns.contains { $0.stop == nil } && took < .seconds(4),
+                "took \(took) went on \(run.file("ended-subagents.txt") != nil) \(chat.turns.suffix(3).map { $0.stop.map { "\($0)" } ?? "open" }) \(run.last(chat))")
+        // While they work: a command of Claude Code's own and a message with Send Now, and one that waits for the turn's end.
+        let turnsBefore = chat.turns.count
+        let working = Task { @MainActor in await run.turn(chat, "[agents 2 sleep 7] Do it") }
+        _ = await run.until(.seconds(40)) { chat.transcript.crew != nil }
+        for text in ["/context", "In between, say hello", "Queued, say hello"] {
+            chat.draft = text
+            chat.queue()
+            if text.hasPrefix("Queued") { break }
+            if let waiting = chat.queued.last { try? await chat.sendNow(waiting.id) }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        let held = chat.busy && chat.transcript.crew != nil && chat.queued.map(\.text) == ["Queued, say hello"]
+        went = await working.value
+        let ended = await run.until(.seconds(40)) { chat.queued.isEmpty && !chat.busy && Self.liveSaid(chat, "Queued, say hello") }
+        run.say("messages while subagents work", went.ended && held && ended && chat.turns.count == turnsBefore + 2 && !chat.turns.contains { $0.stop == nil },
+                "waited \(held) ended \(ended) queue \(chat.queued.map(\.text)) turns \(chat.turns.count - turnsBefore) \(chat.turns.suffix(3).map { $0.stop.map { "\($0)" } ?? "open" }) \(run.last(chat))")
+        // Claude Code is killed while a workflow runs, and the chat goes on afterwards.
+        let killed = Task { @MainActor in await run.turn(chat, "[workflow 2 sleep 8] Do it", within: .seconds(20)) }
+        _ = await run.until(.seconds(40)) { chat.transcript.crew != nil }
+        run.kill(chat)
+        let over = await run.until(.seconds(10)) { !chat.busy && !chat.running }
+        _ = await killed.value
+        let after = run.chat(session)
+        next = await run.turn(after, "After the crash, say hello")
+        run.say("killed while a workflow runs", over && next.ended && !after.busy && after.turns.last.map { Self.liveSaid($0, "After the crash, say hello") && $0.items.count > 1 } == true,
+                "over \(over) \(chat.turns.last?.stop.map { "\($0)" } ?? "open") then \(run.last(after))")
+        await run.end(after)
         await run.end(chat)
         let again = run.chat(session)
         again.keep(ChatLeft(session: session ?? "", ultracode: true))
@@ -1480,6 +1525,11 @@ extension Tests {
         _ = await run.until { again.ultracode != nil }
         run.say("ultracode, gone on", again.ultracode == true && again.session == session, "on \(again.ultracode.map(String.init) ?? "not to be had")")
         await run.end(again)
+    }
+
+    @MainActor private static func liveSaid(_ chat: ChatSessionController, _ text: String) -> Bool { chat.turns.contains { liveSaid($0, text) } }
+    private static func liveSaid(_ turn: ChatTurn, _ text: String) -> Bool {
+        turn.stop != nil && turn.items.contains { if case .user(let message) = $0.content { message.text.contains(text) } else { false } }
     }
 
     // MARK: What Codex alone has

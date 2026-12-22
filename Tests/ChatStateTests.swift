@@ -28,6 +28,7 @@ extension Tests {
         chatStatePatch()
         try chatStateKept(root)
         try await chatStateSwitch(root)
+        try await chatStateCommands(root)
         try await chatStateFresh(root)
         try await chatStateCodexAskFirst(root)
         try await chatStateRevertsKept(root)
@@ -123,6 +124,63 @@ extension Tests {
         _ = state.next(chat)
         chat.apply(.turnEnded(.endTurn, usage: nil))
         check(state.next(chat)?.activity == .done && state.next(chat) == nil, "A turn that finished is done, once")
+        for asks in [false, true] {
+            chat.apply(.turnStarted(id: "clear"))
+            if asks { chat.apply(.approval(id: "ask-2", ChatApproval(tool: nil, kind: .execute, summary: "Run npm test"))) }
+            _ = state.next(chat)
+            chat.apply(.cleared(session: "t"))
+            check(state.next(chat)?.activity == .idle && state.next(chat) == nil, "A turn that went with its conversation leaves the chat idle, though nobody can say how it ended")
+            chat.apply(.turnEnded(.endTurn, usage: nil))
+            check(state.next(chat) == nil && chat.session.status == .idle, "And its end afterwards is no news")
+        }
+        chat.apply(.turnStarted(id: "e"))
+        check(state.next(chat)?.activity == .working, "The next turn works as any other")
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        check(state.next(chat)?.activity == .done, "And is done")
+    }
+
+    /// A command of the harness's own that no model answers: afterwards the row, the queue and the engine are free.
+    static func chatStateCommands(_ root: URL) async throws {
+        let (chats, _, _) = watched()
+        let engine = FakeChatEngine()
+        chats.chatMode.engine = { _, _ in engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("shop").path, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+        chats.add(chat)
+        _ = await chat.switchToChat()
+        guard let conversation = chat.conversation else { check(false, "The chat is in the Chat view"); return }
+        _ = await until { chat.running }
+        func works() -> Bool { chats.turns.facts().contains { $0.id == chat.id && $0.state != .resting } }
+        // What Claude Code says after each, as it was seen to: /clear begins a new conversation, a failed one says why.
+        let ends: [(String, [ChatEvent])] = [
+            ("/clear", [.cleared(session: "aaaaaaaa-1111-4111-8111-111111111111"), .turnEnded(.endTurn, usage: nil)]),
+            ("/compact", [.compaction(id: "c", ChatCompaction(automatic: false, before: 10, done: true)), .turnEnded(.endTurn, usage: nil)]),
+            ("/context", [.notice(id: nil, ChatNote(level: .info, text: "## Context Usage")), .turnEnded(.endTurn, usage: nil)]),
+            ("/nosuch", [.turnEnded(.endTurn, usage: nil)]),
+            ("/clear", [.cleared(session: nil), .turnEnded(.endTurn, usage: nil)]),
+            ("Do it", [.turnEnded(.error("API Error: 500"), usage: nil)])
+        ]
+        for (index, (words, events)) in ends.enumerated() {
+            try await conversation.send(words)
+            let began = await until { chat.activity == .working && works() }
+            conversation.draft = "Next \(index)"
+            conversation.queue()
+            for event in events { await engine.say(event) }
+            let went = await until { conversation.queued.isEmpty && conversation.lastMessage == "Next \(index)" }
+            await engine.say(.text(id: "r\(index)", "Yes."), .turnEnded(.endTurn, usage: nil))
+            let free = await until { chat.activity == .done && !works() && SidebarMood.of(chat) == .done }
+            check(began && went && free, "After \(words) what was queued goes, and then the chat is done: \(began) \(went) \(free) \(chat.activity)")
+            // And with nothing queued.
+            try await conversation.send(words)
+            _ = await until { chat.activity == .working }
+            for event in events { await engine.say(event) }
+            let rests = await until { chat.activity != .working && !works() && !conversation.busy && SidebarMood.of(chat) != .working }
+            check(rests, "After \(words) alone the row, the menu bar's count and the engine's line are free: \(chat.activity)")
+        }
+        await conversation.end()
+        chats.close(chat)
     }
 
     static func chatStatePatch() {
@@ -343,6 +401,9 @@ extension Tests {
         let again = await chat.switchToTerminal()
         check(again == .switched(note: ChatSurface.prefill(chat.harness)) && log.lines == ["terminal \(id): --permission-mode default"],
               "Moved back then, its terminal goes on with it")
+        check(ChatSurface.raised(chat.harness, effort: "low", ultracode: true) == "With Ultracode on it starts there at XHigh."
+              && ChatSurface.raised(chat.harness, effort: "xhigh", ultracode: true) == nil && ChatSurface.raised(chat.harness, effort: "low", ultracode: false) == nil,
+              "Ultracode takes the effort to XHigh in the terminal, and the move says so where that is a change")
         chats.close(chat)
         _ = await until { !chats.busy }
     }

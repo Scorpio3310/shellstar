@@ -662,10 +662,13 @@ struct ClaudeStreamResult: Sendable, Equatable, Decodable {
     var apiErrorStatus: Int?
     var apiError: String?
     var uuid: String?
+    /// Claude Code began the turn by itself, to tell the model how work in the background ended (`origin`).
+    var ofTasks: Bool
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: ClaudeStreamKey.self)
         subtype = fields.string("subtype") ?? ""
+        ofTasks = fields.json("origin")?["kind"]?.string == "task-notification"
         isError = fields.bool("is_error") ?? false
         result = fields.string("result")
         errors = fields.strings("errors")

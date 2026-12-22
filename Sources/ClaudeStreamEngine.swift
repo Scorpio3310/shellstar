@@ -154,6 +154,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private var held: (stop: ChatTurn.Stop, usage: ChatUsage)?
     /// Nothing but the agents works for the turn: the main conversation says nothing and has been asked nothing.
     private var rests = false
+    /// The line of the agents stands.
+    private var crewTold = false
     private var lulls = 0
     private var turns = 0
     /// The app asked to stop the turn, or Claude Code said it was stopped.
@@ -322,6 +324,11 @@ actor ClaudeStreamEngine: ChatEngine {
         Task {
             try? await Task.sleep(for: grace)
             if overdue(id) { return }
+            // Nothing but agents, and they have not gone with it: each is ended by itself, and the person's Stop is a stop.
+            if self.turn == turn, interrupted, rests {
+                for task in crew.all { _ = write(.control(requestID: requestIDs.next(), .other("stop_task", ["task_id": .string(task)]))) }
+                return leave()
+            }
             // Claude Code said yes, and the turn has some time to end: a tool that cleans up after itself, a hook.
             try? await Task.sleep(for: grace * 2)
             if self.turn == turn, interrupted, !signalled { signal() }
@@ -363,6 +370,7 @@ actor ClaudeStreamEngine: ChatEngine {
         if option != .deny, let tool = ask.permission.toolUseID, let call = calls[tool], !call.hidden, !call.finished {
             item(.toolUpdated(id: tool, ChatToolUpdate(status: .running)), parent: call.parent)
         }
+        answered()
         // A refusal takes its words as its reason; an allowance has none.
         return option == .deny
     }
@@ -418,6 +426,7 @@ actor ClaudeStreamEngine: ChatEngine {
         guard write(.permission(requestID: ask.request, ask.permission.answer(chosen))) else { throw ChatEngineError.notRunning }
         asked[question] = nil
         say(.questionResolved(id: question, .answered(answers)))
+        answered()
     }
 
     /// The person's own words are the question's `response`. Files have no place in it: a message with some goes into the
@@ -432,6 +441,7 @@ actor ClaudeStreamEngine: ChatEngine {
         asked[question] = nil
         say(.questionResolved(id: question, .said(with: ticked)))
         if !beside { say(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true))) }
+        answered()
         return true
     }
 
@@ -637,6 +647,14 @@ actor ClaudeStreamEngine: ChatEngine {
     /// Something of the turn's: it begins one when none is open. A failure that was kept is a note of its own once the
     /// turn goes on after it, and a note of a request that is tried again stays the newest only until something else comes.
     private func item(_ event: ChatEvent, parent: String? = nil, retry: Bool = false) {
+        if turn == nil, let parent {
+            guard strays(event) else { return late(event, parent) }
+            open()
+            // No result comes for it: it ends as a turn does whose reply is over.
+            held = (.endTurn, ChatUsage())
+            rests = true
+            if !crew.isEmpty { tellCrew() }
+        }
         open()
         if !retry { retrying = nil }
         if let held = failure {
@@ -644,6 +662,22 @@ actor ClaudeStreamEngine: ChatEngine {
             say(.notice(id: nil, ChatNote(level: .error, text: held)))
         }
         say(event, parent: parent)
+    }
+
+    /// Whether what an agent says while no turn is open begins one: what it asks, which waits for the person, and all else
+    /// while it is at work. One that was stopped has its last lines come after the turn's end.
+    private func strays(_ event: ChatEvent) -> Bool {
+        switch event {
+        case .approval, .question: true
+        default: !crew.isEmpty
+        }
+    }
+    /// The last lines of an agent whose turn is over: only how a call came out that is there goes into it.
+    private func late(_ event: ChatEvent, _ parent: String) {
+        switch event {
+        case .toolFinished(let id, _, failed: false) where calls[id] != nil: say(event, parent: parent)
+        default: break
+        }
     }
 
     /// Begins a turn, unless one is open.
@@ -656,6 +690,7 @@ actor ClaudeStreamEngine: ChatEngine {
         signalled = false
         held = nil
         rests = false
+        crewTold = false
         crew.begin()
         say(.turnStarted(id: id))
     }
@@ -729,6 +764,7 @@ actor ClaudeStreamEngine: ChatEngine {
         case .controlCancel(let id):
             guard let id = asked.first(where: { $0.value.request == id })?.key, let ask = asked.removeValue(forKey: id) else { return }
             say(ask.question ? .questionResolved(id: id, .cancelled) : .approvalResolved(id: id, .cancelled))
+            answered()
         case .unknown("tool_progress", let raw):
             // A tool that takes a while says that it still runs.
             if let id = raw["tool_use_id"]?.string, let call = calls[id], !call.hidden, !call.finished {
@@ -737,7 +773,7 @@ actor ClaudeStreamEngine: ChatEngine {
         case .system("session_title_changed", let raw):
             if let title = raw["title"]?.string { say(.title(title)) }
         case .system("session_state_changed", let raw):
-            if raw["state"]?.string == "idle" { settle() }
+            if raw["state"]?.string == "idle" { idle() }
         case .system(let line, let raw) where ClaudeCrew.lines.contains(line):
             crewed(line, raw)
         case .unknown("conversation_reset", let raw):
@@ -745,6 +781,8 @@ actor ClaudeStreamEngine: ChatEngine {
             let id = raw["new_conversation_id"]?.string
             if let id, !id.isEmpty { session = id }
             say(.cleared(session: id))
+            // The agents of the conversation before work on, and the turn with them.
+            if held != nil, let turn { say(.turnStarted(id: turn)) }
         case .thinkingTokens, .system, .streamEvent, .assistant, .keepAlive, .unknown, .notJSON:
             break
         }
@@ -1098,8 +1136,11 @@ actor ClaudeStreamEngine: ChatEngine {
             retold = false
             learnEffort(typed: true)
         }
-        // Claude Code gives each agent that ended a result of its own, and speaks once for all of them.
-        if held != nil, result.turns == 0 { return }
+        // A command of Claude Code's own while the agents work, such as /compact, and each agent that ended have a result
+        // too, in which the model said nothing. The turn waits on. In a conversation gone on with, that is told of agents
+        // that went with the program before, and is not the end of what the person just sent.
+        if result.turns == 0, held != nil { return rest() }
+        if result.turns == 0, result.ofTasks { return }
         let stop: ChatTurn.Stop
         if (interrupted || signalled) && (result.subtype == "error_during_execution" || result.stopReason == nil) {
             stop = .cancelled
@@ -1140,7 +1181,6 @@ actor ClaudeStreamEngine: ChatEngine {
     /// and takes what the person writes meanwhile.
     private func hold(_ stop: ChatTurn.Stop, _ usage: ChatUsage) {
         held = (stop, usage)
-        rests = true
         passed = [:]
         retrying = nil
         // What an agent asks still waits for the person. The rest is answered with no, as at a turn's end.
@@ -1150,14 +1190,24 @@ actor ClaudeStreamEngine: ChatEngine {
             say(ask.question ? .questionResolved(id: id, .cancelled) : .approvalResolved(id: id, .cancelled))
         }
         if context != nil { say(.usage(ChatUsage(context: context, window: window))) }
-        say(.crew(crew.roll))
+        rest()
+    }
+
+    private func rest() {
+        rests = true
+        if crew.isEmpty { lull() } else { tellCrew() }
     }
 
     /// The main conversation is at work again.
     private func wake() {
         guard rests else { return }
         rests = false
-        say(.crew(nil))
+        if crewTold { say(.crew(nil)) }
+        crewTold = false
+    }
+    private func tellCrew() {
+        crewTold = true
+        say(.crew(crew.roll))
     }
 
     /// What Claude Code says of the work in the background.
@@ -1166,28 +1216,49 @@ actor ClaudeStreamEngine: ChatEngine {
         for ended in crew.take(line, raw) {
             guard let call = calls[ended.call], !call.hidden, call.finished else { continue }
             if let says = ended.says { say(.toolOutputDelta(id: ended.call, says), parent: call.parent) }
-            let status: ChatToolCall.Status = switch ended.end { case .done: .done; case .failed: .failed; case .stopped: .cancelled }
+            let status: ChatToolCall.Status = switch interrupted || signalled ? .stopped : ended.end { case .done: .done; case .failed: .failed; case .stopped: .cancelled }
             say(.toolUpdated(id: ended.call, ChatToolUpdate(status: status)), parent: call.parent)
         }
         guard rests else { return }
         // Stop ends them one after another, and that is no news of how they get on.
         if interrupted || signalled { return settle() }
-        if crew.roll != before { say(.crew(crew.roll)) }
-        guard crew.isEmpty else { return }
-        // Claude Code tells the model of it at once, in a turn of its own (`system/init`). One that has nothing to tell
-        // says that it is idle; one that says neither does not hold the chat for ever.
+        if crew.roll != before { tellCrew() }
+        if crew.isEmpty { lull() }
+    }
+
+    /// Claude Code tells the model at once that its agents are done, in a turn of its own (`system/init`). One that has
+    /// nothing to tell says that it is idle; one that says neither does not hold the chat for ever.
+    private func lull() {
         lulls += 1
         let lull = lulls, grace = grace
         Task {
-            try? await Task.sleep(for: grace)
+            // The Mac's sleep is no silence of Claude Code's.
+            try? await Task.sleep(for: grace, clock: .suspending)
             if lull == lulls { settle() }
         }
     }
 
-    /// Nothing is left to wait for: the turn ends as its reply did.
+    /// Where only an agent's question kept the turn open, nothing does once it has its answer.
+    private func answered() {
+        if rests, crew.isEmpty, asked.isEmpty { lull() }
+    }
+
+    /// Claude Code has nothing under way. The agents of a turn that was stopped are gone then, also when it did not say so
+    /// of each.
+    private func idle() {
+        if interrupted, held != nil { leave() } else { settle() }
+    }
+
+    /// Nothing is left to wait for: the turn ends as its reply did. What an agent asked still waits for its answer.
     private func settle() {
-        guard let held, rests, crew.isEmpty else { return }
+        guard let held, rests, crew.isEmpty, asked.isEmpty || interrupted || signalled else { return }
         end(interrupted || signalled ? .cancelled : held.stop, held.usage)
+    }
+    /// The turn ends, whatever its agents do.
+    private func leave() {
+        crew.forget()
+        rests = true
+        settle()
     }
 
     private func end(_ stop: ChatTurn.Stop, _ usage: ChatUsage) {

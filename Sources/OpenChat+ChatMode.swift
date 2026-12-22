@@ -101,7 +101,9 @@ extension OpenChat {
         }
         await chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort,
                                                                                     ultracode: controller.ultracodeChosen == true))
-        return .switched(note: written ? ChatSurface.prefill(harness) : nil)
+        let notes = [written ? ChatSurface.prefill(harness) : nil,
+                     ChatSurface.raised(harness, effort: controller.effort, ultracode: controller.ultracodeChosen == true)].compactMap { $0 }
+        return .switched(note: notes.isEmpty ? nil : notes.joined(separator: " "))
     }
 
     /// Begins a new chat's conversation in the Chat view, with no terminal first. Claude Code's is given its id as it

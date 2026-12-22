@@ -121,7 +121,7 @@ extension PickerState {
         case .switched(let note):
             if let note, surface == .terminal, terminals.shown === chat { notice = note }
             // What the move to the terminal said is said over the composer now, and once is enough.
-            if surface == .chat, notice == ChatSurface.prefill(chat.harness) { notice = "" }
+            if surface == .chat, let note = ChatSurface.prefill(chat.harness), notice.hasPrefix(note) { notice = "" }
         }
     }
 

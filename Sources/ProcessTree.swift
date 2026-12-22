@@ -143,9 +143,10 @@ enum ProcessTree {
         #if TESTING
         if silent.withLock({ $0.contains(pid) }) { return nil }
         #endif
-        var buffer: [UInt8] = []
-        return started(pid, buffer: &buffer)
+        return toldRoom.withLock { started(pid, buffer: &$0) }
     }
+    /// A megabyte, made once: a build's programs are asked thousands of times.
+    private static let toldRoom = Mutex<[UInt8]>([])
     #if TESTING
     /// Of these macOS says nothing.
     static let silent = Mutex<Set<pid_t>>([])

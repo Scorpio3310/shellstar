@@ -210,16 +210,19 @@ final class ProcessKin: Sendable {
     private func look(under pid: pid_t, _ state: inout State) {
         guard let chat = state.whose[pid] ?? (pid == state.app ? apps : nil) else { return }
         let parent = state.families[chat]?.members[pid]
+        /// Asked of the parent once for all its children, and only when there is a new one.
+        var above: ProcessStray.Kind??
         for child in Self.children(of: pid) where state.whose[child] == nil {
             guard let entry = ProcessTree.entry(child) else { continue }
-            take(entry, root: parent?.root ?? child, under: parent.flatMap { under($0, in: chat, state) }, into: chat, &state)
+            if above == nil { above = .some(parent.flatMap { under($0, in: chat, state) }) }
+            take(entry, root: parent?.root ?? child, under: above ?? nil, into: chat, &state)
         }
     }
     /// What a program starts that is not the chat's alone, or that starts an engine, is no more the chat's than that one.
     private func under(_ parent: Member, in chat: UUID, _ state: State) -> ProcessStray.Kind? {
         if let under = parent.under { return under }
-        guard chat != apps else { return nil }
-        return Self.begins(parent.entry.pid) == true ? .person : Self.apart(parent.entry, runs: state.families[chat]?.runs ?? [])
+        guard chat != apps, let told = ProcessTree.told(parent.entry.pid) else { return nil }
+        return Self.begins(parent.entry.pid, told.arguments) ? .person : Self.apart(parent.entry, told, runs: state.families[chat]?.runs ?? [])
     }
     private func take(_ entry: ProcessEntry, root: pid_t, under: ProcessStray.Kind?, into chat: UUID, _ state: inout State) {
         guard entry.pid > 1, entry.pid != state.app, !entry.zombie else { return }
@@ -297,8 +300,8 @@ final class ProcessKin: Sendable {
             guard let now = live[member.entry.pid], now == member.entry else { continue }
             // While macOS says nothing of one that runs, it may be an engine. That is for this look alone: one that is just
             // becoming another program, or ending, is not read either.
-            let unsaid = ProcessTree.told(now.pid) == nil && ProcessTree.alive(now)
-            found.append(ProcessStray(entry: now, kind: member.under ?? (unsaid ? .person : Self.apart(now, runs: [])) ?? .own))
+            let kind = member.under ?? ProcessTree.told(now.pid).map { Self.apart(now, $0, runs: []) } ?? (ProcessTree.alive(now) ? .person : nil)
+            found.append(ProcessStray(entry: now, kind: kind ?? .own))
         }
         let taken = Set(found.map(\.entry))
         // One from the app's earlier run, or of a row that has gone, may be any chat's in its folder.
@@ -426,8 +429,7 @@ final class ProcessKin: Sendable {
 
     /// Why a program that has left its chat's tree is not the chat's alone. `runs`: only for one that is no longer below one
     /// of these, as the harness itself is in its own chat.
-    private static func apart(_ entry: ProcessEntry, runs: [ProcessEntry]) -> ProcessStray.Kind? {
-        guard let told = ProcessTree.told(entry.pid) else { return nil }
+    private static func apart(_ entry: ProcessEntry, _ told: Told, runs: [ProcessEntry]) -> ProcessStray.Kind? {
         if told.environment.contains(EngineRun.mark) { return .person }
         let words = told.arguments, path = ProcessTree.executable(of: entry.pid) ?? words.first ?? ""
         guard let kind = kind(path, words) else { return nil }
@@ -469,11 +471,15 @@ final class ProcessKin: Sendable {
     private static func begins(_ pid: pid_t) -> Bool? {
         guard let entry = ProcessTree.entry(pid), !entry.zombie else { return false }
         guard let told = ProcessTree.told(pid) else { return ProcessTree.alive(entry) ? nil : false }
-        let words = told.arguments.dropFirst()
-        // By the name it was started with too: a file with several names has any of them for macOS, the one that was looked up last.
-        let names = [ProcessTree.executable(of: pid), told.arguments.first].map { (($0 ?? "") as NSString).lastPathComponent }
-        return words.count == 3 && words.first == "--run" && words.last == "start" && names.contains(NetChain.helper)
+        return begins(pid, told.arguments)
     }
+    private static func begins(_ pid: pid_t, _ all: [String]) -> Bool {
+        let words = all.dropFirst()
+        guard words.count == 3, words.first == "--run", words.last == "start" else { return false }
+        // By the name it was started with too: a file with several names has any of them for macOS, the one that was looked up last.
+        return [ProcessTree.executable(of: pid), all.first].contains { (($0 ?? "") as NSString).lastPathComponent == NetChain.helper }
+    }
+    private typealias Told = (arguments: [String], environment: [String])
     /// Whether it is an engine that the helper has started, by the mark it carries, or one by its name. Where macOS hides its
     /// environment, whoever started it is asked. Nil while macOS doesn't say.
     private static func engine(_ entry: ProcessEntry) -> Bool? {

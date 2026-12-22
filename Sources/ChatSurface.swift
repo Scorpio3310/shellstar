@@ -56,9 +56,6 @@ enum ChatSurface: String, Codable, Sendable {
         return "Claude Code rereads the whole conversation with your next message. On a local model the reply may take a while to start."
     }
 
-    /// What was written in the Chat view and not sent does not go to the terminal with the chat.
-    static let unsent = "What you had not sent is still in the Chat view."
-
     /// The words that start the harness in its terminal in the mode and at the effort the chat had in the Chat view: a
     /// harness that goes on with a conversation starts in its own default mode otherwise. Claude Code takes them as
     /// options. Codex takes the mode as its options for it, `-a` and `-s`, in the nearest it has to the chat's (see
@@ -136,8 +133,8 @@ struct ChatModeHost {
     }
     /// Starts the chat again in its terminal, going on with the conversation by this id, with these words for the
     /// harness (see `ChatSurface.terminalWords`). Without an id it begins a new one: the harness had not written the
-    /// conversation down, so there is nothing to go on with.
-    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) -> Void = { _, _, _ in }
+    /// conversation down, so there is nothing to go on with. It returns once the terminal is there, or will not come.
+    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) async -> Void = { _, _, _ in }
     /// The conversation's turns from the harness's own records, read without starting the harness. It runs away from
     /// the main actor. Nil when there are none to read.
     var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {
@@ -151,6 +148,9 @@ struct ChatModeHost {
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.
     var retire: (@MainActor (OpenChat.Retired) async -> Void)?
+    /// Ends the program of a chat that goes from the Chat view to its terminal, and returns once it has. Nil until
+    /// `OpenChats` lists the chat, whose quit then waits for the program as for a closed chat's.
+    var release: (@MainActor (ChatSessionController) async -> Void)?
     /// Why the chat cannot open the conversation by this id: another chat or a program outside the app has it open (see
     /// `OpenChats.writing`). Nil when nobody else writes it, and until `OpenChats` lists the chat.
     var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?
@@ -202,15 +202,19 @@ struct ChatRunState: Equatable, Sendable {
     }
 
     /// How a turn's stop is said: a finished reply is done, the person's stop leaves the chat idle, and the rest stopped
-    /// it, with the reason the row and the notification give.
+    /// it, with the reason the row and the notification give: the words of its card in the conversation, where the app has
+    /// words of its own for it.
     static func ending(_ stop: ChatTurn.Stop) -> (ChatActivity, String?) {
         switch stop {
         case .endTurn: (.done, nil)
         case .cancelled: (.idle, nil)
-        case .maxTokens: (.failed, "The reply reached the most the model may write at once")
-        case .refusal: (.failed, "The model declined to answer")
+        case .maxTokens: (.failed, ChatProblem.cut.title(""))
+        case .refusal: (.failed, ChatProblem.refused.title(""))
         case .error(let words):
-            (.failed, words.map { TurnError.describe($0) ?? TerminalText.plain($0, limit: TurnError.limit) })
+            (.failed, words.map { said in
+                if case .tooLarge? = ChatProblem.of(stop) { return ChatProblem.tooLarge(said).title("") }
+                return TurnError.describe(said) ?? TerminalText.plain(said, limit: TurnError.limit)
+            })
         }
     }
 }

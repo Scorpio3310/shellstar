@@ -191,7 +191,7 @@ struct ProjectDetail: View {
                         // The engine cannot set this harness up. Nothing here would change that: another is chosen.
                         VStack(alignment: .leading, spacing: 2) {
                             Label("\(state.harness.name) can't run on \(state.engine.name)", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(ChatInk.warning)
                             Text(state.harness.unavailable)
                                 .font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -203,7 +203,7 @@ struct ProjectDetail: View {
                                 .help("Shows the command that installs \(state.harness.name)")
                         } label: {
                             Label("\(state.harness.name) is not installed", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(ChatInk.warning)
                         }
                         .help("\(state.engine.name) does not find it. Install it, or choose another harness for this project.")
                     }
@@ -294,7 +294,7 @@ struct ProjectDetail: View {
                     }.disabled(!available).buttonStyle(.plain).help(project.path)
                         .accessibilityHint("Shows the folder in Finder")
                     if !available {
-                        Text("Folder unavailable").foregroundStyle(.orange).fixedSize()
+                        Text("Folder unavailable").foregroundStyle(ChatInk.warning).fixedSize()
                     } else if let repository = state.repository {
                         Text("·").accessibilityHidden(true)
                         HStack(spacing: 4) {

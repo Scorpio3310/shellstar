@@ -117,9 +117,14 @@ enum SidebarWords {
         return nil
     }
     /// A title without what its program leads every title with: OpenCode's terminal says "OC | " before its
-    /// conversation's.
+    /// conversation's. Codex says "[ ! ] Action Required" before it while it asks, with the sign blinking: the row's mark
+    /// says that.
     static func unmarked(_ title: String, harness: String) -> Substring {
-        harness == "opencode" && title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+        switch harness {
+        case "opencode": title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+        case "codex": title.prefixMatch(of: /\[ . \] Action Required(?: \| )?/).map { title[$0.range.upperBound...] } ?? Substring(title)
+        default: Substring(title)
+        }
     }
     /// The name a harness gives a conversation until it has one: OpenCode's "New session - " and the time it began.
     static func untitled(_ title: String, harness: String) -> Bool {
@@ -167,7 +172,10 @@ enum SidebarWords {
         return capitalized(String(rest.hasPrefix("is ") ? rest.dropFirst(3) : rest))
     }
     /// "approve Bash: npm test" reads as the start of a line.
-    static func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+    /// A name with a capital of its own further on, such as oMLX, stays as it is written.
+    static func capitalized(_ text: String) -> String {
+        text.prefix { !$0.isWhitespace }.dropFirst().contains(where: \.isUppercase) ? text : text.prefix(1).uppercased() + text.dropFirst()
+    }
 }
 
 /// A folder that is a linked worktree: the folder of the repository it was made from, and the branch it is on.

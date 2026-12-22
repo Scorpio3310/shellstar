@@ -51,15 +51,42 @@ extension Tests {
         check(lookup.status == 6 && lookup.seconds < 5, "No name is looked up: DNS is outside too")
     }
 
+    /// A self-test whose rows all got an answer: on a Mac that is busy with other builds and checks one can be late, which
+    /// it says, and which is no answer. Three tries.
+    static func answered(_ test: () async -> BenchSandbox.SelfTest) async -> BenchSandbox.SelfTest {
+        var found = await test()
+        for _ in 0 ..< 2 where found.checks.contains(where: { $0.actual == nil }) { found = await test() }
+        return found
+    }
     static func blockSelfTest() async {
-        let test = await NetworkBlock.selfTest()
+        let clock = ContinuousClock(), began = clock.now
+        let test = await answered { await NetworkBlock.selfTest() }
+        print("       the self-test took \(clock.now - began)")
         check(test.ok && test.checks.count == 15 && test.problem.isEmpty,
               "The self-test finds the sandbox holding on this Mac: the port and socket of its own reached, the outside, names, other sockets, "
               + "apps, Apple events and macOS's own services not" + (test.ok ? "" : ": " + test.problem))
         // Without the lines for macOS's own services each of them is found open, so each row tells one from the other.
-        let helped = await NetworkBlock.selfTest(with: [])
+        let helped = await answered { await NetworkBlock.selfTest(with: []) }
         check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
               "The self-test's rows for downloads, names, proxy scripts, web pages, shortcuts and mounts each notice a sandbox that lets them through: " + helped.problem)
+        // Out of time is not refused: what was not seen is not known, and neither self-test takes it for a sandbox that holds.
+        let rushed = await NetworkBlock.selfTest(patience: .milliseconds(1))
+        check(!rushed.ok && rushed.unknown && rushed.checks.count == 15
+              && rushed.problem == "This Mac took too long to find out whether the sandbox holds. Try again in a moment.",
+              "A self-test that ran out of time says that it does not know: " + rushed.problem)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-page-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let late = await BenchProcess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", BenchSandbox.Helpers.page(within: 0)],
+                                          environment: ["PATH": "/usr/bin:/bin", "HOME": home.path, "CFFIXED_USER_HOME": home.path], patience: .seconds(60))
+        check(late?.output.contains("shortcuts=1\nproxyscript=1") == true && late?.output.contains("webview") == false,
+              "and a page that did not show in time has no row, rather than one that says it was refused: \(late?.output ?? "none")")
+        let mixed = BenchSandbox.SelfTest(checks: [BenchSandbox.Check(name: "a", expected: false, actual: nil), BenchSandbox.Check(name: "b", expected: false, actual: true)])
+        var partly = mixed
+        partly.checks[1].actual = false
+        check(!mixed.unknown && mixed.problem == "The sandbox did not hold: could b." && partly.unknown
+              && partly.problem == "This Mac took too long to find out whether a program in the sandbox can a. Try again in a moment.",
+              "What was seen to get through is said first, and what came late by its name")
         // A sandbox that does not hold, as far as the test can tell: the address it takes for the outside is one on this Mac.
         let server = try? StubServer()
         defer { server?.stop() }
@@ -325,19 +352,21 @@ extension Tests {
         check(await until { screen(third).contains("RAN:new:claude:-:blocked:quiet") } && hub.blocked.contains(third.id) && hub.quiet.contains(third.id),
               "New chats take Block Internet and Quiet from the settings for new chats")
         hub.policy = NetworkPolicy()
+        // Which conversation it is, as Claude Code says it: with a second chat in the folder nothing is guessed.
+        third.note(session: "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75")
         third.view.send(txt: "\n")
         check(await until { third.over }, "The chat ends")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:blocked:quiet") }, "An ended chat that goes on runs as it ran")
+        check(await until { screen(third).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75:blocked:quiet") }, "An ended chat that goes on runs as it ran: \(screen(third).suffix(300))")
         third.view.send(txt: "\n")
         check(await until { third.over }, "It ends again")
         hub.change(third.id, blocked: false, quiet: false)
-        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains("RAN:continue:claude:-:open:loud"),
+        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains(":open:loud"),
               "Switched while it runs nothing, a chat starts nothing")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:open:loud") }, "and takes the switches when it goes on")
+        check(await until { screen(third).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75:open:loud") }, "and takes the switches when it goes on")
         picker.terminals.endAll()
         _ = await until { !picker.terminals.busy }
     }

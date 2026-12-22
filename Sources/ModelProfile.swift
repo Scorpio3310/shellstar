@@ -263,8 +263,23 @@ enum ModelFamily {
         var efforts: [String] = []
     }
 
+    /// The models known to see no pictures, each by the versions that are out and were made for text alone. A newer one of
+    /// the same family may see, as Qwen3.5, Kimi K2.5 and Devstral Small 2 do where the ones before did not, so a version
+    /// that is not here says nothing: a model is not called blind for its family's name. Nor for its architecture, which a
+    /// newer model can share with an older one: these are looked for in its own name alone.
+    private static let sightless = [
+        #"qwen-?2\.5"#,
+        // Qwen3 and its sizes ("qwen3-8b", "qwen3-1.7b", "qwen3-4bit"), and not "qwen3.8" or "qwen3-5-9b".
+        #"^(?!.*qwen-?3(\.\d|-\d(?![\d.]*b))).*qwen-?3(?!\d)"#,
+        "qwq", "deepseek-r1", #"deepseek-v3(\.[12])?(?![.\d])"#, "deepseek-coder", #"glm-?4\.[567](?!\d)"#,
+        #"gpt-oss(-safeguard)?[-:](20b|120b)"#, #"minimax-(text-01|m1|m2(\.[157])?)(?![.\d])"#, #"kimi-k2(?![.\d]|-\d(?!\d))"#,
+        #"devstral-(small|medium)-25(05|07)"#, #"nemotron-(nano-(9b|12b)|3-(nano|super))|llama-3\.[13]-nemotron"#,
+        #"granite-?(3\.[0-3]|4(\.0)?)(?![.\d])"#, #"phi-?4(?![.\d])"#, #"codestral[-:](22b|mamba|25\d\d)"#, #"starcoder2?(?!\d)"#,
+    ]
+
     static func guess(_ name: String) -> Guess {
         let text = name.lowercased().replacingOccurrences(of: "_", with: "-")
+        let own = String(text.prefix { $0 != " " })
         func has(_ words: String...) -> Bool { words.contains { text.contains($0) } }
         var guess = Guess()
 
@@ -276,9 +291,7 @@ enum ModelFamily {
             || has("llama-4", "llama4", "mistral-small-3.1", "mistral-small-3.2", "mistral-small-2503", "mistral-small-2506",
                    "magistral-small-2509", "magistral-medium-2509") {
             guess.vision = true
-        } else if has("coder", "devstral", "gpt-oss", "qwq", "deepseek-r1", "deepseek-v3", "deepseek-coder", "glm-4.5", "glm-4.6",
-                      "glm-4.7", "minimax", "kimi-k2", "nemotron", "granite", "phi-4", "codestral", "starcoder", "qwen2.5", "qwen3")
-                    && !has("qwen3.5", "qwen3.6") {
+        } else if sightless.contains(where: { own.range(of: $0, options: .regularExpression) != nil }) {
             guess.vision = false
         }
 

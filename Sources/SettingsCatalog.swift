@@ -309,7 +309,7 @@ enum SettingsCatalog {
         case .effort: ["reasoning", "thinking", "/effort"]
         case .context: ["tokens", "context window"]
         case .speed: ["tok/s", "tokens per second", "generation"]
-        case .prefill: ["prompt", "tok/s", "prompt processing"]
+        case .prefill: ["prefill", "prompt", "tok/s", "prompt processing"]
         case .modelMemory: ["RAM", "loaded"]
         case .cpu: ["processor", "load"]
         case .gpu: ["graphics", "load"]

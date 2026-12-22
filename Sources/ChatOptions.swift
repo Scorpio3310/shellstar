@@ -48,15 +48,6 @@ struct ChatModelOption: Equatable, Sendable, Identifiable {
     var engineModel: String?
 
     var local: Bool { engineModel != nil }
-
-    /// The options that run on the chat's engine, and of those only the ones it lists, when it lists any.
-    static func local(_ options: [ChatModelOption], on engine: [String] = []) -> [ChatModelOption] {
-        let listed = Set(engine)
-        return options.filter { option in
-            guard let model = option.engineModel else { return false }
-            return listed.isEmpty || listed.contains(model)
-        }
-    }
 }
 
 /// One way of answering an approval that the harness offers itself, with its own words for it: ACP agents send a list

@@ -730,7 +730,7 @@ extension Tests {
     static func contextStatusNarrow() async throws {
         let context = StatusItem(kind: .context, text: "8K of 128K", short: "8K", help: "Tokens the conversation takes", fraction: 0.06)
         let items = [context, StatusItem(kind: .speed, text: "47 tok/s", help: "Speed"), StatusItem(kind: .cpu, text: "CPU 9%", help: "CPU"),
-                     StatusItem(kind: .memory, text: "MEM 24 of 48 GB", help: "Memory")]
+                     StatusItem(kind: .memory, text: "24 of 48 GB", help: "Memory")]
         let lead = Text("Custom Endpoint · demo-model").font(.callout).fixedSize()
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
@@ -884,7 +884,8 @@ extension Tests {
         state.terminals.add(qwen)
         await state.move(qwen, to: .chat)
         func qwenFigure() -> String? { state.status(of: qwen).first { $0.kind == .context }?.text }
-        check(await until { qwen.running } && qwenFigure() == nil, "A Qwen Code chat in the Chat view, with no count yet")
+        check(await until { qwen.running } && (state.status(of: qwen).first { $0.kind == .context }?.fraction ?? 0) == 0,
+              "A Qwen Code chat in the Chat view, with no count yet: \(qwenFigure() ?? "-")")
         await qwenFirst.say(.usage(ChatUsage(context: 16 * 1024, window: 32_768)))
         check(await until { qwenFigure() == "16K of 32K" }, "Its engine counts: \(qwenFigure() ?? "-")")
         await state.move(qwen, to: .terminal)

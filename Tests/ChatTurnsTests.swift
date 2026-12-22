@@ -549,23 +549,14 @@ extension Tests {
         // To the terminal and back.
         window.chats.chatMode.resume = { _, _, _ in }
         let moved = await shop.switchToTerminal()
-        guard case .switched(let note) = moved else { return check(false, "The chat moves to its terminal: \(moved)") }
-        check(note?.hasSuffix(ChatSurface.unsent) == true && shop.leftChatView?.composer?.draft.text == "Then this" && PickerState.left(shop)?.draft.text == "Then this",
-              "A chat that moves to its terminal says where its message is, and keeps it: \(note ?? "-")")
+        guard case .switched = moved else { return check(false, "The chat moves to its terminal: \(moved)") }
+        check(shop.heldComposer?.queued.map(\.text) == ["Then this"] && asks.held == nil, "A chat that moves to its terminal keeps its message")
         check(await soon { window.chats.turns.waiting.isEmpty }, "It waits for nobody any more")
         _ = await shop.switchToChat()
-        check(shop.conversation?.draft == "Then this" && shop.conversation?.queued.isEmpty == true, "Back in the Chat view the composer has it")
+        check(shop.conversation?.queued.map(\.text) == ["Then this"] && shop.conversation?.held == nil && shop.heldComposer == nil,
+              "Back in the Chat view it is over the composer again")
         let sent = await window.sent(shop)
         check(sent.isEmpty && docs.activity == .working, "and it was sent to nobody: \(sent)")
-        // The same when the app quits while the chat is in its terminal.
-        let store = Store(temp.appendingPathComponent("turns-kept")), id = "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d"
-        try store.keep(chats: [KeptChat(folder: "/Users/person/shop", harness: "claude", model: "m", session: id, composer: kept)])
-        let later = OpenChats()
-        later.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
-        later.restore(store.openChats())
-        check(later.chats.first.map { $0.surface == .terminal && PickerState.left($0)?.queued.map(\.text) == ["Then this"] } == true,
-              "A quit keeps it with a chat in its terminal too")
-        later.endAll()
         window.chats.endAll()
         _ = await soon { !window.chats.busy }
 

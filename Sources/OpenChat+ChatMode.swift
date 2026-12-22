@@ -3,14 +3,34 @@ import Foundation
 /// Moving a chat between its terminal and the Chat view (see `ChatSurface`). Each move ends the program that runs, as
 /// closing the chat does, and then goes on with the same conversation in the other mode, by its id.
 extension OpenChat {
+    /// What a chat that is being moved says to whoever asks something of it that would start another program.
+    static let stillMoving = "This chat is still moving. Try again in a moment."
+
     /// The conversation's id, as far as the chat knows it in either mode.
     var conversationID: String? { conversation?.session ?? session }
 
     /// Why the chat cannot move to `surface` now, in words for the person. Nil when it can.
     func refusal(to surface: ChatSurface) -> String? {
         // The terminal or the program of the move before is still being ended, and the move would start another.
-        if moving { return "This chat is still moving. Try again in a moment." }
+        if moving != nil { return OpenChat.stillMoving }
         return ChatSurface.refusal(to: surface, from: self.surface, harness: harness, mode: mode, session: conversationID)
+    }
+
+    /// Whether a reply is being written, or waits for the person: ending the program now loses it.
+    var replying: Bool {
+        guard !over else { return false }
+        // A first message that waits for the engine has begun no reply (see ChatTurns.swift).
+        if let conversation { return conversation.busy || conversation.opening && conversation.held == nil }
+        return running && ContextPanel.busy(activity)
+    }
+    /// Whether one may be, as far as anyone can tell: the person has written to a harness that says nothing of its turns
+    /// in its terminal.
+    var mayReply: Bool { running && conversation == nil && activity == nil && wrote }
+    /// The person, or another run in the chat, took back the move that waits for the reply's end.
+    func stay() {
+        leaving?.cancel()
+        leaving = nil
+        if movesLater { movesLater = false }
     }
 
     /// Ends the chat's terminal and goes on with its conversation in the Chat view. The conversation's turns so far
@@ -25,8 +45,8 @@ extension OpenChat {
         guard id != nil || ChatSurface.beginsUnknown.contains(tool) else { return .refused("The conversation is not known.") }
         // Before the terminal ends: a conversation that another program writes stays where it is.
         if let id, let writer = chatMode.writing?(self, id) { return .refused(writer) }
-        moving = true
-        defer { moving = false }
+        moving = .chat
+        defer { moving = nil }
         let retired = discard(), retire = chatMode.retire
         let ending = Task { @MainActor in if let retire { await retire(retired) } }
         let controller = conversation(id)
@@ -35,37 +55,51 @@ extension OpenChat {
         let note = ChatSurface.prefill(harness)
         controller.note(note)
         enterChat(controller, resting: false)
-        await ending.value
-        let written = if let id { await recorded(id) } else { false }
-        await readHistory(into: controller)
-        // The chat may have been closed meanwhile, or moved back.
-        guard conversation === controller else { return .refused("The chat was closed before it could move.") }
-        if !written {
-            controller.recorded = false
-            controller.note(nil)
+        let arrival = Task {
+            await ending.value
+            let written = if let id { await recorded(id) } else { false }
+            await readHistory(into: controller)
+            if !written {
+                controller.recorded = false
+                controller.note(nil)
+            }
+            return written
         }
+        // A message sent meanwhile waits for the turns so far, and for whether there is a conversation to go on with.
+        controller.arrive(Task { _ = await arrival.value })
+        let written = await arrival.value
+        // The chat may have been closed meanwhile.
+        guard conversation === controller else { return .refused("The chat was closed before it could move.") }
         controller.begin()
         return .switched(note: written ? note : nil)
     }
 
     /// Ends the chat's program in the Chat view and goes on with its conversation in a new terminal in the same row, or
     /// begins a new one there when the harness had not written this one down: no message went in the Chat view either.
+    /// Until the program has gone the chat is about to run, and not over: nothing offers to go on with it meanwhile, a
+    /// quit asks about it and keeps it, and no other chat opens its conversation.
     func switchToTerminal() async -> ChatSwitch {
         if let reason = refusal(to: .terminal) { return .refused(reason) }
-        guard let id = conversationID, let controller = leaveChat() else { return .refused("The conversation is not known.") }
-        moving = true
-        defer { moving = false }
-        await controller.end()
-        // What was not sent, or waited to be, is back in the composer by now, and is there again when the chat comes back.
-        let unsent = KeptComposer(controller)
+        let program = process
+        guard let id = conversationID, let controller = leaveChat(for: .terminal) else { return .refused("The conversation is not known.") }
+        moving = .terminal
+        defer { moving = nil }
+        if let release = chatMode.release { await release(controller) } else { await controller.end() }
+        // The chat may have been closed meanwhile.
+        guard phase == .starting else { return .refused("The chat was closed before it could move.") }
         leftChatView = ChatLeft(session: id, permission: controller.permission, marks: controller.marks,
-                                reverted: controller.reverted, untold: controller.untold, composer: unsent,
+                                reverted: controller.reverted, untold: controller.untold,
                                 turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
                                 figures: controller.meter.figures)
         let written = await recorded(id)
-        chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
-        let notes = [written ? ChatSurface.prefill(harness) : nil, unsent?.draft.empty == false ? ChatSurface.unsent : nil].compactMap { $0 }
-        return .switched(note: notes.isEmpty ? nil : notes.joined(separator: " "))
+        guard phase == .starting else { return .refused("The chat was closed before it could move.") }
+        leftChat()
+        // A program that nothing ends still has the conversation, and two on one lose each other's messages.
+        if let program, await !ProcessTree.end(ProcessTree.targets(for: program), grace: .zero).isEmpty {
+            return .refused("\(harness.name) has not ended, so the chat was not opened in the terminal. Resume goes on with it there.")
+        }
+        await chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
+        return .switched(note: written ? ChatSurface.prefill(harness) : nil)
     }
 
     /// Begins a new chat's conversation in the Chat view, with no terminal first. Claude Code's is given its id as it
@@ -131,8 +165,12 @@ extension OpenChat {
         if let left {
             controller.reverted = left.reverted
             controller.untold = left.untold
-            left.composer?.restore(into: controller)
             controller.keep(left)
+        }
+        // What the composer held when the chat went to its terminal.
+        if let held = heldComposer {
+            heldComposer = nil
+            held.restore(into: controller)
         }
         return controller
     }

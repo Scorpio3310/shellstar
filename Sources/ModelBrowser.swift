@@ -47,7 +47,7 @@ struct ModelBrowser: View {
                             Text(model.context)
                             if let bytes = model.memory {
                                 Text(Catalog.bytes(bytes)).font(.callout)
-                                    .foregroundStyle(model.loaded || state.catalog.fits(model) ? Color.secondary : .orange)
+                                    .foregroundStyle(model.loaded || state.catalog.fits(model) ? Color.secondary : ChatInk.warning)
                             }
                         }
                         .monospacedDigit()

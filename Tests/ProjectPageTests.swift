@@ -458,9 +458,13 @@ extension Tests {
         check(state.draft?.folder == folder && state.draft?.conversation?.hint("Claude Code") == "Ask anything" && ChatOpening.question("Claude Code", folder: folder) == "What do you want to ask?",
               "The page of the chats without a project asks for a question, not for a task")
         check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its settings have no instructions: there is no project for them to be about")
+        // No model is chosen there yet: Return asks for one, and goes on with what was written.
         try fm.removeItem(atPath: folder)
         mac.words = "What is a monad?"
         state.begin(state.draft!)
+        await state.settled()
+        check(state.screen == .models && state.terminals.chats.isEmpty && mac.words == "What is a monad?", "Without a model Return shows the models, and the words stay")
+        state.pickModel(large)
         await state.settled()
         check(await soon { await mac.engines.first?.asked.contains("send What is a monad?") == true } && fm.fileExists(atPath: folder) && state.terminals.shown?.folder == folder,
               "A chat begins there with what was written, and the folder is made again when it is gone")

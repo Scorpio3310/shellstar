@@ -543,6 +543,8 @@ final class PickerState {
     private var requestedChat: String?
     /// The harness of the chat a pending launch goes on with, when that is not the project's own.
     private var requestedTool: String?
+    /// The pending launch is Return in the page's field: the chat begins with what is written there.
+    private var requestedWritten = false
     private var chatsPath = ""
     /// The folder whose earlier chats the list holds, once they have been read. A list read again for the same folder
     /// keeps it meanwhile.
@@ -1415,6 +1417,7 @@ final class PickerState {
         requestedChat = nil
         requestedTool = nil
         requestedReplacing = nil
+        requestedWritten = false
         pendingPath = nil
         cancelUnload()
         screen = next
@@ -2505,12 +2508,14 @@ final class PickerState {
         guard !model.blocked, selected != nil else { notice = model.reason; return }
         // Taken now, so that a second Return while the first is being saved cannot launch twice.
         let target = path, mode = requestedMode, chat = requestedChat, tool = requestedTool, replacing = requestedReplacing, asked = touched
+        let written = requestedWritten
         // The model is of the engine whose list it was chosen from, which is the one it is saved for.
         let kind = engine.kind
         requestedMode = nil
         requestedChat = nil
         requestedTool = nil
         requestedReplacing = nil
+        requestedWritten = false
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, model: model.id, engine: kind) }
@@ -2526,10 +2531,12 @@ final class PickerState {
                     resumeInChat(replaced, on: model)
                     return
                 }
-                launch(mode, chat: chat, tool: tool, replacing: replaced)
+                // The page's chat is made again for the model, and has the words then.
+                if written { settleDraft() }
+                launch(mode, chat: chat, tool: tool, replacing: replaced, draft: written ? draft : nil)
             } catch {
                 if touched == asked && screen == .models {
-                    requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing
+                    requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing; requestedWritten = written
                 }
                 notice = explain(error, "Could not save this model.")
             }
@@ -2763,6 +2770,7 @@ final class PickerState {
             requestedChat = chat
             requestedTool = tool
             requestedReplacing = replacing?.id
+            requestedWritten = draft != nil
             // When a tier model blocks them all, the model list explains it and there is nothing to choose.
             notice = !catalog.issue.isEmpty ? ""
                 : gone ? "Saved model unavailable. Choose another to launch." : "Choose a model to launch this project."

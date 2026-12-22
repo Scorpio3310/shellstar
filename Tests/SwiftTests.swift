@@ -231,6 +231,8 @@ struct Tests {
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
         // A Mac that says nothing of its load. The checks that need some hand it in.
         sample: { LoadSample() },
+        // Nor does anybody measure a server.
+        server: { _, _ in nil },
         // No transcript and no settings file of Claude Code's is read unless a check hands in its own.
         turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] },
         // The watch over running chats finds oMLX answering and the Mac's memory fine, and does not listen to macOS.
@@ -274,6 +276,8 @@ struct Tests {
             sleep(120)
             exit(0)
         }
+        // A stand-in for a model server, which holds memory and listens (see `modelServer`).
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "server" { modelServer(getenv("SHELLSTAR_TEST_THEN").map { String(cString: $0) } ?? "0 - - 0") }
         // A stand-in for a harness's gateway: it runs the shell words of SHELLSTAR_TEST_THEN as a program of its own.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "run" {
             let process = Process()
@@ -850,6 +854,10 @@ struct Tests {
             }
             if only == "context" {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "server" {
+                try renderServer(suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "chatwindow" {

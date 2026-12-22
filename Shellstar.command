@@ -994,8 +994,8 @@ model_info() {
   ((SERVER_UP)) || MODEL_DETAIL=$STATUS_TEXT
 }
 
-ensure_server() {
-  check_server
+ensure_server() {  # [checked] when check_server has just asked
+  [ "${1:-}" = checked ] || check_server
   ((SERVER_UP)) && return 0
   # A folder of its own may run on oMLX while new projects run on another engine.
   [ "$ENGINE" != omlx ] || [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
@@ -1847,18 +1847,17 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   resolve_tool "$dir"; ENGINE=$WANT_ENGINE
   if [ -n "$NATIVE_TOOL" ]; then TOOL=$NATIVE_TOOL; else TOOL=$WANT; fi
   ui_leave
-  if ! ensure_server; then
+  check_server
+  # The window may have chosen another harness for the folder since the menu last looked, or another
+  # engine. Which engine a folder has is known only now, from what the helper has just said. Only that
+  # one has to be there: the folder's chats run as well while the engine of new projects is off.
+  resolve_tool "$dir"
+  [ -z "$NATIVE_TOOL" ] || WANT=$NATIVE_TOOL
+  if [ "$WANT_ENGINE" != "$ENGINE" ] || [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; ENGINE=$WANT_ENGINE; check_server; fi
+  if ! ensure_server checked; then
     any_key "to go back"
     return 1
   fi
-  # The window may have chosen another harness for the folder since the menu last looked, or another
-  # engine. Which engine a folder has is known only now, from what the helper has just said.
-  resolve_tool "$dir"
-  [ -z "$NATIVE_TOOL" ] || WANT=$NATIVE_TOOL
-  if [ "$WANT_ENGINE" != "$ENGINE" ]; then
-    TOOL=$WANT; ENGINE=$WANT_ENGINE
-    if ! ensure_server; then any_key "to go back"; return 1; fi
-  elif [ "$WANT" != "$TOOL" ]; then TOOL=$WANT; check_server; fi
   tool_info "$TOOL"; RUN_NAME=$TI_NAME; RUN_CONT=$TI_CONT; RUN_RES=$TI_RES; RUN_OPEN=$TI_OPEN
   resolve_model "$dir"
   if [ -n "$preferred" ]; then MODEL=$preferred; model_info; fi
@@ -2487,8 +2486,9 @@ main() {
   ((EMBEDDED)) || set_title "$APP_TITLE"   # in the app's window the title is the chat's, see cleanup
   resize_window
 
-  # Without oMLX the menu has nothing to show, unless new projects run on another engine.
-  [ "$DEFAULT_ENGINE" != omlx ] || [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
+  # Without oMLX the menu has nothing to show, unless new projects run on another engine. A chat that the app
+  # starts may be one of a folder on another engine: it says so itself when it needs oMLX (see ensure_server).
+  [ "${1:-}" = --native ] || [ "$DEFAULT_ENGINE" != omlx ] || [ -x "$OMLX_CLI" ] || fatal "oMLX's command-line tool isn't at $OMLX_CLI" \
     "Install oMLX in /Applications, or point OMLX_CLI in $CONFIG_FILE at it."
   set_runner
   local target=""

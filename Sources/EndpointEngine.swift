@@ -536,13 +536,21 @@ struct EndpointEngine: Engine {
     func places() async -> Int? { await slots()?.values.map(\.count).filter { $0 > 0 }.min() }
     func pace() async -> [String: Pace]? {
         guard let all = await slots() else { return nil }
-        var written: [String: Int] = [:]
+        var written: [String: Int] = [:], prompts: [EndpointLive.Prompt] = []
         for (id, list) in all {
             for slot in list where slot["is_processing"] as? Bool == true {
-                written[id, default: 0] += EndpointEngine.decoded(slot)
+                let tokens = EndpointEngine.decoded(slot)
+                written[id, default: 0] += tokens
+                // Until the reply's first token, the slot reads its prompt.
+                if tokens == 0, let read = slot["n_prompt_tokens_processed"] as? Int, read >= 0 {
+                    prompts.append(EndpointLive.Prompt(model: id, slot: slot["id"] as? Int ?? 0, task: slot["id_task"] as? Int ?? 0, read: read))
+                }
             }
         }
-        return live.rates(written, at: Date())
+        let now = Date()
+        return live.rates(written, at: now).merging(live.reading(prompts, at: now).mapValues { Pace(prompt: $0) }) {
+            Pace(generation: $0.generation, prompt: $1.prompt)
+        }
     }
     /// The tokens a slot has written of its reply. llama-server has put the count in an object and in a list.
     static func decoded(_ slot: [String: Any]) -> Int {
@@ -570,6 +578,32 @@ final class EndpointLive: Sendable {
                 guard let earlier = before[id], count > earlier else { continue }
                 result[id] = Pace(generation: Double(count - earlier) / seconds)
             }
+            return result
+        }
+    }
+
+    /// A prompt that a slot reads: its tokens so far, without those the cache held.
+    struct Prompt { var model: String, slot: Int, task: Int, read: Int }
+    private struct Read { var task: Int, read: Int, since: Date, speed: Double? }
+    private let reads = Mutex<[String: Read]>([:])
+    /// How fast each model reads, in tokens a second, over every prompt it is at. llama-server counts a prompt in batches of
+    /// 2,048 tokens, which can take seconds each: so a batch is set against the time since the one before, and its speed
+    /// stands until the next one. There is none until the first batch is through.
+    func reading(_ prompts: [Prompt], at now: Date) -> [String: Double] {
+        reads.withLock { reads in
+            var next: [String: Read] = [:], result: [String: Double] = [:]
+            for prompt in prompts {
+                let key = prompt.model + "\n\(prompt.slot)"
+                var known = Read(task: prompt.task, read: prompt.read, since: now, speed: nil)
+                if let before = reads[key], before.task == prompt.task, prompt.read >= before.read {
+                    let seconds = now.timeIntervalSince(before.since)
+                    known = prompt.read > before.read && seconds > 0.2
+                        ? Read(task: prompt.task, read: prompt.read, since: now, speed: Double(prompt.read - before.read) / seconds) : before
+                }
+                next[key] = known
+                if let speed = known.speed { result[prompt.model, default: 0] += speed }
+            }
+            reads = next
             return result
         }
     }

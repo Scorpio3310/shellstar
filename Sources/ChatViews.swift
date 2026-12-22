@@ -428,7 +428,7 @@ struct ChatStatusBar: View {
                                 ContextPopoverCard(panel: context(), open: standIn.open).offset(y: -(rect.height + 3))
                             }
                         }
-                        .popover(isPresented: $contextOpen, arrowEdge: .top) {
+                        .panel(isPresented: $contextOpen, arrowEdge: .top) {
                             ContextPopover(panel: context(), actions: actions) { contextOpen = false }
                         }
                         .position(x: rect.midX, y: rect.midY)

@@ -101,6 +101,11 @@ struct ChatComposer: View {
         Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.top, -4).accessibilityHidden(true)
     }
 
+    /// The row of the sidebar that is on show with it.
+    private var row: String { page == nil ? SidebarRow.tag(chat.id) : chat.folder }
+    /// Whether it asks for the keyboard as it comes: see `WritingField`.
+    private var asks: Bool { page == nil ? state.drafts.passing != row : state.asksForKeyboard(row) }
+
     var body: some View {
         let menu = menu, mentions = mentions
         VStack(alignment: .leading, spacing: 10) {
@@ -119,6 +124,7 @@ struct ChatComposer: View {
                 // In steps, so that a column that is dragged wider does not make the composer again for each point.
                 .onGeometryChange(for: CGFloat.self) { ($0.size.width / 8).rounded(.down) * 8 } action: { fieldWidth = $0 }
                 .focused($focused)
+                .background { WritingSpot(state: state, chat: chat, row: row) }
                 // Return sends, and queues while a turn runs; Shift-Return and Option-Return start a new line. Keys
                 // that an input method takes to finish what it composes are its own.
                 .onKeyPress(.return, phases: .down) { press in
@@ -174,6 +180,7 @@ struct ChatComposer: View {
                     // On a project's page it gives the keyboard back to the list of projects.
                     if page != nil {
                         guard !ChatComposerKeys.composing() else { return .ignored }
+                        state.drafts.passing = row
                         focused = false
                         return .handled
                     }
@@ -231,12 +238,18 @@ struct ChatComposer: View {
         .zIndex(high ? 1 : 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom = $0 }
         // Also as the window opens, which has nothing else to give the keyboard to. A page comes into view while one goes
-        // through the projects with the arrow keys too, which stay in the list.
-        .defaultFocus($focused, page == nil || state.drafts.passing != chat.folder)
+        // through the projects with the arrow keys or types in the search too, and the keys stay there.
+        .defaultFocus($focused, asks)
         .onAppear {
-            if page == nil || state.drafts.passing != chat.folder { focused = true }
+            if asks { focused = true }
             // A composer shown again with an @ being typed reads the files it lists.
             if mentions != nil { readFiles() }
+        }
+        // A chat is asked for by name: from its row, the bell, the menu bar or a notification.
+        .onChange(of: state.terminals.focusRequests, initial: true) {
+            guard page == nil, state.terminals.takeFocusRequest(for: chat) else { return }
+            if state.drafts.passing == row { state.drafts.passing = nil }
+            Task { ChatAttachments.focus(conversation) }
         }
         .chatAttachments(state: state, conversation: conversation, focused: $focused)
         .onChange(of: menu?.query) { before, now in
@@ -257,7 +270,10 @@ struct ChatComposer: View {
         // Edit on a message of the person's puts it here: the field takes the keys.
         // A draft that is there already goes on at its end (see `ChatComposerKeys.toEnd`).
         .onChange(of: focused, initial: true) { _, now in
-            if now { Task { ChatComposerKeys.toEnd() } }
+            guard now else { return }
+            // Whoever writes in it goes through the list no more.
+            if state.drafts.passing == row { state.drafts.passing = nil }
+            Task { ChatComposerKeys.toEnd() }
         }
         .onChange(of: conversation.editing?.message) { _, now in
             if now != nil { focused = true }

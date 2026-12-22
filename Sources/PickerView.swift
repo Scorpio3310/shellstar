@@ -31,9 +31,7 @@ struct PickerView: View {
             // The list moves its own selection with the arrow keys while it has the keyboard, and they go on through it. A
             // click on a project is to write there.
             let click = [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type)
-            state.drafts.passing = click ? nil : item.path
-            state.select(item)
-            if click { state.drafts.focus = item.path }
+            state.visit(item, click: click)
         })
     }
 

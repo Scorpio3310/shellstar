@@ -166,6 +166,8 @@ struct SidebarNewChat: View {
     func attach(_ found: NSTableView) {
         // SwiftUI may set the style again as it updates the list, so this is asked at each of its updates.
         if found.selectionHighlightStyle != .none { found.selectionHighlightStyle = .none }
+        // A letter finds no row: it would bring another chat, and what follows it would be written there.
+        if found.allowsTypeSelect { found.allowsTypeSelect = false }
         guard found !== table else { return }
         table = found
         responder = found.window?.observe(\.firstResponder) { [weak self] window, _ in
@@ -176,13 +178,20 @@ struct SidebarNewChat: View {
         }
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            MainActor.assumeIsolated { self?.pressed(event.window) }
+            MainActor.assumeIsolated { self?.pressed(event.window); self?.clicked(event) }
             return event
         }
     }
     /// A click: from now on the pointer chooses.
     func pressed(_ window: NSWindow?) {
         if lead, window === table?.window { lead = false }
+    }
+    /// A click in the list takes the keyboard there, and it goes on to what is on show: also from the row that is chosen
+    /// already, of which the list says nothing.
+    func clicked(_ event: NSEvent) {
+        guard event.type == .leftMouseDown, let window = event.window, window === table?.window, let clip = table?.enclosingScrollView?.contentView,
+              clip.bounds.contains(clip.convert(event.locationInWindow, from: nil)) else { return }
+        WritingField.clicked(in: window)
     }
     /// A key moves the selection. Where nothing in the window has the keyboard, the list gets it, so that Page Up, Page
     /// Down, Home and End go to it as well.

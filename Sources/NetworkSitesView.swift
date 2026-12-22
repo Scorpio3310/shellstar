@@ -87,7 +87,7 @@ struct YourSites: View {
                 Self.heading
                 Spacer(minLength: 8)
                 Button("Add Site…") { adding = true }.controlSize(.small)
-                    .popover(isPresented: $adding, arrowEdge: .bottom) { sheet() }
+                    .panel(isPresented: $adding, arrowEdge: .bottom) { sheet() }
             }
             .padding(.horizontal, 4)
             if rows.isEmpty {
@@ -252,7 +252,7 @@ struct NetworkSheet: View {
                 .font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.closesSheet { dismiss() }
             }
         }
         .padding(18).frame(width: 432)

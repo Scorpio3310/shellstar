@@ -143,7 +143,7 @@ struct BrowserTurnMark: View {
         // Its help, on hover and to VoiceOver, is the sentence; a hint would take help's place in VoiceOver's tree.
         .help(BrowserTurn.spoken(mode, turn.harness))
         .accessibilityLabel(BrowserTurn.spoken(mode, turn.harness))
-        .popover(isPresented: $open, arrowEdge: .bottom) {
+        .panel(isPresented: $open, arrowEdge: .bottom) {
             BrowserTurnPopover(turn: turn, hub: hub, chat: chat) { open = false }
         }
     }
@@ -286,7 +286,6 @@ struct BrowserTurnPopover: View {
         }
         .padding(12)
         .frame(width: Self.width, alignment: .leading)
-        .background(BrowserPopoverEscape(close: close))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Who has the browser")
     }

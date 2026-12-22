@@ -263,6 +263,19 @@ struct Tests {
             print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
             exit(0)
         }
+        // Tests/BrowserHarness/run.sh, in a virtual machine: a real harness with the browser. Before the checks' own
+        // variables: the harness reads the throwaway home that the script made.
+        if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-wire" {
+            EndpointKeys.current = MemoryKeys()
+            Task { exit(await BrowserWireCheck(ProcessInfo.processInfo.environment).run() ? 0 : 1) }
+            RunLoop.main.run()
+        }
+        if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-live" {
+            EndpointKeys.current = MemoryKeys()
+            _ = TestApp.shared
+            Task { do { try await browserLive() } catch { fatalError("FAILED: \(error)") } }
+            RunLoop.main.run()
+        }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
         scratch.append(temp)

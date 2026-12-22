@@ -99,7 +99,8 @@ enum ChatHeader {
             return [shortened(project.path), state.repository?.summary].compactMap { $0 }.joined(separator: " · ")
         }
         let model = state.statusBar || chat.mode == .update ? "" : state.model(of: chat)
-        return [chat.harness.name, model, shortened(chat.folder)].filter { !$0.isEmpty }.joined(separator: " · ")
+        // The folder of the chats without a project is deep in the Library, and says nothing here.
+        return [chat.harness.name, model, LooseChats.is(chat.folder) ? "" : shortened(chat.folder)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     #if TESTING

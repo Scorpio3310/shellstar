@@ -201,7 +201,7 @@ struct GoOnFileRow: View {
 /// On the card of what a turn changed, in a chat without a project: Go On in a Project…, where a project's card has
 /// Commit….
 struct GoOnButton: View {
-    static let title = "Go On in a Project…"
+    nonisolated static let title = "Go On in a Project…"
     let state: PickerState
     let conversation: ChatSessionController
 
@@ -221,7 +221,7 @@ struct GoneOnLine: View {
     let chat: OpenChat
 
     var body: some View {
-        if let place = state.loose.went[chat.id] { GoneOnWords(name: place.name) { state.showWent(place) } }
+        if let place = state.loose.went[chat.id] { GoneOnWords(name: place.name) { state.showWent(place) }.padding(.top, 14) }
     }
 }
 struct GoneOnWords: View {
@@ -239,30 +239,7 @@ struct GoneOnWords: View {
     }
 }
 
-// MARK: - The folder's page, the welcome screen and the banner
-
-/// The head of the folder's page, in place of a project's folder, path and branch.
-struct LooseChatsIdentity: View {
-    var reveal: () -> Void = {}
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 34)).foregroundStyle(.secondary)
-                .frame(width: 52, height: 52).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(Project(path: LooseChats.folder).name).font(.title2.bold()).foregroundStyle(.primary)
-                HStack(spacing: 6) {
-                    Text("Chats without a project. Files they make stay here.").lineLimit(1)
-                    Button("Show in Finder", action: reveal).buttonStyle(.link).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().help(shortened(LooseChats.folder))
-                }
-                .font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 2).padding(.bottom, 12)
-        .textCase(nil)
-    }
-}
+// MARK: - The welcome screen and the banner
 
 /// Just Chat, beside Open Folder… on the welcome screen. Off until the engine, the harness and the models are there.
 struct JustChatButton: View {

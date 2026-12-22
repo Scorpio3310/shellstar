@@ -12,6 +12,7 @@ enum Command: Int, CaseIterable {
     case newTab, reopenTab, previousTab, nextTab
     case chatView, nextNeeding
     case findNext, findPrevious
+    case looseChat, goOn
 
     var title: String {
         switch self {
@@ -50,6 +51,8 @@ enum Command: Int, CaseIterable {
         // Named after the other mode: the one the chat shown would move to. See `PickerState.title`.
         case .chatView: "Show in Chat View"
         case .nextNeeding: "Next Chat Needing You"
+        case .looseChat: "New Chat Without a Project"
+        case .goOn: GoOnButton.title
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -58,6 +61,7 @@ enum Command: Int, CaseIterable {
         case .newChat: ("n", .command)
         case .continueChat: ("n", [.command, .shift])
         case .worktreeChat: ("n", [.command, .option])
+        case .looseChat: ("n", [.command, .control])
         case .resume: ("o", [.command, .shift])
         case .openFolder: ("o", .command)
         case .changeModel: ("k", .command)
@@ -90,7 +94,7 @@ enum Command: Int, CaseIterable {
         case .chatView: ("j", .command)
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
-        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions: nil
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn: nil
         }
     }
 }
@@ -167,7 +171,8 @@ enum Command: Int, CaseIterable {
     }
     /// The items for the window's state. A folder whose name another one has too says its path under its name.
     static func items(_ state: PickerState?) -> [NSMenuItem] {
-        let folders = state?.recentFolders ?? []
+        // The chats without a project are always in the sidebar, and no folder the person opened.
+        let folders = state?.recentFolders.filter { !LooseChats.is($0.path) } ?? []
         guard let state, !folders.isEmpty else {
             let none = NSMenuItem(title: "No Recent Folders", action: nil, keyEquivalent: "")
             none.isEnabled = false
@@ -248,7 +253,7 @@ enum MainMenu {
         standard("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q", to: app)
 
         let file = menu("File")
-        add(.newChat, .worktreeChat, .continueChat, .resume, to: file)
+        add(.newChat, .worktreeChat, .looseChat, .continueChat, .resume, to: file)
         file.addItem(.separator())
         add(.openFolder, to: file)
         // Every folder in the history, also those the sidebar leaves out. Its items are made each time it opens.
@@ -262,8 +267,8 @@ enum MainMenu {
         opening.representedObject = recents
         add(.terminal, to: file)
         file.addItem(.separator())
-        // For the chat that is shown, with a checkmark while it is on.
-        add(.keepAwake, to: file)
+        // For the chat that is shown, with a checkmark while it is on, and from a chat without a project into one.
+        add(.keepAwake, .goOn, to: file)
         file.addItem(.separator())
         // The browser beside the chat shown.
         add(.newTab, .reopenTab, to: file)

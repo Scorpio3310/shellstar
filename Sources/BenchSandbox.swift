@@ -147,7 +147,8 @@ enum BenchSandbox {
     /// What a run changed against the task as given: the count, the paths it changed and the lines it added. Nil
     /// without git.
     @concurrent static func review(_ cell: Cell, git: String? = Git.tool()) async -> BenchReview? {
-        guard let git, fm.fileExists(atPath: cell.repository.appendingPathComponent("HEAD").path) else { return nil }
+        guard let git, fm.fileExists(atPath: cell.repository.appendingPathComponent("HEAD").path),
+              ProjectNeeds.kind(cell.work.path) == .folder else { return nil }
         let environment = gitEnvironment()
         // A file git cannot take, such as a repository the run started in a folder and never committed to, is left
         // out of the count rather than spoiling it.
@@ -230,6 +231,24 @@ enum BenchSandbox {
         }
     }
 
+    /// After a run, before the app does anything with its folders: a run writes to its own folders, and could have put a
+    /// link in the place of one. The app works outside the sandbox and would follow it, and the profile of the hidden
+    /// tests, which run what the harness wrote, would open wherever it leads. A link there is taken away. False when the
+    /// copy of the task is no folder any more: then there is nothing to score.
+    @discardableResult static func settle(_ cell: Cell) -> Bool {
+        for folder in [cell.temporary, cell.home] where ![.folder, .nothing].contains(ProjectNeeds.kind(folder.path)) {
+            remove(folder)
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        return ProjectNeeds.kind(cell.work.path) == .folder
+    }
+    /// Removes folders of a run's home that a harness unpacked itself into, and nothing that a link on the way leads to.
+    static func removeUnpacked(_ folders: [URL], home: URL) {
+        for folder in folders where folder.path.hasPrefix(home.path + "/") && ProjectNeeds.kind(home.path) == .folder {
+            try? ProjectNeeds.clear(String(folder.path.dropFirst(home.path.count + 1)), in: home.path)
+        }
+    }
+
     /// The profile a harness runs under. It reads anything but the benchmark's other copies and the suites' hidden
     /// tests and solutions; it writes only to its copy, its temporary folder, its own home folders and `outside`, the
     /// files the engine's launcher writes for it; it opens no app, sends no Apple event, and reaches only the engine's
@@ -252,6 +271,8 @@ enum BenchSandbox {
             "(allow file-write*",
             "  " + ([work, temporary, own].map { "(subpath " + $0 + ")" } + files).joined(separator: " "),
             "  (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\"))",
+            // The folders themselves stay where they are: none is taken away to put a link in its place (see `settle`).
+            "(deny file-write-unlink " + [work, temporary, own].map { "(literal " + $0 + ")" }.joined(separator: " ") + ")",
             // The contents of other runs and of the suites are out of reach; their names and sizes are not, which
             // tools need to find their way along a path.
             "(deny file-read-data (subpath " + (try quoted(real(root.path))) + ")"

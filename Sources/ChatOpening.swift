@@ -94,7 +94,9 @@ struct ChatOpening: View {
     static func begins(_ conversation: ChatSessionController) -> Bool { shows(conversation) && conversation.active && !conversation.recorded }
 
     var body: some View {
-        let starters = Self.begins(conversation) ? project.map {
+        // One without a project is for anything: nothing in its folder is what it is about.
+        let loose = LooseChats.is(chat.folder)
+        let starters = Self.begins(conversation) && !loose ? project.map {
             ChatStarter.all($0, repository: state.path == chat.folder ? state.repository : nil,
                             file: conversation.commands.contains { $0.named("init") } ? ChatCommand.instructions[chat.tool] : nil)
         } ?? [] : []

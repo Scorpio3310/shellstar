@@ -772,7 +772,8 @@ struct BenchRunner: Sendable {
         peaks.thermal(heat())
         watch.cancel()
         let trace = await stream.finish()
-        for folder in harness.unpacked(home: folders.home) { BenchSandbox.remove(folder) }
+        BenchSandbox.settle(folders)
+        BenchSandbox.removeUnpacked(harness.unpacked(home: folders.home), home: folders.home)
         var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
                                errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "",
                                launcher: Self.launcher(launch, of: harness.id), thermal: peaks.thermal)
@@ -883,7 +884,9 @@ struct BenchRunner: Sendable {
         let power = BenchMac.power()
         do {
             let prompt = BenchTask.prompt(try cell.task.instruction(), nonce: cell.nonce)
-            try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git, ignoring: cell.harness.scratch)
+            // The packages that a task of the person's own brings along are no work of the run's.
+            let own = cell.task.verify.exit == true ? try OwnTask.read(cell.task.folder) : nil
+            try await BenchSandbox.prepare(folders, task: cell.task, root: root, git: git, ignoring: cell.harness.scratch + (own?.origin.taken ?? []))
             let limit = Duration.seconds(Double(cell.task.timeout) * max(cell.patience, 0.001))
             execution = cell.harness == .oracle ? try await oracle(task: cell.task, folders: folders, limit: limit)
                 : try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
@@ -908,7 +911,7 @@ struct BenchRunner: Sendable {
         }
         var values = environment
         values["TMPDIR"] = folders.temporary.path + "/"
-        let verdict = await BenchVerifier.verify(cell.task, cell: folders, shell: shell, environment: values)
+        let verdict = await BenchVerifier.verify(cell.task, cell: folders, shell: shell, environment: values, hidden: hidden)
         record.verdict = verdict
         // What worked before and was broken: the hidden `keep` group's tests that failed. A run that broke the build
         // has every test failed, `verdict.tests == 0`.
@@ -1117,22 +1120,32 @@ enum BenchVerifier {
     /// Copies the work, puts back the files the task protects, lays the hidden tests over it as `hidden_tests/`, and
     /// runs the task's test command in a stricter sandbox: no network, writes only to the copy.
     @concurrent static func verify(_ task: BenchTask, cell: BenchSandbox.Cell, shell: ChatShell = .account,
-                                   environment: [String: String] = env, sandboxed: Bool = true) async -> BenchVerdict {
+                                   environment: [String: String] = env, sandboxed: Bool = true, hidden: [URL] = []) async -> BenchVerdict {
         var verdict = BenchVerdict()
+        if task.verify.exit == true {
+            guard let own = try? OwnTask.read(task.folder) else {
+                verdict.problem = "The task can't be read."
+                return verdict
+            }
+            let clean = environment.filter { key, _ in !ChatEnvironment.foreign.contains(key) && !ChatEnvironment.foreignPrefixes.contains(where: key.hasPrefix) }
+            return await OwnVerifier.verify(own, cell: cell, shell: shell, environment: clean, hidden: hidden).verdict
+        }
         let clock = BenchClock.awake, began = clock.now()
         defer { verdict.seconds = clock.seconds(since: began) }
+        guard BenchSandbox.settle(cell) else {
+            verdict.problem = "The run left no copy of the task to check."
+            return verdict
+        }
         do {
             try? fm.removeItem(at: cell.verify)
             try fm.copyItem(at: cell.work, to: cell.verify)
             try? fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
             for path in task.protected {
-                let original = task.repository.appendingPathComponent(path), copy = cell.verify.appendingPathComponent(path)
+                let original = task.repository.appendingPathComponent(path)
                 if !same(original, cell.work.appendingPathComponent(path)) { verdict.editedTests = true }
-                try? fm.removeItem(at: copy)
-                if fm.fileExists(atPath: original.path) {
-                    try fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.copyItem(at: original, to: copy)
-                }
+                // The copy is the harness's work: a link that it left in a folder's place is taken away, never followed.
+                try ProjectNeeds.clear(path, in: cell.verify.path)
+                if fm.fileExists(atPath: original.path) { try ProjectNeeds.clone(original.path, to: cell.verify.appendingPathComponent(path).path) }
             }
             let tests = cell.verify.appendingPathComponent("hidden_tests")
             try? fm.removeItem(at: tests)

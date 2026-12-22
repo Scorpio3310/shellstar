@@ -131,6 +131,10 @@ struct ProjectPage: View {
                 }
                 .buttonStyle(.plain).help("Every chat of this project is given these instructions").accessibilityLabel("Instructions, \(name)")
             }
+            // What these chats write is in a folder of the app's that nobody would look for.
+            if facts, loose {
+                Button("Show in Finder") { state.revealLoose() }.buttonStyle(.plain).fixedSize().help(shortened(LooseChats.folder))
+            }
             Spacer(minLength: 0)
             Button(loose ? "Settings…" : "Project Settings…") { setting = true }
                 .buttonStyle(.plain).fixedSize()

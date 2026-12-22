@@ -115,6 +115,8 @@ extension Tests {
             ("more-turn-at-work", 460, page { card(changes(one, undoTurn(same(one)), busy: true)) }),
             ("more-switched-branch", 460, page { card(changes(three, switched)) }),
             ("more-refused", 460, page { card(changes(three, turn, trouble: UndoReason.elsewhere.words)) }),
+            ("more-one-undone", 460, page { card(changes(one, undone(undoTurn(same(one))))) }),
+            ("more-one-narrow", 300, page { card(changes([edit("src/generated/client/models/PurchaseOrder.ts", 2, 1)], undoTurn(same([edit("src/generated/client/models/PurchaseOrder.ts", 2, 1)])))) }),
             ("more-mixed", 460, page { card(changes(three, mixed)) }),
             ("more-many-files", 460, page { card(changes([], lots)) }),
             ("more-never-copied", 460, page { card(changes([], never), review: false) }),

@@ -255,10 +255,11 @@ struct GetStarted: View {
         .labelReservedIconWidth(GetStarted.icons)
         .safeAreaBar(edge: .bottom) {
             HStack {
-                Text("Or drop a folder on this window.").foregroundStyle(.secondary)
+                Text(LooseChats.need(state.requirements) ?? "Or drop a folder on this window.").foregroundStyle(.secondary)
                 Spacer()
                 Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(nil, nil, nil) }
                     .help("Checks the engine, the model, the harnesses and this Mac (⇧⌘K)")
+                JustChatButton(state: state)
                 Button("Open Folder…") { state.chooseFolder() }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     .help("Choose the folder of your first project (N)")

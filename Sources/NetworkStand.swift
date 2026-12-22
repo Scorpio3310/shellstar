@@ -72,7 +72,7 @@ extension PickerState {
         #if TESTING
         for index in made.indices {
             let name = made[index].name
-            made[index].here = LocalNames.here(name)
+            made[index].here = made[index].word != .blocked && LocalNames.here(name)
             made[index].shares = NetStandIn.shares.contains(name)
             if NetStandIn.always.contains(name) { made[index].always = true }
         }

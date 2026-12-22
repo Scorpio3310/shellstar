@@ -148,8 +148,10 @@ struct YourSites: View {
     private func row(_ stand: SiteStand) -> some View {
         let above = above(stand), on = stand.reached(blocked: blocked, above: above), choices = choices(stand)
         let line = NetworkWords.site(stand, above: above, blocked: blocked, from: stand.here || !whose && stand.keeping == .kept ? nil : NetworkWords.from(stand.always ? project : nil, stand.keeping), harness: harness)
+        // A name of this Mac that the person blocked needs no more than to be unblocked: nothing of it goes out.
+        let asks = blocked && !LocalNames.here(stand.name)
         // Switched on it would stay blocked with the site above it, or can't be let through at all.
-        let switches = !stand.here && (on || above == nil && (!blocked || !NetAllowance.both(stand.name).isEmpty))
+        let switches = !stand.here && (on || above == nil && (!asks || !NetAllowance.both(stand.name).isEmpty))
         return HStack(spacing: 10) {
             Image(systemName: stand.here ? "laptopcomputer" : on ? "checkmark.circle.fill" : "nosign").font(.system(size: stand.here ? 12 : 14))
                 .foregroundStyle(on && blocked && !stand.here ? AnyShapeStyle(.tint) : AnyShapeStyle(ChatInk.secondary)).frame(width: 16).accessibilityHidden(true)
@@ -166,8 +168,8 @@ struct YourSites: View {
                     .opacity(over == stand.id ? 1 : 0).accessibilityLabel("More for \(stand.name)")
             }
             if switches {
-                Toggle(stand.name, isOn: Binding(get: { on }, set: { on in if on, blocked { asked = stand.id } else { set(stand, on) } })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
-                    .accessibilityHint(line).help(on ? "Block \(stand.name)" : blocked ? "Allow \(stand.name)…" : "Unblock \(stand.name)")
+                Toggle(stand.name, isOn: Binding(get: { on }, set: { on in if on, asks { asked = stand.id } else { set(stand, on) } })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                    .accessibilityHint(line).help(on ? "Block \(stand.name)" : asks ? "Allow \(stand.name)…" : "Unblock \(stand.name)")
                     .panel(isPresented: Binding(get: { asked == stand.id }, set: { if !$0 { asked = nil } }), arrowEdge: .bottom) { question(stand) { asked = nil } }
             }
         }
@@ -230,14 +232,14 @@ struct AddSite: View {
     private var wrong: Bool { if case .no = typed { true } else { false } }
     /// Whether the button can be pressed: there is a site, and something changes.
     private var ready: Bool {
-        guard let site, !LocalNames.here(site) else { return false }
-        return letting ? !NetAllowance.both(site).isEmpty && allows?.allowed.contains(site) == false : !blocked.contains(site)
+        guard let site else { return false }
+        return letting ? !LocalNames.here(site) && !NetAllowance.both(site).isEmpty && allows?.allowed.contains(site) == false : !blocked.contains(site)
     }
     /// Under the field. `letting`: the site is to be let through.
     static func words(_ typed: NetSite.Typed, blocked: Set<String>, letting: Bool = false, allowed: Set<String> = []) -> String {
         switch typed {
         case .empty: letting ? "Such as github.com" : "Such as youtube.com"
-        case .site(let name) where LocalNames.here(name): "\(name) is on this Mac, so it is always reached."
+        case .site(let name) where letting && LocalNames.here(name): "\(name) is on this Mac, so it is always reached."
         case .site(let name) where letting && allowed.contains(name): "\(name) is allowed already."
         case .site(let name) where letting && NetAllowance.both(name).isEmpty: "\(name) can’t be allowed by its name. For a device on your network, use Local Network."
         case .site(let name) where letting: "Allows \(name) and www.\(name), and no other name under it."

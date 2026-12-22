@@ -634,6 +634,12 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         found = elements(window)
         check(found.contains { $0.text == "Allow mcp.example.com" && $0.role == "AXButton" && $0.enabled } && control("video.example.com").map { $0.enabled && $0.value == "0" } == true && control("shop.test") == nil
               && found.contains { $0.text.contains("On this Mac, always reached") }, "A stopped row has Allow without being opened, a blocked site a switch that lets it through, and a name of this Mac needs none")
+        // The owner's own .test site: blocked, its switch was dead under Block Internet. There is nothing to ask about it.
+        hub.arrange(chat.id) { $0.set("shop.test", on: false) }
+        try await settled()
+        found = elements(window)
+        check(control("shop.test").map { $0.enabled && $0.value == "0" && $0.help == "Unblock shop.test" } == true && control("video.example.com")?.help == "Allow video.example.com…" && control("shop.test")?.press() == true
+              && hub.list(chat.id).on == ["shop.test"], "A name of this Mac that was blocked is unblocked by its switch, at once and without a question: \(hub.list(chat.id))")
         state.allow(NetAllowance.both("mcp.example.com"), in: chat, always: false, shares: false, on: hub)
         try await settled()
         found = elements(window)

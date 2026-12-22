@@ -332,7 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
-        state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1) }
+        state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1, chat: $2) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -614,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func showCheckSetup(_ sender: Any?) { showCheckSetup(path: nil, tool: nil) }
     /// The Check Setup window, made the first time: for a project and harness, from a chat that stopped, or for the
     /// selected project.
-    func showCheckSetup(path: String?, tool: String?) {
+    func showCheckSetup(path: String?, tool: String?, chat: CheckedChat? = nil) {
         let model = checkSetupModel ?? CheckSetupModel(state: state, probes: checkProbes)
         if checkSetupModel == nil {
             model.front = { [weak self] in
@@ -623,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
         checkSetupModel = model
-        model.show(path: path, tool: tool)
+        model.show(path: path, tool: tool, chat: chat)
         let window = checkSetupWindow ?? CheckSetupWindow.make(model: model)
         checkSetupWindow = window
         front(window, false)

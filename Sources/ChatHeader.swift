@@ -34,8 +34,6 @@ enum ChatHeader {
         /// What the lone status item said, which the engine's part keeps for VoiceOver and its tooltip.
         var status: String
         var help: String
-        /// The window's engine, where these are the facts of another one, which the window can start and not reload.
-        var window: String?
 
         init(harness: String?, model: String?, engine name: String, startable: Bool, catalog: Catalog, starting: Bool,
              unresponsive: Bool, absent: Bool, status: String, doubted: Bool = false) {
@@ -83,8 +81,6 @@ enum ChatHeader {
             self.init(harness: chat.harness.name, model: chat.model, engine: other.name, startable: other.has(.start), catalog: catalog,
                       starting: starting, unresponsive: false, absent: found == .offline && !state.present(other),
                       status: starting ? "Starting…" : catalog.message)
-            window = state.engine.name
-            if action == .reload { action = nil }
             if found == nil, !starting {
                 (engine, status) = (.unknown, "Not asked yet")
                 help = "\(name) has not been asked yet whether it answers"
@@ -111,7 +107,7 @@ extension PickerState {
     /// The model a chat runs on as the status bar names it: the one that gave the newest reply, else the one it started with.
     func model(of chat: OpenChat) -> String {
         let facts = chat.conversation?.facts ?? chatFacts[chat.id], said = facts?.model ?? ""
-        return StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)?.id ?? (said.isEmpty ? chat.model : said)
+        return StatusItem.model(launched: chat.model, facts: facts, catalog: catalog(of: chat))?.id ?? (said.isEmpty ? chat.model : said)
     }
 }
 
@@ -198,9 +194,9 @@ struct EngineDot: View {
 
 /// The status bar's first item: the engine with its dot, and the chat's model, as one pop-up. Its menu says how the
 /// engine is and offers what can be done about it here: Start, Reload, going on with another model where the chat
-/// offers that, Check Setup and the engine's settings. The engine is the chat's: for a chat on another one than the
-/// window's it says so, and that Reload and Check Setup, which are for the window's, can do nothing for it. The model for
-/// the next message is the composer's, and a project's own model is changed on its page (Project › Change Model…).
+/// offers that, Check Setup and the engine's settings. The engine is the chat's, also where the window's is another one.
+/// The model for the next message is the composer's, and a project's own model is changed on its page (Project › Change
+/// Model…).
 struct EngineStatusMenu: View {
     let state: PickerState
     let chat: OpenChat
@@ -219,11 +215,7 @@ struct EngineStatusMenu: View {
             Section(facts.name) {
                 Text(Self.state(facts))
                 if facts.action == .start { Button("Start \(facts.name)") { state.startServer(of: chat) } }
-                if let window = facts.window {
-                    Text(Self.elsewhere(facts.name, window: window))
-                } else {
-                    Button("Reload") { state.perform(.reload) }
-                }
+                Button("Reload") { state.reload(of: chat) }
             }
             if let model {
                 Section("Model") {
@@ -234,7 +226,7 @@ struct EngineStatusMenu: View {
                 }
             }
             Divider()
-            if facts.window == nil { Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) } }
+            Button(CheckSetupWindow.menuTitle) { state.checkSetup(of: chat) }
             Button("Engine Settings…") { state.openSettings(pane: .engine) }
         } label: {
             HStack(spacing: 5) {
@@ -272,10 +264,6 @@ struct EngineStatusMenu: View {
         case .trouble: facts.words
         case .unknown: facts.status
         }
-    }
-    /// Why the menu of a chat on another engine than the window's has no Reload and no Check Setup.
-    static func elsewhere(_ name: String, window: String) -> String {
-        "This window is set to \(window). It can't reload or check \(name)."
     }
 }
 

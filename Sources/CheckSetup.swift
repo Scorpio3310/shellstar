@@ -73,7 +73,15 @@ struct CheckSubject: Hashable, Sendable {
     var kind: EngineKind
     var model: String
     var options: String
+    /// The engine of the chat it is checked for, by its identity, where that is another one than the project's. Else empty.
+    var chat = ""
     var project: Bool { !path.isEmpty }
+}
+
+/// What a chat runs on, where its project is set to another engine: Check Setup asked for from that chat checks this.
+struct CheckedChat: Sendable {
+    var engine: any Engine
+    var model: String
 }
 
 struct CheckReport: Equatable, Sendable {
@@ -625,6 +633,10 @@ struct CheckProbes: Sendable {
     @ObservationIgnored private var run: Task<Void, Never>?
     /// The rounds of checks begun, so that an older one that ends late changes nothing.
     @ObservationIgnored private var round = 0
+    /// The chat it was asked for, where that runs on another engine than its project's. Nil for the project's own.
+    @ObservationIgnored private var chat: CheckedChat?
+    /// The engine that is checked: the chat's, else the project's.
+    private var engine: any Engine { chat?.engine ?? state.engine(for: subject.path) }
     /// Whether the window has been asked for once: until then it shows nothing of its own.
     @ObservationIgnored private var shown = false
 
@@ -653,15 +665,17 @@ struct CheckProbes: Sendable {
     func choose(path: String, tool: String? = nil) {
         let next = state.checkSubject(path: path, tool: tool)
         guard next != subject || report == nil else { return }
+        chat = nil
         subject = next
         expanded = []
         fault = ""
         start()
     }
     /// The project and harness that a chat or the menu asks about. The menu asks for the selected project, or, with none
-    /// selected, for the one the window shows already.
-    func show(path: String?, tool: String?) {
-        let next = state.checkSubject(path: path ?? state.selected?.path ?? (shown ? subject.path : ""), tool: tool ?? (path == nil && state.selected == nil && shown ? subject.tool : nil))
+    /// selected, for the one the window shows already. `chat`: what the chat runs on, where its project's engine is another.
+    func show(path: String?, tool: String?, chat: CheckedChat? = nil) {
+        let next = state.checkSubject(path: path ?? state.selected?.path ?? (shown ? subject.path : ""), tool: tool ?? (path == nil && state.selected == nil && shown ? subject.tool : nil), chat: chat)
+        self.chat = chat
         let first = !shown
         shown = true
         if first || next != subject || !running && (report.map { Date().timeIntervalSince($0.at) > 60 } ?? true) {
@@ -688,9 +702,9 @@ struct CheckProbes: Sendable {
     /// One round of checks. `testing`: the tool-call test is sent even for a model the engine says nothing of loading.
     func check(testing: Bool = false, round: Int? = nil) async {
         let round = round ?? self.round
-        let subject = state.checkSubject(path: self.subject.path, tool: self.subject.tool)
+        let subject = state.checkSubject(path: self.subject.path, tool: self.subject.tool, chat: chat)
         self.subject = subject
-        let engine = state.engine(for: subject.path), probes = probes, tool = subject.tool
+        let engine = engine, probes = probes, tool = subject.tool
         let harness = state.harness(tool)
         let place = Checks.place(local: engine.local, port: engine.port(),
                                  host: engine.target.flatMap { URL(string: $0.base)?.host })
@@ -808,7 +822,7 @@ struct CheckProbes: Sendable {
         switch action {
         case .load(let id), .loadAndTest(let id):
             acting = action
-            let engine = state.engine(for: subject.path), probes = probes
+            let engine = engine, probes = probes
             start { [weak self] in
                 let outcome = await probes.load(engine, id)
                 guard let self else { return }
@@ -856,13 +870,14 @@ struct CheckProbes: Sendable {
 
 extension PickerState {
     /// One project as Check Setup checks it: its engine, harness, model and launch options. New projects when `path` is empty.
-    func checkSubject(path: String, tool asked: String? = nil) -> CheckSubject {
+    /// `chat`: the engine and the model of a chat that runs on another engine than the project's, in their place.
+    func checkSubject(path: String, tool asked: String? = nil, chat: CheckedChat? = nil) -> CheckSubject {
         let kind = path.isEmpty ? store.engine : store.engine(for: path)
         let tool = asked ?? (path.isEmpty ? fallbackTool : uses[path] ?? fallbackTool)
         let models = kind == engine.kind ? saved : store.savedModels(kind) ?? [:]
         let model = models[path] ?? (kind == .omlx ? store.config["MODEL"] ?? "" : "")
         let name = path.isEmpty ? "new projects" : Project(path: path).name
-        return CheckSubject(path: path, name: name, tool: tool, kind: kind, model: model,
-                            options: path.isEmpty ? "" : extras[Store.optionsKey(path, tool)] ?? "")
+        return CheckSubject(path: path, name: name, tool: tool, kind: chat?.engine.kind ?? kind, model: chat?.model ?? model,
+                            options: path.isEmpty ? "" : extras[Store.optionsKey(path, tool)] ?? "", chat: chat?.engine.identity ?? "")
     }
 }

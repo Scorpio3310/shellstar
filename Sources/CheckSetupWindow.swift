@@ -19,6 +19,16 @@ import SwiftUI
     }
 }
 
+/// Check Setup… for a chat that stopped: its project, or what the chat itself runs on where that is another engine.
+struct CheckSetupButton: View {
+    let state: PickerState
+    let chat: OpenChat
+    var body: some View {
+        Button(CheckSetupWindow.menuTitle) { state.checkSetup(of: chat) }
+            .help("Checks this \(state.checked(chat) == nil ? "project" : "chat")'s engine, model and harness")
+    }
+}
+
 struct CheckSetupView: View {
     let model: CheckSetupModel
 

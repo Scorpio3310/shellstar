@@ -97,9 +97,9 @@ extension PickerState {
             let run = chat.pipeRun()
             // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
-            return AcpEngine(harness: tool, aliases: { @MainActor [weak self] in
+            return AcpEngine(harness: tool, aliases: { @MainActor [weak self, weak chat] in
                 // The agent may have a model by its alias, as Copilot CLI has oMLX's.
-                Dictionary((self?.catalog.models ?? []).filter { !$0.alias.isEmpty }.map { ($0.alias, $0.id) }) { first, _ in first }
+                Dictionary((chat.flatMap { self?.catalog(of: $0) }?.models ?? []).filter { !$0.alias.isEmpty }.map { ($0.alias, $0.id) }) { first, _ in first }
             }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, setup: setup)

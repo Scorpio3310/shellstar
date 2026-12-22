@@ -71,12 +71,13 @@ extension Tests {
     /// A window of the app with one chat in the Chat view, run by `engine`.
     @MainActor private static func windowed(_ root: URL, _ harness: String, session: String? = nil, services: Services = inert, catalog: Catalog,
                                             fetch: (@Sendable () async -> Catalog)? = nil, notify: @escaping @MainActor (ChatNotice) -> Void = { _ in },
-                                            active: @escaping @MainActor () -> Bool = { true }, window: (any Engine)? = nil, runs: (any Engine)? = nil)
+                                            active: @escaping @MainActor () -> Bool = { true }, window: (any Engine)? = nil, runs: (any Engine)? = nil,
+                                            lists: (@Sendable (any Engine, String) async -> Catalog)? = nil)
         throws -> (PickerState, OpenChat, ChatSessionController, FakeChatEngine) {
         let folder = root.appendingPathComponent("site-" + UUID().uuidString.prefix(6), isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let state = PickerState(store: Store(root.appendingPathComponent("config-" + UUID().uuidString.prefix(6))), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _, _ in await fetch?() ?? catalog }, services: services, engines: { window ?? Engines.make($0, store: $1) })
+                                fetch: { if let lists { await lists($0, $1) } else { await fetch?() ?? catalog } }, services: services, engines: { window ?? Engines.make($0, store: $1) })
         state.catalog = catalog
         state.terminals.effects = ChatEffects(active: active, bounce: {}, badge: { _ in }, bell: { _ in }, notify: notify)
         let engine = FakeChatEngine(harness: harness)
@@ -219,7 +220,7 @@ extension Tests {
     }
 
     /// A chat on another engine than the window's: the bar's engine menu is that engine's, says how it is as far as the
-    /// watch knows, starts it, and says what it can't do for it.
+    /// watch knows, and starts it.
     @MainActor private static func otherEngineChecks(_ root: URL) async throws {
         // Start runs the engine's own tool: a stand-in that notes that it ran, waits to be let go, and fails when told to.
         let note = root.appendingPathComponent("other-started").path, go = root.appendingPathComponent("other-go").path
@@ -240,10 +241,8 @@ extension Tests {
         let (state, chat, talk, program) = try windowed(root, "pi", services: services, catalog: known, window: window, runs: runs)
         func facts() -> ChatHeader.Facts { ChatHeader.Facts(state, of: chat) }
         func says() -> String { "\(facts().words), \(facts().engine), \(EngineStatusMenu.state(facts()))" }
-        check(facts().name == "oMLX" && facts().engine == .unknown && facts().window == "Ollama" && EngineStatusMenu.state(facts()) == "Not asked yet",
+        check(facts().name == "oMLX" && facts().engine == .unknown && state.engine.name == "Ollama" && EngineStatusMenu.state(facts()) == "Not asked yet",
               "The menu is the chat's engine's, which is not called running before anything has asked it: \(says())")
-        check(EngineStatusMenu.elsewhere(facts().name, window: facts().window ?? "") == "This window is set to Ollama. It can't reload or check oMLX.",
-              "It says what it can't do for it")
         state.watchChats()
         await state.watch.round()
         check(facts().engine == .running && EngineStatusMenu.state(facts()) == "Running" && facts().action == nil, "The watch has asked it: \(says())")
@@ -288,10 +287,10 @@ extension Tests {
         for (state_, words) in [(Catalog.State.timeout, "oMLX not answering"), (.auth, "Check the oMLX API key")] {
             answer.set(state_)
             await state.watch.round(now: Date().addingTimeInterval(120))
-            check(facts().words == words && facts().action == nil, "Nor does it offer to reload it: \(says())")
+            check(facts().words == words && facts().action == .reload, "Anything else wrong is its own: \(says())")
         }
         let own = OpenChat.still(folder: root.path, model: medium, phase: .running, engine: state.engine)
-        check(ChatHeader.Facts(state, of: own).window == nil && ChatHeader.Facts(state, of: own).name == "Ollama", "A chat on the window's engine has all of the menu")
+        check(ChatHeader.Facts(state, of: own) == ChatHeader.Facts(state) && ChatHeader.Facts(state, of: own).name == "Ollama", "A chat on the window's engine has the window's")
         for each in state.terminals.chats { state.terminals.close(each) }
     }
 

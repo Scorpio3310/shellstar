@@ -427,6 +427,12 @@ extension PickerState {
             guard !own.isEmpty else {
                 // All that was noted of it was that it is kept to its folder, and the person switched that off.
                 if chat.fenceChoice?.on == false, record.of.removeValue(forKey: key) != nil { changed = true }
+                // It ran with this version, so it is none of the older one's that the person is asked about.
+                if olderSince != nil, record.of[key] == nil, network.told.contains(chat.id), !network.revived.contains(chat.id) {
+                    record.of[key] = ChatSwitches(harness: chat.tool, session: session, folder: chat.folder, own: own,
+                                                  time: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
+                    changed = true
+                }
                 continue
             }
             guard record.of[key]?.own != own else { continue }

@@ -50,6 +50,34 @@ extension Tests {
         let ended = AcpHistory.read(harness: "vibe", session: halted, places: cut)?.turns ?? []
         check(ended.map(\.stop) == [.cancelled] && ended.flatMap(\.items).contains { if case .tool(let call) = $0.content { call.status == .cancelled } else { false } },
               "vibe: a stopped command reads Stopped from the records too: \(ended.map(\.stop))")
+        // One whose program ended right after its answer: the snapshot is still the empty first one, and all of it in the
+        // journal, as it was recorded; and what else a step can do to an entry.
+        let early = "195fe40e-4fac-2f42-5152-b6d902ce8371"
+        let recordedLines = [
+            #"{"sequence":3,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"u","type":"message","role":"user","content":[{"text":"Please greet quinceopenchat","type":"text"}],"createdAt":1797936785030,"updatedAt":1797936785030}},{"op":"set_envelope","state":{}}]}}"#,
+            #"{"sequence":4,"type":"action_intent","payload":{"action_id":"a"}}"#,
+            #"{"sequence":5,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"e","type":"effect","toolCallId":"c","detail":{"kind":"tool","toolName":"bash","input":{"command":"ls"}},"state":{"status":"running"}}},{"op":"append_entry","entry":{"id":"x","type":"message","role":"assistant","content":[{"text":"Never mind","type":"text"}]}}]}}"#,
+            #"{"sequence":6,"type":"projection_delta","payload":{"delta":[{"op":"replace_entry","id":"e","entry":{"id":"e","type":"effect","toolCallId":"c","detail":{"kind":"tool","toolName":"bash","input":{"command":"ls"}},"state":{"status":"completed","output":{"content":[{"type":"text","text":"a.txt"}]}}}},{"op":"remove_entry","id":"x"}]}}"#,
+            #"{"sequence":7,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"a","type":"message","role":"assistant","outcome":{"type":"committed"},"content":[{"text":"Hello from the canned model.","type":"text"}],"createdAt":1797936785121,"updatedAt":1797936785121}}]}}"#,
+        ]
+        for (last, words) in [(0, ["Please greet quinceopenchat", "a.txt", "Hello from the canned model."]), (7, [String]())] {
+            for (path, text) in [("CURRENT", #"{"session_id":"\#(early)","generation":"0000000000000000","snapshot_sequence":\#(last)}"#),
+                                 ("generations/0000000000000000/manifest.json", #"{"projection_state":{"chunks":[]}}"#),
+                                 ("journal/0000000000000001.jsonl", recordedLines[..<2].joined(separator: "\n") + "\n"), ("journal/0000000000000005.jsonl", recordedLines[2...].joined(separator: "\n") + "\n")] {
+                let file = stores.appendingPathComponent("unified/\(early)/" + path)
+                try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: file)
+            }
+            let said = (AcpHistory.read(harness: "vibe", session: early, places: cut)?.turns ?? []).flatMap(\.items).compactMap { item -> String? in
+                switch item.content {
+                case .user(let message): message.text
+                case .assistant(let text): text.text
+                case .tool(let call): call.status == .done ? call.output : "\(call.status)"
+                default: nil
+                }
+            }
+            check(said == words, "vibe: what came after the snapshot is read from the journal, and nothing twice: \(said)")
+        }
         let sessions = [
             ("copilot", "5c64551e-270e-4b2d-b02b-597ce3b2c9a0"), ("qwen", "1fb09b38-2046-4d6e-95a3-d452d8a0ab4b"),
             ("vibe", "7e6f1860-f0fe-d9f8-11ea-1822725548e6"), ("omp", "01a29678-2d72-74e3-b3d9-809c27c176fc"),

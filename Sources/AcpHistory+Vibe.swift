@@ -5,8 +5,8 @@ extension AcpHistory {
     /// `CURRENT` file names the newest snapshot of (mistral.vibe.unified-session-store/v1, Mistral Vibe 3.2). The
     /// snapshot's manifest lists the chunks of its projection, files named by their SHA-256 that hold the entries the
     /// app shows: messages, and "effect" entries for the tools it ran, each with when it was made and last changed
-    /// (`createdAt`, `updatedAt`, in milliseconds). What came after the snapshot, in its recovery journal, is not read: a
-    /// conversation that ended has its last turn in the snapshot.
+    /// (`createdAt`, `updatedAt`, in milliseconds). What came after the snapshot is in its journal, as what each step did to
+    /// those entries: all of a conversation whose program ended right after an answer, as when its chat was closed.
     static func vibe(_ session: String, in root: URL) -> [ChatEvent]? {
         guard UUID(uuidString: session) != nil else { return nil }
         let folder = root.appendingPathComponent("unified/\(session)", isDirectory: true)
@@ -21,6 +21,7 @@ extension AcpHistory {
                   let list = list(at: folder.appendingPathComponent("chunks/\(chunk).json")) else { return nil }
             entries += list
         }
+        journal(folder.appendingPathComponent("journal", isDirectory: true), after: current["snapshot_sequence"] as? Int ?? .max, onto: &entries)
         var built = Builder("vibe")
         for entry in entries {
             defer {
@@ -58,5 +59,29 @@ extension AcpHistory {
             }
         }
         return built.end()
+    }
+
+    /// The files of a conversation's journal, oldest first: each is named after the number of its first record.
+    static func vibeJournal(_ folder: URL) -> [URL] {
+        ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".jsonl") && $0.dropLast(6).allSatisfy(\.isNumber) }.sorted().map(folder.appendingPathComponent)
+    }
+    /// Does to the entries what the records after `last` say was done to them (`ProjectionOp` in Vibe's `_storage.py`).
+    private static func journal(_ folder: URL, after last: Int, onto entries: inout [[String: Any]]) {
+        for file in vibeJournal(folder) {
+            for line in ChatHistory.lines(of: file)?.lines ?? [] {
+                guard let record = object(String(line)), let number = record["sequence"] as? Int, number > last, record["type"] as? String == "projection_delta",
+                      let steps = (record["payload"] as? [String: Any])?["delta"] as? [[String: Any]] else { continue }
+                for step in steps {
+                    let entry = step["entry"] as? [String: Any], place = (step["id"] as? String).flatMap { id in entries.firstIndex { $0["id"] as? String == id } }
+                    switch step["op"] as? String {
+                    case "append_entry": if let entry { entries.append(entry) }
+                    case "replace_entry": if let entry, let place { entries[place] = entry }
+                    case "remove_entry": if let place { entries.remove(at: place) }
+                    case "set_history_entries": if let all = step["entries"] as? [[String: Any]] { entries = all }
+                    default: break
+                    }
+                }
+            }
+        }
     }
 }

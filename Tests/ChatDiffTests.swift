@@ -213,6 +213,15 @@ extension Tests {
         let head = elements(window).first { $0.text.contains("tools/long.py") }.map(frame)
         check(head.map { $0.maxY <= top + 1 && $0.minY > top - 60 } == true, "Inside a long file its name stays at the top: \(head ?? .zero) under \(top)")
 
+        // A selection drawn past the lower edge takes the sheet along.
+        if let code = within(sheetView, ChatDiffTextView.self).first(where: { !$0.visibleRect.isEmpty }) {
+            let under = clip.convert(NSPoint(x: 200, y: clip.bounds.maxY + 30), to: nil), was = clip.bounds.minY
+            let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: under, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            let went = drag.map { code.autoscroll(with: $0) }
+            try await rest(window, 2)
+            check(went == true && clip.bounds.minY > was, "A selection drawn past the edge scrolls the sheet: \(clip.bounds.minY - was)")
+        }
+
         // The keys.
         guard let keys = within(sheetView, ScrollKeys.Watcher.self).first else { return check(false, "The sheet takes keys") }
         let far = list.documentView!.frame.height - clip.bounds.height

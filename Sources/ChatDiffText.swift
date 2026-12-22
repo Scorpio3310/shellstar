@@ -290,6 +290,11 @@ final class ChatDiffTextView: NSTextView, @preconcurrency NSLayoutManagerDelegat
     override var canBecomeKeyView: Bool { false }
     // What it stands in scrolls, not the text.
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+    // A selection that is drawn past the edge scrolls the box, and what the box stands in.
+    override func autoscroll(with event: NSEvent) -> Bool {
+        let own = super.autoscroll(with: event)
+        return enclosingScrollView?.superview?.autoscroll(with: event) == true || own
+    }
 }
 
 extension NSTextView {

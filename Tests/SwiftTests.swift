@@ -1003,6 +1003,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
@@ -1846,6 +1848,7 @@ struct Tests {
         try await sidebarList(temp)
         try await statusBarChecks(temp)
         try await composerChecks(temp)
+        try await chatTurns(temp)
         try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)

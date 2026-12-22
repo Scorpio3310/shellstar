@@ -508,6 +508,8 @@ struct EndpointEngine: Engine {
         guard let all = await slots() else { return nil }
         return all.values.joined().filter { $0["is_processing"] as? Bool == true }.count
     }
+    /// The slots of llama-server. Where its router has several models loaded, those of the one with the fewest.
+    func places() async -> Int? { await slots()?.values.map(\.count).filter { $0 > 0 }.min() }
     func pace() async -> [String: Pace]? {
         guard let all = await slots() else { return nil }
         var written: [String: Int] = [:]

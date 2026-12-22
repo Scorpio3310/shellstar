@@ -26,6 +26,7 @@ extension Tests {
         try await localSwitch(temp)
         try await localGap(temp)
         try await engineLlama(temp)
+        try await serverMemory(temp)
     }
 
     /// Settings' look at each server: what it is and which ways it has, from the server's own answers.

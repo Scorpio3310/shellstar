@@ -1227,6 +1227,8 @@ final class ChatSessionController {
         time(event, at: came)
         if !replaying {
             stamp(event)
+            // Who writes, for the count of what comes; the model may be named only as the program starts.
+            if !event.piece { meter.writer = (harness, model) }
             meter.take(event, turn: transcript.openTurn?.id, at: came)
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }

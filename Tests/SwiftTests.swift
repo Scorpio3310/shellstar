@@ -231,6 +231,8 @@ struct Tests {
         newest: { _ in fatalError("Unexpected request to a registry") }, harnesses: { _, _ in nil },
         // A Mac that says nothing of its load. The checks that need some hand it in.
         sample: { LoadSample() },
+        // Nor does anybody measure a server.
+        server: { _, _ in nil },
         // No transcript and no settings file of Claude Code's is read unless a check hands in its own.
         turnEnd: { _, _, _ in .replied }, claudeSettings: { _ in [] },
         // The watch over running chats finds oMLX answering and the Mac's memory fine, and does not listen to macOS.
@@ -274,6 +276,8 @@ struct Tests {
             sleep(120)
             exit(0)
         }
+        // A stand-in for a model server, which holds memory and listens (see `modelServer`).
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "server" { modelServer(getenv("SHELLSTAR_TEST_THEN").map { String(cString: $0) } ?? "0 - - 0") }
         // A stand-in for a harness's gateway: it runs the shell words of SHELLSTAR_TEST_THEN as a program of its own.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "run" {
             let process = Process()
@@ -852,8 +856,16 @@ struct Tests {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "server" {
+                try renderServer(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "chatwindow" {
                 try renderChatWindow(Store(store.dir.appendingPathComponent("window-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "writing" {
+                try renderWriting(Store(store.dir.appendingPathComponent("writing-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "slash" {
@@ -1094,6 +1106,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=writing runs the checks of how fast a model writes, as the app counts it, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "writing" { try await writingPace(); return }
         // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
@@ -2011,6 +2025,7 @@ struct Tests {
         try await terminalUse(temp)
         try await sidebarList(temp)
         try await statusBarChecks(temp)
+        try await writingPace()
         try await composerChecks(temp)
         try await chatTurns(temp)
         try await header(temp)

@@ -55,6 +55,11 @@ struct Model: Identifiable {
     var size: Int? = nil
     /// What it takes right now. Known only while it is loaded.
     var footprint: Int? = nil
+    /// How much of a loaded model is not in graphics memory, in percent: the processor runs that part, and slowly. Nil
+    /// when all of it is there, and when the engine doesn't say.
+    var outside: Int? = nil
+    /// The same in words, for a model's row.
+    var slowness: String { outside.map { "\($0)% on the processor, slow" } ?? "" }
     /// When the load in progress began, if oMLX said so in a clock this app can read.
     var since: Date? = nil
     /// Served by an engine that says nothing of loading: it answers with it whenever it is asked.
@@ -252,6 +257,9 @@ struct Catalog {
         case .checking: return "Checking \(engine)"
         }
     }
+    /// What an engine's loaded models take together, where it says that and sets no limit to hold it against. Nil otherwise,
+    /// and with one loaded or none, whose own figure says it.
+    var together: Int? { ceiling == nil && used > 0 && models.count(where: \.loaded) + unlisted > 1 ? used : nil }
     /// Whether a model's size here is that of its weights alone, as llama-server and LM Studio say it. What it takes with its
     /// context is far more: a small Qwen3 of 493 MB took 7.6 GB with 64K. Ollama and oMLX say all of it.
     var weighs: Bool { engine == EngineKind.endpoint.name }
@@ -305,7 +313,7 @@ struct Catalog {
         guard let index = models.firstIndex(where: { $0.id == id }) else { return }
         models[index].loaded = loaded
         models[index].loading = false
-        if !loaded { models[index].footprint = nil }
+        if !loaded { (models[index].footprint, models[index].outside) = (nil, nil) }
     }
     /// A refused connection means nothing is listening. A timeout means something is, and is busy.
     static func failure(_ error: Error) -> State {

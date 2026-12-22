@@ -107,6 +107,7 @@ struct RunLaterSheet: View {
                 } else {
                     // Two tasks are in view however small the window is.
                     ScrollView { tasks }.frame(minHeight: min(96, CGFloat(list.tasks.count) * 48)).scrollBounceBehavior(.basedOnSize)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 if idle, !list.waiting.isEmpty { settings(now) }
                 if !list.tasks.isEmpty {

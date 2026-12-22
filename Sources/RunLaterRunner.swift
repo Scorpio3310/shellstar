@@ -3,7 +3,7 @@ import Foundation
 // STEP 2, what joins this to the app. Each line is a file, a function, and what goes there. To be taken out with it.
 //  - PickerState.swift, `init`: `later = RunLater.open(store.file(LaterFile.name), port: laterPort())`, in a file of its
 //    own, PickerState+RunLater.swift. `facts`: `LaterFacts.look`, with `store.fence(for:)`, the project's check, the folder's
-//    trust and `engine.local`. `ground`: `LaterGround(needs:)`, with `ProjectNeeds.find` and `take` for each name found.
+//    trust and `engine.local`. `ground` and `changed`: `LaterGround()`.
 //    `answers`: as `PickerState.answers` asks. `awake`: a `KeepAwake(reason: RunLater.reason)` of its own.
 //  - PickerState+ChatMode.swift, `openInChat`: `quietly: true` does not show the chat, and leaves its notifications out;
 //    the permission is `.inFolder`, the fence `.kept`, `NetSwitches` as `blocked` says. One that can't be kept throws.
@@ -622,8 +622,14 @@ struct LaterGround: Sendable {
     var tool = Git.tool()
     var shell = ChatShell.account
     var environment = env
-    /// Takes along what git leaves out and the project's check needs, `node_modules` and its like (`ProjectNeeds`).
-    var needs: @Sendable (_ project: String, _ copy: String) async -> Void
+    /// Takes along what git leaves out and the project's check needs.
+    var needs: @Sendable (_ project: String, _ copy: String) async -> Void = LaterGround.take
+
+    /// `node_modules` and its like (`ProjectNeeds`), without any file whose name says that it holds a secret. What can't
+    /// be copied stays behind, and the check then says what it misses.
+    @concurrent static func take(_ project: String, _ copy: String) async {
+        for name in await ProjectNeeds.find(in: project) { _ = try? ProjectNeeds.take(name, from: project, to: copy) }
+    }
 
     @concurrent func make(_ task: LaterTask) async throws(LaterFault) -> LaterTask.Work {
         // The last try made one, and nothing ran in it.

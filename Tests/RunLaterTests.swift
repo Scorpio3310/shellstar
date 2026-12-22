@@ -654,9 +654,7 @@ extension Tests {
         try fm.createDirectory(at: web, withIntermediateDirectories: true)
         try "node_modules/\n".write(to: shop.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
         for name in ["a.ts", "b.ts"] { try "one\n".write(to: web.appendingPathComponent(name), atomically: true, encoding: .utf8) }
-        let ground = LaterGround(tool: tool, shell: ChatShell(path: "/bin/sh", flags: []), environment: values) { project, copy in
-            try? ProjectNeedsStandIn.take(project, copy)
-        }
+        let ground = LaterGround(tool: tool, shell: ChatShell(path: "/bin/sh", flags: []), environment: values)
         await git(shop, "init", "-q")
         do {
             _ = try await ground.make(laterTask("Fix", web.path))
@@ -670,6 +668,7 @@ extension Tests {
         try "mine\n".write(to: web.appendingPathComponent("a.ts"), atomically: true, encoding: .utf8)
         try "new\n".write(to: web.appendingPathComponent("c.ts"), atomically: true, encoding: .utf8)
         try fm.createDirectory(at: web.appendingPathComponent("node_modules/x"), withIntermediateDirectories: true)
+        for name in ["index.js", ".env"] { try "x".write(to: web.appendingPathComponent("node_modules/x/" + name), atomically: true, encoding: .utf8) }
         facts = await LaterFacts.look(laterTask("Fix", web.path), keeping: kept, check: nil, trusted: true, host: nil, tool: tool)
         check(facts.there && facts.repository && facts.commit && facts.view && facts.fenceable && facts.uncommitted == 2, "A project that can have one is told, with what is not committed: \(facts)")
         let drafts = root.appendingPathComponent("drafts")
@@ -689,7 +688,8 @@ extension Tests {
         check(work.branch == "later/fix-the-sum" && work.top != shop.path && work.folder == work.top + "/web" && work.base == before[1].trimmingCharacters(in: .whitespacesAndNewlines) && !work.used,
               "A task gets a worktree with a branch of its own, in the project's folder there")
         let copied = try String(contentsOfFile: work.folder + "/a.ts", encoding: .utf8)
-        check(copied == "one\n" && !fm.fileExists(atPath: work.folder + "/c.ts") && fm.fileExists(atPath: work.folder + "/node_modules/x"), "as the last commit has it, with what git leaves out and the check needs")
+        check(copied == "one\n" && !fm.fileExists(atPath: work.folder + "/c.ts") && fm.fileExists(atPath: work.folder + "/node_modules/x/index.js") && !fm.fileExists(atPath: work.folder + "/node_modules/x/.env"),
+              "as the last commit has it, with what git leaves out and the check needs, and without the secrets in it")
         check(await own() == before, "The project's own files, index, branch and settings are as they were")
         check(await ground.changed(work) == [], "Nothing has changed there yet")
         try "two\n".write(toFile: work.folder + "/a.ts", atomically: true, encoding: .utf8)
@@ -730,11 +730,6 @@ extension Tests {
             check(false, "Without git there is no worktree")
         } catch { check(error == .worktree("git was not found on this Mac."), "Without git there is no worktree, and the row says why") }
     }
-}
-
-/// What `ProjectNeeds` does in the app: the folders git leaves out, copied.
-private enum ProjectNeedsStandIn {
-    static func take(_ project: String, _ copy: String) throws { try fm.copyItem(atPath: project + "/node_modules", toPath: copy + "/node_modules") }
 }
 
 /// The app, the Mac and the clock, for a night in a moment. The clock moves only while the list waits, by as much as it

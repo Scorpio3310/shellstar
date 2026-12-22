@@ -197,6 +197,8 @@ extension Tests {
         var holds = true, started: [String] = []
         // The project's check as the window runs it, with a fence that makes no folders on this Mac.
         terminals.chatMode.checker = { chat, conversation in
+            // The app's own answers of the folders that are trusted are not there in the checks, and without one no check runs.
+            chat.chatMode.trust = ChatFolderGate(ask: { _, _ in nil }, keep: { _ in })
             var port = picker.checkPort(for: chat, conversation)
             port.fence = { .open }
             return ChatChecker(port: port, runner: CheckRunner(shell: ChatShell(path: "/bin/sh", flags: []), environment: values))
@@ -265,7 +267,7 @@ extension Tests {
         var back = await engine.sent
         for _ in 0 ..< 400 where back.count < 2 { try? await Task.sleep(for: .milliseconds(25)); back = await engine.sent }
         check(back.count == 2 && CheckMessage.isOne(back.last ?? "") && picker.later.running && picker.later.list[sure.id]?.result == nil,
-              "Its failure goes back to the model, and the task goes on: \(back.count)")
+              "Its failure goes back to the model, and the task goes on: \(back.count), \(String(describing: picker.laterChat(of: picker.later.list[sure.id]?.work ?? work)?.conversation?.checker?.last))")
         try await turn("t2", "right\n")
         check(await until(.seconds(40)) { !picker.later.running }, "It is over once its check has passed")
         check(picker.later.list[sure.id]?.result?.kind == .passed && notices.last?.body == "1 of 1 passed its check", "and says so: \(picker.later.list[sure.id]?.result?.words() ?? "-"), \(notices.last?.body ?? "-")")

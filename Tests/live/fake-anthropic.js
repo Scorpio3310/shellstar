@@ -4,6 +4,7 @@
 // What it answers depends on a word in brackets in the person's last prompt:
 //   [bash <command>] a Bash call (by default one that writes a file, so it is asked about), then text
 //   [write <path>]   a Write call that creates <path>, then text
+//   [many <n>]       n Write calls at once, many-1.txt and on in the folder the harness works in, then text
 //   [edit <path>]    a Read of <path>, then an Edit of it ("canned line" -> "edited line"), then text
 //   [ask]            an AskUserQuestion call, then text that repeats the answer ("You answered (error): …" when the
 //                    call was refused); [ask multi] one question of several choices, [ask two] both questions
@@ -59,7 +60,7 @@ const checks = { question: 'Which checks should run?', header: 'Checks', multiSe
 function plan(body) {
   const { prompt, results, lastResult, lastError } = scene(body);
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  const word = hasTools ? (prompt.match(/\[(bash|write|edit|ask|todo|think|slow|late|tool|grep|glob)(?:\s+([^\]]+))?\]/) || []) : [];
+  const word = hasTools ? (prompt.match(/\[(bash|write|many|edit|ask|todo|think|slow|late|tool|grep|glob)(?:\s+([^\]]+))?\]/) || []) : [];
   const arg = (word[2] || '').trim();
   const id = 'toolu_fake' + String(count).padStart(4, '0');
   const tool = (name, input) => ({ type: 'tool_use', id, name, input });
@@ -70,6 +71,12 @@ function plan(body) {
         : [text('The command printed: ' + lastResult.trim().slice(0, 80))];
     case 'write':
       return results === 0 ? [tool('Write', { file_path: arg, content: 'one\n' })] : [text('Write said: ' + lastResult.trim().slice(0, 120))];
+    case 'many': {
+      if (results) return [text('All ' + results + ' are written.')];
+      const cwd = (/(?:working directory|cwd)[^\/\n]{0,24}?(\/(?:Users|private)\/[^"\\<>\n]+)/i.exec(JSON.stringify(body.system || '') + JSON.stringify(body.messages)) || [])[1] || '/tmp';
+      return Array.from({ length: Math.min(60, +arg || 40) }, (_, i) => ({ ...tool('Write', { file_path: path.join(cwd.trim(), 'many-' + (i + 1) + '.txt'),
+        content: Array.from({ length: 6 }, (_, n) => 'line ' + (n + 1) + ' of file ' + (i + 1)).join('\n') + '\n' }), id: id + '_' + i }));
+    }
     case 'edit':
       if (results === 0) return [tool('Read', { file_path: arg })];
       if (results === 1) return [tool('Edit', { file_path: arg, old_string: 'canned line', new_string: 'edited line' })];

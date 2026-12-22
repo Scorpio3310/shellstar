@@ -130,6 +130,9 @@ struct EndpointEngine: Engine {
     let live: EndpointLive
     /// Why there was no key as the engine was made, where there may be one (`EndpointKeyWord.trouble`).
     var keyless: String? = nil
+    /// It was looked at for the first time and did not answer: nobody knows yet which harnesses can use it, and none is
+    /// refused for that.
+    var silent = false
 
     var kind: EngineKind { .endpoint }
     var name: String { kind.name }
@@ -153,7 +156,7 @@ struct EndpointEngine: Engine {
     func port() -> Int? { settings.address.flatMap { $0.port ?? ($0.scheme == "https" ? 443 : 80) } }
     var target: Recipe.Target? {
         guard let base = settings.address, settings.allowed else { return nil }
-        return Recipe.Target(base: base.absoluteString, name: settings.preset.name, wires: settings.answers, key: key)
+        return Recipe.Target(base: base.absoluteString, name: settings.preset.name, wires: settings.answers, key: key, silent: silent)
     }
 
     static func make(store: Store) -> EndpointEngine {
@@ -173,7 +176,11 @@ struct EndpointEngine: Engine {
     func examined() async -> EndpointEngine {
         guard settings.wires.isEmpty else { return self }
         let found = await EndpointEngine.examine(settings, key: key)
-        guard found.state == .ready || found.state == .empty else { return self }
+        guard found.state == .ready || found.state == .empty else {
+            var same = self
+            same.silent = true
+            return same
+        }
         var settings = settings
         settings.preset = found.preset
         settings.wires = found.wires.names

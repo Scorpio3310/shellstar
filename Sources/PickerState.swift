@@ -3510,6 +3510,8 @@ final class PickerState {
         if screen != .projects { show(.projects) }
         drafts.passing = nil
         laterShown = nil
+        // The one that is shown already: to what it asks. Another one opens there.
+        if focus, terminals.shownID == chat.id { chat.conversation?.lead() }
         terminals.show(chat, focus: focus)
         // The line under the chat is about this one now.
         if chatFacts[chat.id] == nil { Task { await observe() } }

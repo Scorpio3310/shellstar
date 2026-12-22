@@ -53,7 +53,7 @@ struct Requirement: Identifiable, Equatable {
         case .offline, .invalid where absent:
             server = absent ? Requirement(kind: .server, text: "Not installed", met: false, remedy: .download)
                 // A server of the person's own is not the app's to start: its address may be wrong too, and is in Settings.
-                : Requirement(kind: .server, text: "Not running", met: false,
+                : Requirement(kind: .server, text: engine == EngineKind.endpoint.name ? "Does not answer" : "Not running", met: false,
                               remedy: engine == EngineKind.endpoint.name ? .configure : startable ? .start : .none)
         case .timeout, .auth, .invalid, .localOnly:
             server = Requirement(kind: .server, text: catalog.message, met: false,

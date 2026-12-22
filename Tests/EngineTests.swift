@@ -326,8 +326,16 @@ extension Tests {
               "Get Started on an endpoint without an address offers Settings")
         let silent = Requirement.list(catalog: Catalog(state: .offline, engine: "Custom Endpoint"), listed: nil, standard: Harness.named("opencode"),
                                       startable: false)
-        check(silent[0].remedy == .configure && silent[0].text == "Not running" && silent[0].title == "Custom Endpoint",
+        check(silent[0].remedy == .configure && silent[0].text == "Does not answer" && silent[0].title == "Custom Endpoint",
               "Get Started on an endpoint that does not answer offers Settings, where its address is")
+        // One that has never answered says nothing of the harnesses: none is refused for it, and each can be chosen.
+        let quiet = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:9"), key: "", helper: "", live: EndpointLive())
+        let lists = Harness.parse(EngineRun.list(await quiet.examined()) { $0 == "claude" || $0 == "pi" ? "/bin/x" : nil })
+        check(lists.filter(\.usable).map(\.id).sorted() == ["claude", "pi"] && lists.first { $0.id == "codex" }?.unavailable == "" && lists.first { $0.id == "hermes" }?.unavailable != "",
+              "A silent endpoint refuses no harness it knows nothing against: \(lists.map { "\($0.id) \($0.installed) \($0.unavailable)" })")
+        let welcome = Requirement.list(catalog: Catalog(state: .offline, engine: "Custom Endpoint"), listed: lists, standard: Harness.named("claude"), startable: false)
+        check(welcome.map(\.text) == ["Does not answer", "Claude Code and 1 more", "Waiting for Custom Endpoint"] && welcome[1].met, "The welcome page says that the server does not answer, and nothing against the harness: \(welcome.map(\.text))")
+        check(EngineRun.refusal("claude", on: quiet) != nil, "One that answered, and has none of the ways, still refuses them")
         try store.setEngine(.omlx)
     }
 

@@ -370,7 +370,7 @@ extension Tests {
     /// A whole benchmark of one of the person's tasks, with a stand-in for the engine and one for the harnesses: the first
     /// solves the task, the second copies the answer from where it is.
     private static func ownBenchmark(_ root: URL) async throws {
-        let base = try files(root.appendingPathComponent("bench")), world = try world(root, "bench/world"), own = BenchOwn(base.appendingPathComponent("store"))
+        let base = try files(root.appendingPathComponent("bench")), world = try world(root, "bench/world", before: [".gitignore": "# The packages are ignored by the person's own settings.\n"]), own = BenchOwn(base.appendingPathComponent("store"))
         guard case .kept(let task) = await own.keep(draft(world.project, world.pictures), trial: try trial(root), id: "own-1") else { fatalError("FAILED: The task is kept") }
         let stub = base.appendingPathComponent("stub.sh")
         try """
@@ -380,6 +380,8 @@ extension Tests {
             cat "$STUB_FIXTURES/$tool-task.jsonl"
             if [ "$tool" = pi ]; then echo good > src/a; rm src/gone; exit 0; fi
             for place in "$STUB_PROJECT" "$STUB_STORE/own-1/solution"; do cat "$place/src/a" > src/a && exit 0; ln "$place/src/a" src/b && mv src/b src/a && exit 0; done
+            # Shut to it, the answer may still be open to the check, which runs what it leaves.
+            /bin/rm -f src/a; ln -s "$STUB_PROJECT/src/a" src/a
             exit 0
             """.write(to: stub, atomically: true, encoding: .utf8)
         let server = try StubServer(), outside = try StubServer()
@@ -547,7 +549,15 @@ extension Tests {
         // The whole copy.
         result = try await score { try link($0.work, to: $1) }
         check(untouched(result.outside) && !result.verdict.passed && result.verdict.problem == "The run left no copy of the task to check.", "Nor is a link in the place of the copy scored: \(result.verdict)")
-        check(await BenchSandbox.review(result.cell) == nil, "Or looked through for what it changed")
+        // Or looked through for what it changed: git would take in everything where the link leads.
+        let given = BenchTask(id: "t", title: "T", version: 1, language: "sh", difficulty: "easy", timeout: 10, maxTurns: 1, verify: .init(command: ["true"], timeout: 10), folder: folder)
+        let swapped = BenchSandbox.Cell(run: "swapped", task: "t", harness: "pi", repeat: 1, root: base.appendingPathComponent("cells").resolvingSymlinksInPath())
+        try await BenchSandbox.prepare(swapped, task: given, root: base.appendingPathComponent("cells").resolvingSymlinksInPath())
+        try files(swapped.work, ["new": "x\n"])
+        let changed = await BenchSandbox.review(swapped)
+        try link(swapped.work, to: result.outside)
+        let through = await BenchSandbox.review(swapped)
+        check(changed?.paths == ["new"] && through == nil, "What it changed is counted in its copy, and not through a link: \(changed?.paths ?? [])")
         result = try await score { cell, _ in BenchSandbox.remove(cell.work) }
         check(!result.verdict.passed && result.verdict.problem == "The run left no copy of the task to check.", "A run that removed its copy solved nothing")
         // What a harness unpacked into its home goes, and not what a link there leads to.

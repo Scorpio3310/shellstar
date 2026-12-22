@@ -260,7 +260,9 @@ struct ChatConversationView: View {
             if folds.watched.contains(turn) { return .whole }
             return turn == shown.found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
         }
-        if shown.lined, case .thinking(let item, let thinking)? = shown.placed.last?.block, thinking.streaming {
+        // A short one that is over stays with it until it is known what comes after: it may have no line of its own.
+        if shown.lined, case .thinking(let item, let thinking)? = shown.placed.last?.block,
+           thinking.streaming || ChatSteps.tucks(thinking, seconds: conversation.thought[item.id], opened: false) {
             shown.thought = (item.id, thinking)
             shown.placed.removeLast()
         }
@@ -646,13 +648,15 @@ struct ChatThinkingView: View {
     let conversation: ChatSessionController
     let id: String
     let thinking: ChatThinking
+    /// What keeps it open, where it is not its own line but in the step after it.
+    var fold: String? = nil
 
     var body: some View {
         let summary = thinking.summary.flatMap { $0.isEmpty ? nil : $0 }
-        let open = conversation.folds.shows(id, standard: ChatFolds.opensThinking(thinking))
+        let open = conversation.folds.shows(fold ?? id, standard: ChatFolds.opensThinking(thinking))
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
+                withAnimation(ChatMotion.snappy) { conversation.folds.flip(fold ?? id) }
             } label: {
                 ChatStepLine(symbol: summary == nil ? "brain" : "text.bubble", open: open) {
                     Text(summary == nil ? ChatProgress.thought(thinking, seconds: conversation.thought[id]) : "Reasoning summary").lineLimit(1)

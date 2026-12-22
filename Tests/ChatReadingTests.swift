@@ -114,7 +114,7 @@ extension Tests {
         chat.apply(.turnStarted(id: "t2"))
         chat.apply(.user(id: "u2", ChatUserMessage(text: "Go on")))
         let room = Dictionary(uniqueKeysWithValues: ChatBlock.placed(chat.turns).map { ($0.id, $0.above) })
-        check(room["u"] == 0 && room["tools:a"] == 14 && room["think"] == 0 && room["tools:b"] == 0 && room["say"] == 12 && room["tools:c"] == 12
+        check(room["u"] == 0 && room["tools:a"] == 14 && room["think"] == nil && room["tools:b"] == nil && room["say"] == 12 && room["tools:c"] == 12
               && room["footer:t"] == 6 && room["u2"] == 18, "Steps are one list, words stand apart from it, and a message begins the next part: \(room)")
         let kept = ChatBlock.Kept()
         _ = ChatBlock.placed(chat.turns, kept: kept)
@@ -133,6 +133,50 @@ extension Tests {
         check(folds.watched == ["t2"], "A message sent settles the turns that are over, and not the one that runs")
         check(ChatFolds.newest(chat.turns) == "u2" && ChatFolds.newest([ChatTurn(id: "own", items: [chat.item("a")!])]) == nil,
               "A turn the harness begins by itself is no message of the person's")
+    }
+
+    /// A short thought between two steps is in the step after it; a longer one, and the last before the answer, have a line.
+    @MainActor static func chatReadingThoughts() {
+        var chat = readingTranscript()
+        func think(_ id: String) { chat.apply(.thinking(id: id, text: "What about \(id)?", summary: nil)) }
+        func blocks() -> [String] { ChatBlock.of(chat.turns).map(\.id) }
+        think("t0")
+        chat.call("a", .read, "/p/a.ts")
+        think("t1")
+        check(blocks() == ["u", "t0", "tools:a", "t1"], "The first thought has a line, and so has one that nothing comes after yet: \(blocks())")
+        chat.apply(.plan(id: "todo", [ChatTodo(text: "Fix", status: .active)]))
+        chat.call("b", .read, "/p/b.ts")
+        think("t2"); think("t3")
+        chat.call("c", .execute, "npm test")
+        think("t4")
+        chat.apply(.text(id: "say", "Done."))
+        check(blocks() == ["u", "t0", "tools:a", "todo", "tools:t1", "t4", "say"], "Between two steps it goes with the next, past a plan too; the last before words is a line: \(blocks())")
+        let steps = ChatBlock.of(chat.turns).flatMap { block -> [ChatSteps.Step] in if case .tools(let items) = block { ChatSteps.of(items) } else { [] } }
+        check(steps.map(\.id) == ["a", "b", "c"] && steps.map { $0.thoughts.map(\.id) } == [[], ["t1"], ["t2", "t3"]], "Each step has what was thought since the one before it")
+        let over = ChatThinking(text: "Hm.", streaming: false)
+        check(ChatSteps.tucks(over, seconds: 4.9, opened: false) && !ChatSteps.tucks(over, seconds: 5, opened: false) && !ChatSteps.tucks(over, seconds: nil, opened: false)
+              && !ChatSteps.tucks(over, seconds: 1, opened: true) && !ChatSteps.tucks(ChatThinking(text: "", summary: "**Plan.**", streaming: false), seconds: 1, opened: false)
+              && !ChatSteps.tucks(ChatThinking(text: "Hm", streaming: true), seconds: 1, opened: false),
+              "Under five seconds it is short; one that was opened, a summary, one that comes in and one of unknown length keep their line")
+
+        // The line it no longer has, and where it is.
+        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
+        var items: [ChatItem] = []
+        for case .tools(let group) in ChatBlock.of(chat.turns) { items = group }
+        func height() -> CGFloat {
+            NSHostingController(rootView: ChatToolGroup(conversation: conversation, items: items)).sizeThatFits(in: CGSize(width: 420, height: 9_000)).height
+        }
+        let all = height()
+        for id in ["t1", "t2", "t3"] { conversation.thought[id] = 2 }
+        let line = ChatStep.height(.standard), few = height()
+        check(abs(all - 5 * line) < 1 && abs(few - 2 * line) < 1, "Three short thoughts are three lines less: \(all), \(few)")
+        conversation.folds.toggle("b", in: items)
+        let open = height()
+        conversation.folds.flip("in:t1")
+        check(open > few + line && height() > open + 10, "The step opened has the thought's line, which opens to what was thought")
+        conversation.folds.toggle("b", in: items)
+        conversation.folds.flip("t2")
+        check(height() > few + line, "One that the person opened before the step came stays in view")
     }
 
     /// How the person answered is a word on the call's line, and only where the answer lasts.

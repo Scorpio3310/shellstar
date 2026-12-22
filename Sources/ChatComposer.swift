@@ -540,15 +540,17 @@ struct ChatComposerFoot: View, @MainActor Equatable {
         static let name: CGFloat = 150, cut: CGFloat = 110
 
         /// `mode` and `short`: how wide the mode's menu is with its name, and without. Nothing for a harness that has none.
-        static func of(_ width: CGFloat, mode: CGFloat, short: CGFloat) -> Room {
-            let left = width - adding - ending
+        /// `effort`: how much the effort takes after the model's name. It stays whole, and the name gives way.
+        static func of(_ width: CGFloat, mode: CGFloat, short: CGFloat, effort: CGFloat = 0) -> Room {
+            let left = width - adding - ending - effort
             return left - mode >= name ? .whole : left - short >= cut ? .narrow : .least
         }
     }
 
     var body: some View {
         let room = width.map {
-            Room.of($0, mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, short: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0)
+            Room.of($0, mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, short: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0,
+                    effort: ChatMenuLabel.width(after: conversation.effortNamed))
         } ?? .whole
         HStack(spacing: 2) {
             Button(action: attach) {
@@ -827,60 +829,39 @@ struct ChatModelMenu: View {
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = Self.models(state, chat)
-        let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
-        let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
+        let current = conversation.model, effort = conversation.capabilities.effort ? conversation.effortChoices.first(where: \.on) : nil
+        let profile: ModelProfile? = current.isEmpty ? nil : state.profile(of: chat, model: current), badges = profile?.badges ?? []
+        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window), effort.map { "effort " + $0.title }]
         let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
                                    small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
-        Menu {
-            Section((chat.engine ?? state.engine).name) {
-                // Until the chat's engine has said what it has, the chat's own model alone, which stays as it is.
-                if let words = Self.unlisted(state, chat, models) {
-                    if !current.isEmpty { Toggle(current, isOn: .constant(true)) }
-                    Text(words).foregroundStyle(.secondary)
-                }
-                ForEach(models) { model in
-                    item(model, chosen: model.id == current)
-                }
-            }
-            // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
-            // that one click chooses.
-            if conversation.capabilities.effort, !conversation.efforts.isEmpty { efforts }
-        } label: {
-            ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube", badges: telling)
+        // The effort only while it isn't the harness's own: that one goes without saying.
+        let named = conversation.effortNamed
+        Menu { ChatModelItems(state: state, chat: chat, conversation: conversation) } label: {
+            ChatMenuLabel(title: current.isEmpty ? "Model" : current, after: named, symbol: "cube", badges: telling)
         }
         .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(fixed)
-        .help(fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
+        .help((fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message" + (named.map { ", at the effort " + $0 } ?? ""))
+              + (telling.contains { $0.kind == .blind } ? ". This one can’t see pictures" : ""))
         .accessibilityLabel("Model")
-        .accessibilityValue(said)
+        .accessibilityValue(said.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         .task(id: state.listing(chat)) { await state.keepList(for: chat) }
     }
 
     /// The badges beside the name, only what tells: a model that can't see pictures. Its window too where the status bar
-    /// does not say it, or where it is smaller than the harness needs or counts on. The menu has them all.
+    /// does not say it, or where it is smaller than the harness needs or counts on. The menu says them all, in words.
     static func telling(_ badges: [ModelProfile.Badge], counted: Bool, small: Bool) -> [ModelProfile.Badge] {
         badges.filter { $0.kind == .blind || $0.kind == .window && (!counted || small) }
     }
 
-    private var efforts: some View {
-        Section(ChatEffort.heading(turns: conversation.turns.count, local: (chat.engine ?? state.engine).local)) {
-            ForEach(conversation.efforts, id: \.self) { effort in
-                Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
-            }
-        }
-    }
-
-    /// A model in the menu. A menu item draws symbols in its title, not under it: the badges go after the name, the
-    /// window with the rest of what is said of the model.
-    private func item(_ model: Model, chosen: Bool) -> some View {
-        let badges: [ModelProfile.Badge] = ModelProfile.of(model.id, in: state.catalog(of: chat)).badges
-        let title: Text = ChatModelBadges.title(model.id, badges)
-        let note: String = Self.note(model, conversation)
-        return MenuSwitch(title, note: note, on: Binding(get: { chosen }, set: { if $0 { choose(model.id) } }))
+    /// All that is known of a model, in words, for the line under its name, as a sign beside the name says nothing to most:
+    /// "512K · loaded · sees pictures, thinks, calls tools". Nil where nothing is known.
+    static func line(_ model: Model, _ conversation: ChatSessionController?, in catalog: Catalog) -> String? {
+        let said = [note(model, conversation), ModelProfile.of(model.id, in: catalog).words].filter { !$0.isEmpty }.joined(separator: " · ")
+        return said.isEmpty ? nil : said
     }
 
     /// What stands for the models where there are none to choose from: that the chat's engine is being asked for them, what
@@ -907,8 +888,44 @@ struct ChatModelMenu: View {
         return [theirs, model.limit.map(Catalog.size), model.cloud ? Model.elsewhere : model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
             .joined(separator: " · ")
     }
+}
 
-    private func choose(effort: String) {
+/// The menu's items: the models of the chat's engine, and the efforts of the one the chat is on.
+struct ChatModelItems: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+
+    var body: some View {
+        let current = conversation.model, models = ChatModelMenu.models(state, chat), engine = chat.engine ?? state.engine
+        Section(engine.name) {
+            // Until the chat's engine has said what it has, the chat's own model alone, which stays as it is.
+            if let words = ChatModelMenu.unlisted(state, chat, models) {
+                if !current.isEmpty { Toggle(current, isOn: .constant(true)) }
+                Text(words).foregroundStyle(.secondary)
+            }
+            ForEach(models) { model in
+                MenuSwitch(title: model.id, note: ChatModelMenu.line(model, conversation, in: state.catalog(of: chat)),
+                           on: Binding(get: { model.id == current }, set: { if $0 { choose(model.id) } }))
+            }
+        }
+        // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
+        // that one click chooses.
+        let efforts = conversation.capabilities.effort ? conversation.effortChoices : []
+        if !efforts.isEmpty {
+            // What another one costs is under the one that is on, where one looks. A heading is too pale to be read.
+            let note = efforts.count == 1 ? "The others are here once \(state.harness(conversation.harness).name) runs"
+                : ChatEffort.again(turns: conversation.turns.count, local: engine.local)
+            Section("Effort") {
+                ForEach(efforts) { effort in
+                    MenuSwitch(title: effort.title, note: effort.on ? note : nil,
+                               on: Binding(get: { effort.on }, set: { if $0 { choose(effort: effort.id) } }))
+                }
+            }
+        }
+    }
+
+    private func choose(effort: String?) {
         Task { await conversation.asked { try await conversation.setEffort(effort) } }
     }
 
@@ -918,11 +935,11 @@ struct ChatModelMenu: View {
 }
 
 extension ChatEffort {
-    /// What the efforts stand under in the model's menu. Models' templates put the effort at the head of the prompt, so
+    /// What another effort costs, in the model's menu. Models' templates put the effort at the head of the prompt, so
     /// that after a change nothing the engine kept of the prompt fits any more. On a model that runs on this Mac,
     /// reading a long conversation again takes minutes, and the menu says so before.
-    static func heading(turns: Int, local: Bool) -> String {
-        turns > 0 && local ? "Effort · a change makes the model read the conversation again" : "Effort"
+    static func again(turns: Int, local: Bool) -> String? {
+        turns > 0 && local ? "Changing it makes the model read the chat again" : nil
     }
 }
 
@@ -995,6 +1012,8 @@ struct ChatModeMenu: View {
 struct ChatMenuLabel: View {
     /// Nil leaves the symbol alone, in a narrow column.
     let title: String?
+    /// What stands whole after a title that gives way: the effort.
+    var after: String? = nil
     let symbol: String
     /// What the model can do, after its name (`ModelProfile.badges`).
     var badges: [ModelProfile.Badge] = []
@@ -1008,6 +1027,7 @@ struct ChatMenuLabel: View {
             Image(systemName: symbol).imageScale(.small)
             // A long name keeps its start and its end: models of one family differ there.
             if let title { Text(title).lineLimit(1).truncationMode(.middle) }
+            if let after { Text("· " + after).lineLimit(1).fixedSize().padding(.leading, -1) }
             if let mark { Image(systemName: mark).font(.system(size: 10, weight: .medium)) }
             if !badges.isEmpty { ChatModelBadges(badges: badges) }
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
@@ -1024,8 +1044,11 @@ struct ChatMenuLabel: View {
         // The padding, the symbol, the chevrons and the gap between them, and the mark with its gap.
         let around: CGFloat = 12 + 15 + 5 + 9 + (mark == nil ? 0 : 15)
         guard let title else { return around }
-        return around + 5 + ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width)
+        return around + 5 + wide(title)
     }
+    /// What `after` adds to it, with its gap.
+    static func width(after: String?) -> CGFloat { after.map { 4 + wide("· " + $0) } ?? 0 }
+    private static func wide(_ words: String) -> CGFloat { ceil((words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width) }
 }
 
 /// A model's badges (`ModelProfile.badges`): eye, eye with a slash, brain and hammer, then its window ("32K"), each
@@ -1051,18 +1074,5 @@ struct ChatModelBadges: View {
         }
         .foregroundStyle(ChatInk.secondary)
         .fixedSize()
-    }
-
-    /// A menu item's title: the name, then the badges' symbols, which a menu draws in the title's own colour. With
-    /// `window`, the window too, for a menu that says nothing else of the model.
-    static func title(_ name: String, _ badges: [ModelProfile.Badge], window: Bool = false) -> Text {
-        var marks: Text?
-        for badge in badges {
-            let mark: Text
-            if let symbol = badge.symbol { mark = Text(Image(systemName: symbol)) } else if window { mark = Text(verbatim: badge.text) } else { continue }
-            marks = marks.map { Text("\($0) \(mark)") } ?? mark
-        }
-        guard let marks else { return Text(verbatim: name) }
-        return Text("\(Text(verbatim: name))  \(marks)")
     }
 }

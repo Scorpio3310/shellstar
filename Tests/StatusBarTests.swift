@@ -38,9 +38,9 @@ extension Tests {
         let line = StatusItem.line(launched: medium, facts: ChatFacts(model: medium, effort: "high", tokens: 52 * 1024), catalog: catalog,
                                    recent: [medium: Speed(generation: 58, prompt: 1180)]) + load
         let said = line.map(\.said)
-        check(said == [medium, "high", "Context 52K of 256K", "Writes 58 tok/s", "Reads 1180 tok/s", "Model 17 GB", "CPU 9%", "GPU 87%", "Memory 38 of 64 GB"],
+        check(said == [medium, "Effort high", "Context 52K of 256K", "Writes 58 tok/s", "Reads 1180 tok/s", "Model 17 GB", "CPU 9%", "GPU 87%", "Memory 38 of 64 GB"],
               "Every fact in the bar says in words what it is: \(said)")
-        check(line.filter(\.marked).map(\.kind) == [.model, .effort] && item(.memory, "61 of 64 GB", pressure: .critical).marked
+        check(line.filter(\.marked).map(\.kind) == [.model] && item(.memory, "61 of 64 GB", pressure: .critical).marked
               && item(.context, "230K of 256K", pressure: .warning).marked,
               "So it needs no symbol, but for a name and for a warning")
 
@@ -50,7 +50,7 @@ extension Tests {
             StatusItem.fitting(bar, count: layout.count).map { $0.said(tight: layout.tight, short: layout.short) }
         }
         let went = zip(steps, steps.dropFirst()).prefix(bar.count - 1).map { wide, narrow in wide.filter { !narrow.contains($0) } }
-        check(went == [["Reads 1180 tok/s"], ["Model 17 GB"], ["CPU 9%"], ["high"], ["GPU 87%"], ["Memory 38 of 64 GB"], ["Writes 58 tok/s"]],
+        check(went == [["Reads 1180 tok/s"], ["Model 17 GB"], ["CPU 9%"], ["Effort high"], ["GPU 87%"], ["Memory 38 of 64 GB"], ["Writes 58 tok/s"]],
               "The least telling goes first when room is short: \(went)")
         check(steps.suffix(4) == [["Context 52K of 256K"], ["52K of 256K"], ["52K"], []], "The context stays longest, and says less at the last: \(steps.suffix(4))")
 

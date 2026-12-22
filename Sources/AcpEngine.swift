@@ -60,6 +60,7 @@ actor AcpEngine: ChatEngine {
     /// What the engine offers, read without waiting for the actor.
     private struct Offered: Sendable {
         var efforts: [String] = []
+        var standing = ChatEffort.Standing()
         var modes: [ChatModeOption] = []
         var models: [ChatModelOption] = []
         var commands: [ChatCommand] = []
@@ -67,6 +68,7 @@ actor AcpEngine: ChatEngine {
     }
     private let offered: Mutex<Offered>
     nonisolated var efforts: [String] { offered.withLock { $0.efforts } }
+    nonisolated var effortStanding: ChatEffort.Standing { offered.withLock { $0.standing } }
     nonisolated var modes: [ChatModeOption] { offered.withLock { $0.modes } }
     nonisolated var models: [ChatModelOption] { offered.withLock { $0.models } }
     nonisolated var capabilities: ChatCapabilities { offered.withLock { $0.capabilities } }
@@ -94,7 +96,7 @@ actor AcpEngine: ChatEngine {
     /// The session's mode, model and effort by the agent's ids for them.
     private var mode: String?
     private var model: String?
-    private var effort: String?
+    private var effort: String? { didSet { offered.withLock { $0.standing.now = effort } } }
     /// The chat has been told that the agent doesn't say which model it runs.
     private var unsaid = false
     /// The turn that runs, and the last one the person stopped.
@@ -267,6 +269,12 @@ actor AcpEngine: ChatEngine {
         }
         if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         take(offer: Acp.Offer(result))
+        // The agent's own effort: the one it calls its default, else the one a new session has. A session gone on with is at
+        // the level it was left at.
+        let new = start.resume == nil || session != start.resume
+        offered.withLock { offered in
+            if offered.efforts.contains("default") { offered.standing.own = "default" } else if new { offered.standing.own = offered.standing.now }
+        }
         // The chat's mode, model and effort, set where the session has another.
         let note = try await enter(start.permission)
         let doubt = try await settle(on: start.model)
@@ -479,8 +487,9 @@ actor AcpEngine: ChatEngine {
 
     func setMode(_ id: String) async throws { try await setPermission(ChatPermission(rawValue: id)) }
 
-    func setEffort(_ next: String) async throws {
+    func setEffort(_ level: String?) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
+        guard let next = level ?? effortStanding.own else { throw ChatEngineError.unsupported("go back to an effort of its own, which it does not say") }
         guard efforts.contains(next) else { throw ChatEngineError.unsupported("think at “\(next)”") }
         try await choose(effort: next)
     }
@@ -541,9 +550,11 @@ actor AcpEngine: ChatEngine {
 
     private func choose(effort next: String) async throws {
         guard let session, let option = offer.option("thought_level") else { throw ChatEngineError.unsupported("change the reasoning effort") }
+        let before = effort
         try await settled(request("session/set_config_option", .object(["sessionId": .string(session), "configId": .string(option.id),
                                                                         "value": .string(next)])))
-        effort = next
+        // The answer is the agent's yes, but for one that says which level it is at.
+        if effort == before { effort = next }
     }
 
     /// An answer that is a set of options says them: some agents answer `set_config_option` with all of them.
@@ -873,7 +884,11 @@ actor AcpEngine: ChatEngine {
         case "config_option_update":
             let before = (mode, model, effort)
             take(offer: Acp.Offer(update), merge: true)
-            if before.0 != mode { emit(.session(id: nil, model: nil, permission: mode.map(ChatPermission.init(rawValue:)))) }
+            if before.0 != mode {
+                emit(.session(id: nil, model: nil, permission: mode.map(ChatPermission.init(rawValue:))))
+            } else if introduced, !loading, !quiet, before.2 != effort {
+                emit(.session(id: nil, model: nil, permission: nil))
+            }
             // The agent changed its model by itself: the chat says the one it runs, or that it is none of its engine's.
             if introduced, !loading, !quiet, before.1 != nil, before.1 != model {
                 if let running {

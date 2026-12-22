@@ -953,6 +953,7 @@ extension Tests {
         check(engine.efforts == ["off", "minimal", "low", "medium", "high"] && engine.capabilities.effort && engine.capabilities.exactContext
               && engine.models.map(\.id) == ["shellstar/demo", "shellstar/other"] && engine.models.map(\.engineModel) == ["demo", "other"],
               "pi: the thinking levels are the efforts, the engine's models Pi has are the chat's, and the effort asked for is set")
+        check(engine.effortStanding == .init(now: "high", own: "medium"), "pi: it says the level it is at, and the one it began at is its own: \(engine.effortStanding)")
         try await engine.send(ChatUserMessage(text: "Go"))
         var chat = await watch.wait(.seconds(5)) { $0.pendingApproval != nil }
         let call = chat.openTurn?.piCalls.first
@@ -979,6 +980,7 @@ extension Tests {
               && notes.contains { $0.level == .warning && $0.text == "Pi's extension ext.js failed: boom" }
               && chat.title == "Made" && chat.turns.last?.stop == .error("Connection error.") && chat.turns.last?.piTexts == ["Half done"],
               "pi: a try again, an extension's failure, the name, and a reply that ended in an error, which ends the turn")
+        check(engine.effortStanding == .init(now: "low", own: "medium"), "pi: a level it changes to by itself is the one it is at: \(engine.effortStanding)")
 
         try await engine.send(ChatUserMessage(text: "Again"))
         chat = await watch.wait(.seconds(5)) { $0.openTurn?.piCalls.first?.status == .running && $0.pendingQuestion != nil }

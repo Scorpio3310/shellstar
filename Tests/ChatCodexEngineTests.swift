@@ -24,6 +24,8 @@ final class CodexScript: Sendable {
         var log: [String] = []
         var mismatches: [String] = []
         var ended = false
+        /// The numbers of the questions about Codex's settings, which the sessions don't have.
+        var aside: [Int64] = []
     }
     private let state: Mutex<State>
     /// The exit status the program ends with once every step has been played, or nil to run until it is stopped.
@@ -31,9 +33,13 @@ final class CodexScript: Sendable {
     let output: AsyncStream<ChatPipe.Output>
     private let continuation: AsyncStream<ChatPipe.Output>.Continuation
 
-    init(_ steps: [Step], end: Int32? = nil) {
+    /// The effort of the person's Codex settings.
+    private let effort: String?
+
+    init(_ steps: [Step], end: Int32? = nil, effort: String? = nil) {
         state = Mutex(State(steps: steps))
         self.end = end
+        self.effort = effort
         (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self)
         state.withLock { play(&$0) }
     }
@@ -81,7 +87,14 @@ final class CodexScript: Sendable {
         state.withLock { state in
             guard !state.ended else { return false }
             let line = String(decoding: data, as: UTF8.self)
-            state.log.append(line)
+            // Codex's settings, asked for their effort. The question is not in the recordings, which are older.
+            if let asked = codexValue(line), asked["method"]?.string == "config/read", let id = asked["id"] {
+                let level = effort.map { "\"\($0)\"" } ?? "null"
+                if case .int(let number) = id { state.aside.append(number) }
+                continuation.yield(.line(Data(#"{"id":\#(CodexAppServerEngine.text(id)),"result":{"config":{"model_reasoning_effort":\#(level)}}}"#.utf8)))
+                return true
+            }
+            state.log.append(Self.counted(line, without: state.aside))
             guard state.next < state.steps.count, case .app(let expected) = state.steps[state.next] else {
                 state.mismatches.append("not in the session: " + line)
                 return true
@@ -99,6 +112,13 @@ final class CodexScript: Sendable {
             play(&state)
             return true
         }
+    }
+
+    /// A request with the number it would have had without the questions the script answers by itself.
+    private static func counted(_ line: String, without aside: [Int64]) -> String {
+        guard !aside.isEmpty, case .object(var members)? = codexValue(line), members["method"] != nil, case .int(let id)? = members["id"] else { return line }
+        members["id"] = .int(id - Int64(aside.count { $0 < id }))
+        return CodexAppServerEngine.text(.object(members))
     }
 
     private func play(_ state: inout State) {
@@ -1006,7 +1026,7 @@ extension Tests {
             case .app(let line), .server(let line), .error(let line): !line.hasPrefix(#"{"id":3,"#) && !line.hasPrefix(#"{"id":4,"#)
             }
         }
-        let script = CodexScript(steps)
+        let script = CodexScript(steps, effort: "high")
         let (engine, _) = codexEngine(script)
         let watch = CodexWatch(engine, model: "other-model")
         try await engine.start(ChatStart(folder: codexProject, model: "other-model", permission: .auto, resume: codexThread))
@@ -1016,6 +1036,10 @@ extension Tests {
               && chat.turns.first?.items.map(\.id) == ["item-user-1", "item-agent-1"]
               && chat.item("item-user-1")?.content == .user(ChatUserMessage(text: "Why does the contrast check fail?")),
               "Codex: a resumed thread keeps its model and shows the turns it had")
+        let clock = ContinuousClock(), end = clock.now + .seconds(5)
+        while engine.effortStanding.own == nil, clock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+        check(engine.effortStanding == .init(now: nil, own: "high", returns: true),
+              "Codex: a thread gone on with says the effort it was left at, here none, and Codex's settings say its own: \(engine.effortStanding)")
         try await engine.send(ChatUserMessage(text: "And on light?"))
         chat = await watch.wait { $0.turns.count == 2 && $0.turns[1].stop != nil }
         await engine.stop()

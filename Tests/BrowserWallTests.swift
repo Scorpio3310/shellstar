@@ -67,6 +67,7 @@ extension Tests {
         try await wallMissing(project, server, temp)
         wallSiteRules()
         try await wallSites(hub, project, server, outside)
+        try await wallNear(project, server, outside, temp)
     }
 
     private static func wallSiteRules() {
@@ -179,6 +180,79 @@ extension Tests {
         let theirs = ["https://example.com", "http://localhost.example.com", "http://127.0.0.1.example.com", "http://192.168.1.20:3000", "http://[::ffff:7f00:1]:80",
                       "http://0.0.0.0:3000", "http://site.test", "http://mac.local", "ftp://localhost/", "http://localhost@example.com/", "wss://example.com"]
         check(theirs.allSatisfy { !BrowserWall.allows(URL(string: $0)!) }, "No other address may")
+
+        // With Local Network on: what a command reaches, and by the same names.
+        let near = ["http://192.168.1.20:3000/", "http://10.0.0.2/", "http://172.16.0.1/", "http://172.31.255.1:8080/x", "http://169.254.3.4/", "http://[fd12::1]/", "http://[fe80::1]:80/", "http://nas.local/", "https://nas.local:5001/x", "ws://192.168.1.20/s"]
+        let far = ["https://example.com/", "http://172.15.0.1/", "http://172.32.0.1/", "http://192.169.1.1/", "http://11.0.0.1/", "http://100.64.1.1/", "http://93.184.215.14/", "http://192.168.1.20.example.com/", "http://a.nas.local/", "http://nas.local.example.com/",
+                   "http://nas.local@example.com/", "http://192.168.1.20:80@example.com/", "http://local/", "http://router.example/", "http://0.0.0.0/", "http://site.test/", "http://[2606:4700::1]/"]
+        check(near.allSatisfy { BrowserWall.allows(URL(string: $0)!, near: true) && !BrowserWall.allows(URL(string: $0)!) }, "With Local Network on its devices may too, and only then: \(near.filter { !BrowserWall.allows(URL(string: $0)!, near: true) })")
+        check(mine.allSatisfy { BrowserWall.allows(URL(string: $0)!, near: true) } && far.allSatisfy { !BrowserWall.allows(URL(string: $0)!, near: true) }, "and nothing of the internet, nor a name of it that leads to a device: \(far.filter { BrowserWall.allows(URL(string: $0)!, near: true) })")
+        // WebKit's rules say the same of each. They are read here as WebKit reads them: the last one that fits counts.
+        func passes(_ text: String, near: Bool) -> Bool {
+            let rules = (try? JSONSerialization.jsonObject(with: Data(BrowserWall.rules(near: near).utf8)) as? [[String: [String: Any]]]) ?? []
+            return rules.reduce(true) { open, rule in
+                guard let filter = rule["trigger"]?["url-filter"] as? String, rule["trigger"]?["resource-type"] == nil, text.range(of: filter, options: .regularExpression) != nil else { return open }
+                return rule["action"]?["type"] as? String != "block"
+            }
+        }
+        let odd = (near + far).filter { passes($0, near: true) != near.contains($0) || passes($0, near: false) }
+        check(odd.isEmpty, "WebKit's rules have the same addresses: \(odd)")
+    }
+
+    /// Local Network beside Block Internet: the pane reaches a device as a command does. The device is this Mac by a name that
+    /// counts as elsewhere: no check reaches for a real one.
+    private static func wallNear(_ project: URL, _ server: EngineServer, _ outside: WallWitness, _ temp: URL) async throws {
+        BrowserWall.device = ("::ffff:7f00:1", #"\\[::ffff:7f00:1\\]"#)
+        defer { BrowserWall.device = nil }
+        let hub = BrowserHub(persistent: false), chat = wallChat(project), id = chat.id, there = outside.origin, site = BrowserHub.site(URL(string: there)!)
+        hub.policy.enabled = true
+        hub.wall = BrowserWall(folder: temp.appendingPathComponent("near rules"))
+        hub.judge = { _, _ in .allow }
+        defer { hub.offline = []; hub.close(id) }
+        server.put("/near", title: "Near", #"<p>text</p><img src="\#(there)/img">"#)
+        server.put("/far", .init(status: 302, headers: ["Location": "http://far.invalid/"]))
+        outside.heard.withLock { $0 = [] }
+        hub.offline = [id]
+        let shut = await send(hub, chat, .open, .init(url: there + "/agent"))
+        check(!shut.ok && shut.text.contains("\(site) is a device on the local network, and Local Network is off for this chat.") && shut.text.contains("they can switch Local Network on") && hub.tabProblems[id] == "\(site) did not open. Local Network is off for this chat, on its Network page.",
+              "With it off a device does not open, and both the agent and the person hear which switch it is: \(shut.text), \(hub.tabProblems[id] ?? "nothing")")
+        // The next page takes the line away, whoever opens it.
+        let plain = await send(hub, chat, .open, .init(url: server.url("/plain").absoluteString))
+        check(plain.ok && hub.tabProblems[id] == nil, "Once the next page is there, the line about the one that did not open goes: \(hub.tabProblems[id] ?? "gone")")
+        guard let tab = hub.groups[id]?.agentRecord?.tab else { return check(false, "A page is open") }
+        _ = try await tab.evaluate("window.before = 'before'", in: .page)
+        _ = hub.news(id)
+        check(outside.all.isEmpty, "Nothing has reached the device yet: \(outside.all)")
+
+        hub.near = [id]
+        check(hub.news(id).contains { $0.contains("only this Mac (localhost, 127.0.0.1) and devices on the local network") }, "Switched on, the agent hears of it")
+        let kept = try await tab.evaluate("return window.before", in: .page) as? String
+        let opened = await send(hub, chat, .open, .init(url: there + "/agent"))
+        check(kept == "before" && opened.ok && outside.all == ["GET /agent"], "The page that was open stays, and a device opens for the agent: \(opened.text), \(outside.all)")
+        _ = try await tab.evaluate("fetch('http://far.invalid/x', { mode: 'no-cors' }).catch(() => {})", in: .page)
+        check(await until { hub.tabProblems[id] == "Block Internet is on for this chat, so this page can't load from far.invalid." }, "What the device's page loads from the internet stays shut: \(hub.tabProblems[id] ?? "nothing")")
+        let console = await send(hub, chat, .console).text
+        check(console.contains("Not loaded, as Block Internet is on for this chat: http://far.invalid/x"), "and the console names it: \(console.prefix(300))")
+        hub.takeOver(id)
+        let typed = await hub.navigate(chat, to: there + "/typed"), page = await hub.navigate(chat, to: server.url("/near").absoluteString)
+        check(await until { Set(outside.all).isSuperset(of: ["GET /typed", "GET /img"]) } && typed == nil && page == nil, "It opens for the person, and a page of this Mac loads from it: \(outside.all)")
+        let away = await hub.navigate(chat, to: server.url("/far").absoluteString)
+        check(away == "Block Internet is on for this chat, so its browser opens only this Mac and your network.", "A page that sends on to the internet goes nowhere: \(away ?? "opened")")
+
+        // Off again: a device's page closes, this Mac's stays, and reaches the device no more.
+        guard let second = hub.newTab(chat) else { return check(false, "Two tabs") }
+        _ = await hub.navigate(second, to: server.url("/plain").absoluteString)
+        _ = try await second.tab.evaluate("window.before = 'before'", in: .page)
+        let first = hub.records(id).first { $0 !== second }
+        if let first { _ = await hub.navigate(first, to: there + "/open") }
+        hub.near = []
+        check(hub.tabProblems[id] == "\(site) closed. Local Network is off for this chat, on its Network page.", "Switched off, the pane says what closed and why: \(hub.tabProblems[id] ?? "nothing")")
+        check(await until { first?.tab.url == nil }, "The device's page is gone: \(String(describing: first?.tab.url))")
+        try await Task.sleep(for: .milliseconds(600))
+        outside.heard.withLock { $0 = [] }
+        let stays = try await second.tab.evaluate("fetch('\(there)/late', { mode: 'no-cors' }).catch(() => {}); return window.before", in: .page) as? String
+        try await Task.sleep(for: .milliseconds(800))
+        check(stays == "before" && outside.all.isEmpty, "This Mac's page stays as it was, and gets nothing from the device: \(stays ?? "nil"), \(outside.all)")
     }
 
     private static func wallPages(_ server: EngineServer, _ outside: WallWitness) {

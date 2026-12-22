@@ -12,26 +12,34 @@ import WebKit
 //
 // Until the rules are in place, and where one of the parts cannot be switched off, no page loads at all.
 //
+// With Local Network on beside it (`BrowserHub.near`) the pages reach the devices there too, by the same addresses as a command:
+// numbers of the local network, and plain `.local` names. What those pages load from the internet stays shut.
+//
 // A chat with single sites blocked (`NetRules.sites`) has a wall of its own kind (`sites`), sealed the same way: everything
 // loads but those sites, the names under them, and addresses on the internet by their number, which could be theirs.
 @MainActor final class BrowserWall {
     /// The sites it keeps out. Nil for Block Internet, which keeps out all that is not on this Mac.
     let sites: Set<String>?
+    /// The local network is open beside Block Internet.
+    let near: Bool
     /// The rules, once compiled.
     private(set) var list: WKContentRuleList?
     private var making: Task<WKContentRuleList?, Never>?
     private let folder: URL
     /// `folder`: where WebKit keeps the compiled rules. Not in its own folder in the Library.
-    init(folder: URL, sites: Set<String>? = nil) {
+    init(folder: URL, sites: Set<String>? = nil, near: Bool = false) {
         self.folder = folder
         self.sites = sites
-        identifier = sites.map { "sites-" + Recipe.digest($0.sorted().joined(separator: "\n")).prefix(16) } ?? Self.identifier
-        source = sites.map(Self.rules) ?? Self.rules
+        self.near = near
+        identifier = sites.map { "sites-" + Recipe.digest($0.sorted().joined(separator: "\n")).prefix(16) } ?? (near ? Self.identifier + "-and-network" : Self.identifier)
+        source = sites.map(Self.rules) ?? Self.rules(near: near)
     }
     let identifier: String
     private let source: String
     /// The wall of a chat with these sites blocked, beside this one.
     func beside(_ sites: Set<String>) -> BrowserWall { BrowserWall(folder: folder, sites: sites) }
+    /// The one with the local network open.
+    private(set) lazy var wider = BrowserWall(folder: folder, near: true)
 
     /// The rules, compiled the first time they are asked for. Nil when WebKit does not take them.
     func rules() async -> WKContentRuleList? {
@@ -48,7 +56,7 @@ import WebKit
     }
 
     /// Whether a page or a part of one may load behind this wall.
-    func allows(_ url: URL) -> Bool { sites.map { Self.bar(url, $0) == nil } ?? Self.allows(url) }
+    func allows(_ url: URL) -> Bool { sites.map { Self.bar(url, $0) == nil } ?? Self.allows(url, near: near) }
 
     /// What keeps an address out of the browser of a chat with sites blocked.
     enum Bar: Equatable {
@@ -75,35 +83,56 @@ import WebKit
             ["", #"[^/]*\\."#, "[^/]*@"].flatMap { before in ["", #"\\."#].map { "^[a-z]+://\(before)\(name)\($0)[:/]" } }
         }
         let barred = named + ["", "[^/]*@"].flatMap { ["^[a-z]+://\($0)\(number)[:/]", #"^[a-z]+://\#($0)\\["#] }
-        let two = #"[0-9]+\\.[0-9]+"#
-        let near = [#"127\\.[0-9]+\\."# + two, #"10\\.[0-9]+\\."# + two, #"192\\.168\\."# + two, #"169\\.254\\."# + two]
-            + (16 ... 31).map { #"172\\.\#($0)\\."# + two } + [#"\\[::1\\]"#, #"\\[f[cd][0-9a-f:]+\\]"#, #"\\[fe[89ab][0-9a-f:]+\\]"#]
-        let passed = near.flatMap { ["^[a-z]+://\($0)/", "^[a-z]+://\($0):[0-9]+/"] }
+        let passed = ([#"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"\\[::1\\]"#] + nearby).flatMap { ["^[a-z]+://\($0)/", "^[a-z]+://\($0):[0-9]+/"] }
         let lines = barred.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"block"}}"# }
             + passed.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"ignore-previous-rules"}}"# }
         return "[" + lines.joined(separator: ",\n") + "]"
     }
 
+    /// The local network by its numbers, as WebKit's rules have them.
+    private nonisolated static let nearby: [String] = {
+        let two = #"[0-9]+\\.[0-9]+"#
+        return [#"10\\.[0-9]+\\."# + two, #"192\\.168\\."# + two, #"169\\.254\\."# + two]
+            + (16 ... 31).map { #"172\\.\#($0)\\."# + two } + [#"\\[f[cd][0-9a-f:]+\\]"#, #"\\[fe[89ab][0-9a-f:]+\\]"#]
+    }()
+    #if TESTING
+    /// A host that counts as a device on the local network. The checks have none: they must not reach for one.
+    nonisolated(unsafe) static var device: (host: String, rule: String)?
+    #endif
+    /// Whether the host of an address is a device's on the local network (`NetSite.device`).
+    nonisolated static func device(_ url: URL) -> Bool {
+        guard ["http", "https", "ws", "wss"].contains(url.scheme?.lowercased() ?? ""), let host = url.host(percentEncoded: false) else { return false }
+        #if TESTING
+        if let device, device.host == host { return true }
+        #endif
+        return NetSite.device(NetSite.host(host))
+    }
+
     nonisolated static let identifier = "this-mac"
-    /// Whether a page or a part of one may load: from this Mac, or from no server at all.
-    nonisolated static func allows(_ url: URL) -> Bool {
+    /// Whether a page or a part of one may load: from this Mac, from a device on the local network with `near`, or from no server
+    /// at all.
+    nonisolated static func allows(_ url: URL, near: Bool = false) -> Bool {
         switch url.scheme?.lowercased() {
-        case "http", "https", "ws", "wss": BrowserTab.loopback(url.host(percentEncoded: false) ?? "")
+        case "http", "https", "ws", "wss": BrowserTab.loopback(url.host(percentEncoded: false) ?? "") || near && device(url)
         case "file", "about", "data", "blob", "javascript": true
         default: false
         }
     }
     /// The same for WebKit: everything is blocked but what follows. An address is matched up to the slash after its host
     /// and port, so that a name in front of an @ is no way past.
-    nonisolated static let rules: String = {
-        let hosts = [#"localhost"#, #"[a-z0-9._-]+\\.localhost"#, #"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"\\[::1\\]"#]
+    nonisolated static func rules(near: Bool) -> String {
+        var hosts = [#"localhost"#, #"[a-z0-9._-]+\\.localhost"#, #"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"\\[::1\\]"#]
+        if near { hosts += nearby + [#"[a-z0-9_-]+\\.local\\.?"#] }
+        #if TESTING
+        if near, let device { hosts.append(device.rule) }
+        #endif
         let passed = hosts.flatMap { ["^[a-z]+://\($0)/", "^[a-z]+://\($0):[0-9]+/"] } + ["^file:", "^about:", "^data:", "^blob:"]
         let lines = [#"{"trigger":{"url-filter":".*"},"action":{"type":"block"}}"#]
             + passed.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"ignore-previous-rules"}}"# }
             // A new window is refused by the tab, which can say so; what it would load is under the rules above.
             + [#"{"trigger":{"url-filter":".*","resource-type":["popup"]},"action":{"type":"ignore-previous-rules"}}"#]
         return "[" + lines.joined(separator: ",\n") + "]"
-    }()
+    }
 
     /// What the rules do not reach, by WebKit's own names for its features. All of them are on for other chats.
     nonisolated static let sealed: Set<String> = ["PeerConnectionEnabled", "ServiceWorkersEnabled", "SharedWorkerEnabled", "LinkPreconnect"]
@@ -133,7 +162,11 @@ import WebKit
 
     // MARK: Words
 
-    nonisolated static let reason = "Block Internet is on for this chat, so its browser opens only this Mac."
+    nonisolated static let reason = reason(near: false)
+    /// `near`: the local network is open beside it.
+    nonisolated static func reason(near: Bool) -> String { "Block Internet is on for this chat, so its browser opens only this Mac" + (near ? " and your network." : ".") }
+    /// For a device while the local network is off: the switch that would let it through.
+    nonisolated static let unreached = "Local Network is off for this chat, on its Network page."
     /// The same for a chat with sites blocked.
     nonisolated static func refused(_ url: URL, _ bar: Bar) -> String {
         let shown = BrowserHub.site(url)
@@ -148,35 +181,38 @@ import WebKit
     }
     nonisolated static let unshut = "No site is blocked for this chat any more."
     /// In the pane, when a page did not open.
-    nonisolated static func refused(_ url: URL) -> String { "\(BrowserHub.site(url)) did not open. " + reason }
+    nonisolated static func refused(_ url: URL, near: Bool = false) -> String { "\(BrowserHub.site(url)) did not open. " + (!near && device(url) ? unreached : reason(near: near)) }
     /// In the pane, when a page on this Mac asked for something elsewhere.
-    nonisolated static func withheld(_ url: URL) -> String {
-        "Block Internet is on for this chat, so this page can't load from \(BrowserHub.site(url))."
+    nonisolated static func withheld(_ url: URL, near: Bool = false) -> String {
+        (!near && device(url) ? "Local Network is off" : "Block Internet is on") + " for this chat, so this page can't load from \(BrowserHub.site(url))."
     }
     /// In the pane, when Block Internet was switched on with pages open that are not of this Mac.
-    nonisolated static func emptied(_ sites: [String]) -> String {
-        "\(BrowserSettings.listed(sites)) closed. " + reason
+    nonisolated static func emptied(_ sites: [String], near: Bool = false) -> String {
+        "\(BrowserSettings.listed(sites)) closed. " + reason(near: near)
     }
     /// For the agent, in `status` and the news.
-    nonisolated static let agent = "Block Internet is on for this chat: the browser opens and loads only this Mac (localhost, 127.0.0.1). "
-        + "Sites beyond it do not open, and the person is not asked."
+    nonisolated static func agent(near: Bool) -> String {
+        "\(blocks): the browser opens and loads only this Mac (localhost, 127.0.0.1)" + (near ? " and devices on the local network, by number or by their .local names. " : ". ")
+            + "Sites beyond \(near ? "them" : "it") do not open, and the person is not asked about those." + (near ? "" : " Local Network is off too.")
+    }
+    nonisolated static let blocks = "Block Internet is on for this chat"
 }
 
 // MARK: - The hub's part
 
 extension BrowserHub {
     /// Whether Block Internet keeps the address out of the chat's browser.
-    func barred(_ chat: UUID, _ url: URL) -> Bool { offline.contains(chat) ? !BrowserWall.allows(url) : bar(chat, url) != nil }
+    func barred(_ chat: UUID, _ url: URL) -> Bool { offline.contains(chat) ? !BrowserWall.allows(url, near: near.contains(chat)) : bar(chat, url) != nil }
     /// The same of the sites blocked for the chat.
     func bar(_ chat: UUID, _ url: URL) -> BrowserWall.Bar? { shut[chat].flatMap { BrowserWall.bar(url, $0) } }
     /// Which of the two keeps an address out, for the agent and for the pane.
     func barring(_ chat: UUID) -> Refusal.Reason { offline.contains(chat) ? .internet : .site }
     func barredWords(_ chat: UUID, _ url: URL) -> String {
         if !offline.contains(chat), let bar = bar(chat, url) { return BrowserWall.refused(url, bar) }
-        return BrowserWall.refused(url)
+        return BrowserWall.refused(url, near: near.contains(chat))
     }
     /// What holds the chat's pages. Nil when nothing does.
-    func wall(of chat: UUID) -> BrowserWall? { offline.contains(chat) ? wall : fences[chat] }
+    func wall(of chat: UUID) -> BrowserWall? { offline.contains(chat) ? near.contains(chat) ? wall.wider : wall : fences[chat] }
 
     /// The person blocked other sites for the chat. Its tabs keep to that from the next load on, and what is open from a site
     /// that is blocked now closes. With Block Internet on, nothing changes until that is off.
@@ -211,30 +247,65 @@ extension BrowserHub {
         for approval in questions[chat] ?? [] {
             if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .internet) }
         }
-        if let offer = offers[chat], !BrowserWall.allows(offer) { offers[chat] = nil }
+        if let offer = offers[chat], barred(chat, offer) { offers[chat] = nil }
         withheld.remove(chat)
         stopDownloads(chat)
         var gone: [String] = []
         for record in records(chat) {
-            record.tab.setWall(wall)
+            record.tab.setWall(wall(of: chat))
             guard let url = record.tab.enclose() else { continue }
             let site = Self.site(url)
             if !gone.contains(site) { gone.append(site) }
         }
-        if !gone.isEmpty { tabProblems[chat] = BrowserWall.emptied(gone) }
-        tell(chat, BrowserWall.agent + (gone.isEmpty ? "" : " \(BrowserSettings.listed(gone)) closed."), replacing: "Block Internet is off")
+        if !gone.isEmpty { tabProblems[chat] = BrowserWall.emptied(gone, near: near.contains(chat)) }
+        tell(chat, BrowserWall.agent(near: near.contains(chat)) + (gone.isEmpty ? "" : " \(BrowserSettings.listed(gone)) closed."), replacing: "Block Internet is off")
+    }
+    /// Local Network was switched beside Block Internet. The pages that are open stay, under the new rules from now on, but for one
+    /// of a device that is out of reach now.
+    func nearChanged(_ chat: UUID) {
+        let open = near.contains(chat)
+        for approval in questions[chat] ?? [] where barred(chat, approval.url) {
+            if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .internet) }
+        }
+        if let offer = offers[chat], barred(chat, offer) { offers[chat] = nil }
+        withheld.remove(chat)
+        stopDownloads(chat)
+        var gone: [String] = []
+        for record in records(chat) {
+            record.tab.setWall(wall(of: chat))
+            guard record.tab.url.map({ barred(chat, $0) }) == true, let url = record.tab.enclose() else {
+                Task { await record.tab.raiseWall() }
+                continue
+            }
+            let site = Self.site(url)
+            if !gone.contains(site) { gone.append(site) }
+        }
+        // What was said of a device or of what is reached is no longer so.
+        landed(chat)
+        if !gone.isEmpty { tabProblems[chat] = "\(BrowserSettings.listed(gone)) closed. " + BrowserWall.unreached }
+        tell(chat, BrowserWall.agent(near: open) + (gone.isEmpty ? "" : " \(BrowserSettings.listed(gone)) closed."), replacing: BrowserWall.blocks)
+    }
+    /// The next page is there: what the pane said of one that did not open, or of what an earlier one was missing, goes.
+    func landed(_ chat: UUID) {
+        guard let line = unopenedLines.removeValue(forKey: chat), tabProblems[chat] == line else { return }
+        tabProblems[chat] = nil
+    }
+    /// Says it in the pane until the next page is there.
+    func say(unopened line: String, _ chat: UUID) {
+        tabProblems[chat] = line
+        unopenedLines[chat] = line
     }
     /// Switched off again: from the next page on, the chat's tabs load what others do.
     func release(_ chat: UUID) {
         for record in records(chat) { record.tab.setWall(fences[chat]) }
-        if tabProblems[chat]?.contains("Block Internet is on") == true { tabProblems[chat] = nil }
+        if let line = tabProblems[chat], line.contains("Block Internet is on") || line.contains("Local Network is off") { tabProblems[chat] = nil }
         withheld.remove(chat)
-        tell(chat, "Block Internet is off for this chat: sites beyond this Mac can open again.", replacing: BrowserWall.agent)
+        tell(chat, "Block Internet is off for this chat: sites beyond this Mac can open again.", replacing: BrowserWall.blocks)
     }
     /// A page asked for something beyond this Mac. The pane says so once, since a page may ask for a hundred things;
     /// the console names each.
     func keptOut(_ record: Record, _ url: URL) {
         guard offline.contains(record.chat), tabProblems[record.chat] == nil, withheld.insert(record.chat).inserted else { return }
-        tabProblems[record.chat] = BrowserWall.withheld(url)
+        say(unopened: BrowserWall.withheld(url, near: near.contains(record.chat)), record.chat)
     }
 }

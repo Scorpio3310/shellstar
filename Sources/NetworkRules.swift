@@ -39,6 +39,15 @@ enum NetStop: String, Sendable, Codable {
 
 /// A site as the rules know it: by its name.
 enum NetSite {
+    /// Whether an address is a device's on the local network, as Local Network means it for commands and for the browser: a number
+    /// of such a network, or a name that is asked for there alone, such as `nas.local`. A name on the internet is none, wherever it leads.
+    static func device(_ host: Host) -> Bool {
+        switch host {
+        case .address(let number): NetAddress.near(number)
+        case .name(let name): name.hasSuffix(".local") && name.split(separator: ".").count == 2
+        case .odd: false
+        }
+    }
     /// A host as a program asks for it.
     enum Host: Equatable {
         case name(String)
@@ -272,10 +281,15 @@ extension NetworkHub {
 }
 
 extension OwnSwitches {
-    /// What the chat keeps of its rules: what closes. The local network open beside Block Internet is of this run alone.
+    /// What the chat keeps of its rules. The local network open beside Block Internet is in the files too, but counts from there
+    /// for nothing: only the person's own word does, which is in the Keychain (`PickerState.held`).
     mutating func ruled(_ rules: NetRules) {
         sites = rules.sites.isEmpty ? nil : rules.sites.sorted()
-        lan = rules.lan == false ? false : nil
+        lan = rules.lan
+    }
+    /// What of it the Keychain is to have: what is closed, and the local network where the person opened it.
+    var vouched: ProjectNetwork {
+        ProjectNetwork(blocked: blocked == true ? true : nil, lan: blocked == true && lan == true ? true : nil, sites: sites.map { $0.map { OwnSite(name: $0) } })
     }
     /// The rest of its list, which holds nothing: what is on, and what the project gave.
     var listed: ChatSites? {

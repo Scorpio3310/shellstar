@@ -321,8 +321,15 @@ extension Tests {
             let (said, rule) = try await ask(target, on, blocked: true)
             check(said == "none/403" && rule == .internet && log.reached.isEmpty && (target.hasPrefix("trick") || log.lookedUp.isEmpty), "and nothing else is, nor is its name looked up: \(target) (\(said), \(log.lookedUp))")
         }
-        let (closed, _) = try await ask("192.168.1.20:8080", NetRules(), blocked: true)
-        check(closed == "none/403", "With Block Internet alone it is not (\(closed))")
+        for target in ["192.168.1.20:8080", "nas.local:5000"] {
+            let (closed, rule) = try await ask(target, NetRules(), blocked: true)
+            check(closed == "none/403" && rule == .lan && log.lookedUp.isEmpty, "With Block Internet alone it is not, for the local network's sake: \(target) (\(closed))")
+        }
+        let told = try rulesNetwork(reports, log, port: server.port, addresses: addresses)
+        let (_, words) = try await netChat("/usr/bin/curl -s -m 20 http://192.168.1.20:8080/; /usr/bin/curl -s -m 20 http://shop.example/", environment: told.harnessEnvironment()) { told.begin(chat: chat, leader: $0) }
+        told.end()
+        check(words.contains("Local Network is off for this chat in Shellstar, so 192.168.1.20 was not reached. The person can switch it on, on the chat's Network page.")
+              && words.contains("Block Internet is on for this chat in Shellstar: only this Mac and the local model are reachable."), "and the program hears which switch it is: \(words)")
         // Off while the internet is open.
         let off = NetRules(lan: false)
         for target in ["192.168.1.20:80", "router.example:80", "half.example:80", "nas.local:80", "169.254.169.254:80", "0xc0a80114:80"] {

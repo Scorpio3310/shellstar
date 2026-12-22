@@ -95,8 +95,11 @@ extension PickerState {
         // The program runs, was to be kept, and is not: nothing more runs beside it.
         if let fence = chat.fence, fence.on, !fence.over, !fence.proves() { return .unproved("This chat’s own fence does not hold.") }
         if let kept = checkFence(of: chat) { return kept }
-        guard network.switches(of: chat.id).blocked || network.wanted(chat.id).blocked else { return .open }
-        do { return .inside([NetworkBlock.sandbox, "-p", try NetworkBlock.profile(sockets: [])]) } catch { return .unproved(error.localizedDescription) }
+        guard network.switches(of: chat.id).enclosed || network.wanted(chat.id).enclosed else { return .open }
+        do {
+            let held = try NetworkBlock.program(in: chat.folder)
+            return .inside(held.command, environment: held.environment)
+        } catch { return .unproved(error.localizedDescription) }
     }
     /// The same for Try Now, which has no chat: the project's own setting.
     private func checkFence(in folder: String) -> CheckFence {

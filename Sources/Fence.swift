@@ -200,6 +200,15 @@ enum Fence {
             }
         }
     }
+    /// Whether a file is one of the person's keys, or lies where they are kept. What the app itself keeps in its settings
+    /// folder for messages, pasted pictures and copies, is none.
+    static func isKey(_ path: String, home: String = Fence.home, account: String = Fence.account) -> Bool {
+        let path = real(path)
+        return Set([home, account]).contains { home in
+            let given = ["attachments", ChatCopies.name].map { real(home + "/.config/shellstar/" + $0) }
+            return !given.contains { within(path, $0) } && secrets.contains { within(path, real(home + "/" + $0)) }
+        }
+    }
     /// Whether a path is a folder or lies in it, as the disk compares them: letter case makes no difference.
     static func within(_ path: String, _ folder: String) -> Bool {
         let path = path.lowercased(), folder = folder.lowercased()
@@ -487,6 +496,8 @@ enum Fence {
             try [lit(folder), rx("^" + pattern(folder) + "/(hooks|browser)(/|$)"),
                  // The person's own instructions for this project, and for no other.
                  sub(folder + "/instructions/" + Recipe.digest(ProjectInstructions.owner(plan.project))),
+                 // And the copies of the files that the person added to messages of its chats.
+                 sub(folder + "/" + ChatCopies.place(plan.project)),
                  rx("^" + pattern(folder) + #"/((pi|omp)-(provider|chat)\.js|omp-(chat-)?config\.yml|claude-(kept-)?endpoint-settings\.json|(qwen|copilot|codex)-[a-z]+(-[0-9a-f]+)?\.json)$"#)]
         })
         say("deny file-write* \(no)", try held.map(sub))
@@ -520,6 +531,10 @@ enum Fence {
             say("allow network-outbound", ["(remote unix-socket (path-literal \"/private/var/run/mDNSResponder\"))"]
                 + (try [proj, cache].map { "(remote unix-socket \(try sub($0)))" }) + sockets)
         }
+        // The services and the other harnesses on this Mac that would run its commands outside.
+        lines += LocalServices.rules(plan.shut, tag: plan.run)
+        // The key of the editor's server lies among the harness's own files, which the fence leaves open.
+        lines.append(LocalServices.editor(tag: plan.run))
         lines.append("(deny mach-lookup \(no))")
         let offline = plan.offline || mine.offline
         say("allow mach-lookup", (services + (offline ? [] : [certificates]) + mine.mach).map { "(global-name \"\($0)\")" })
@@ -553,6 +568,10 @@ enum Fence {
         var harness: String
         var sockets: [String] = []
         var offline = false
+        /// The ports on this Mac it does not reach (`LocalServices.shut`).
+        var shut: [Int: LocalServices.Kind]? = nil
+        /// The run, by which macOS's log tells which chat asked for one of them.
+        var run: String? = nil
 
         static let variable = "SHELLSTAR_FENCE"
         /// A nonce is part of a file's name.
@@ -591,7 +610,8 @@ enum Fence {
         }
         let cache = cacheFolder(for: ask.project, harness: ask.harness, root: root), git = gitFencing(for: ask.project, home: home, account: account)
         let made = try start(FencePlan(project: ask.project, extra: ask.also, cache: cache.path, short: (short ?? (root == nil ? shortRoot : nil))?.path, tag: tag(ask.chat), harness: ask.harness, common: git.common,
-                                       worktree: git.worktree, sockets: ask.sockets, offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
+                                       worktree: git.worktree, sockets: ask.sockets, shut: ask.shut ?? LocalServices.shut(tool: ask.harness, home: home, environment: environment), run: ask.run,
+                                       offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
                                        path: (environment["PATH"] ?? "").split(separator: ":").map(String.init)))
         let outside = (root ?? cacheRoot).appendingPathComponent("outside")
         try fm.createDirectory(at: outside, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -840,15 +860,12 @@ enum Fence {
             return .failed("Can't start sandbox-exec, which Keep to This Folder needs. This Mac may no longer have it.")
         }
         if result.output.isEmpty { return .failed("sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
-        var found: [String: Bool] = [:]
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=")
-            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
-        }
+        let found = BenchSandbox.SelfTest.seen(result.output, timedOut: result.ending.timedOut)
         let wrong = [("write in the project", found["inside"], true), ("write in its cache", found["cache"], true),
                      ("write outside the folder", found["outside"], false), ("read a key", found["secret"], false)]
             .filter { $0.1 != $0.2 }
         guard wrong.isEmpty else {
+            if result.ending.timedOut, !wrong.contains(where: { $0.1 == true }) { return .failed("This Mac took too long to find out whether the fence holds. Try again in a moment.") }
             return .failed("The fence did not hold on this Mac: " + wrong.map { ($0.2 ? "could not " : "could ") + $0.0 }.joined(separator: ", ") + ".")
         }
         return .held
@@ -1118,6 +1135,9 @@ struct FencePlan: Equatable, Sendable {
     var worktree: String? = nil
     /// The app's own sockets the chat may talk to: the hooks' and the browser's.
     var sockets: [String] = []
+    /// The ports on this Mac it does not reach, whether the internet is open or not (`LocalServices.shut`).
+    var shut: [Int: LocalServices.Kind] = [:]
+    var run: String? = nil
     /// Block Internet on too: one profile holds both, as sandboxes don't nest.
     var offline = false
     var home: String = Fence.home

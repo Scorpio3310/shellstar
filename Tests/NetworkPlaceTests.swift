@@ -138,6 +138,14 @@ extension Tests {
         let (_, stranger) = try await netRun("/usr/bin/curl", ["-s", "-o", "/dev/null", "-w", "%{http_code}", "--data-binary", "socks5://127.0.0.1:9",
                                                                kept.address + ChatNetwork.upstreamPath])
         check(stranger == "403", "Only the chat's own programs are answered (\(stranger))")
+        // On a busy Mac a program may ask a while after it has connected. It is told no all the same.
+        guard let slow = Wire.connect("127.0.0.1", kept.port, patience: 5) else { return check(false, "The proxy takes a connection") }
+        try await Task.sleep(for: .milliseconds(900))
+        let asked = Wire.send(slow, Array("POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n".utf8), within: 2)
+        try await Task.sleep(for: .milliseconds(50))
+        let whole = Wire.send(slow, Array("body".utf8), within: 2), answer = Wire.receive(slow, patience: 5).map { String(decoding: $0.prefix(12), as: UTF8.self) }
+        Darwin.close(slow)
+        check(asked && whole && answer == "HTTP/1.1 403", "One that asks late is told so too: \(asked), \(whole), \(answer ?? "nothing")")
 
         let hub = NetworkHub()
         hub.apart(chat, "a SOCKS proxy")
@@ -261,8 +269,10 @@ extension Tests {
             let sockets = NetworkSockets(scanOnly: scanOnly, report: { reports.add($0) })
             let port = try BenchProxy.listen()
             close(port.fd)
-            let serve = "/usr/bin/perl -MIO::Socket::INET -e '$SIG{ALRM} = sub { exit 0 }; alarm 5; my $l = IO::Socket::INET->new(LocalAddr => \"127.0.0.1\", "
-                + "LocalPort => \(port.port), Listen => 9, ReuseAddr => 1) or die; my @kept; while (my $c = $l->accept) { push @kept, $c }' & "
+            // The server lives until its three visits have been told of, however slow the Mac is: of one that has ended nobody can
+            // say any more that it was visited.
+            let serve = "/usr/bin/perl -MIO::Socket::INET -e '$SIG{ALRM} = sub { exit 0 }; alarm 40; my $l = IO::Socket::INET->new(LocalAddr => \"127.0.0.1\", "
+                + "LocalPort => \(port.port), Listen => 9, ReuseAddr => 1) or die; my @kept; while (my $c = $l->accept) { push @kept, $c; last if @kept == 3 } alarm 4; sleep 9' & "
                 + "/bin/sleep 1; /usr/bin/curl -s --noproxy '*' -o /dev/null http://127.0.0.1:\(away.port)/; wait"
             async let run = netChat(serve, environment: ["PATH": "/usr/bin:/bin"], started: { network.begin(chat: chat, leader: $0); sockets.watch(network) })
             try await Task.sleep(for: .seconds(1))

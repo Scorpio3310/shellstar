@@ -12,11 +12,8 @@ struct FenceToggle: View {
     let on: Bool
     var body: some View {
         let why = state.unfenceable(chat)
-        Toggle(isOn: Binding(get: { on }, set: { state.switchFence(chat, on: $0) })) {
-            Text("Keep to This Folder")
-            Text(Self.note(why, on: on, folder: chat.name))
-        }
-        .disabled(why != nil)
+        MenuSwitch(title: "Keep to This Folder", note: Self.note(why, on: on, folder: chat.name),
+                   on: Binding(get: { on }, set: { state.switchFence(chat, on: $0) }), off: why != nil)
     }
     /// `why`: what speaks against switching it.
     static func note(_ why: String?, on: Bool, folder: String) -> String {

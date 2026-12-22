@@ -77,6 +77,27 @@ enum NetworkGateway {
         return true
     }
 
+    /// Whether a gateway of the harness is a service that launchd starts as the person signs in, by its file. Nothing in it is
+    /// read, and the app never writes one.
+    static func kept(_ tool: String, user: String = NSHomeDirectory()) -> Bool {
+        let start = ["hermes": "ai.hermes.gateway", "openclaw": "ai.openclaw."][tool]
+        return start.map { start in ((try? fm.contentsOfDirectory(atPath: user + "/Library/LaunchAgents")) ?? []).contains { $0.hasPrefix(start) && $0.hasSuffix(".plist") } } ?? false
+    }
+    /// Stops a harness's gateway with its own command, in the shell a chat starts in, and waits until none runs with the
+    /// internet. A gateway that launchd keeps is only stopped that way: ended, it would come back.
+    @concurrent static func stop(_ tool: String, setup: ChatSetup, patience: Duration = .seconds(12)) async -> Bool {
+        guard harnesses.contains(tool) else { return false }
+        let values = ChatEnvironment.make(setup.environment, version: setup.release)
+        _ = await BenchProcess.run([setup.shell.path] + setup.shell.arguments([tool, "gateway", "stop"]), environment: values,
+                                   directory: values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/", patience: .seconds(20))
+        let clock = ContinuousClock(), end = clock.now + patience
+        while await state(tool) == .open {
+            guard clock.now < end else { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return true
+    }
+
     // MARK: Oh My Pi
 
     /// Where the background program of a harness lives for the chats with Block Internet, and the variable that leads the
@@ -143,24 +164,45 @@ enum NetworkGateway {
         "\(Harness.named(tool).name) runs the commands of all its chats in one gateway, so this may be another chat’s."
     }
     /// The process that listens at a socket's path: 0 for one that is not known, nil when nobody does.
+    ///
+    /// macOS says "refused" of a socket whose queue is full too, as of one that nobody has: a busy gateway is there all the
+    /// same. So nobody is there only when it says so three times.
     static func listener(_ path: String) -> pid_t? {
+        for attempt in 0 ..< 3 {
+            if attempt > 0 { usleep(60_000) }
+            switch ask(path) {
+            case .listens(let pid): return pid
+            case .nobody: return nil
+            case .refused: continue
+            }
+        }
+        return nil
+    }
+    private enum Listener { case listens(pid_t), nobody, refused }
+    private static func ask(_ path: String) -> Listener {
         var address = sockaddr_un()
         let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return .nobody }
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
         let made = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard made >= 0 else { return 0 }
+        guard made >= 0 else { return .listens(0) }
         defer { Darwin.close(made) }
         let reached = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(made, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         // Nobody listens at a socket that is not there or that a program left as it ended. Any other answer is of one that is.
-        guard reached == 0 else { return errno == ENOENT || errno == ECONNREFUSED || errno == ENOTSOCK || errno == ENOTDIR ? nil : 0 }
+        if reached != 0 {
+            switch errno {
+            case ECONNREFUSED: return .refused
+            case ENOENT, ENOTSOCK, ENOTDIR: return .nobody
+            default: return .listens(0)
+            }
+        }
         var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size)
         // SOL_LOCAL and LOCAL_PEERPID, which Swift does not import.
-        return getsockopt(made, 0, 2, &pid, &size) == 0 && pid > 0 ? pid : 0
+        return .listens(getsockopt(made, 0, 2, &pid, &size) == 0 && pid > 0 ? pid : 0)
     }
 
     // MARK: OpenClaw
@@ -170,11 +212,13 @@ enum NetworkGateway {
     static func port(environment: [String: String], user: String) -> Int {
         func plain(_ value: Any?) -> Int? { (value as? Int ?? (value as? String).flatMap(Int.init)).flatMap { (1 ... 65535).contains($0) ? $0 : nil } }
         if let said = plain(environment["OPENCLAW_GATEWAY_PORT"]) { return said }
-        func named(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath } }
-        let folder = named("OPENCLAW_STATE_DIR") ?? (named("OPENCLAW_HOME") ?? user) + "/.openclaw"
-        let file = named("OPENCLAW_CONFIG_PATH") ?? folder + "/openclaw.json"
-        let settings = (try? Data(contentsOf: URL(fileURLWithPath: file))).flatMap { try? JSONSerialization.jsonObject(with: $0, options: .json5Allowed) }
+        let settings = (try? Data(contentsOf: URL(fileURLWithPath: settings(environment: environment, user: user)))).flatMap { try? JSONSerialization.jsonObject(with: $0, options: .json5Allowed) }
         return plain(((settings as? [String: Any])?["gateway"] as? [String: Any])?["port"]) ?? 18789
+    }
+    /// Where OpenClaw keeps its settings, and its gateway's key in them.
+    static func settings(environment: [String: String], user: String) -> String {
+        func named(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath } }
+        return named("OPENCLAW_CONFIG_PATH") ?? (named("OPENCLAW_STATE_DIR") ?? (named("OPENCLAW_HOME") ?? user) + "/.openclaw") + "/openclaw.json"
     }
     /// OpenClaw's gateway: whoever listens at its port on this Mac.
     static func openclaw(port: Int, table: [ProcessEntry] = ProcessTree.table()) -> State {

@@ -117,6 +117,7 @@ struct Launcher {
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
             FileMask.close()
             let app = NSApplication.shared
+            NetworkBook.vault = NetworkKeychain()
             let delegate = AppDelegate(forceWindow: args.first == "--window")
             app.delegate = delegate
             withExtendedLifetime(delegate) { app.run() }
@@ -145,6 +146,9 @@ struct Launcher {
             // conversation or an empty word for the newest, and the folder.
             case "--offline" where args.count == 4:
                 if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline") }
+            // The same for a new chat in a folder, whose project may have it so or have sites blocked.
+            case "--offline" where args.count == 2:
+                if NetworkBook.closes(args[1], store: store) { print("offline") }
             // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
             // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
             case "--fence" where args.count == 2:
@@ -361,6 +365,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.openSettings = { [weak self] in self?.showSettings() }
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
+        // From the start, also when nobody has looked at the benchmark's window yet.
+        state.ownDesk = OwnDesk(model: { [weak self] in self?.benchmark() }, show: { [weak self] in self?.showBenchmark(nil) })
         state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
         state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1, chat: $2) }
         state.quit = { [weak self] in self?.dismiss() }
@@ -408,6 +414,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if !TESTING
+        // Before any chat starts, so that none of its programs starts unseen.
+        ProcessKin.shared.start(before: state.store.leftRunning(), tell: { [store = state.store] left in try? store.record(leftRunning: left) })
         // The checks start the browser themselves, in folders of their own.
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-browser").path
         state.browsers.start(store: state.store, helper: fm.isExecutableFile(atPath: helper) ? helper : nil,
@@ -420,11 +428,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
         networkWatch = NetworkWatch.start(hub: state.network)
         networkHistory = HubNetworkHistory(hub: state.network)
-        // The copies kept for Undo: at the start and once a day, what is too old or too much goes.
+        // The copies kept for Undo, and those of files that went with messages: at the start and once a day, what is too old
+        // or too much goes.
         state.undoKeeper = .shared
-        Task(priority: .background) {
+        Task(priority: .background) { [state] in
             while !Task.isCancelled {
                 await UndoKeeper.shared.tidy()
+                await state.sweepCopies()
                 try? await Task.sleep(for: .seconds(24 * 60 * 60))
             }
         }
@@ -500,6 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.setActivationPolicy(.regular)
         // One window is all there is, so the tab commands have nothing to do.
         NSWindow.allowsAutomaticWindowTabbing = false
+        AsTyped.begin()
         let menus = MainMenu.make(target: self, action: #selector(run(_:)), recent: { [weak self] in self?.state })
         NSApp.mainMenu = menus.bar
         NSApp.servicesMenu = menus.services
@@ -722,12 +733,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return await OwnPlaces.find(tasks, store: own.root, projects: state.projects.map(\.path), app: app)
         }
         let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state, own: own)
-        // A turn kept from a chat is tried here, where a benchmark would check it.
-        state.ownDesk = OwnDesk(keep: { [weak model] in await model?.keep($0, stop: $1, say: $2) ?? .stopped }, count: { [weak model] in model?.listing.tasks.count ?? 0 },
-                                open: { [weak self, weak model] in
-                                    if let model, !model.coordinator.phase.busy { model.suiteChoice = .own }
-                                    self?.showBenchmark(nil)
-                                })
         var line = state.engine.line
         // The engine is read again at each start: the project shown, its port or its tool may have changed since.
         model.refresh = { [weak state, weak coordinator] in
@@ -853,13 +858,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSApp.terminate(nil)
         }
     }
-    /// What has to be over before the app may go. No process that a chat started outlives the app:
+    /// What has to be over before the app may go. No process that is still below a chat outlives the app:
     /// ending them takes two seconds at most. Then a change that is still being saved lands.
     private func settle() async {
         await state.terminals.closeAll()
         _ = await state.finished(within: grace)
         // A launch that was on its way when the app was asked to go has opened its chat meanwhile.
         await state.terminals.closeAll()
+        // What a chat had put into the background may run on: the app's next run names it.
+        await Task.detached { ProcessKin.shared.report(all: true) }.value
     }
     /// Whether the app may go: no chat is running in the window, or the person agrees to end them.
     private func agreed() -> Bool { state.quitQuestion.map(confirm) ?? true }

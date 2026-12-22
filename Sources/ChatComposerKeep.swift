@@ -88,6 +88,8 @@ struct KeptComposer: Codable, Equatable, Sendable {
         var image = false
         var name: String? = nil
         var element: Element? = nil
+        /// A copy of a project's file for a task of Run Later, for when its worktree has none (`ChatCopies.keep`).
+        var copy: String? = nil
     }
     struct Element: Codable, Equatable, Sendable {
         var line: String

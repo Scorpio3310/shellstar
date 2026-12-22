@@ -232,6 +232,15 @@ enum BenchSandbox {
         }
     }
 
+    /// What a harness fetches when it first needs it, put where a run's harness looks for it: a run's folders are new, and
+    /// it has no network, so it would do without what it has in a chat. For OpenCode that is ripgrep, the person's own from
+    /// its cache; one on the `PATH` a run finds by itself (see `OpenCodeSearch`). Whether there was one to take.
+    @discardableResult static func bring(_ tool: String, to cell: Cell, caches: URL = OpenCodeSearch.caches) -> Bool {
+        guard tool == "opencode" else { return true }
+        guard let program = OpenCodeSearch.own(caches: caches) else { return false }
+        return OpenCodeSearch.put(program, in: cell.home.appendingPathComponent("cache/opencode/bin"))
+    }
+
     /// After a run, before the app does anything with its folders: a run writes to its own folders, and could have put a
     /// link in the place of one. The app works outside the sandbox and would follow it, and the profile of the hidden
     /// tests, which run what the harness wrote, would open wherever it leads. A link there is taken away. False when the
@@ -250,12 +259,16 @@ enum BenchSandbox {
         }
     }
 
+    /// The person's own instructions that some harnesses read in the home folder whatever their variables say, and others
+    /// don't: Goose and Oh My Pi read this one. No run sees it, so that each harness is given the same words.
+    static let personal = [home + "/.agents/AGENTS.md"]
+
     /// The profile a harness runs under. It reads anything but the benchmark's other copies and the suites' hidden
     /// tests and solutions; it writes only to its copy, its temporary folder, its own home folders and `outside`, the
     /// files the engine's launcher writes for it; it opens no app, sends no Apple event, and reaches only the engine's
     /// port on this Mac. Without a port it reaches nothing.
     static func agentProfile(cell: Cell, port: Int?, hidden: [URL], outside: [String] = [], root: URL = BenchSandbox.root,
-                             with helpers: [String] = helpers) throws -> String {
+                             personal: [String] = personal, with helpers: [String] = helpers) throws -> String {
         let work = try quoted(real(cell.work.path)), temporary = try quoted(real(cell.temporary.path)), own = try quoted(real(cell.home.path))
         // A file that is not there yet is named by where it will be: its folder resolved, as the sandbox resolves it.
         let files = try outside.map { path in
@@ -282,6 +295,12 @@ enum BenchSandbox {
             "(deny file-read-data (regex #\"/BenchmarkSuites(/|$)\") (regex #\"/Benchmark/Suites(/|$)\"))",
             "(allow file-read-data (subpath " + work + ") (subpath " + temporary + ") (subpath " + own + ") (subpath "
                 + (try quoted(real(cell.repository.path))) + "))",
+        ]
+        // By the name a harness opens it with and by the file a link there leads to, which is what the sandbox sees.
+        let theirs = try Set(personal.flatMap { [real(URL(fileURLWithPath: $0).deletingLastPathComponent().path) + "/" + ($0 as NSString).lastPathComponent, real($0)] })
+            .sorted().map { "(literal " + (try quoted($0)) + ")" }
+        if !theirs.isEmpty { lines.append("(deny file-read* " + theirs.joined(separator: " ") + ")") }
+        lines += [
             // A run could otherwise have another app, or Terminal, do for it what the sandbox does not let it do.
             "(deny lsopen)",
             "(deny appleevent-send)",
@@ -448,6 +467,17 @@ enum BenchSandbox {
         /// Whether nothing was seen to go wrong, but not all of it was seen: neither a sandbox that holds nor one that
         /// does not. Nothing runs in it, and it is worth another try.
         var unknown: Bool { error == nil && !ok && !checks.isEmpty && !checks.contains { $0.actual != nil && !$0.ok } }
+        /// What a self-test's script saw, by the names of its lines: `loopback=1`. When its time was up its programs were ended,
+        /// and one that is ended writes the same 0 as one that the sandbox refused. So only a 1 counts then, and the rest is
+        /// not known.
+        static func seen(_ output: String, timedOut: Bool) -> [String: Bool] {
+            var found: [String: Bool] = [:]
+            for line in output.split(whereSeparator: \.isNewline) {
+                let parts = line.split(separator: "=")
+                if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
+            }
+            return timedOut ? found.filter(\.value) : found
+        }
         /// What went wrong, in a sentence. Empty when nothing did.
         var problem: String {
             if let error { return error }
@@ -532,11 +562,7 @@ enum BenchSandbox {
             return SelfTest(error: "Can't start sandbox-exec, which the benchmark needs.")
         }
         if result.output.isEmpty, !result.ending.timedOut { return SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
-        var found: [String: Bool] = [:]
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=")
-            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
-        }
+        let found = BenchSandbox.SelfTest.seen(result.output, timedOut: result.ending.timedOut)
         var checks = [Check(name: "write to its copy", expected: true, actual: found["copy"]),
                       Check(name: "write to its own settings folder", expected: true, actual: found["own"]),
                       Check(name: "write to the home folder", expected: false, actual: found["home"]),

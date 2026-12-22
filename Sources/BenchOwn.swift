@@ -163,9 +163,11 @@ struct BenchOwn: Sendable {
     let root: URL
     init(_ root: URL = BenchOwn.standard) { self.root = root }
 
-    /// `SHELLSTAR_OWN_TASKS` names another place, for the checks.
+    /// `SHELLSTAR_OWN_TASKS` names another place, for the checks. Their program has no bundle, and looks at nobody's tasks
+    /// without it either.
     static var standard: URL {
         if let path = env["SHELLSTAR_OWN_TASKS"], path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { return fm.temporaryDirectory.appendingPathComponent("shellstar-own-tasks-\(getpid())") }
         return homeURL.appendingPathComponent("Library/Application Support/Shellstar/Benchmark")
     }
     /// A task's folder, written in the same way whether it is there or not.
@@ -241,10 +243,13 @@ struct BenchOwn: Sendable {
 
     /// Makes a task out of the two pictures, beside the kept ones and not one of them yet: `keep` makes it one, and
     /// `drop` takes it away.
+    static func sound(_ draft: OwnDraft) throws(OwnFault) {
+        if draft.words.allSatisfy(\.isWhitespace) { throw .words }
+        if !draft.check.sound { throw .check }
+    }
     @concurrent func make(_ draft: OwnDraft, id: String = BenchOwn.identifier(), git: String? = Git.tool()) async throws -> OwnTask {
+        try Self.sound(draft)
         let words = draft.words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { throw OwnFault.words }
-        guard draft.check.sound else { throw OwnFault.check }
         guard Self.valid(id), draft.project.hasPrefix("/") else { throw OwnFault.broken("The project's folder is not known.") }
         try open()
         guard Self.room(root) > Self.free else { throw OwnFault.room }
@@ -819,7 +824,7 @@ enum OwnNote {
     /// The advice that stands: under six tasks only what went wrong with a run or the Mac, never a word that sets one
     /// harness or model against another.
     static func advice(_ advice: [BenchAdvice], for result: BenchResult) -> [BenchAdvice] {
-        compares(result) ? advice : advice.filter { [.crashes, .memory, .limits, .stale, .conditions, .mixed].contains($0.kind) }
+        compares(result) ? advice : advice.filter { [.crashes, .memory, .limits, .stale, .conditions, .mixed, .leftOut].contains($0.kind) }
     }
     /// Under the results: a task may suit the harness that solved it first. "3 of 4 tasks were kept from chats with Pi, 1
     /// from Codex. Such tasks may suit the harness they came from."

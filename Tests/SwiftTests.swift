@@ -166,6 +166,7 @@ struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
+        if !result, getenv("SHELLSTAR_TEST_ON") != nil { print("FAIL  \(label)"); return }
         guard result else { halt(label) }
         print("PASS  \(label)")
         ScreenGuard.passed(label)
@@ -240,6 +241,8 @@ struct Tests {
         writing: { _ in nil },
         // Nor does any harness's gateway.
         gateway: { _ in .none },
+        keptGateway: { _ in false },
+        stopGateway: { _, _ in false },
         // No settings of a harness's are read for the names of its MCP servers.
         toolServers: { _, _ in [] },
         // Every conversation was written down.
@@ -1072,16 +1075,26 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "scrolling" { try await chatScrolling(temp); return }
         // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
+        // Parts of it alone, and the browser's wall.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkwatch" { try await networkWatch(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkplaces" { try await networkPlaces(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkpage" { try await networkViews(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networksites" { try await networkSites(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserwall" { try await browserWall(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "checksetup" { try await checkSetup(temp); return }
         // SHELLSTAR_TEST_ONLY=context runs the checks of what fills a chat's context alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=kin runs the checks of whose a program is once its parent has gone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "kin" { try await processKin(temp); return }
         // SHELLSTAR_TEST_ONLY=filemask runs the checks of who may read what the app and its programs make.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "filemask" { try await fileMask(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
@@ -1142,10 +1155,12 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // SHELLSTAR_TEST_ONLY=revival runs the checks of Block Internet on every way a chat begins again, and of the gateways.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "revival" { try await networkRevival(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "rules" { try await networkAllow(temp); try await networkRules(temp); return }
         // SHELLSTAR_TEST_ONLY=benchsee runs the checks of what one sees of a benchmark's runs alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchsee" { try await benchSee(temp); return }
         // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchfit" { try await benchFit(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
         let store = Store(temp)
@@ -1960,6 +1975,7 @@ struct Tests {
         try await benchmark(temp)
         try await benchMatrix(temp)
         try await benchTrust(temp)
+        try await benchFit(temp)
         try await benchSee(temp)
         try await browser(temp)
         try await hooks(temp)
@@ -1979,6 +1995,7 @@ struct Tests {
         try await harnessLosses(temp)
         try await instructions(temp)
         try await fileMask(temp)
+        try await processKin(temp)
         try await security(temp)
         try harnessTables(temp)
         try await fence(temp)
@@ -5817,6 +5834,8 @@ extension Tests {
         """#)
         func open(_ folder: URL, _ model: String = large, _ mode: ChatMode = .new) throws -> OpenChat {
             let chat = terminals.open(try ChatLaunch.make(mode: mode, path: folder.path, model: model, setup: setup), mode: mode, model: model)
+            // As the window does with one it launches.
+            picker.network.set(chat.id, NetSwitches())
             chat.begin()
             return chat
         }
@@ -6648,6 +6667,17 @@ extension Tests {
         check(await until { screen(other).contains("it\\'s.txt") }, "The dropped paths arrive in the terminal")
         other.view.send(txt: "\n")
         check(await until { screen(other).contains(#"did:/tmp/My\ File\ \(1\).png /tmp/it\'s.txt"#) }, "They are typed as quoted paths with a space after each")
+        // One that is kept to its folder can't read the person's file: it gets a copy, and the window says so.
+        let desktop = root.appendingPathComponent("desktop"), aside = root.appendingPathComponent("aside").path, mode = other.chatMode
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        try Data("beans".utf8).write(to: desktop.appendingPathComponent("beans.txt"))
+        other.chatMode.keptTo = { KeptFiles(readable: [$0.folder], into: aside, tells: false, aside: true) }
+        check(other.drop([desktop.appendingPathComponent("beans.txt")]) && !FileManager.default.fileExists(atPath: other.folder + "/beans.txt"), "A file from elsewhere is taken in a chat that is kept to its folder")
+        check(await until { picker.notice == "beans.txt goes as a copy: the chat can't change your file." } && FileManager.default.fileExists(atPath: aside + "/beans.txt"),
+              "It goes as a copy that the chat can read: \(picker.notice)")
+        check(await until { screen(other).contains("beans.txt") }, "whose path is typed")
+        other.chatMode = mode
+        picker.notice = ""
 
         picker.show(other)
         picker.perform(.biggerText)
@@ -6992,7 +7022,9 @@ extension Tests {
         var windows: [NSWindow] = [], questions: [String] = [], answer = false
         delegate.front = { window, _ in windows.append(window) }
         delegate.confirm = { questions.append($0); return answer }
+        typedSwitches(true)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        check(typedChanges.isEmpty, "The app turns off what macOS changes in typed text, for all its fields: \(typedChanges)")
         // The window of the checks is never on a screen, so it has no room to make.
         desk.terminals.makeRoom = {}
         desk.terminals.effects = terminals.effects
@@ -8650,6 +8682,15 @@ extension Tests {
         check(await until(.seconds(5)) { state.sidebarInView.map { $0.upperBound - 1 } == lowRow - 1 },
               "And with less than a line of it there, it is out of view below")
 
+        // A worktree on show has no row: its project's stands chosen for it, and a click there brings the project's page.
+        state.openRecent(worktree.path)
+        try? await Task.sleep(for: .milliseconds(300))
+        framed.contentView?.layoutSubtreeIfNeeded()
+        let its = state.sidebarRows.firstIndex { $0.id == at("alpha") } ?? 0, stood = state.path == worktree.path && state.sidebarSelection == at("alpha")
+        list.selectRowIndexes([its], byExtendingSelection: false)
+        check(await until(.seconds(5)) { state.path == at("alpha") } && stood && state.terminals.shownID == nil && list.selectedRow == its,
+              "A click on a project's row brings its page while a worktree without a row is on show: \(state.path)")
+
         // The bell and New Chat stand over the sidebar, and while it is hidden at the start of the window's bar: one item, in view.
         func tops() -> [NSToolbarItem] { framed.toolbar?.items.filter { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false } ?? [] }
         func inBar() -> Bool {
@@ -8768,6 +8809,102 @@ extension Tests {
 }
 
 extension Tests {
+    /// Every sentence of the app's own that a chat's second line can say, in the sidebar as wide as it is at first: whole
+    /// beside a time, or if not, whole without it. Measured in the window's own list, on whichever macOS this runs.
+    static func sidebarSecondLines(_ temp: URL) async throws {
+        let dir = temp.appendingPathComponent("second-lines"), shop = dir.appendingPathComponent("coffee-store").path
+        try fm.createDirectory(atPath: shop, withIntermediateDirectories: true)
+        let state = PickerState(store: Store(dir.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        state.projects = [Project(path: shop, time: 1)]
+        state.terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let probe = OpenChat.still(folder: shop, model: large, phase: .running, title: "Probe", attention: true, call: ChatCall(headline: "Claude Code stopped", text: "x", stopped: true))
+        state.terminals.add(probe)
+        SidebarChatRow.room = 0
+        // The size of the list's rows is the Mac's own setting. At Medium, macOS's standard one, whatever this Mac has.
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(Color.gray))
+            .environment(\.sidebarRowSize, .medium), size: LauncherLayout.chat, appearance: nil)
+        defer { window.contentViewController = nil; window.close(); state.terminals.close(probe) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        check(await until(.seconds(5)) { SidebarChatRow.room > 0 }, "A chat that needs the person has a second line")
+        func rows(_ view: NSView) -> [NSTableView] { ((view as? NSTableView).map { [$0] } ?? []) + view.subviews.flatMap(rows) }
+        let style = window.contentView.flatMap { rows($0).first?.effectiveRowSizeStyle }, wide = SidebarChatRow.room
+        // In the narrowest window the sidebar is 8 points narrower on macOS 26, where it stands in from the window's edge.
+        window.setContentSize(LauncherLayout.minimum)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(400))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let narrow = SidebarChatRow.room, room: CGFloat
+        if #available(macOS 27, *) { room = min(wide, narrow) - 8 } else { room = min(wide, narrow) }
+        check(style == .medium && narrow > 130 && wide < SidebarRoom.sidebar.ideal, "At Medium its words and the time share \(wide) points, and \(narrow) in the narrowest window")
+
+        func width(_ words: String) -> CGFloat {
+            NSHostingView(rootView: Text(words).fontWeight(.regular).monospacedDigit().font(SidebarText.small(.medium)).fixedSize()).fittingSize.width
+        }
+        var said: [String] = []
+        // Stuck: a few times, and after a night.
+        for count in [3, 128] {
+            for (kind, command) in [(StuckFinding.Kind.failing, "npm run test:contrast"), (.failing, nil), (.editing, nil), (.repeating, nil), (.writing, nil)] as [(StuckFinding.Kind, String?)] {
+                said.append(StuckWords.line(StuckFinding(kind: kind, count: count, name: "Bash", command: command, subject: "s")))
+            }
+        }
+        func row(_ harness: String, _ call: ChatCall) -> String {
+            SidebarWords.ask(OpenChat.still(folder: shop, model: large, tool: harness, phase: .running, title: "Chat", attention: true, call: call.said(of: Harness.named(harness).name)))
+        }
+        for harness in Harness.known {
+            // Ended by itself, with each kind of code there is, and an update as well.
+            for update in [false, true] {
+                for code in [1, 255, 126, 127, OpenChat.unstarted, 128 + SIGKILL, 128 + SIGSEGV, 128 + SIGXCPU, 128 + 31, nil] as [Int32?] {
+                    guard let call = ChatStop.call(code: code, harness: harness.name, update: update) else { continue }
+                    said.append(row(harness.id, call))
+                }
+            }
+            // It calls for the person and says no more than that, and a sign-in, whose own words are long.
+            for kind in ["permission", "question", "auth", ""] { said.append(row(harness.id, ChatActivity.call(kind: kind, message: nil))) }
+            said.append(row(harness.id, .failed))
+            said.append(row(harness.id, .signIn("Not logged in · Please run /login")))
+        }
+        // A turn that ended in an error: the memory, the engine by its name, the model's limits.
+        let engines = [EngineKind.omlx, .ollama].map(\.name) + EndpointPreset.allCases.map(\.name)
+        let errors = [TurnError.memoryAborted, TurnError.memoryExceeded, TurnError.connection, TurnError.timedOut, "The model server answered with an error"]
+            + ([502, 400] as [Int]).compactMap { TurnError.describe("API Error: \($0) {}", status: $0) }
+        for engine in engines { said += errors.map { row("claude", ChatCall.stopped($0).on(engine)) } }
+        said += [ChatTurn.Stop.maxTokens, .refusal, .error("Prompt is too long")].map { row("claude", .stopped(ChatRunState.ending($0).1 ?? "")) }
+        // A limit says which one and when it is over.
+        let limits = [("You've hit your session limit · resets 3pm (Europe/Ljubljana)", "Session limit until 3pm"),
+                      ("You’ve reached your weekly limit · resets Dec 24 at 10am (Europe/Ljubljana)", "Weekly limit until Dec 24, 10am")]
+        check(limits.allSatisfy { row("claude", .stopped($0.0)) == $0.1 }, "A limit is said without the words before it and the time zone: \(limits.map { row("claude", .stopped($0.0)) })")
+        said.append(limits[0].1)
+        // A program that was not started: what kept it.
+        said += [("OpenCode", OpenCodeRules.unreadable.title), ("OpenCode", OpenCodeRules.shellUnreadable.title), ("Codex", Fence.problem(.open, harness: "codex", folder: shop).title),
+                 ("Codex", Fence.problem(.firstStart(""), harness: "codex", folder: shop).title), ("Goose", "Goose can’t open this conversation"), ("Pi", "Your shell didn’t start the chat"),
+                 ("Pi", "Chat view can’t follow it")].map { SidebarWords.refused($0.1, $0.0) }
+        // Run Later's tasks.
+        said += [1, 2, 128].map { "Later, " + LaterClock.ordinal($0) } + ["Later, next"]
+
+        let all = Set(said).map { (words: $0, width: width($0)) }.sorted { $0.width > $1.width }
+        let time = 12 + (["59 min", "23 h", "365 d"].map(width).max() ?? 0)
+        let cut = all.filter { $0.width > room }, alone = all.filter { $0.width > room - time }
+        print("SECOND LINES room \(wide), \(narrow) in the narrowest window, time \(time): " + all.map { "\($0.words) \(Int($0.width.rounded(.up)))" }.joined(separator: " | "))
+        check(all.count > 30 && said.contains("oMLX error (502)") && said.contains("oMLX refused (400)") && cut.isEmpty, "Whatever the app says itself in a second line is whole in a sidebar as wide as it is at first: \(cut.map(\.words))")
+        check(!alone.contains { words in ["Same", "Edits", "Later", "Waiting", "Has"].contains { words.words.hasPrefix($0) } },
+              "and what a chat that may be stuck or a task for later says is whole beside a time too: \(alone.map(\.words))")
+
+        // The time gives way where the words are whole without it, and stays beside those that are cut either way.
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func shown(_ words: String) -> [String] {
+            let line = NSWindow(contentRect: NSRect(x: 0, y: 0, width: room, height: 20), styleMask: .borderless, backing: .buffered, defer: false)
+            line.isReleasedWhenClosed = false
+            line.contentView = NSHostingView(rootView: SidebarAsk(words: words, since: Date(timeIntervalSinceNow: -59 * 60 - 10)).font(SidebarText.small(.medium)).frame(width: room))
+            line.contentView?.layoutSubtreeIfNeeded()
+            defer { line.close() }
+            return elements(line).map(\.text).filter { !$0.isEmpty }
+        }
+        let command = "Run swift test --filter SidebarCalls --parallel --configuration debug?"
+        let seen = [StuckWords.line(StuckFinding(kind: .failing, count: 5, name: "Bash", subject: "s")), limits[0].1, command].map(shown)
+        check(seen == [["Same error 5×", "59 min"], [limits[0].1], [command, "59 min"]], "The time gives way first: \(seen)")
+    }
+
     /// What the sidebar says of the chats that need the person: the words of a row, since when, the bell over the list and
     /// where it goes, the harness's name, the signs, and where New Chat begins one.
     static func sidebarCalls(_ temp: URL) async throws {
@@ -8775,7 +8912,10 @@ extension Tests {
         let shop = "/Users/you/Sites/coffee-store"
         let asked = [("approve Bash: npm install", "Run npm install?"), ("Run npm install", "Run npm install?"), ("approve shell: ls -la", "Run ls -la?"),
                      ("approve Edit: \(shop)/src/cart.ts", "Edit src/cart.ts?"), ("approve Write: /etc/hosts", "Write /etc/hosts?"),
-                     ("approve WebFetch: https://example.com", "Fetch https://example.com?"), ("approve mcp__notes__add: a: b", "Approve mcp__notes__add: a: b"),
+                     ("approve WebFetch: https://example.com", "Fetch example.com?"),
+                     ("approve Bash: cd \(shop) && npm test", "Run npm test?"), ("approve Bash: cd /tmp && ls", "Run cd /tmp && ls?"),
+                     ("approve Edit: \(shop)/src/components/checkout/CartLine.tsx", "Edit CartLine.tsx?"),
+                     ("approve Write: /etc/nginx/sites-enabled/shop.conf", "Write /etc/nginx/sites-enabled/shop.conf?"), ("approve mcp__notes__add: a: b", "Approve mcp__notes__add: a: b"),
                      ("approve Edit", "Approve Edit"), ("approve Bash: a very long comma…", "Run a very long comma…"), ("Start on the plan", "Start on the plan?")]
         let said = asked.map { SidebarWords.question($0.0, in: shop) }
         check(said == asked.map(\.1), "A permission reads as a question, with a file by its place in the project: \(said)")
@@ -8787,6 +8927,8 @@ extension Tests {
               && SidebarWords.ask(chat("c", "Claude Code asks for permission")) == "Asks for permission"
               && SidebarWords.ask(chat("d", "Claude Code stopped", "approve of nothing", stopped: true)) == "Approve of nothing",
               "Only a permission is turned into a question")
+
+        try await sidebarSecondLines(temp)
 
         // For how long: nothing in the first minute.
         check([0, 59, 60, 3_599, 3_600, 86_399, 86_400, 200_000].map { SidebarAge.words($0) } == [nil, nil, "1 min", "59 min", "1 h", "23 h", "1 d", "2 d"],

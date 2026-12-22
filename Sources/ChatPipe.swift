@@ -503,6 +503,14 @@ extension ChatLaunch {
             + "options, which its Chat view does not take: \(words)")
     }
 
+    /// The launcher's word before a sentence of the app's that the chat is to show as it starts (the script's `search_path`).
+    static let noteMark = "shellstar-note: "
+    static func note(_ line: String) -> ChatNote? {
+        guard line.hasPrefix(noteMark) else { return nil }
+        let text = line.dropFirst(noteMark.count).trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : ChatNote(level: .info, text: text)
+    }
+
     /// What the pipe of a chat waits for. Nil for a launch that `piped` did not make.
     var gate: ChatPipe.Gate? {
         guard let word = values[Self.readyVariable], !word.isEmpty else { return nil }
@@ -602,7 +610,10 @@ final class ChatPipeRun: Sendable {
             state.pass = launch.browserPass
             state.pipe = pipe
             // Within the lock, so that a run that ends meanwhile never leaves a proxy that counts as begun.
-            if let leader = pipe.leader { launch.network?.begin(chat: chat, leader: leader) }
+            if let leader = pipe.leader {
+                launch.network?.begin(chat: chat, leader: leader)
+                ProcessKin.shared.follow(leader, chat: chat, folder: launch.directory, mark: launch.network?.mark)
+            }
             return (false, before)
         }
         Task { [slow, waiting] in

@@ -1075,6 +1075,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "scrolling" { try await chatScrolling(temp); return }
         // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
@@ -5832,6 +5834,8 @@ extension Tests {
         """#)
         func open(_ folder: URL, _ model: String = large, _ mode: ChatMode = .new) throws -> OpenChat {
             let chat = terminals.open(try ChatLaunch.make(mode: mode, path: folder.path, model: model, setup: setup), mode: mode, model: model)
+            // As the window does with one it launches.
+            picker.network.set(chat.id, NetSwitches())
             chat.begin()
             return chat
         }

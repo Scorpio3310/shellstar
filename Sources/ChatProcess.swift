@@ -59,7 +59,7 @@ enum ChatEnvironment {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS", "SHELLSTAR_PIPE_READY",
-        "SHELLSTAR_MOVE_WORDS", Fence.Ask.variable, InstructionWiring.wordsVariable,
+        "SHELLSTAR_MOVE_WORDS", "SHELLSTAR_FIRST_MESSAGE", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
         "SHELLSTAR_BROWSER_PATH", BrowserWiring.qwenVariable,
@@ -157,10 +157,23 @@ struct ChatLaunch: Equatable, Sendable {
     /// The words for the harness of a chat that moved from the Chat view to its terminal, one a line: its mode and
     /// effort there (see `ChatSurface.terminalWords`). The launcher script puts them after its own.
     static let moveWordsVariable = "SHELLSTAR_MOVE_WORDS"
+    /// The first message of a new conversation that begins in a terminal: what stands before it (`Harness.first`) on the
+    /// first line, and the message as it was written after that. It is of this start alone, unlike `moveWords`.
+    static let firstVariable = "SHELLSTAR_FIRST_MESSAGE"
+    /// The longest one, in bytes. macOS gives a program 1 MB for its words and its environment together, and the message
+    /// passes through both.
+    static let longestFirst = 100_000
+    /// The variable's value. Nil for a harness that takes no message, and for one that can't be a word of a command.
+    static func first(_ message: String, for tool: String) -> String? {
+        let way = Harness.named(tool).first
+        guard !way.isEmpty, !message.isEmpty, message.utf8.count <= longestFirst, !message.unicodeScalars.contains("\0") else { return nil }
+        // Pi takes a word that begins with "@" for a file's name, whatever follows it, and stops when there is none.
+        return way + "\n" + (tool == "pi" && message.hasPrefix("@") ? " " : "") + message
+    }
 
     static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
                      engine: (any Engine)? = nil, switches: NetSwitches = NetSwitches(), words: [String] = [],
-                     fence: Fence.Word = .unsaid, terminal: Bool = false, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                     first: String? = nil, fence: Fence.Word = .unsaid, terminal: Bool = false, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         if fence == .unsaid, setup.kept(path) { throw Fence.Refused(errorDescription: "This chat was to be kept to its folder, and its start did not say so. Nothing was started.") }
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
@@ -187,6 +200,11 @@ struct ChatLaunch: Equatable, Sendable {
         }
         guard said.allSatisfy(printable) else { throw LauncherError.invalid }
         if !said.isEmpty { values[moveWordsVariable] = said.joined(separator: "\n") }
+        if let first {
+            // Not started without what the person wrote: it would be gone.
+            guard mode == .new, let value = Self.first(first, for: tool) else { throw LauncherError.invalid }
+            values[firstVariable] = value
+        }
         // The app's sockets stay within reach of a chat with Block Internet.
         let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
                                                   folder: path, home: values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path,
@@ -210,6 +228,7 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // After the hooks': OpenCode's inline configuration then has their plugin and the instructions.
         values.merge(setup.instructions(tool, path, values)) { $1 }
+        if tool == "opencode" { values.merge(OpenCodePackage.environment(folder: path, base: values)) { $1 } }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
         let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,

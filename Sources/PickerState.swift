@@ -2389,6 +2389,7 @@ final class PickerState {
             values["SHELLSTAR_EMBEDDED"] = nil
             let found = await services.version(command, values)
             if installedVersions[id] != found { installedVersions[id] = found }
+            if id == "opencode" { OpenCodePackage.note(found) }
         }
         let stamp = Int(now.timeIntervalSince1970)
         guard updateChecks, !harness.package.isEmpty, installedVersions[id] != nil,
@@ -2876,6 +2877,9 @@ final class PickerState {
         // Chat view, begins in its terminal.
         let surface = kind == .new && replacing == nil && words.isEmpty ? place(of: harness.id, option: optionHeld()) : .terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
+        // What is written on the page goes along to a terminal as a word of the start.
+        let first = surface == .terminal || chatPlace == .terminal ? draft?.conversation?.firstMessage : nil
+        if first != nil, let why = unsendable { notice = why; return }
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
         // The project's engine as it is now, which the launch script reads too. The selection may move while this waits.
         let runs = engine
@@ -2921,7 +2925,8 @@ final class PickerState {
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches, draft: draft)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
-                                   words: words, replacing: replacing, switches: switches, switched: switched)
+                                   words: words, first: first, replacing: replacing, switches: switches, switched: switched)
+                    if let first, let draft { wentToTerminal(first, from: draft, as: started) }
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
                     // What the person had switched for the conversation stays its own, off as well as on.
@@ -2944,7 +2949,9 @@ final class PickerState {
                     guard !asked.enclosed else { notice = asked.blocked ? Self.unblocked : Self.unruledTerminal; return }
                     // So is Keep to This Folder.
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
-                    try await handoff(args)
+                    let said = first.flatMap { ChatLaunch.first($0, for: harness.id) }
+                    try await handoff((said.map { [TerminalApp.firstMark, $0] } ?? []) + args)
+                    if let first, let draft { wentToTerminal(first, from: draft) }
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
                     leave()
@@ -3258,11 +3265,11 @@ final class PickerState {
     /// still runs there is ended first. `switches`: Block Internet and Quiet for the chat.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
-                      words: [String] = [], replacing: OpenChat?, switches: NetSwitches = NetSwitches(),
+                      words: [String] = [], first: String? = nil, replacing: OpenChat?, switches: NetSwitches = NetSwitches(),
                       switched: NetworkRestart? = nil) throws -> OpenChat {
         let kept = try fenceRun(in: path, tool: tool, session: session, chat: replacing, switches: switches)
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, engine: engine,
-                                         switches: switches, words: words, fence: kept.map { .kept($0.ask()) } ?? .off, terminal: true, setup: setup)
+                                         switches: switches, words: words, first: first, fence: kept.map { .kept($0.ask()) } ?? .off, terminal: true, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {
@@ -3663,6 +3670,7 @@ final class PickerState {
         case .continueChat: return usable && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
         case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
+        case .changeRuns: return selected != nil && chat == nil && screen == .projects && available(path)
         case .changeModel, .remove, .launchOptions: return selected != nil && chat == nil
         // The chats without a project have their place, first in the list.
         case .pin: return selected != nil && chat == nil && !LooseChats.is(path)
@@ -3738,6 +3746,7 @@ final class PickerState {
         case .runLater: show(.later)
         case .sendLater: if let chat = laterChat { runLater(chat) }
         case .changeModel: show(.models)
+        case .changeRuns: drafts.choosing = true
         case .launchOptions: show(.options)
         case .worktreeChat:
             // A chat's project may not have been looked at yet, so the repository's own files are asked here.
@@ -3859,6 +3868,9 @@ final class PickerState {
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
+        // The page's panel is open over its field, which may still have the keyboard.
+        if drafts.choosing, screen == .projects, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           runsKey(event.keyCode) { return true }
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
@@ -3951,7 +3963,7 @@ final class PickerState {
             else if laterTask != nil { show(.later) }
             else if !matches.isEmpty || search.isEmpty {
                 // Beside words in the page's field an empty chat is not what is meant: the keyboard goes to them.
-                if drafted(path), !opensInTerminal { drafts.focus = path } else { launch("new") }
+                if drafted(path), takesWords { drafts.focus = path } else { launch("new") }
             }
             return true
         default: break

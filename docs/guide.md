@@ -67,14 +67,14 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 A project is a folder you work in. Choose it in the sidebar, and its page begins with a question, "What should Claude Code do in shop?", and the field for the answer. Write your task and press Return: a chat opens with it.
 
 - **The field** is the composer of [the Chat view](#the-chat-view). It takes files, pictures, `@` for the project's files and `/` for commands, and it keeps what you wrote while you look at another project or quit.
-- **Harness, model and engine** stand in it by their names, such as `Claude Code · Qwen4-35B · oMLX`. Click them to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. The folder remembers your choice.
+- **Harness, model and engine** stand in it by their names, such as `Claude Code · Qwen4-35B · oMLX`. Click them, or press ⌥⌘K, to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. The folder remembers your choice.
 - **The mode** beside them says how far the harness may go without asking.
 - **The branch** says where the chat works: here, or **In a New Worktree…** (⌥⌘N), on a new branch in a folder of its own, so that two chats can change one project ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
 - **The line under the field** says how the chat would begin: that the model is loaded, that it loads first and for how long, that it runs in the cloud, or what is in the way, with the button that helps. A message sent while the engine is stopped starts it, and goes once it answers.
 - **Project Settings…**, at the end of that line, has what every chat of the project is given: [Instructions](#instructions), [Keep to This Folder](#keep-to-this-folder), [Network](#network), [Check After Each Turn](#check-after-each-turn) and [Launch Options](#launch-options).
 - **Chats**, under it, are the project's own: the open ones first, those that need you at the top, then the earlier ones of every harness, newest first. **Show All** (⇧⌘O) lists them all with a search. A project without any offers a few things to begin with instead.
 
-**New Chat** (⌘N, or Return with nothing written) opens an empty chat, which looks like the page. **Continue Last Chat** (⇧⌘N) goes on with the folder's newest one of the project's harness. When new chats open in a terminal, the field has **Open in Terminal**, and the first message is written there.
+**New Chat** (⌘N, or Return with nothing written) opens an empty chat, which looks like the page. **Continue Last Chat** (⇧⌘N) goes on with the folder's newest one of the project's harness. When new chats open in a terminal, the window's or Terminal's, what you write goes along: the harness starts with it as its first message, and files and pictures go as their paths. A message longer than 100,000 bytes stays in the field. OpenClaw's page has no field: its first message is written in its terminal.
 
 ### The sidebar
 
@@ -125,7 +125,7 @@ To ask something without choosing a folder, use **Just Chat** on the welcome scr
 
 ### Search Inside Chats
 
-The search over the sidebar finds projects and chats by their names. It can also find what was said. Type a few letters and choose **Turn On…** beside "Search inside chats too", or turn on **Settings › Chats › Search Inside Chats**. The app asks first, and then reads the chats of your projects, in every harness but OpenClaw, one at a time and never while a chat works. **In Chats** under the projects then lists the chats in which you or the model used those words, the best first, each with the line they are in. Return or a click opens the chat at that place with the find bar on the same words, so ⌘G goes on to the next one, and no harness starts until you send a message.
+The search over the sidebar finds projects and chats by their names. It can also find what was said. Type a few letters and choose **Turn On…** beside "Search inside chats too", or turn on **Settings › Chats › Search Inside Chats**. The app asks first, and then reads the chats of your projects, in every harness but OpenClaw, one at a time and never while a chat works. **In Chats** under the projects then lists the chats in which you or the model used those words, the best first, each with the line they are in. Return or a click opens the chat at that place with the find bar on the same words, so ⌘G goes on to the next one, and no harness starts until you send a message. A chat whose folder is gone can still be read there, and goes on once the folder is back.
 
 - All the words have to be there, in any order. The last one counts as far as you have typed it, so `coup` finds *coupon*. Upper and lower case and accents make no difference: `resitev` finds *rešitev*. Letters that are no accented form of another, such as *đ*, *ł* and *ß*, have to be typed as they are.
 - Chinese and Japanese are found by any characters that stand together. Korean and Thai are found from the beginning of a word, or of a run of letters without a space. Signs and emoji can't be searched for.
@@ -321,7 +321,7 @@ A list of tasks for the night. Shellstar works through it, one task after the ot
 | Continue the last chat | ⇧⌘N | C |
 | Resume an earlier chat | ⇧⌘O, or click a chat | R |
 | Change the model for the folder | ⌘K, or click the names in the field | M |
-| Change the harness or the engine for the folder | Click the names in the field | T |
+| Change the harness, the model or the engine for the folder | ⌥⌘K, or click the names in the field; the arrows and Return choose | T |
 | Put a new chat's first message on the list for the night | ⌥⌘Return, or hold **Send** | |
 | Extra arguments for the folder | **Project Settings…** on the project's page | |
 | What every agent should know about the folder | **Project Settings…** on the project's page | |

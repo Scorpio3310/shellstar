@@ -88,6 +88,8 @@ CLAUDE_PROVIDERS=(CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE
 STAND_IN=""; STAND_WRAP=(); STAND_SETS=()
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
 MOVE_WORDS=()
+# The first message of a new conversation, from the app: the last word the harness starts with.
+FIRST_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
 # and from a helper that says nothing of it, Claude Code is the one that is known.
 TOOL_IDS=(claude); TOOL_NAMES=("Claude Code"); TOOL_CONTS=(--continue); TOOL_RESS=(--resume); TOOL_HINTS=(-); TOOL_OPENS=(--resume)
@@ -795,6 +797,21 @@ move_words() {  # → MOVE_WORDS
     done <<< "$SHELLSTAR_MOVE_WORDS"
   fi
   unset SHELLSTAR_MOVE_WORDS
+}
+
+# The first message of a new conversation, as it was written on the project's page in the app: what stands before it on the
+# first line ("--", or an option that ends in "="), and the message after that, whatever is in it. It is one word, and "--"
+# or its option keeps it from being read as anything else. Also for a chat that opens in Terminal, whose command file says it.
+first_words() {  # MODE → FIRST_WORDS
+  local said=${SHELLSTAR_FIRST_MESSAGE:-} way
+  FIRST_WORDS=(); unset SHELLSTAR_FIRST_MESSAGE
+  [ "$1" = new ] && ((!PIPED)) && [[ $said == *$'\n'* ]] || return 0
+  way=${said%%$'\n'*}; said=${said#*$'\n'}
+  [ -n "$said" ] || return 0
+  case $way in
+    --) FIRST_WORDS=(-- "$said") ;;
+    --*=) FIRST_WORDS=("$way$said") ;;
+  esac
 }
 
 # The words that make the harness speak with the app over pipes, one a line, on the same terms as the browser's:
@@ -1875,6 +1892,9 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#INSTRUCTION_WORDS[@]})) && words+=("${INSTRUCTION_WORDS[@]}")
     ((${#MOVE_WORDS[@]})) && words+=("${MOVE_WORDS[@]}")
     ((${#POST_WORDS[@]})) && words+=("${POST_WORDS[@]}")
+    # Last, and only once: a chat started again from the menu here is another conversation.
+    ((${#FIRST_WORDS[@]})) && [ "$mode" = new ] && words+=("${FIRST_WORDS[@]}")
+    FIRST_WORDS=()
     # A chat on pipes: the harness's words for that go first, since Codex's app-server is a command of its own.
     if ((${#PIPE_WORDS[@]})); then
       if ((${#words[@]})); then words=("${PIPE_WORDS[@]}" "${words[@]}"); else words=("${PIPE_WORDS[@]}"); fi
@@ -2374,6 +2394,7 @@ main() {
   quiet_words
   instruction_words
   move_words
+  first_words "${2:-}"
   pipe_words
   browser_opener
   browser_path

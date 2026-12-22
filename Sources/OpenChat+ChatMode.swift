@@ -120,6 +120,10 @@ extension OpenChat {
             return self.chatMode.writing?(self, session)
         }
         controller.gate = chatMode.trust
+        controller.refusal = { [weak self] in
+            guard let self, let ask = self.chatMode.refusal else { return nil }
+            return await ask(self)
+        }
         controller.lost = { [weak self] loss in
             guard let self else { return }
             self.chatMode.lost?(self, loss)

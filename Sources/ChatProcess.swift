@@ -167,7 +167,8 @@ struct ChatLaunch: Equatable, Sendable {
         if !words.isEmpty { values[moveWordsVariable] = words.joined(separator: "\n") }
         let browsing = setup.browser(), hooking = setup.hooks()
         // The app's sockets stay within reach of a chat with Block Internet.
-        let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 })
+        let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
+                                                  home: values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path)
         var pass: HermesBrowser.Pass?
         if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.

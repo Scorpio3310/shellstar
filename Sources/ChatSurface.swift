@@ -151,6 +151,9 @@ struct ChatModeHost {
     /// Why the chat cannot open the conversation by this id: another chat or a program outside the app has it open (see
     /// `OpenChats.writing`). Nil when nobody else writes it, and until `OpenChats` lists the chat.
     var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?
+    /// Why the chat can't start its program as it is to, in words for the person: Block Internet does not hold on this Mac,
+    /// its model could not be reached, or its harness's gateway runs otherwise. Nil when it can. Asked at each start.
+    var refusal: (@MainActor (_ chat: OpenChat) async -> String?)?
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
     /// Nil asks nothing: the app sets it.
     var trust: ChatFolderGate?

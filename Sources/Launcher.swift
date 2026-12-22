@@ -134,6 +134,10 @@ struct Launcher {
         let store = Store()
         do {
             switch first {
+            // Whether an earlier chat is to be kept off the internet, which no chat in Terminal can be: the harness, the
+            // conversation or an empty word for the newest, and the folder.
+            case "--offline" where args.count == 4:
+                if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline") }
             // The harness, and the engine whose models are asked for: without one, that of new projects.
             case "--snapshot" where args.count == 2 || args.count == 3:
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }

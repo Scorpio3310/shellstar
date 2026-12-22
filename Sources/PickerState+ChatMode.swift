@@ -14,6 +14,10 @@ extension PickerState {
         }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.refusal = { [weak self] chat in
+            guard let self else { return nil }
+            return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
+        }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.resume = { [weak self] chat, id, words in
             // A chat closed while its program ended is not opened again.
@@ -75,7 +79,7 @@ extension PickerState {
     /// it knows a terminal's by its shell (see `ChatPipeRun`). The hooks then add only what a tool call was for, for the
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat) throws -> any ChatEngine {
-        let runs = chat.engine ?? engine, switches = network.switches(of: chat.id), setup = self.setup
+        let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
         let files = setup.hooks()?.files ?? store.file("hooks").path
         switch chat.tool {

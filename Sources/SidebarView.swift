@@ -93,15 +93,17 @@ struct SidebarList: View {
             }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
             // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
-            // under it.
+            // under it. It comes with the first row: until then the empty list has the button itself (`SidebarStart`).
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                HStack {
-                    Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
-                        .buttonStyle(.borderless).foregroundStyle(.secondary)
-                        .help("Open Folder (⌘O)")
-                    Spacer(minLength: 0)
+                if !groups.isEmpty || !state.filter.isEmpty {
+                    HStack {
+                        Button(Command.openFolder.title, systemImage: "plus.circle") { state.perform(.openFolder) }
+                            .buttonStyle(.borderless).foregroundStyle(.secondary)
+                            .help("Open Folder (⌘O)")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
             }
             // Rows that come, go or fold above the rows in view move them without a scroll: the list is measured again.
             .onChange(of: rows.map(\.id), initial: true) { _, ids in watch.listed(ids) }

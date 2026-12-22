@@ -87,6 +87,67 @@ extension Tests {
                 }
             }
         }))
+        try renderUnkept(state, suffix, folder: folder, draw: { try draw($0, $1) }, render: render)
+    }
+
+    /// What still runs from before the fence: the notice over the composer with one, two and many, the bar's line and the mode
+    /// without their lock, and the whole window in both views at 778 points.
+    private static func renderUnkept(_ state: PickerState, _ suffix: String, folder: String, draw: (String, AnyView) throws -> Void,
+                                     render: (AnyView, String, CGSize) throws -> Void) throws {
+        let terminals = state.terminals, now = Date()
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        func since(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
+        let server = NetStray(id: "1", name: "node server.js", port: 5180, since: since(14))
+        let some = [server, NetStray(id: "2", name: "sh watch.sh", since: since(9), reached: ["93.184.216.34:443"])]
+        let many = some + [NetStray(id: "3", name: "opencode serve", port: 4096, sharedBy: "OpenCode", since: since(125)), NetStray(id: "4", name: "python3 -m http.server", port: 8000, since: since(31)),
+                           NetStray(id: "5", name: "tail -f build.log", since: since(3)), NetStray(id: "6", name: "npm run watch", since: since(44)), NetStray(id: "7", name: "ssh -N -L 5432:db:5432 staging", unclear: true, since: since(200))]
+        func kept(_ chat: OpenChat) {
+            let run = FenceRun(project: folder, harness: chat.tool)
+            _ = run.ask()
+            chat.fence = ChatFence(run, leader: { 1 }, keeps: { _, _ in true })
+            chat.fence?.proves()
+        }
+        let engine = FakeChatEngine(harness: "claude")
+        let chat = OpenChat.still(folder: folder, model: state.modelID, tool: "claude", mode: .resume, phase: .running, title: "Find out why the total ignores WELCOME20", engine: state.engine)
+        chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+        let terminal = OpenChat.still(folder: folder, model: state.modelID, tool: "claude", phase: .running, title: "Tidy the checkout", engine: state.engine)
+        let conversation = ChatSessionController(harness: "claude", folder: folder, model: state.modelID, permission: .inFolder, session: chat.session) { _ in engine }
+        for one in [chat, terminal] { terminals.add(one); kept(one) }
+        chat.enterChat(conversation, resting: false)
+        conversation.keeping = state.keeping(chat)
+        func spin(_ done: () -> Bool) {
+            let end = Date().addingTimeInterval(5)
+            while !done(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        conversation.load(nil)
+        Task { try? await conversation.send("Find out why the total ignores WELCOME20 and fix it.") }
+        spin { conversation.status == .working }
+        Task {
+            await engine.say(.text(id: "text-1", "The discount is applied to the subtotal in euros, but the cart keeps prices in cents. I fixed it in `src/checkout/total.js`."))
+            await engine.say(.turnEnded(.endTurn, usage: nil))
+        }
+        spin { conversation.status == .idle && conversation.items.count >= 2 }
+        defer { for one in [chat, terminal] { state.network.unkept[one.id] = nil; one.fence = nil; terminals.close(one) }; state.network.strayStops = [:] }
+
+        let card = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
+        func notice(_ strays: [NetStray]) -> some View {
+            UnkeptNotice(state: state, chat: chat, strays: strays).environment(\.chatDocked, true)
+                .background(ChatColumn.card, in: card).clipShape(card).overlay(card.strokeBorder(ChatColumn.line))
+                .padding(16).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        try draw("unkept-one", AnyView(notice([server])))
+        state.network.strayStops = ["2": .stayed]
+        try draw("unkept-two", AnyView(notice(some)))
+        state.network.strayStops = [:]
+        try draw("unkept-many", AnyView(notice(many)))
+
+        let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())).environment(\.appearsActive, true))
+        let small = CGSize(width: 778, height: 560)
+        for (name, shown, strays) in [("window-kept", chat, []), ("window-unkept", chat, some), ("window-unkept-many", chat, many), ("window-unkept-terminal", terminal, some)] {
+            state.network.unkept[shown.id] = strays
+            state.show(shown)
+            try render(window, "Fence-" + name + "-" + suffix, small)
+        }
     }
 }
 

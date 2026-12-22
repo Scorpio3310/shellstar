@@ -8809,6 +8809,34 @@ extension Tests {
 }
 
 extension Tests {
+    /// Open Folder… under the list comes with the first project: the empty list has a button of its own for it.
+    static func sidebarFoot(_ temp: URL) async throws {
+        let dir = temp.appendingPathComponent("foot"), shop = dir.appendingPathComponent("coffee-store").path
+        try fm.createDirectory(atPath: shop, withIntermediateDirectories: true)
+        let state = PickerState(store: Store(dir.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(Color.gray)), size: LauncherLayout.chat, appearance: nil)
+        defer { window.contentViewController = nil; window.close() }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        /// The button at the sidebar's bottom left. A list that is not on screen does not name its rows' buttons.
+        func foot() -> Bool {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return elements(window).contains {
+                $0.role == "AXButton" && $0.text == Command.openFolder.title && $0.frame.maxX < window.frame.minX + SidebarRoom.sidebar.ideal
+                    && $0.frame.maxY < window.frame.minY + 60
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(400))
+        let bare = state.sidebar.isEmpty && !foot()
+        state.search = "coffee"
+        let searching = await until(.seconds(5)) { foot() }
+        state.search = ""
+        let again = await until(.seconds(5)) { !foot() }
+        state.projects = [Project(path: shop, time: 1)]
+        let first = await until(.seconds(5)) { foot() }
+        check(bare && again && searching && first, "Open Folder… is under the list from the first project on, and while a search finds none: \(bare), \(searching), \(again), \(first)")
+    }
+
     /// Every sentence of the app's own that a chat's second line can say, in the sidebar as wide as it is at first: whole
     /// beside a time, or if not, whole without it. Measured in the window's own list, on whichever macOS this runs.
     static func sidebarSecondLines(_ temp: URL) async throws {
@@ -8929,6 +8957,7 @@ extension Tests {
               "Only a permission is turned into a question")
 
         try await sidebarSecondLines(temp)
+        try await sidebarFoot(temp)
 
         // For how long: nothing in the first minute.
         check([0, 59, 60, 3_599, 3_600, 86_399, 86_400, 200_000].map { SidebarAge.words($0) } == [nil, nil, "1 min", "59 min", "1 h", "23 h", "1 d", "2 d"],

@@ -586,6 +586,7 @@ extension Tests {
         again.chatMode.engine = { _, start in back.start(start) }
         again.restore(kept)
         guard let row = again.chats.first else { check(false, "The chat is listed again"); return }
+        bench.picker.network.set(row.id, NetSwitches())
         check(row.surface == .terminal, "After a start it is listed in its terminal")
         _ = await row.switchToChat()
         check(held(row.conversation), "and has them again once it is in the Chat view")

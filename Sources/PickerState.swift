@@ -925,8 +925,10 @@ final class PickerState {
     /// What the watch over running chats has to say, as a notification beside those about chats. Nothing while the
     /// person looks at the window in the app in front, where the toolbar and the status bar say it already, and
     /// nothing with notifications switched off.
-    private func tell(_ trouble: ChatWatch.Trouble) async -> Bool {
+    func tell(_ trouble: ChatWatch.Trouble) async -> Bool {
         guard terminals.notifies, !terminals.effects.active() else { return false }
+        // Nobody waits for the tasks of Run Later: their list says in the morning what went wrong.
+        guard watched.contains(where: { !$0.unattended }) else { return false }
         switch trouble {
         case .server(let id):
             guard let asked = watchedEngines.first(where: { $0.identity == id }) else { return false }

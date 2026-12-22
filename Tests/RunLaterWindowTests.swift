@@ -73,6 +73,7 @@ extension Tests {
         terminals.close(new)
 
         // A task's chat, as the list sees it.
+        notices = []
         let chat = open(true), window = LaterWindowChat(picker, chat)
         check(terminals.shown !== chat && terminals.chats.contains { $0 === chat } && chat.unattended, "A task's chat is in the sidebar and not shown")
         check(chat.conversation?.permission == .inFolder, "It is in Don't Ask in This Folder: \(String(describing: chat.conversation?.permission))")
@@ -93,7 +94,9 @@ extension Tests {
         check(await until { window.sight().doing == .working } && !window.sight().person, "It works, and nobody wrote in it")
         await engine.say(.approval(id: "a1", ChatApproval(kind: .fetch, summary: "Fetch a page", options: [.once, .deny])))
         check(await until { window.sight().doing == .asking }, "A card that nobody has answered is a question: \(window.sight().doing)")
-        check(notices.isEmpty && !chat.attention, "It calls nobody in the night")
+        check(notices.isEmpty && !chat.attention, "It calls nobody in the night: \(notices.map(\.body))")
+        let told = await picker.tell(.server(picker.engine.identity))
+        check(!told && notices.isEmpty, "nor does an engine that goes away under it")
         await engine.say(.turnEnded(.endTurn, usage: nil))
         let ended = await until { if case .resting(let rest) = window.sight().doing { rest.turn != nil && rest.stop == .endTurn } else { false } }
         check(ended, "A turn that ended is at rest: \(window.sight().doing)")

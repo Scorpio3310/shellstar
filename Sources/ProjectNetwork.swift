@@ -93,6 +93,8 @@ struct NetworkKeychain: NetworkVault {
     /// What was said before the vault had answered, and what came of it without the vault.
     @ObservationIgnored private var pending: [(String, (inout ProjectNetwork) -> Void)] = []
     @ObservationIgnored private var early: [String: ProjectNetwork] = [:]
+    /// The vault refused to take a list. macOS may have asked the person, and would at each change, so it isn't tried again.
+    @ObservationIgnored private var refuses = false
     @ObservationIgnored private var writing: Task<Void, Never>?
 
     init(_ store: Store, vault: (any NetworkVault)? = NetworkBook.vault) {
@@ -193,12 +195,15 @@ struct NetworkKeychain: NetworkVault {
             await before?.value
             // The other projects' in the vault are to stay in it, so they are read first.
             await first?.value
-            guard let (sure, copy) = self.map({ ($0.sure, $0.copy) }) else { return }
+            guard let (sure, copy, refused) = self.map({ ($0.sure, $0.copy, $0.refuses) }) else { return }
             let (kept, filed) = await Task.detached {
-                (vault.map { $0.write(sure.isEmpty ? nil : Self.encode(sure)) } ?? true,
+                (refused || (vault.map { $0.write(sure.isEmpty ? nil : Self.encode(sure)) } ?? true),
                  (try? store.keep(networkSites: copy.isEmpty ? nil : Self.encode(copy))) != nil)
             }.value
-            if !kept { self?.trouble("The Keychain did not take this project’s network settings, so \(appName) asks about them after its next start.") }
+            if !kept {
+                self?.refuses = true
+                self?.trouble("The Keychain did not take this project’s network settings. They count until \(appName) quits.")
+            }
             else if !filed { self?.trouble("This project’s network settings could not be written to the settings folder.") }
         }
     }

@@ -188,15 +188,15 @@ struct NetPlace: Identifiable, Equatable {
     static let lanHelp = "Other computers, phones, printers and storage on your network, by number or by their .local names."
     /// The question before the first site is blocked, which starts the chat again.
     static func block(_ site: String, harness: String) -> (title: String, text: String) {
-        ("Block \(site) for this chat?", "\(site) is blocked for every program of this chat, with every name under it. " + limits + " " + costs(harness))
+        ("Block \(site) for this chat?", "Then \(site) is blocked for every program of this chat, with every name under it. " + limits + " " + costs(harness))
     }
     /// Under Block Internet: what being on or off means, or why it can't help.
-    static func block(on: Bool, wait: NetworkWait?, place: String?, allowed: Int, harness: String) -> String {
+    static func block(on: Bool, wait: NetworkWait?, place: String?, allowed: Int, lan: Bool = false, harness: String) -> String {
         // Open until then, and said so: nothing is called blocked before it is.
         if let wait { return on ? waits(wait) : wait.ends ? "Still open. Blocks when the reply ends." : "Still open. Blocks once the chat starts again." }
         if place != nil { return on ? "It holds the chat’s programs, but the model isn’t on this Mac." : "Can’t help here: the model isn’t on this Mac." }
         guard on else { return "Keeps the chat to this Mac and the model on it." }
-        let reach = allowed == 0 ? "Only this Mac and the model on it." : "Only this Mac, its model and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
+        let reach = allowed == 0 ? lan ? "Only this Mac, the model on it and your network." : "Only this Mac and the model on it." : "Only this Mac, its model and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
         return [reach, NetworkHub.blockGaps[harness]].compactMap { $0 }.joined(separator: " ")
     }
     /// Under Skip Statistics and Updates: that it is asked for, and what of it stays.
@@ -300,7 +300,7 @@ struct NetworkPage: View {
         let id = chat.id, runs = hub.switches(of: id), wanted = hub.wanted(id), wait = hub.waiting[id]
         return VStack(alignment: .leading, spacing: 0) {
             control("Block Internet",
-                    NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, harness: chat.tool),
+                    NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, lan: hub.lan(id) == true, harness: chat.tool),
                     help: NetworkWords.blockHelp, on: wanted.blocked, waits: wanted.blocked != runs.blocked, now: wanted.blocked ? "Block Now" : "Now") {
                 hub.change(id, blocked: $0, quiet: wanted.quiet)
             }

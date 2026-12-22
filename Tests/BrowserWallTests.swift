@@ -150,9 +150,16 @@ extension Tests {
         guard let front = hub.groups[id]?.frontRecord ?? hub.records(id).first, let second = hub.newTab(chat) else { return check(false, "Two tabs") }
         _ = await hub.navigate(second, to: open + "/other")
         _ = hub.news(id)
+        // A site that the agent would have to ask for, open already.
+        hub.judge = { url, _ in url.host() == "free.localhost" ? .ask : .allow }
+        defer { hub.judge = nil }
+        hub.handBack(id)
         hub.shut = [id: ["shut.localhost"]]
         check(hub.tabProblems[id] == "\(site) closed: blocked for this chat, on its Network page." && hub.news(id).contains { $0.hasPrefix("Blocked for this chat") && $0.hasSuffix("\(site) closed.") }, "Blocked now, its page closes, and both are told: \(hub.tabProblems[id] ?? "nothing")")
         check(await until { front.tab.url == nil && second.tab.url == URL(string: open + "/other") && !second.tab.loading }, "and the other stays: \(String(describing: front.tab.url)) \(String(describing: second.tab.url))")
+        check(hub.questions[id]?.isEmpty != false, "and nobody is asked again about a page that was open: \(hub.questions[id] ?? [])")
+        hub.judge = nil
+        hub.takeOver(id)
         try await Task.sleep(for: .milliseconds(500))
         outside.heard.withLock { $0 = [] }
         try await Task.sleep(for: .milliseconds(600))

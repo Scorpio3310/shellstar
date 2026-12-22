@@ -222,7 +222,7 @@ struct NetworkSheet: View {
             }
             if known.doubted { SitesDoubt { book.settle(path, trust: $0) } }
             VStack(alignment: .leading, spacing: 0) {
-                NetworkSwitch(title: "Block Internet", line: blocked ? "New chats reach only this Mac and the model on it." : "New chats can use the internet.", help: NetworkWords.blockHelp, on: blocked) { on in
+                NetworkSwitch(title: "Block Internet", line: blocked ? known.network.lan == true ? "New chats reach only this Mac, the model on it and your network." : "New chats reach only this Mac and the model on it." : "New chats can use the internet.", help: NetworkWords.blockHelp, on: blocked) { on in
                     book.save(path) { $0.blocked = on == state.network.newChat.blocked ? nil : on }
                 }
                 Divider().padding(.leading, 12)

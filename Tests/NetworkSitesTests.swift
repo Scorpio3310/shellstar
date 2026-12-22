@@ -91,6 +91,7 @@ extension Tests {
               "What doesn't hold for every program yet is said")
         check(held(one, enclosed: true, holds: true)?.hasPrefix("While a site is blocked, ssh") == true && held(ChatSites(), enclosed: true, holds: true)?.contains("until this chat starts again") == true
               && held(ChatSites(), enclosed: false, holds: true) == nil && held(one, enclosed: true, holds: true, blocked: true) == nil && held(one, enclosed: false, holds: false, over: true) == nil, "and what no longer works, as long as it doesn't")
+        check(NetworkWords.block(on: true, wait: nil, place: nil, allowed: 0, lan: true, harness: "claude") == "Only this Mac, the model on it and your network.", "Block Internet says so where the local network is open")
         let words = [NetworkWords.costs("Claude Code"), NetworkWords.block("youtube.com", harness: "Claude Code").text, NetworkWords.lan(on: true, blocked: true), NetworkWords.doubt.text, NetworkWords.lanHelp,
                      NetworkSheet.costs("claude"), NetworkSheet.costs("codex"), NetworkSheet.costs("hermes")]
         check(words.allSatisfy { !$0.lowercased().contains("proxy") && !$0.contains("allow") }, "In words for people who don't know what a proxy is, and nothing of allowing")
@@ -156,6 +157,11 @@ extension Tests {
         var trouble: [String] = []
         locked.trouble = { trouble.append($0) }
         locked.save(shop) { $0.set("a.example", on: false) }
+        await locked.settled()
+        locked.save(shop) { $0.set("c.example", on: false) }
+        await locked.settled()
+        check(closed.now.writes == 1 && locked.of(shop).network.off.contains("c.example"), "A Keychain that refused a list isn't asked at each change: \(closed.now.writes)")
+        locked.save(shop) { $0.remove("c.example") }
         await locked.settled()
         check(trouble.count == 1 && trouble[0].hasPrefix("The Keychain did not take") && !trouble[0].contains("a.example") && locked.of(shop).network.off == ["youtube.com", "a.example"], "What it doesn't take is said, without the list: \(trouble)")
 

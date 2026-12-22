@@ -194,6 +194,8 @@ extension BrowserHub {
             // What the seal switches off is off from a page's start on, so with the first site each page begins anew.
             let begins = record.tab.wall == nil && !sites.isEmpty
             record.tab.setWall(fences[chat])
+            // It was open: nobody is asked about it a second time.
+            if begins, let url = record.tab.url, Self.web(url), !barred(chat, url) { record.visit = Self.site(url) }
             guard begins || record.tab.url.map({ barred(chat, $0) }) == true, let url = record.tab.enclose() else { continue }
             let site = Self.site(url)
             if !gone.contains(site) { gone.append(site) }

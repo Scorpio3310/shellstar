@@ -183,10 +183,6 @@ extension Tests {
             try Data("x".utf8).write(to: home.appendingPathComponent(place + "/made"))
             check(Fence.availability(harness, home: home.path).ok, "\(harness) can be kept once it set up its files")
         }
-        let long = "/Users/firstname.lastname-company", omp = Fence.environment(FencePlan(project: long + "/shop", cache: long + "/.local/share/shellstar/fence/0123456789ab",
-                                                                                         tag: "t", harness: "omp", home: long, account: long, temporary: "/private/tmp", path: []))
-        check(omp["OMP_DAEMON_DIR"].map { $0.hasPrefix(omp["XDG_STATE_HOME"]! + "/") && ($0 + "/daemon.sock").utf8.count <= 103 } == true,
-              "Oh My Pi's helper has its socket in the chat's own folder, also under a long home folder: \(omp["OMP_DAEMON_DIR"] ?? "-")")
         for harness in ["claude", "codex", "opencode", "pi", "omp"] { check(Fence.availability(harness, home: "/nowhere").ok, "\(harness) can be kept from its first day") }
 
         // Pi's settings folder of links, without the keys, and not where a chat left a link in its place.

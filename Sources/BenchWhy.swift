@@ -17,6 +17,7 @@ enum BenchWhy {
         let cut = BenchStats.cutOff(run)
         if cut.is { return BenchStats.cutOff(cut.tokens) + (nothing ? ", before it changed anything." : ".") }
         if BenchStats.unread(run) { return "It wrote a tool call that nobody could read, and the engine broke it off." }
+        if run.error?.hasPrefix(BenchStats.brokenOff) == true { return "The engine broke off its reply" + (nothing ? ", before it changed anything." : ".") }
         if run.outcome == .crashed { return "The harness ended by itself." }
         if run.limit != nil { return "Used up its turns" + (nothing ? ", with nothing changed." : ".") }
         if run.verdict.tampered != nil { return "Its tests were tampered with, so none of them counted." }
@@ -25,6 +26,7 @@ enum BenchWhy {
             let read = run.steps.count { $0.kind == .read }
             return read > 0 ? "Read \(count(read, "file")) and changed nothing." : "Changed nothing."
         }
+        if run.verdict.timedOut { return "The hidden tests ran out of time on what it left." }
         let target = run.verdict.group("target"), broke = run.regression ?? 0
         guard let tests = run.verdict.tests, let total = run.verdict.total, total > 0 else {
             // One of the person's own tasks has their check, which says no score. Anything else says what is wrong with it.
@@ -46,6 +48,8 @@ enum BenchWhy {
 
     /// What it could have known, or said wrongly: beside the sentence. Nil where there is nothing to add.
     static func beside(_ run: BenchRun) -> String? {
+        // Why the engine did, in its own words.
+        if let error = run.error, error.hasPrefix(BenchStats.brokenOff), !BenchStats.unread(run) { return "It said: " + BenchFormat.sentence(String(error.dropFirst(BenchStats.brokenOff.count))) }
         guard run.outcome == .failed, !BenchStats.cutOff(run).is, run.diff?.files != 0, let use = run.testUse, use.aimsRed != true else { return nil }
         if use.doneWhileRed { return "It said it was done while the project's own tests failed." }
         if use.runs == 0 { return "It never ran the project's own tests." }

@@ -1525,6 +1525,14 @@ extension Tests {
             let shown = ChatToolWords.command(call, harness: "opencode").map { ChatToolWords.shown($0, of: call) }
             check(approval.kind == .execute && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
                   "acp: what OpenCode 2 asks about is on the card: \(approval.summary) | \(shown ?? "-") | \(call?.title ?? "-")")
+            // A program goes on after a no and ends as done: its row says that it was denied all the same.
+            if let id = chat.pendingApproval?.id, want.0 == ChatApprovalWords.program, let call = lines.last?.firstMatch(of: /call_fake[0-9]+/) {
+                try await engine.respond(to: id, with: .deny)
+                program.say(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","#
+                            + #""toolCallId":"\#(call.0)","status":"completed","locations":[],"content":[{"type":"content","content":{"type":"text","text":"noted: hello"}}]}}}"#)
+                let last = await watch.wait { $0.acpCalls.last?.status == .failed }.acpCalls.last
+                check(last?.denied == true, "acp: a program the person refused reads Denied: \(last.map { "\($0.status) \($0.denied)" } ?? "-")")
+            }
             await engine.stop()
         }
     }
@@ -1649,6 +1657,23 @@ extension Tests {
             check(["mcp", "plugin", "permission", "agent"].allSatisfy { made[member: $0] == sent[member: $0] } && made.count == sent.count
                   && again[OpenCodeRules.ownVariable] == nil, "acp: a configuration the shell left be is the app's as it was: \(again[variable] ?? "-")")
         } else { check(false, "acp: a configuration the shell left be still starts") }
+
+        // Version 1's agent has a server on 127.0.0.1, which runs a command for any program that asks: it gets a password that
+        // is new for each start, whatever the shell files say, on every engine and in the environment alone.
+        let named = try shell("export OPENCODE_SERVER_PASSWORD=theirs\n")
+        let direct = (0 ..< 2).compactMap { _ -> String? in
+            guard case .become(_, let words, let values) = OpenCodeRules.guarding([omlx, "launch", "opencode", "--model", "m1", "--", "acp"], environment: named, folder: folder.path),
+                  let word = values["OPENCODE_SERVER_PASSWORD"], !words.contains(where: { $0.contains(word) }) else { return nil }
+            return word
+        }
+        var routed: String?
+        if case .become(_, let words, let values) = await EngineRun.step(["launch", "opencode", "--model", "m1", "--", "acp"], engine: engine, store: store,
+                                                                         environment: named, here: folder.path) {
+            routed = values["OPENCODE_SERVER_PASSWORD"].flatMap { word in words.contains { $0.contains(word) } ? nil : word }
+        }
+        let words = direct + [routed].compactMap { $0 }
+        check(words.count == 3 && Set(words).count == 3 && words.allSatisfy { $0.count == 64 && $0.allSatisfy(\.isHexDigit) },
+              "acp: OpenCode's own server gets a password that is new for each start: \(words.map(\.count))")
 
         // One the app cannot read, set by a shell file: nothing starts, and the app is told on the agent's output.
         let broken = try shell("export OPENCODE_CONFIG_CONTENT='{ broken'\n")

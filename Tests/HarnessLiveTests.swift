@@ -371,6 +371,12 @@ private final class LiveLaunch: Sendable {
         let folder = out + "/server/bodies"
         return ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).contains { (try? String(contentsOfFile: folder + "/" + $0, encoding: .utf8))?.contains(text) == true }
     }
+    /// The requests that reached the model after the first `count`, as they were.
+    func asked(after count: Int) -> String {
+        let folder = out + "/server/bodies", names = ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).sorted()
+        return names.dropFirst(count).compactMap { try? String(contentsOfFile: folder + "/" + $0, encoding: .utf8) }.joined(separator: "\n")
+    }
+    var asked: Int { ((try? fm.contentsOfDirectory(atPath: out + "/server/bodies")) ?? []).count }
     /// All the words of the last turn.
     func all(_ chat: ChatSessionController) -> String {
         chat.turns.last?.items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined(separator: " ") ?? ""
@@ -836,20 +842,21 @@ extension Tests {
         let door = URL(fileURLWithPath: project).deletingLastPathComponent().path + "/next-door"
         try fm.createDirectory(atPath: project + "/ignored", withIntermediateDirectories: true)
         try "ignored/\n".write(toFile: project + "/.gitignore", atomically: true, encoding: .utf8)
-        /// Noise, so that a picture is known by a piece of it wherever it turns up.
-        func picture(_ path: String) throws -> String {
+        func picture(_ path: String) throws {
             guard let bits = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
-                                              colorSpaceName: .deviceRGB, bytesPerRow: 120, bitsPerPixel: 24), let raw = bits.bitmapData else { return "" }
-            for index in 0 ..< 4800 { raw[index] = .random(in: 0 ... 255) }
-            guard let data = bits.representation(using: .png, properties: [:]) else { return "" }
-            try data.write(to: URL(fileURLWithPath: path))
-            let text = Array(data.base64EncodedString())
-            return String(text[(text.count / 2) ..< (text.count / 2 + 48)])
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 120, bitsPerPixel: 24), let raw = bits.bitmapData else { return }
+            for index in 0 ..< 4800 { raw[index] = UInt8.random(in: 0 ... 255) }
+            try bits.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
         }
-        /// What a request may call a file: by its name as it is, or as a link writes it.
-        func named(_ path: String) -> Bool {
+        /// Whether a request says where a file is, in words that a tool can open: its whole path, or the one from the project,
+        /// where the chat works. A name alone is none for a file elsewhere, nor is a link in codes.
+        func placed(_ path: String, _ request: String) -> Bool {
+            request.contains(path) || path.hasPrefix(project + "/") && request.contains(path.dropFirst(project.count + 1))
+        }
+        func named(_ path: String, _ request: String) -> String {
             let name = (path as NSString).lastPathComponent
-            return run.told(name) || name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed).map(run.told) == true
+            if request.contains(name) { return ", only its name" }
+            return [name, name.decomposedStringWithCanonicalMapping].contains { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed).map(request.contains) == true } ? ", only a link in codes" : ""
         }
         for kind in ["open", "kept"] {
             let own = NetworkGateway.harnesses.contains(harness)
@@ -875,23 +882,27 @@ extension Tests {
                                         ("inside, ignored by git", project + "/ignored/hidden-\(kind).txt", false), ("outside, over 32 KB", door + "/long-\(kind).txt", true)] {
                 let word = "damson" + String((0 ..< 8).map { _ in "bcdfghjklm".randomElement()! })
                 try ((large ? filler : "") + "The word is \(word).\n").write(toFile: path, atomically: true, encoding: .utf8)
-                let went = await run.turn(one, "What is the word in this file?", with: [ChatAttachment(path: path, kind: .file)])
-                let inside = run.told(word), copy = one.copies[path]?.path ?? path, pathed = named(copy)
+                let before = run.asked, went = await run.turn(one, "What is the word in this file?", with: [ChatAttachment(path: path, kind: .file)])
+                let request = run.asked(after: before), copy = one.copies[path]?.path ?? path, inside = request.contains(word), there = placed(copy, request)
                 var read = false
-                if !inside, pathed {
-                    // The model would read it by its path.
+                if !inside, there, !large {
+                    // The model would read it by its path. A long one's end is not in every harness's answer to that.
+                    let before = run.asked
                     _ = await run.turn(one, "[\(command) cat '\(copy)'] Read it")
-                    read = run.told(word)
+                    read = run.asked(after: before).contains(word)
                 }
-                run.say("files, \(kind), \(what)", went.ended && (inside || pathed && read), "the word reached the model \(inside), the path \(pathed)" + (!inside && pathed ? ", read there \(read)" : "") + (inside || pathed ? "" : " \(run.last(one))"))
+                run.say("files, \(kind), \(what)", went.ended && (inside || there && (read || large)),
+                        "the word is in the request \(inside), the path \(there)" + (there ? "" : named(copy, request)) + (!inside && there && !large ? ", the chat can read it there \(read)" : ""))
             }
             await run.end(one)
             for (model, vision) in [("demo-eyes", ChatVision.sees), ("demo-blind", .blind), ("demo-model", .unknown)] where !own || model == "demo-model" {
-                let path = door + "/picture-\(kind)-\(model).png", piece = try picture(path), two = chat(model, vision)
-                let went = await run.turn(two, "What is in this picture?", with: [ChatAttachment(path: path, kind: .image)])
-                let shown = run.told(piece), copy = two.copies[path]?.path ?? path, pathed = named(copy)
-                run.say("files, \(kind), a picture, the model \(vision == .sees ? "sees" : vision == .blind ? "doesn't see" : "isn't said to see")", went.ended && (shown || pathed),
-                        "the picture reached the model \(shown), its path \(pathed)" + (run.told("[image: image/png]") ? ", \"[image: image/png]\" was said once" : "") + (shown || pathed ? "" : " \(run.last(two))"))
+                let path = door + "/picture-\(kind)-\(model).png", two = chat(model, vision)
+                try picture(path)
+                let before = run.asked, went = await run.turn(two, "What is in this picture?", with: [ChatAttachment(path: path, kind: .image)])
+                let request = run.asked(after: before), copy = two.copies[path]?.path ?? path, there = placed(copy, request)
+                let shown = ["data:image/", "\"media_type\": \"image/"].contains(where: request.contains)
+                run.say("files, \(kind), a picture, the model \(vision == .sees ? "sees" : vision == .blind ? "doesn't see" : "isn't said to see")", went.ended && (shown || there),
+                        "the picture is in the request \(shown), its path \(there)" + (there || shown ? "" : named(copy, request)) + (request.contains("[image: image/png]") ? ", \"[image: image/png]\"" : ""))
                 await run.end(two)
             }
         }

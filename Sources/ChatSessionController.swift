@@ -35,6 +35,8 @@ final class ChatSessionController {
         /// How a turn ended that was held back until the project's check was over, with what the check's loop came to where
         /// that says more than the turn's own end (`ChatChecker.call`).
         case checked(ChatActivity, reason: String?, ChatCall?)
+        /// The check passed when the person ran it again: what was told of its failure is over.
+        case mended
         /// Tokens and a tool call's end, as a harness's hooks report them, with the model's context window where known.
         case report(HookReport, window: Int?)
         /// It has gone. An error says why, when it went by itself.
@@ -433,6 +435,7 @@ final class ChatSessionController {
             if took[new] == nil, let time = took[old] { took[new] = time }
         }
         for (old, new) in places where old != new { meter.figures[new] = meter.figures[new] ?? meter.figures[old] }
+        checker?.renamed(places)
         for turn in turns {
             guard let began = turn.began, seen[turn.id] == nil else { continue }
             seen[turn.id] = began
@@ -486,6 +489,11 @@ final class ChatSessionController {
                 }
             }
             carryCalls(from: old, into: &turn, others: others)
+            // What the person committed and merged is the app's line, and in nobody's records.
+            for item in old.items {
+                guard case .notice(let note) = item.content, note.git != nil, !others.contains(item.id), !turn.items.contains(where: { $0.id == item.id }) else { continue }
+                turn.items.append(item)
+            }
             if turn.began == nil { turn.began = old.began; turn.ended = old.ended }
             if let before = asking(old)?.id, let now = asking(turn)?.id { places[before] = now }
             turns[index] = turn
@@ -734,6 +742,7 @@ final class ChatSessionController {
         do { try await send(text) } catch { return false }
         return true
     }
+    func checkPassed() { heard(.mended) }
     /// The end of a turn that waited for its check is told now.
     func checkSettled(_ end: CheckLoop.End?) {
         guard let said = heldBack else { return }

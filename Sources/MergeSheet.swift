@@ -127,6 +127,8 @@ struct MergeSheet: View {
     @Bindable var model: MergeModel
     var commit: () -> Void = {}
     var remove: () -> Void = {}
+    /// The project's check in the folder that was merged into, once it was asked for.
+    @State private var check: CheckEditor?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -172,15 +174,19 @@ struct MergeSheet: View {
             .font(.callout).padding(.horizontal, 10).padding(.vertical, 8)
         case .stuck(let words): GitStateRow(tone: model.problem == nil ? .plain : .bad, text: words)
         case .done(let tried, let before):
-            GitStateRow(tone: .good, text: "Merged into \(GitPath.shown(tried.target)), which was at \(before) before.") {
-                if let run = model.chat.runCheck {
-                    Button("Run Check") {
-                        run(tried.into.folder)
-                        dismiss()
+            VStack(alignment: .leading, spacing: 0) {
+                GitStateRow(tone: .good, text: "Merged into \(GitPath.shown(tried.target)), which was at \(before) before.") {
+                    if let run = model.chat.runCheck {
+                        if check?.trying == true { Button("Stop") { check?.stopTrying() } } else { Button("Run Check") { check = run(tried.into.folder) } }
                     }
+                    Button("Remove Worktree…", action: remove)
                 }
-                Button("Remove Worktree…", action: remove)
+                if let check, check.asking != nil || check.result != nil {
+                    Divider().padding(.leading, 10)
+                    CheckAnswer(editor: check).padding(.horizontal, 10).padding(.vertical, 8)
+                }
             }
+            .onDisappear { check?.close() }
         case .tried(let tried), .merging(let tried): finding(tried)
         }
     }

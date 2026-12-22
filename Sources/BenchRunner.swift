@@ -720,9 +720,9 @@ struct BenchRunner: Sendable {
     /// still, after. A problem before the start is thrown.
     /// `tests` are the task's `testCommands`, which mark a run of the visible tests in its steps.
     /// `budget` is the run's limit of requests for a model's reply, which the proxy keeps for every harness alike; nil
-    /// for none, as for a warm-up. A harness that goes on past it is ended `grace` seconds after the first refusal.
+    /// for none, as for a warm-up. `rules`: more of the sandbox, for a task that needs it (`BenchSandbox.swift`). A harness that goes on past it is ended `grace` seconds after the first refusal.
     @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
-                             turns: Int, budget: Int? = nil, limit: Duration, tests: [String] = [], stop: @escaping @Sendable () -> Bool,
+                             turns: Int, budget: Int? = nil, limit: Duration, tests: [String] = [], rules: [String] = [], stop: @escaping @Sendable () -> Bool,
                              live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
         guard let launch = engine.launch(harness.id, model) else { throw Problem("\(engine.name) can't start \(harness.name).") }
         let outside = engine.outside(harness.id)
@@ -732,7 +732,7 @@ struct BenchRunner: Sendable {
         try BenchSandbox.makeFolders(folders)
         BenchSandbox.bring(harness.id, to: folders)
         try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) },
-                                      outside: outside.files, root: root)
+                                      outside: outside.files, root: root, with: BenchSandbox.helpers + rules)
             .write(to: folders.profile, atomically: true, encoding: .utf8)
         var values = agentEnvironment(folders)
         values.merge(outside.environment) { $1 }
@@ -911,7 +911,7 @@ struct BenchRunner: Sendable {
             execution = cell.harness == .oracle ? try await oracle(task: cell.task, folders: folders, limit: limit)
                 : try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
                                     turns: cell.task.maxTurns, budget: cell.task.maxTurns, limit: limit, tests: cell.task.testCommands ?? [],
-                                    stop: stop, live: live)
+                                    rules: cell.task.verify.exit == true ? BenchSandbox.swift(cell.task.repository) : [], stop: stop, live: live)
         } catch {
             record.error = error.localizedDescription
             return record

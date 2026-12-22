@@ -445,7 +445,7 @@ struct ChatBlockView: View {
             ChatChangesCard(state: state, conversation: conversation, turn: turn, files: files, busy: conversation.busy)
         case .check(let turn):
             if let checker = conversation.checker, let run = checker.runs[turn] {
-                ChatCheckCard(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), actions: conversation.checkActions(turn, state))
+                ChatCheckCard(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), sends: checker.sends, actions: conversation.checkActions(turn, state))
             }
         case .planned(let item, let text):
             ChatPlannedCard(state: state, conversation: conversation, id: item.id, text: text)

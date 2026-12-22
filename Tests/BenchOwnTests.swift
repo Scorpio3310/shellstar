@@ -117,6 +117,23 @@ extension Tests {
         check(try ProjectNeeds.take(".build", from: project.path, to: copy.path).isEmpty && fm.fileExists(atPath: copy.path + "/.build/checkouts/z/.git/config"), "Swift's build folder keeps its repositories")
         check(((try? fm.contentsOfDirectory(atPath: copy.path + "/.build")) ?? []).sorted() == ["checkouts", "workspace-state.json"], "and nothing that was built, which names the folder it was built in")
         check(await ProjectNeeds.size(of: ".build", in: project.path) == 3, "and its size is that of what goes along")
+        // A checkout has its history in another folder, which SwiftPM names by its whole path.
+        let swift = try files(root.appendingPathComponent("needs/swift"), [".build/debug/a.o": "built here", ".build/workspace-state.json": "{}"]), dep = try files(root.appendingPathComponent("needs/dep"), ["a.swift": "x\n"])
+        for words in [["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]] { try await git(words, in: dep) }
+        try fm.createDirectory(at: swift.appendingPathComponent(".build/checkouts"), withIntermediateDirectories: true)
+        check(await ProjectNeeds.find(in: swift.path, git: nil).isEmpty, "A package that fetched nothing has nothing to take along")
+        try await git(["clone", "-q", "--bare", dep.path, swift.path + "/.build/repositories/dep-1"], in: swift)
+        try await git(["clone", "-q", "--shared", swift.path + "/.build/repositories/dep-1", swift.path + "/.build/checkouts/dep"], in: swift)
+        try fm.createSymbolicLink(atPath: swift.path + "/.build/checkouts/link", withDestinationPath: dep.path)
+        let moved = try files(root.appendingPathComponent("needs/moved")), last = root.appendingPathComponent("needs/last")
+        check(await ProjectNeeds.find(in: swift.path, git: nil) == [".build"], "One that did has")
+        try ProjectNeeds.take(".build", from: swift.path, to: moved.path)
+        try fm.moveItem(at: swift, to: root.appendingPathComponent("needs/swift-away"))
+        try await git(["cat-file", "-e", "HEAD:a.swift"], in: moved.appendingPathComponent(".build/checkouts/dep"))
+        try ProjectNeeds.clone(moved.path, to: last.path)
+        try fm.moveItem(at: moved, to: root.appendingPathComponent("needs/moved-away"))
+        try await git(["cat-file", "-e", "HEAD:a.swift"], in: last.appendingPathComponent(".build/checkouts/dep"))
+        check(!fm.fileExists(atPath: dep.path + "/.git/objects/info/alternates"), "git reads it where the old place is gone, also in a copy of the copy, and nothing was written through a link")
         for name in ["node_modules", "Pods", "src", "../shop", ".venv"] {
             check((try? ProjectNeeds.take(name, from: project.path, to: copy.path)) == nil, "Not taken: \(name)")
         }
@@ -505,6 +522,31 @@ extension Tests {
         check(resumed.undo.changed(now) == 1 && KeepTurn(resumed, turn: now)?.earlier == false && KeepTurn(resumed, turn: now)?.words(.chat) == "Long ago\n\nNow", "So a task of it can begin only before this message")
         await resumed.end()
 
+        // Swift's package manager saves by way of a folder of macOS's. Only its own, and only for a package of Swift's.
+        let place = try files(base.appendingPathComponent("temporary/TemporaryItems")), cell = BenchSandbox.Cell(run: "swift", task: "t", harness: "pi", repeat: 1, root: base)
+        try fm.createDirectory(at: cell.verify, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
+        let package = try files(base.appendingPathComponent("package"), ["Package.swift": "x"]), top = place.deletingLastPathComponent().path
+        let rules = BenchSandbox.swift(package, temporary: top)
+        check(rules.count == 1 && BenchSandbox.swift(project, temporary: top).isEmpty && BenchSandbox.swift(package, temporary: "").isEmpty, "A project of another kind has no such rule")
+        let narrow = try BenchSandbox.verifyProfile(cell: cell) + rules.joined(separator: "\n"), asks = """
+            mkdir '\(place.path)/NSIRD_swift-build_Ab1' && echo x > '\(place.path)/NSIRD_swift-build_Ab1/map' && echo save=1 || echo save=0
+            mkdir '\(place.path)/NSIRD_TextEdit_Ab1' 2>/dev/null && echo other=1 || echo other=0
+            echo x 2>/dev/null > '\(place.path)/x' && echo beside=1 || echo beside=0
+            echo x 2>/dev/null > '\(top)/NSIRD_swift-build_Ab1' && echo above=1 || echo above=0
+            """
+        let answers = await BenchProcess.run([BenchSandbox.sandbox, "-p", narrow, "/bin/sh", "-c", asks], environment: ["PATH": "/usr/bin:/bin"], directory: cell.verify.path)
+        check(answers?.output == "save=1\nother=0\nbeside=0\nabove=0\n", "Swift saves there, and nothing else is opened: \(answers?.output ?? "") \(answers?.errors ?? "")")
+
+        // A refusal is no end: what was filled in is still there.
+        let refusing = kept.editor(title: "Mend a", check: ProjectCheck(command: command), desk: OwnDesk(keep: { _, _, _ in .refused(OwnRefusal("Not kept: the benchmark is busy", "x")) }))
+        refusing.title = "My own name"
+        refusing.words = "My own words"
+        refusing.tryAndKeep()
+        check(await until(.seconds(120)) { if case .refused = refusing.phase { true } else { false } }, "Refused")
+        refusing.back()
+        check(refusing.phase == .asking && refusing.title == "My own name" && refusing.choice?.words == "My own words", "Back to the form as it was")
+
         // One whose pictures are gone is refused, and nothing is made.
         let none = alone.editor(title: "x", check: ProjectCheck(command: command), desk: desk)
         none.tryAndKeep()
@@ -551,6 +593,7 @@ extension Tests {
         let alone = await picker.ownDesk.keep(draft(world.project, world.pictures), CheckStop()) { _ in }
         check({ if case .kept = alone { true } else { false } }() && picker.ownDesk.count() == 1 && fresh.benchmarkWindow == nil && BenchOwn.standard.path.hasPrefix(fm.temporaryDirectory.path),
               "Tried and kept, with no window: \(alone)")
+        check(BenchFormat.tasks(1) == "1 task" && BenchFormat.tasks(4) == "4 tasks", "One is one")
         let without = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core], state: picker)
         check(without.ownSuite == nil && without.all.map(\.id) == ["core"] && without.choice(for: ownResult(4)) == without.defaultChoice, "A window that was given none has no such choice")
 
@@ -562,6 +605,9 @@ extension Tests {
         check(model.listing.tasks.count == 2 && model.detail(.own).hasPrefix("2 tasks · about ") && model.blocker.isEmpty && model.plan?.suite.id == "own" && model.plan?.suite.tasks.map(\.id) == ["own-1", "own-2"],
               "The window has them when it is shown again: \(model.detail(.own)) \(model.blocker)")
         check(model.harnesses.count > 1 && model.weak == OwnNote.text(2) && model.power.isEmpty && model.cautions.contains(OwnNote.text(2)), "It says that two tasks compare nobody: \(model.weak)")
+        model.selection = .result("x")
+        OwnDesk(model: { model }, show: {}).open()
+        check(model.suiteChoice == .own && model.selection == .new && model.revealing, "Open Benchmark goes to them")
         check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == core.tasks.first { $0.id == "py-paginate" }?.title
               && BenchGrid.name("nobody-knows", model.tasks) == "nobody-knows", "In a result they have the names that the person gave them: \(["own-1", "own-9", "py-paginate", "nobody-knows"].map { BenchGrid.name($0, model.tasks) })")
 

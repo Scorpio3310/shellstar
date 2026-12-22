@@ -6,9 +6,10 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
     // In the order they come. The first two always show: with a folder that waits for the person's trust nothing starts,
     // and the edit of an earlier message is what the composer itself holds, begun by the person.
     case folder, edit
-    /// Hooks that wait for trust; a chat that goes in circles; failures of the project's check that go back by themselves,
-    /// and how that ended; a context that is nearly full; a line to know of; and that turns can't be undone in this folder.
-    case hooks, stuck, check, context, note, undo
+    /// A chat that goes in circles; failures of the project's check that go back by themselves, with their Stop, and how that
+    /// ended; hooks that wait for trust and don't run until then; a context that is nearly full; a line to know of; and that
+    /// turns can't be undone in this folder.
+    case stuck, check, hooks, context, note, undo
 
     /// What the conversation is at, as far as its notices go.
     enum Moment: Equatable, Sendable {

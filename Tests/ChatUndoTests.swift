@@ -83,6 +83,11 @@ extension Tests {
         var ask = ChatUndoAsk(id: "t", said: [], plan: UndoPlan(turn: undoTurn([], began: now), files: turn.files))
         check(ask.intro(5, harness: "Claude Code", now: now) == "Puts 5 files back as they were before your message at \(time). The conversation stays, and Claude Code is told with your next message.", "What the sheet says first")
         check(ask.intro(1, harness: "It", now: now).hasPrefix("Puts 1 file back as it was before your message at ") && ask.intro(0, harness: "It", now: now).hasPrefix("Puts the files you choose back"), "One file, and none chosen")
+        var back = ask
+        back.plan.turn.returned = true
+        let failure = ChatTurn(id: "f", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: CheckMessage.text(CheckRun(ProjectCheck(command: "x"), state: .failed(1)))!)))])
+        check(back.intro(1, harness: "It", now: now).contains("before the failure went back at \(time)") && ChatUndo.returned(failure) && !ChatUndo.returned(ChatTurn(id: "p", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Fix it")))])),
+              "A turn that the app's message began was not begun by the person's")
         check(ask.company == "By a command it ran, or by you meanwhile." && ask.stays == "What commands did elsewhere, such as in a database or with git push, is not undone." && ask.trouble == nil, "What it can't know, and what it leaves")
         ask.plan.turn.others = ["Fix the header"]
         ask.plan.turn.headBefore = UndoHead(branch: "b", commit: "1")

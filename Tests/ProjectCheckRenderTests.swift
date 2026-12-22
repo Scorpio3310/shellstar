@@ -70,10 +70,28 @@ extension Tests {
         try draw("new-line-states", page([alone(run(.running)), alone(run(.stopped(.person))), alone(run(.unstarted(.unfenced("x")))), alone(run(.unstarted(.untrusted))),
                                           alone(run(.unstarted(.broken("x")))), alone(run(.passed, "Tests: 3 failed, 10 passed")), alone(run(.failed(2))),
                                           alone(run(.failed(1), vitest, tests: ["src/lib/codes.test.ts"]))]))
-        try draw("new-banner", page([banner(ChatChecker.banner(.doubtful, check: check, sent: 1, tests: true))]))
+        try draw("new-banner", page([ChatChecker.banner(.doubtful, check: check, sent: 1, tests: true), ChatChecker.banner(.unchanged, check: check, sent: 1, tests: false)].map(banner)))
         try draw("new-sheet-failed", width: nil, sheet(check, kept: true) { $0.show(failed) })
         try draw("new-sheet-not-found", width: nil, sheet(check) { $0.show(run(.missing("npm"))) })
         try draw("new-sheet-trying", width: nil, sheet(check) { $0.show(run(.running, began: Date(timeIntervalSinceNow: -12.4))) })
+
+        // What isn't the code's fault, Send Failure Back in one place, the question of trust, and a merge's own answer.
+        try draw("new-not-the-code", page([alone(run(.unstarted(.lacking("node_modules")))), alone(run(.unstarted(.lacking(".venv")))), alone(run(.unstarted(.nested)))]))
+        let many = (1 ... 27).map { " ✓ src/lib/cart.test.ts > case \($0)" }.joined(separator: "\n") + "\n Tests  1 failed | 27 passed (28)"
+        try draw("new-once", page([card(files, ChatCheckLine(run: run(.failed(1), many), open: true, sends: false)), banner(ChatChecker.banner(.tries, check: check, sent: 3, tests: false))]))
+        let asks = CheckEditor(path: "/", saved: check, port: .init(trusted: { false }, fence: { .open }, runner: CheckRunner(environment: [:]),
+                                                                    question: { ChatFolderTrust(harness: "claude", folder: "/Users/someone/Sites/coffee-store", found: [".mcp.json"]) }))
+        asks.tryNow()
+        try draw("new-sheet-trust", width: nil, CheckSheet(editor: asks, project: "coffee-store").background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)))
+        let merged = CheckEditor(path: "/", saved: check, port: .init(trusted: { true }, fence: { .open }, runner: CheckRunner(environment: [:])))
+        merged.show(failed)
+        try draw("new-merged", width: 520, GitBox {
+            VStack(alignment: .leading, spacing: 0) {
+                GitStateRow(tone: .good, text: "Merged into main, which was at 81c0d2e before.") { Button("Run Check") {}; Button("Remove Worktree…") {} }
+                Divider().padding(.leading, 10)
+                CheckAnswer(editor: merged).padding(.horizontal, 10).padding(.vertical, 8)
+            }
+        })
 
         // Narrow columns: the command gives way, and what came of it never does.
         let long = ProjectCheck(command: "pnpm --filter @coffee/store exec vitest run --coverage")

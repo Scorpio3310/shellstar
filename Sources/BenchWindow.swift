@@ -68,6 +68,8 @@ final class BenchWindowModel {
     /// How many results in the folder can't be read, as after going back to an older version of the app.
     private(set) var unread = 0
     var selection = Selection.new
+    /// The setup is to show its tasks, as someone comes for them.
+    var revealing = false
     /// The model, the first of a run on several.
     var model = ""
     /// The models a run adds after the first, to compare models as well as harnesses.
@@ -338,7 +340,7 @@ final class BenchWindowModel {
         }
         let cells = plan.cells(run: "", skipping: skipped).count
         let each = lineup.count > 1 ? " on each model" : ""
-        parts.append("Runs \(BenchAdvisor.list(plan.harnesses.map(\.name))) on \(plan.suite.tasks.count - skipped.count) tasks"
+        parts.append("Runs \(BenchAdvisor.list(plan.harnesses.map(\.name))) on \(BenchFormat.tasks(plan.suite.tasks.count - skipped.count))"
             + (plan.repeats > 1 ? ", \(plan.repeats) times each" : "") + each + ": \(cells) runs, one at a time, after a warm-up of each" + each + ".")
         let folder = (BenchSandbox.root.path as NSString).abbreviatingWithTildeInPath
         parts.append("Each agent works with every permission, but inside a copy in \(folder), with no network beyond \(engine).")
@@ -587,7 +589,7 @@ struct BenchmarkView: View {
                 if let result = model.shown {
                     if model.running(result) {
                         BenchLiveView(result: result, phase: model.coordinator.phase, current: model.coordinator.current,
-                                      live: model.coordinator.live, pausing: model.coordinator.pausing,
+                                      live: model.coordinator.live, tasks: model.tasks, pausing: model.coordinator.pausing,
                                       model: model.coordinator.model, select: { model.detail = $0 })
                     } else {
                         BenchResultView(result: result, installed: model.installed, select: { model.detail = $0 },
@@ -774,8 +776,18 @@ struct BenchSetupView: View {
     let model: BenchWindowModel
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.onChange(of: model.revealing, initial: true) {
+                guard model.revealing else { return }
+                model.revealing = false
+                Task { proxy.scrollTo(Self.tasks, anchor: .top) }
+            }
+        }
+    }
+    private static let tasks = "tasks"
+    private var form: some View {
         @Bindable var model = model
-        Form {
+        return Form {
             Section {
                 Text("Runs coding harnesses on the same model and the same tasks, one at a time, and compares what each solved, how long it took, the tokens it used and how its tool calls went.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -837,6 +849,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                .id(Self.tasks)
                 .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
@@ -1078,6 +1091,8 @@ struct BenchLiveView: View {
     let phase: BenchCoordinator.Phase
     let current: BenchRunner.Cell?
     let live: BenchLive
+    /// The tasks by their names, which a task of the person's own is called by.
+    var tasks: [String: BenchTask] = [:]
     var pausing = false
     /// The model under way, in a run on several.
     var model: String?
@@ -1101,7 +1116,7 @@ struct BenchLiveView: View {
                 }
                 HStack(alignment: .top, spacing: 28) {
                     GroupBox(shownModel.map { "Progress on \($0)" } ?? "Progress") {
-                        BenchGrid(result: result, current: current, model: shownModel, select: select).padding(6)
+                        BenchGrid(result: result, current: current, model: shownModel, tasks: tasks, select: select).padding(6)
                     }
                     GroupBox(current.map { "\($0.task.title) · \($0.harness.name)" } ?? "Steps") {
                         VStack(alignment: .leading, spacing: 10) {
@@ -1287,7 +1302,7 @@ struct BenchResultView: View {
     private var facts: String {
         // Tasks this Mac could not run are not in the figures: say how many did.
         let ran = result.suite.tasks.count - Set(result.skipped.map(\.task)).intersection(result.suite.tasks).count
-        let tasks = ran < result.suite.tasks.count ? "\(ran) of \(result.suite.tasks.count) tasks" : "\(result.suite.tasks.count) tasks"
+        let tasks = ran < result.suite.tasks.count ? "\(ran) of \(result.suite.tasks.count) tasks" : BenchFormat.tasks(result.suite.tasks.count)
         var parts = ["\(result.suite.label) · \(tasks)" + (result.suite.own ? "" : " · v\(result.suite.version)")
                         + (result.suite.isPreview(installed: installed) ? " · Preview" : ""),
                      "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats")"

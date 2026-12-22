@@ -1179,6 +1179,8 @@ A task kept from a chat (`BenchOwn.swift`, `KeepTurn.swift`) has the form of the
 
 The checked copy is made from the run's, and what decides is put back first: the tests, the files that configure the test runner, and the packages as they were given. What the run wrote into those is no work of its own.
 
+A task that is a Swift package gets one rule more in both sandboxes. SwiftPM saves its files by way of macOS's temporary folder for the account, whatever `TMPDIR` says, and builds nothing without it. Opened are only the folders that macOS names after Swift's own tools there, `TemporaryItems/NSIRD_swift-…`. So is a build of your own that runs at that moment, for as long as it saves. SwiftPM's own sandbox can't start inside the benchmark's, so `swift test` runs there with `--disable-sandbox`.
+
 Its answer lies on this Mac in many places, so a run may not read any of them: the project's folder and its repository with every worktree, the other projects', the tasks, Undo's copies, the benchmark's results, the harnesses' records of chats and the versions that editors keep. Before the first run the app tries to read them from inside the sandbox, all but the editors' versions. Where one can be read, or they are not known, nothing runs.
 
 ### Isolation

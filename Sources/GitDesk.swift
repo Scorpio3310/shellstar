@@ -44,7 +44,7 @@ import AppKit
     /// The project's check, as it stands.
     var check: @MainActor () -> GitCheck? = { nil }
     /// Runs the project's check in a folder. Nil when the project has none.
-    var runCheck: (@MainActor (String) -> Void)?
+    var runCheck: (@MainActor (String) -> CheckEditor?)?
     /// The chat's model for the draft, if it is loaded. Nil when there is none: nothing is loaded for a draft.
     var source: @MainActor () -> ModelNote.Source? = { nil }
     /// Sends a message to the chat. Nil in the terminal: then the words are copied.
@@ -199,8 +199,6 @@ struct GitOffer: Equatable, Sendable {
     }
     /// For a button in a sheet of another's, such as Review: that one goes first, and says so with `dismissed()`.
     func commitNext(_ chat: GitChat) { next = { [weak self] in self?.commit(chat) } }
-    /// The same for a sheet of another's that a button in one of these opens.
-    func follow(_ step: @escaping @MainActor () -> Void) { if sheet == nil { step() } else { next = step } }
     /// A sheet has gone, one of these or one that a button of these is in.
     func dismissed() {
         if let chat = shown, sheet == nil {

@@ -989,6 +989,8 @@ struct BenchSummary: Equatable, Sendable, Identifiable {
 // MARK: Words
 
 enum BenchFormat {
+    /// "1 task", "4 tasks".
+    static func tasks(_ count: Int) -> String { count == 1 ? "1 task" : "\(count) tasks" }
     /// What a program said, as a sentence among others.
     static func sentence(_ words: String) -> String { words.last.map { ".!?…".contains($0) } ?? true ? words : words + "." }
     /// "3 min 10 s", "42 s", "1 h 05 min".
@@ -1174,7 +1176,7 @@ enum BenchExport {
                 + ", model \(result.setup.model)" + (result.setup.window.map { ", \(Catalog.size($0)) context" } ?? "") + "\n"
         }
         text += "- Suite: \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "")
-            + (result.suite.isPreview(installed: installed) ? " (Preview)" : "") + ", \(result.suite.tasks.count) tasks, "
+            + (result.suite.isPreview(installed: installed) ? " (Preview)" : "") + ", \(BenchFormat.tasks(result.suite.tasks.count)), "
             + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), \(result.patienceWords.prefix(1).lowercased() + result.patienceWords.dropFirst())\n"
         if let close = result.settings.closeCalls, !close.isEmpty {
             text += "- Close calls, run \(result.settings.repeats + BenchPlan.closeCallRepeats) times: " + close.joined(separator: ", ") + "\n"

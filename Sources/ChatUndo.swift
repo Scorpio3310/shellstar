@@ -150,7 +150,7 @@ final class ChatUndo {
         guard let ticket = began?.ticket ?? alone?.ticket else { return }
         let own = ticket.id, id = turn.id, chat = chat, company = keeper.company
         guard keeper.keeps, off == nil else { return drop(ticket) }
-        let record = UndoTurn(harness: harness, session: session, turn: id, prompt: Self.prompt(turn), began: began?.at ?? alone?.at ?? Date(), ended: Date())
+        let record = UndoTurn(harness: harness, session: session, turn: id, prompt: Self.prompt(turn), returned: Self.returned(turn) ? true : nil, began: began?.at ?? alone?.at ?? Date(), ended: Date())
         ending.insert(id)
         answers[id] = nil
         let hurries = store.hurries
@@ -247,6 +247,12 @@ final class ChatUndo {
             return SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         }
         return nil
+    }
+
+    /// Whether the app's own message began the turn, with a failure of the project's check.
+    nonisolated static func returned(_ turn: ChatTurn) -> Bool {
+        for item in turn.items where item.parent == nil { if case .user(let message) = item.content { return CheckMessage.isOne(message.text) } }
+        return false
     }
 
     // MARK: What others ask
@@ -496,7 +502,7 @@ struct ChatUndoAsk: Identifiable, Equatable {
 
     /// What the sheet says above the files, for as many as are ticked.
     func intro(_ count: Int, harness: String, now: Date = Date()) -> String {
-        let when = ChatTimes.short(plan.turn.began, now: now), before = plan.turn.prompt == nil ? "this turn began at \(when)" : "your message at \(when)"
+        let when = ChatTimes.short(plan.turn.began, now: now), before = plan.turn.prompt == nil ? "this turn began at \(when)" : plan.turn.returned == true ? "the failure went back at \(when)" : "your message at \(when)"
         let puts = count == 0 ? "Puts the files you choose back as they were before \(before)." : count == 1 ? "Puts 1 file back as it was before \(before)." : "Puts \(count) files back as they were before \(before)."
         return puts + " The conversation stays, and \(harness) is told with your next message."
     }

@@ -19,9 +19,13 @@ extension PickerState {
         git.listed = { [weak self] folder in self?.projects.contains { $0.path == folder } ?? false }
         git.source = { [weak self, weak chat] in chat.flatMap { self?.draftSource($0) } }
         git.check = { [weak conversation] in conversation?.checker?.last.flatMap { GitCheck($0.run, stale: $0.stale) } }
-        // After a merge, in the folder it went into: the project's own sheet shows it, and what it printed.
+        // After a merge, in the folder it went into. The merge's sheet says what came of it.
         if !checks.isEmpty, let check = check(for: chat.folder), check.on, check.sound {
-            git.runCheck = { [weak self] folder in self?.git.follow { self?.showCheck(folder, trying: true) } }
+            git.runCheck = { [weak self] folder in
+                let editor = self?.checkEditor(for: folder)
+                editor?.tryNow()
+                return editor
+            }
         }
         git.reveal = { NSWorkspace.shared.activateFileViewerSelecting($0) }
         if let conversation {

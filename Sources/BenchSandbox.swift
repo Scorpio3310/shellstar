@@ -328,6 +328,22 @@ enum BenchSandbox {
             """
     }
 
+    // MARK: What Swift needs
+
+    /// Swift's package manager saves a file by way of macOS's temporary folder for the account, whatever `TMPDIR` says, and
+    /// without it no package builds ("I/O error … while reading … output-file-map.json"). The rule opens only the folders that
+    /// macOS names after Swift's own tools there, for a task of the person's own that is a Swift package. None for any other.
+    static func swift(_ repository: URL, temporary: String = userTemporary) -> [String] {
+        guard ProjectNeeds.kind(repository.path + "/Package.swift") == .file, temporary.hasPrefix("/"), !temporary.contains("\"") else { return [] }
+        let place = NSRegularExpression.escapedPattern(for: temporary.hasSuffix("/") ? String(temporary.dropLast()) : temporary)
+        return ["(allow file-write* (regex #\"^" + place + "/TemporaryItems/NSIRD_swift-[a-z]+_[^/]*(/|$)\"))"]
+    }
+    private static var userTemporary: String {
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &path, path.count) > 0 else { return "" }
+        return real(String(cString: path))
+    }
+
     // MARK: What macOS would do for a program
 
     /// What macOS does on the network for any program that asks. Its own services do it, outside the program's sandbox,

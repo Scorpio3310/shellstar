@@ -146,6 +146,10 @@ extension Tests {
         // A device on the local network that macOS keeps the app from: WebKit only says that it is not there, and the pane has
         // the reason that is known a moment later.
         let device = "http://[::ffff:7f00:1]:\(port)/"
+        // This Mac by another number, which stands in for one.
+        let before = BrowserWall.device
+        BrowserWall.device = ("::ffff:7f00:1", #"\\[::ffff:7f00:1\\]"#)
+        defer { BrowserWall.device = before }
         hub.held = { _, _ in true }
         _ = await open(device)
         let kept = try await said(LocalNetworkAsk.words)

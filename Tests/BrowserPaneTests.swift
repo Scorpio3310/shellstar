@@ -250,10 +250,12 @@ extension Tests {
         check(editor?.string == "http://localhost:5173/cart" && editor?.selectedRange == NSRange(location: 0, length: 26) && BrowserPane.keepsKeys(editor),
               "Editing, the field has the whole address, chosen to be typed over, and keeps its keys")
         check(field.alignment == .left, "Edited, the address starts at the left, as Safari's does")
+        // WebKit names a page's address before the page has come, and what the pane says goes as one comes.
+        check(await until { tab.generation > 0 && !tab.loading }, "The page has come")
         editor?.string = "what is this"
         _ = (field.delegate as? BrowserAddress.Coordinator)?.control(field, textView: editor!, doCommandBy: #selector(NSResponder.insertNewline(_:)))
         check(await until { window.firstResponder !== editor && field.stringValue == "what is this" } && tab.webView.url?.absoluteString == "http://localhost:5173/cart",
-              "Return with words that are no address leaves the field, where they stay to be corrected, and opens nothing: \(field.stringValue)")
+              "Return with words that are no address leaves the field, where they stay to be corrected, and opens nothing: \(field.stringValue), \(hub.tabProblems[chat.id] ?? "no line")")
         hub.tabProblems[chat.id] = nil
         check(await until { field.stringValue == "localhost:5173/cart" }, "Once the pane's line about them is closed, the field has the page's address again: \(field.stringValue)")
         let styled = field.attributedStringValue

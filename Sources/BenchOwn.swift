@@ -659,6 +659,14 @@ enum OwnPlaces {
     /// Editors keep every version of a file they saved.
     static let editors = ["Code", "Code - Insiders", "Cursor", "Windsurf", "VSCodium"].map { "Library/Application Support/\($0)/User/History" }
 
+    /// All that a run must not read, and those of them that are tried first.
+    struct Found: Equatable, Sendable { var all: [URL]; var tried: [URL] }
+    /// Both, away from the main thread, as the projects' repositories are looked through for it.
+    @concurrent static func find(_ tasks: [OwnTask], store: URL, projects: [String], app: [URL], home: URL = homeURL, environment: [String: String] = env) async -> Found {
+        Found(all: all(tasks, store: store, projects: projects, app: app, home: home, environment: environment),
+              tried: tried(tasks, store: store, projects: projects, app: app, home: home, environment: environment))
+    }
+
     /// What a run of these tasks must not read. `projects`: every project the app knows, as one of the tasks' own may
     /// have moved since. `app`: the app's own folders, with these tasks, Undo's copies and the results.
     static func all(_ tasks: [OwnTask], store: URL, projects: [String], app: [URL], home: URL = homeURL, environment: [String: String] = env) -> [URL] {

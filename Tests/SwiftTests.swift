@@ -836,7 +836,7 @@ struct Tests {
                 continue
             }
             if only == "benchown" {
-                try renderBenchOwn(suffix) { try render($0, $1, $2, appearance) }
+                try renderBenchOwn(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "instructions" {

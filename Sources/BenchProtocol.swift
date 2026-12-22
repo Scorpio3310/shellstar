@@ -328,7 +328,8 @@ struct BenchProvenance: Equatable, Sendable, Codable {
     /// limit of turns kept by the proxy for every harness, and every task's hash the one of the suite in this app.
     /// Nil until the window has read this app's hashes.
     static func standing(_ result: BenchResult, installed: [String: String]) -> BenchStanding? {
-        guard installed.keys.contains(where: { $0.hasPrefix("sha256:") }) else { return nil }
+        // The person's own tasks are nobody's standard.
+        guard !result.suite.own, installed.keys.contains(where: { $0.hasPrefix("sha256:") }) else { return nil }
         guard let provenance = result.provenance else {
             return BenchStanding(standard: false, why: "Custom: this result is from before Shellstar recorded its tasks' hashes, "
                                  + "so it can't be checked against the tasks in this app.")
@@ -707,7 +708,8 @@ extension BenchExport {
     /// The files of an export, by their paths in the folder or file the person chooses: one file for each kind but
     /// Harbor's, which is a folder.
     static func files(_ result: BenchResult, as kind: Kind, installed: [String: String] = [:]) -> [String: Data] {
-        switch kind {
+        if result.suite.own { return [:] }
+        return switch kind {
         case .harbor: harbor(result)
         case .swebench: ["results.json": swebench(result)]
         default: ["result." + kind.fileExtension: Data(text(result, as: kind, installed: installed).utf8)]

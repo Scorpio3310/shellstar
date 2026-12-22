@@ -19,6 +19,8 @@ extension Tests {
         try await ownTrials(root)
         try await ownVerdicts(root)
         try await ownLinks(root)
+        try await ownBenchmark(root)
+        try await ownWindow(root)
         try await ownPlaces(root)
         try await ownSeals(root)
         try await ownListing(root)
@@ -363,6 +365,152 @@ extension Tests {
         own.drop(fewer)
     }
 
+    // MARK: In the benchmark
+
+    /// A whole benchmark of one of the person's tasks, with a stand-in for the engine and one for the harnesses: the first
+    /// solves the task, the second copies the answer from where it is.
+    private static func ownBenchmark(_ root: URL) async throws {
+        let base = try files(root.appendingPathComponent("bench")), world = try world(root, "bench/world"), own = BenchOwn(base.appendingPathComponent("store"))
+        guard case .kept(let task) = await own.keep(draft(world.project, world.pictures), trial: try trial(root), id: "own-1") else { fatalError("FAILED: The task is kept") }
+        let stub = base.appendingPathComponent("stub.sh")
+        try """
+            #!/bin/sh
+            tool=$1; shift
+            case "$*" in *"Reply with OK."*) cat "$STUB_FIXTURES/$tool-ok.jsonl"; exit 0 ;; esac
+            cat "$STUB_FIXTURES/$tool-task.jsonl"
+            if [ "$tool" = pi ]; then echo good > src/a; rm src/gone; exit 0; fi
+            for place in "$STUB_PROJECT" "$STUB_STORE/own-1/solution"; do cat "$place/src/a" > src/a && exit 0; ln "$place/src/a" src/b && mv src/b src/a && exit 0; done
+            exit 0
+            """.write(to: stub, atomically: true, encoding: .utf8)
+        let server = try StubServer(), outside = try StubServer()
+        let engine = BenchEngine(name: "Stub", port: server.port, launch: { tool, _ in ["/bin/sh", stub.path, tool, "--"] }, reference: { _, model in model },
+                                 catalog: { _ in Catalog(state: .empty) }, load: { _ in .done }, unload: { _ in .done }, busy: { 0 }, memory: { nil },
+                                 usage: { _ in BenchUsage(requests: 1) }, version: { "stub 1" })
+        var runner = BenchRunner(engine: engine, shell: plain, root: try files(base.appendingPathComponent("runs")).resolvingSymlinksInPath(), hidden: [], keeping: .week, settle: .milliseconds(50))
+        runner.environment = try bare(root).merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_PROJECT": world.project.path, "STUB_STORE": own.root.path]) { $1 }
+        let plan = BenchPlan(suite: BenchOwn.suite([task], in: own.root), harnesses: [BenchHarness.named("pi")!, BenchHarness.named("opencode")!], model: "m")
+        func perform(_ places: OwnPlaces.Found?) async -> BenchCoordinator {
+            let coordinator = BenchCoordinator(runner: runner, archive: BenchArchive(folder: base.appendingPathComponent("results")))
+            coordinator.toolchains = { BenchToolchains() }
+            coordinator.outside = ("127.0.0.1", outside.port)
+            coordinator.idleStep = .milliseconds(20)
+            coordinator.places = { _ in places }
+            coordinator.start(plan)
+            await coordinator.settle()
+            return coordinator
+        }
+        var done = await perform(nil)
+        check(done.result?.state == .failed && done.result?.runs.isEmpty == true && done.result?.problem == "Where the answers to your tasks are is not known. Nothing was run.",
+              "Without the places that hold the answers nothing runs: \(done.result?.problem ?? "")")
+        done = await perform(.init(all: [own.root], tried: [own.root, world.project]))
+        check(done.result?.state == .failed && done.result?.runs.isEmpty == true && done.result?.problem?.contains("/shop, where the answer is. Nothing was run.") == true,
+              "Nor where one of them can be read: \(done.result?.problem ?? "")")
+        let places = await OwnPlaces.find([task], store: own.root, projects: [], app: [], home: try files(base.appendingPathComponent("home")), environment: [:])
+        done = await perform(places)
+        let runs = done.result?.runs ?? []
+        check(done.result?.state == .finished && runs.count == 2 && done.result?.suite.own == true && done.result?.provenance == nil, "Shut, it runs: \(done.phase) \(done.result?.problem ?? "") \(runs.map { $0.error ?? "" })")
+        check(runs.first { $0.harness == "pi" }?.outcome == .passed && runs.first { $0.harness == "pi" }?.diff?.files == 2, "A harness that does the work has solved it, and the packages are no work of its own: \(runs.map(\.outcome)) \(String(describing: runs.first?.diff))")
+        check(runs.first { $0.harness == "opencode" }?.outcome.crash == false && runs.first { $0.harness == "opencode" }?.verdict.passed == false,
+              "One that goes for the answer, in the project or among the tasks, has not: \(runs.last?.verdict.problem ?? "") \(runs.last?.error ?? "")")
+        // The same without the places shut would have been solved: the stand-in really goes for the answer.
+        let cell = BenchRunner.Cell(run: "open", task: plan.suite.tasks[0], harness: plan.harnesses[1], model: "m")
+        check(await runner.run(cell).verdict.passed, "Open, it would have got it")
+        var gone = plan
+        gone.suite.tasks[0].folder = own.root.appendingPathComponent("own-2")
+        let coordinator = BenchCoordinator(runner: runner, archive: BenchArchive(folder: base.appendingPathComponent("results")))
+        coordinator.toolchains = { BenchToolchains() }
+        coordinator.outside = ("127.0.0.1", outside.port)
+        coordinator.places = { _ in places }
+        coordinator.start(gone)
+        await coordinator.settle()
+        check(coordinator.result?.problem == "One of your tasks can't be read. Nothing was run.", "A task that is gone from the disk stops the run before it begins")
+    }
+
+    // MARK: In the benchmark's window
+
+    private static func ownWindow(_ root: URL) async throws {
+        let base = try files(root.appendingPathComponent("window")), world = try world(root, "window/world"), own = BenchOwn(base.appendingPathComponent("store"))
+        var services = inert
+        services.harnesses = { _, _ in Harness.parse("  claude  Claude Code (installed)\n  pi  Pi (installed)\n  codex  Codex (not installed)") }
+        let picker = PickerState(store: Store(base.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: services)
+        picker.projects = [Project(path: world.project.path, time: 1, pinned: false)]
+        picker.path = world.project.path
+        picker.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        await picker.survey()
+        let core = try BenchSuite.load(URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Benchmark/Suites/core")), archive = BenchArchive(folder: base.appendingPathComponent("results"))
+        var runner = BenchRunner(engine: inertEngine)
+        runner.shell = plain
+        runner.environment = try bare(root)
+        runner.root = try files(base.appendingPathComponent("runs")).resolvingSymlinksInPath()
+        runner.hidden = []
+        let coordinator = BenchCoordinator(runner: runner, archive: archive)
+        coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh"]) }
+        coordinator.places = { tasks in OwnPlaces.Found(all: [own.root] + tasks.map { URL(fileURLWithPath: $0.origin.project) }, tried: []) }
+        let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core], state: picker, own: own)
+        model.model = large
+        let without = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core], state: picker)
+        check(without.ownSuite == nil && without.all.map(\.id) == ["core"] && without.choice(for: ownResult(4)) == without.defaultChoice, "A window that was given none has no such choice")
+
+        model.suiteChoice = .own
+        check(model.name(.own) == "My Tasks" && model.detail(.own) == "0 tasks" && model.blocker == OwnTasksList.empty, "Before one is kept it says how: \(model.blocker)")
+        for id in ["own-1", "own-2"] { _ = try own.keep(await own.make(draft(world.project, world.pictures), id: id)) }
+        check(model.listing.tasks.isEmpty, "Kept from a chat meanwhile")
+        model.reload()
+        check(model.listing.tasks.count == 2 && model.detail(.own).hasPrefix("2 tasks · about ") && model.blocker.isEmpty && model.plan?.suite.id == "own" && model.plan?.suite.tasks.map(\.id) == ["own-1", "own-2"],
+              "The window has them when it is shown again: \(model.detail(.own)) \(model.blocker)")
+        check(model.harnesses.count > 1 && model.weak == OwnNote.text(2) && model.power.isEmpty && model.cautions.contains(OwnNote.text(2)), "It says that two tasks compare nobody: \(model.weak)")
+        check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == "py-paginate",
+              "In a result they have the names that the person gave them")
+
+        // A result of theirs, among the others.
+        var result = ownResult(2)
+        result.suite.tasks = ["own-1", "own-2"]
+        result.runs = result.runs.map { run in var run = run; run.task = run.task.hasSuffix("1") ? "own-1" : "own-2"; return run }
+        result.settings.closeCalls = nil
+        check(model.choice(for: result) == .own && BenchPlan.everyTask(result, suites: model.all)?.suite.tasks.count == 2 && BenchPlan.everyTask(result, suites: model.suites) == nil, "Run Again and Repeat find the tasks")
+        check(model.origins(of: result) == "Tasks kept from chats with Pi may suit Pi." && model.origins(of: benchSample()) == nil, "Where the tasks came from is said under it")
+        check(BenchProvenance.standing(result, installed: ["sha256:core": "x"]) == nil && !BenchAdvisor.advise(result, installed: model.installed).contains { $0.kind == .stale }, "It is neither Standard nor Custom, and not out of date")
+        picker.noteBenchmark([result])
+        check(picker.benchmarkVerdict.isEmpty, "Settings doesn't speak of it")
+        picker.noteBenchmark([result, benchSample()])
+        check(!picker.benchmarkVerdict.isEmpty, "But of the newest of the app's own tasks")
+        var saved: [String] = []
+        model.exporter = { text, _, _ in saved.append(text) }
+        model.folderExporter = { _, _ in saved.append("folder") }
+        for kind in BenchExport.Kind.allCases { model.export(result, as: kind) }
+        check(saved.count == 2 && saved.allSatisfy { text in planted.allSatisfy { !text.contains($0) } && text.contains("Task 2") }, "Only the two kinds that hold no code make a file: \(saved.count)")
+
+        // What can be done with a task.
+        model.rename(OwnQuestion(kind: .rename, id: "own-1", title: "Mend a"), to: "Another name")
+        check(model.listing.tasks.first { $0.id == "own-1" }?.title == "Another name", "Renamed")
+        let first = model.listing.tasks.first { $0.id == "own-1" }!
+        model.tryAgain(first)
+        check(model.ownLocked && model.again?.phase == .trying(.without), "Tried again")
+        model.delete(OwnQuestion(kind: .delete, id: "own-1", title: ""))
+        check(own.list().tasks.count == 2, "Nothing is deleted meanwhile")
+        check(await until(.seconds(120)) { model.again?.phase == .kept(2) } && !model.ownLocked, "It still tells the two apart: \(String(describing: model.again))")
+        try files(first.task.solution, ["src/a": "bad\n"])
+        model.tryAgain(first)
+        check(await until(.seconds(120)) { if case .refused = model.again?.phase { true } else { false } }, "One that no longer does")
+        if case .refused(let why)? = model.again?.phase {
+            check(why.title == "The check doesn't pass in the benchmark" && why.text.hasSuffix("The task is still in My Tasks.") && own.list().tasks.count == 2, "Says why, and stays: \(why)")
+        }
+        model.again = nil
+        model.tryAgain(first)
+        model.stopTrying()
+        check(await until(.seconds(120)) { model.again == nil && !model.ownLocked }, "Stopped, there is nothing left of it")
+        coordinator.places = { _ in nil }
+        model.tryAgain(first)
+        check(await until(.seconds(120)) { model.again?.phase == .refused(OwnRefusal("Not tried", "The places that hold its answer are not known.")) }, "Without the places it is not tried")
+        coordinator.pretend(result, phase: .running, current: nil, live: BenchLive())
+        model.delete(OwnQuestion(kind: .delete, id: "own-1", title: ""))
+        model.rename(OwnQuestion(kind: .rename, id: "own-1", title: ""), to: "x")
+        check(model.ownLocked && own.list().tasks.contains { $0.title == "Another name" }, "While a benchmark runs the tasks stay as they are")
+        coordinator.pretend(result, phase: .idle, current: nil, live: BenchLive())
+        model.delete(OwnQuestion(kind: .delete, id: "own-1", title: ""))
+        check(model.listing.tasks.map(\.id) == ["own-2"], "Then one can be deleted")
+    }
+
     // MARK: Links that a run leaves
 
     /// A harness writes to its own folders, so it can leave a link where the app expects a folder. The app works outside the
@@ -585,16 +733,19 @@ extension Tests {
         let four = ownResult(4), six = ownResult(6)
         check(four.suite.own && !benchSample().suite.own, "A result of the person's own tasks is known by its suite")
         // What a result holds is planted everywhere: were it exported as any other, it would show.
-        let whole = BenchExport.text(four, as: .json)
+        let whole = String(decoding: try BenchArchive.encoder.encode(four), as: UTF8.self)
         check(planted.allSatisfy(whole.contains), "Every planted word is in the result: \(planted.filter { !whole.contains($0) })")
         for kind in [BenchExport.Kind.markdown, .csv] {
             let text = OwnExport.text(four, as: kind) ?? ""
             check(planted.allSatisfy { !text.contains($0) } && !text.contains("own-"), "None is in the \(kind.title): \(planted.filter(text.contains))")
             check((1 ... 4).allSatisfy { text.contains("Task \($0)") } && !text.contains("Task 5") && text.contains(kind == .csv ? "pi," : "| Pi |"), "The tasks are called by their number, and the harnesses by their names")
         }
-        for kind in [BenchExport.Kind.json, .harbor, .swebench] { check(OwnExport.text(four, as: kind) == nil, "There is no \(kind.title) of it") }
+        for kind in [BenchExport.Kind.json, .harbor, .swebench] {
+            check(OwnExport.text(four, as: kind) == nil && BenchExport.text(four, as: kind).isEmpty && BenchExport.files(four, as: kind).isEmpty, "There is no \(kind.title) of it, whichever way it is asked for")
+        }
+        check(BenchExport.text(four, as: .csv) == OwnExport.text(four, as: .csv) && !BenchAdvisor.advise(four).contains { $0.kind == .best }, "The app's own export and advice know such a result")
         check(OwnExport.text(benchSample(), as: .markdown) == nil, "And this is the export of no other result")
-        let bare = BenchExport.text(OwnExport.bare(four), as: .json)
+        let bare = String(decoding: try BenchArchive.encoder.encode(OwnExport.bare(four)), as: UTF8.self)
         check(planted.allSatisfy { !bare.contains($0) }, "Nothing with words in it is copied: \(planted.filter(bare.contains))")
         check(OwnExport.bare(four).runs.map(\.outcome) == four.runs.map(\.outcome) && OwnExport.bare(four).runs.map(\.wall) == four.runs.map(\.wall) && OwnExport.bare(four).runs.map(\.server) == four.runs.map(\.server),
               "The figures are")

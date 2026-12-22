@@ -267,6 +267,8 @@ struct KeepTaskSheet: View {
 /// How trying a task goes, line by line, and how it ended.
 struct OwnTrialView: View {
     let phase: KeepTaskEditor.Phase
+    /// A task that was kept before is tried again: it stays, and there is nothing to keep.
+    var again = false
     var stop: @MainActor () -> Void = {}
     var openBenchmark: @MainActor () -> Void = {}
     var close: @MainActor () -> Void = {}
@@ -280,14 +282,14 @@ struct OwnTrialView: View {
             case .trying(let step):
                 line(step == .without ? .working : .done, "Without the change, the check fails")
                 line(step == .without ? .waiting : .working, "With the change, it passes, twice", step == .with(2) ? "Second time…" : nil)
-                line(.waiting, "Kept")
-                buttons { Button("Stop", action: stop).keyboardShortcut(.cancelAction).help("Ends the trial. Nothing is kept.") }
+                if !again { line(.waiting, "Kept") }
+                buttons { Button("Stop", action: stop).keyboardShortcut(.cancelAction).help(again ? "Ends the trial" : "Ends the trial. Nothing is kept.") }
             case .kept(let count):
                 line(.done, "Without the change, the check fails")
                 line(.done, "With the change, it passes, twice")
-                line(.done, "Kept. My Tasks has \(count == 1 ? "1 task" : "\(count) tasks").")
+                if !again { line(.done, "Kept. My Tasks has \(count == 1 ? "1 task" : "\(count) tasks").") }
                 buttons {
-                    Button("Open Benchmark", action: openBenchmark)
+                    if !again { Button("Open Benchmark", action: openBenchmark) }
                     Button("Done", action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 }
             case .refused(let why):
@@ -407,6 +409,8 @@ struct OwnTasksList: View {
     let listing: BenchOwn.Listing
     /// The tasks' folder.
     let root: URL
+    /// A benchmark runs, or one of them is being tried: they can be looked at.
+    var locked = false
     var actions = Actions()
 
     static let empty = "Keep a turn as a benchmark task from its menu in a chat."
@@ -417,18 +421,18 @@ struct OwnTasksList: View {
         }
         ForEach(listing.tasks) { task in
             row(task.title, task.project + " · " + Self.day(task.origin.kept)) {
-                Button("Try Again") { actions.tryAgain(task) }.help("Runs the check without the change and twice with it, as when it was kept")
-                Button("Rename…") { actions.rename(task) }
+                Button("Try Again") { actions.tryAgain(task) }.disabled(locked).help("Runs the check without the change and twice with it, as when it was kept")
+                Button("Rename…") { actions.rename(task) }.disabled(locked)
                 Button("Show in Finder") { actions.show(task.task.folder) }
                 Divider()
-                Button("Delete…", role: .destructive) { actions.delete(task.id, task.title) }
+                Button("Delete…", role: .destructive) { actions.delete(task.id, task.title) }.disabled(locked)
             }
         }
         ForEach(listing.broken) { task in
             row(task.title, "Can't be run. " + task.why, broken: true) {
                 Button("Show in Finder") { actions.show(root.appendingPathComponent(task.id)) }
                 Divider()
-                Button("Delete…", role: .destructive) { actions.delete(task.id, task.title) }
+                Button("Delete…", role: .destructive) { actions.delete(task.id, task.title) }.disabled(locked)
             }
         }
     }

@@ -183,7 +183,7 @@ enum SettingsCatalog {
                     help: "Keeps each watched chat's connections on this Mac: its project, harness, model and engine, and for each connection the host, address, port, programs, cause, bytes and times. Never what was sent or received, no headers and no paths. Connections are kept 30 days and day totals 12 months, in at most 50 MB. Clear… removes all of it; running chats go on being watched.",
                     keywords: ["history", "log", "record", "privacy", "disk", "network.sqlite", "clear", "delete", "remove", "wipe"]),
         SettingText(id: "network-quiet", pane: .chats, section: "Network", title: "Skip Statistics and Updates in New Chats",
-                    detail: "New chats ask their harness not to send usage statistics or look for updates.",
+                    detail: "New chats ask their harness to do without statistics and updates.",
                     help: "The harness of a new chat is told, through its own switches, not to send usage statistics and not to look for updates, where it has such switches. No file of the harness's is changed. Each chat's Network page switches it, from the next message on. It is for chats in this window: one that opens in Terminal starts without it.",
                     keywords: ["telemetry", "statistics", "updates", "analytics", "privacy", "quiet", "opt out"]),
         SettingText(id: "network-block", pane: .chats, section: "Network", title: "Block Internet in New Chats",

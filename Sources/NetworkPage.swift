@@ -551,7 +551,7 @@ struct NetPlaceDetails: View {
                         .lineLimit(6)
                 }
                 // The whole name, which the row may cut in the middle.
-                if let host = flow.host { Text(ChatMarks.shown(host)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary) }
+                if let host = flow.host, host.count > 30 { Text(ChatMarks.shown(host)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary) }
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(place.latest) { Text(Self.facts($0)) }
                     if place.count > place.latest.count { Text("and \(place.count - place.latest.count) before") }

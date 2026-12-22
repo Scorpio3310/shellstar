@@ -156,8 +156,8 @@ extension Tests {
                           flow(4, "github.com", .command("git clone"), port: 22)])
         check(named.map(\.why) == ["git clone", "Reason not known", "linear, from this project’s settings", "figma, added by you"] && named[0].name == "github.com:22", "An MCP server by its name and who set it, and nothing guessed: \(named.map(\.why))")
         let close = rows([flow(1, "localhost", .command("npm run dev"), port: 5173, address: "127.0.0.1:5173"), flow(2, nil, .command("psql"), port: 5432, address: "127.0.0.1:5432", chain: ["claude", "zsh", "psql"]),
-                          flow(3, "192.168.1.50", .command("curl"), port: 8080), flow(4, "nas.local", .harness(nil), port: 443), flow(5, nil, .unknown, port: 22, address: "[fe80::1]:22", chain: ["claude", "ssh"])])
-        check(close.map(\.who) == [.near, .near, .near, .here, .here] && close.map(\.name) == ["[fe80::1]:22", "nas.local", "192.168.1.50:8080", "127.0.0.1:5432", "localhost:5173"]
+                          flow(3, "192.168.1.50", .command("curl"), port: 8080), flow(4, "nas.local", .harness(nil), port: 443), flow(5, nil, .unknown, port: 22, address: "[fe80::9]:22", chain: ["claude", "ssh"])])
+        check(close.map(\.who) == [.near, .near, .near, .here, .here] && close.map(\.name) == ["[fe80::9]:22", "nas.local", "192.168.1.50:8080", "127.0.0.1:5432", "localhost:5173"]
               && close[0].why == "ssh" && close[1].why == "Claude Code itself",
               "What is on this Mac and on its network has groups of its own: \(close.map { "\($0.who) \($0.name) \($0.why)" })")
         check(["10.0.0.1", "172.16.4.4", "192.168.0.9", "169.254.1.1", "fd00::1", "fe80::9", "[fe80::9]"].allSatisfy(NetFlow.near)
@@ -591,6 +591,60 @@ extension Tests {
 
     // MARK: Pictures
 
+    /// A state of the Network page for the pictures: its connections and what the person chose.
+    @MainActor struct NetworkPagePicture {
+        var name: String, hub: NetworkHub, chat: OpenChat, opened: Set<String> = [], shapes = false
+    }
+    private static func networkViewPages(_ chat: OpenChat, _ codex: OpenChat, _ hermes: OpenChat) -> [NetworkPagePicture] {
+        let start = Calendar.current.date(bySettingHour: 14, minute: 24, second: 4, of: .now)!
+        func hub(_ chat: OpenChat, _ switches: NetSwitches = NetSwitches(), _ flows: [NetFlow] = []) -> NetworkHub {
+            let hub = NetworkHub()
+            hub.set(chat.id, switches)
+            for flow in flows { hub.record(flow) }
+            return hub
+        }
+        func flow(_ id: Int64, _ chat: OpenChat, _ host: String?, _ cause: NetCause, port: Int = 443, address: String? = nil, sent: Int64 = 0, received: Int64 = 0, outcome: NetOutcome = .closed,
+                  chain: [String]? = nil, detail: String? = nil, pass: NetAllowance? = nil) -> NetFlow {
+            let began = start.addingTimeInterval(Double(id) * 3)
+            return NetFlow(id: id, chat: chat.id, started: began, ended: outcome == .open ? nil : began.addingTimeInterval(1.4), host: host, address: address ?? "104.16.24.34:\(port)", port: port,
+                           seenBy: .proxy, chain: chain ?? [chat.tool], cause: cause, sent: sent, received: received, outcome: outcome, detail: detail, allowance: pass)
+        }
+        func model(_ chat: OpenChat, _ sent: Int64, _ received: Int64) -> NetFlow {
+            flow(1, chat, "127.0.0.1", .model, port: 8000, address: "127.0.0.1:8000", sent: sent, received: received, outcome: .open)
+        }
+        let npm = NetAllowance(host: "registry.npmjs.org", commands: true)!, blocked = NetSwitches(blocked: true)
+        let tried = [model(chat, 862_000, 17_000), flow(2, chat, "platform.claude.com", .unknown, address: "platform.claude.com:443", outcome: .blocked),
+                     flow(3, chat, "mcp.figma.com", .mcp("figma"), address: "mcp.figma.com:443", outcome: .blocked, detail: NetToolServer.person, pass: NetAllowance(host: "mcp.figma.com", commands: false)),
+                     flow(4, chat, "registry.npmjs.org", .command("npm install"), address: "registry.npmjs.org:443", outcome: .blocked, chain: ["claude", "zsh", "npm", "node"], detail: "npm install zod", pass: npm)]
+        let online = networkViewSample(chat.id, start: start)
+        let near = online + [flow(20, chat, "localhost", .command("npm run dev"), port: 5173, address: "127.0.0.1:5173", sent: 2_000, received: 48_000, chain: ["claude", "zsh", "node"]),
+                             flow(21, chat, nil, .command("psql"), port: 5432, address: "127.0.0.1:5432", sent: 900, received: 4_100, chain: ["claude", "zsh", "psql"]),
+                             flow(22, chat, "192.168.1.50", .command("curl"), port: 8080, address: "192.168.1.50:8080", sent: 400, received: 12_000, chain: ["claude", "zsh", "curl"])]
+        let sites = ["registry.npmjs.org", "github.com", "codeload.github.com", "nodejs.org", "esm.sh", "cdn.jsdelivr.net", "deno.land"]
+        let busy = online + (0 ..< 212).map { n in
+            flow(Int64(30 + n), chat, sites[n < 150 ? 0 : n % sites.count], .command(n < 150 || n % sites.count == 0 ? "npm install" : n % sites.count < 3 ? "git clone" : "curl"), sent: 1_100, received: 84_000, chain: ["claude", "zsh", "npm", "node"])
+        }
+        let allowed = hub(chat, blocked, tried + [flow(9, chat, "registry.npmjs.org", .command("npm install"), sent: 9_000, received: 1_200_000, chain: ["claude", "zsh", "npm", "node"], detail: "npm install zod", pass: npm)])
+        allowed.allow(chat.id, npm)
+        let waits = hub(chat, NetSwitches(), online)
+        waits.wait(chat.id, blocked, ends: true)
+        // A cloud model of Ollama's: the harness talks to this Mac alone, and its prompts go on from there.
+        let cloud = hub(chat, NetSwitches(), [flow(2, chat, "ollama.com", .model, address: "127.0.0.1:11434", sent: 212_000, received: 18_300, outcome: .open)])
+        let cloudBlocked = hub(chat, blocked, [flow(2, chat, "ollama.com", .model, address: "127.0.0.1:11434", sent: 212_000, received: 18_300, outcome: .open)])
+        let unwatched = hub(chat)
+        unwatched.unwatched = [chat.id]
+        let quiet = hub(codex, NetSwitches(quiet: true), [model(codex, 910_000, 402_000), flow(2, codex, "github.com", .harness("plugins"), sent: 21_000, received: 180_000, chain: ["codex", "git"]),
+                                                          flow(3, codex, "api.github.com", .harness("update"), sent: 1_900, received: 74_000)])
+        return [NetworkPagePicture(name: "Nothing", hub: hub(chat, NetSwitches(), [model(chat, 31_000, 4_200)]), chat: chat), NetworkPagePicture(name: "Online", hub: hub(chat, NetSwitches(), online), chat: chat, shapes: true),
+                NetworkPagePicture(name: "Near", hub: hub(chat, NetSwitches(), near), chat: chat), NetworkPagePicture(name: "Busy", hub: hub(chat, NetSwitches(), busy), chat: chat),
+                NetworkPagePicture(name: "Blocked", hub: hub(chat, blocked, tried), chat: chat, shapes: true),
+                NetworkPagePicture(name: "Opened", hub: hub(chat, blocked, tried), chat: chat, opened: ["0 registry.npmjs.org npm install"], shapes: true),
+                NetworkPagePicture(name: "Allowed", hub: allowed, chat: chat, opened: ["0 registry.npmjs.org npm install"]), NetworkPagePicture(name: "Waits", hub: waits, chat: chat, shapes: true),
+                NetworkPagePicture(name: "Cloud", hub: cloud, chat: chat, shapes: true), NetworkPagePicture(name: "Cloud-Blocked", hub: cloudBlocked, chat: chat),
+                NetworkPagePicture(name: "Unwatched", hub: unwatched, chat: chat), NetworkPagePicture(name: "Quiet", hub: quiet, chat: codex),
+                NetworkPagePicture(name: "Gateway", hub: hub(hermes, blocked, [model(hermes, 410_000, 96_000), flow(2, hermes, "api.github.com", .harness("update"), address: "api.github.com:443", outcome: .blocked)]), chat: hermes)]
+    }
+
     /// The toolbar's button, the tab in a window, at the narrowest, wide and blocked, and the history.
     static func renderNetwork(_ store: Store) throws {
         _ = NSApplication.shared
@@ -609,16 +663,8 @@ extension Tests {
         for each in [chat, other] { state.terminals.add(each) }
         let hub = NetworkHub(), browsers = BrowserHub(persistent: false)
         for flow in networkViewSample(chat.id) { hub.record(flow) }
-        let blockedHub = NetworkHub()
-        for flow in networkViewBlockedSample(chat.id) { blockedHub.record(flow) }
-        blockedHub.blocked = [chat.id]
-        // A cloud model of Ollama's: the harness talks to this Mac alone, and its prompts go on from there.
-        let cloudHub = NetworkHub()
-        cloudHub.modelPlace = { _ in ("ollama.com", "Ollama") }
-        for (id, sent) in [(Int64(1), Int64(212_000)), (2, 96_400)] {
-            cloudHub.watched(NetFlow(id: id, chat: chat.id, started: Date(timeIntervalSinceNow: Double(id) * 40 - 200), host: nil, address: "127.0.0.1:11434", port: 11434,
-                                     seenBy: .socket, chain: ["claude"], cause: .model, sent: sent, received: 18_300))
-        }
+        let hermes = OpenChat.still(folder: state.projects[1].path, model: large, tool: "hermes", phase: .running, title: "Sort the order list")
+        let pages = networkViewPages(chat, other, hermes)
         ChatHeader.drawnActive = true
         defer { ChatHeader.drawnActive = false }
 
@@ -723,23 +769,17 @@ extension Tests {
             try window("Network-Tab-Narrowest-" + suffix, LauncherLayout.minimum, appearance, network: hub)
             check(state.columns == .detailOnly, "In the narrowest window with the Network tab open the sidebar gave way · " + suffix)
             state.columns = .all
-            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Narrow-" + suffix, appearance,
-                     width: BrowserSplit.pane, height: 560)
-            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Wide-" + suffix, appearance,
-                     width: 700, height: 460)
-            blockedHub.tabs = [chat.id]
-            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, blockedHub), "Network-Tab-Blocked-" + suffix, appearance,
-                     width: 600, height: 420)
-            cloudHub.tabs = [chat.id]
-            for blocked in [false, true] {
-                cloudHub.blocked = blocked ? [chat.id] : []
-                try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, cloudHub), "Network-Tab-Cloud-" + (blocked ? "Blocked-" : "") + suffix, appearance,
-                         width: 460, height: 340)
+            // The page in each of its states, at the width of a pane beside a chat; the busiest and the opened ones also narrow and wide.
+            for each in pages {
+                each.hub.tabs = [each.chat.id]
+                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
+                         "Network-Page-" + each.name + "-" + suffix, appearance, width: 400, height: 640)
+                guard each.shapes else { continue }
+                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
+                         "Network-Page-" + each.name + "-Narrow-" + suffix, appearance, width: BrowserSplit.pane, height: 640)
+                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
+                         "Network-Page-" + each.name + "-Wide-" + suffix, appearance, width: 700, height: 640)
             }
-            browsers.policy.enabled = false
-            try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Alone-" + suffix, appearance,
-                     width: 460, height: 420)
-            browsers.policy.enabled = true
             try part(NetworkHistoryView(model: history), "Network-History-" + suffix, appearance,
                      width: NetworkHistoryWindow.size.width, height: NetworkHistoryWindow.size.height)
         }

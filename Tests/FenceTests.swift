@@ -752,6 +752,23 @@ extension Tests {
         // The proof on the running process: a sandboxed process is held; a plain one is not.
         let world = try await fenceWorld(root.appendingPathComponent("holds"))
         let profile = try Fence.profile(world.plan)
+
+        // What the person's shell has open is handed on, as the pipe to a prompt's helper, and no rule on paths holds an open one.
+        let handed = world.base.appendingPathComponent("handed").path
+        check(mkfifo(handed, 0o600) == 0, "A pipe that a helper of the shell's reads")
+        let far = open(handed, O_RDWR | O_NONBLOCK)
+        defer { close(far) }
+        let whole = Fence.trial, without = whole.split(separator: "\n").dropFirst().joined(separator: "\n")
+        for (trial, shut) in [(without, false), (whole, true)] {
+            let given = ["PATH": "/usr/bin:/bin", "HOME": world.home.path, "HANDED": handed, "FENCE_OUTSIDE": world.outside.path, "FENCE_NONCE": "n\(shut)", "FENCE_RECEIPT": world.cache.path + "/held-\(shut)"]
+            let words = ["/bin/zsh", "-fc", #"exec 7<>"$HANDED" {a}<>"$HANDED"; export A=$a; exec "$@""#, "zsh", Fence.sandbox, "-p", profile, "/bin/zsh", "-fc", trial, "zsh",
+                         "/bin/sh", "-c", #"{ echo told >&7; } 2>/dev/null; { eval "echo told >&$A"; } 2>/dev/null; echo done"#]
+            let ran = await BenchProcess.run(words, environment: given, directory: world.project.path, patience: .seconds(60))
+            var bytes = [UInt8](repeating: 0, count: 64)
+            let told = max(read(far, &bytes, 64), 0)
+            check(ran?.output.contains("done") == true && fm.fileExists(atPath: world.cache.path + "/held-\(shut)") && (shut ? told == 0 : told > 0),
+                  shut ? "The trial closes what the shell left open, and its output still goes: \(told) bytes got through" : "Without that a kept command writes into the pipe of the shell's helper: \(told) bytes, so that the check can fail")
+        }
         let task = try fenceSleeper(["/usr/bin/sandbox-exec", "-p", profile, "/bin/sleep", "30"], world)
         defer { task.terminate() }
         let plain = try fenceSleeper(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)", "/bin/sleep", "30"], world)

@@ -11,6 +11,10 @@ import Synchronization
 // the app responsible for whatever it or one of its programs started, through forks, new sessions and lost parents, and holds
 // every program that launchd starts responsible for itself, as `open` has it start one. What is ours by that and known to no
 // chat is "not clear": it is named, and never ended by itself.
+//
+// A chat starts through the person's shell, whose files start programs of their own: an SSH agent, a prompt's helper. Those are
+// the person's, as in any window of Terminal, and none of them is a chat's here. macOS tells of the moment at which the shell
+// becomes the app's launcher; what was started before it, with whatever that starts later, is the shell's.
 
 /// A program of a chat's that is no longer in the chat's tree.
 struct ProcessStray: Hashable, Sendable {
@@ -54,12 +58,16 @@ final class ProcessKin: Sendable {
         var root: pid_t
         /// Started below one that is not the chat's alone, and so no more the chat's than that one.
         var under: ProcessStray.Kind?
+        /// When the program began that the start's own shell had started, and that this one descends from, or is.
+        var top: Int64
     }
     private struct Family {
         var folder = ""
         var began: Int64 = .max
         /// The chat's shell, or its program on pipes, of each run in this row.
         var runs: [ProcessEntry] = []
+        /// Those of them that are kept to the folder, and when each became the launcher, in microseconds as a start is told in.
+        var kept: Set<ProcessEntry> = [], ready: [ProcessEntry: Int64] = [:]
         var members: [pid_t: Member] = [:]
         /// The groups and sessions of its programs, for one that nobody saw start. A number counts while any process has it.
         var groups: Set<pid_t> = []
@@ -131,12 +139,15 @@ final class ProcessKin: Sendable {
     }
     #endif
     /// A chat's program has started: what it starts from now on is the chat's, and what it started already.
-    func follow(_ leader: ProcessEntry, chat: UUID, folder: String, mark: String? = nil) {
+    /// `kept`: its harness runs in the fence of Keep to This Folder.
+    func follow(_ leader: ProcessEntry, chat: UUID, folder: String, mark: String? = nil, kept: Bool = false) {
         state.withLock { state in
             var family = state.families[chat] ?? Family()
             family.folder = folder
             family.began = min(family.began, leader.started)
             if !family.runs.contains(leader) { family.runs.append(leader) }
+            if kept { family.kept.insert(leader) }
+            if Self.launches(leader.pid) { family.ready[leader] = Self.now }
             family.groups.insert(leader.pid)
             if let mark { family.marks.insert(mark) }
             for (pid, member) in state.families[apps]?.members ?? [:] where member.root == leader.pid {
@@ -146,7 +157,8 @@ final class ProcessKin: Sendable {
                 state.whose[pid] = chat
             }
             state.families[chat] = family
-            if family.members[leader.pid]?.entry != leader { take(leader, root: leader.pid, under: nil, into: chat, &state) }
+            if family.members[leader.pid]?.entry != leader { take(leader, root: leader.pid, under: nil, top: leader.started, into: chat, &state) }
+            if state.queue >= 0 { Self.ask(state.queue, leader.pid, start: true) }
         }
     }
     /// The ports that the person's engines listen at. The app can start one itself, and what serves there is never a chat's to
@@ -163,10 +175,11 @@ final class ProcessKin: Sendable {
     /// The pause between two looks while a build starts one program after the other, in microseconds, and how many events in a
     /// quarter of a second are such a build. macOS keeps a program's forks for one answer meanwhile.
     private static let rest: UInt32 = 4_000, many = 60
-    private static let forked: UInt32 = 0x4000_0000, exited: UInt32 = 0x8000_0000
-    private static func ask(_ queue: Int32, _ pid: pid_t) {
+    private static let forked: UInt32 = 0x4000_0000, exited: UInt32 = 0x8000_0000, became: UInt32 = 0x2000_0000
+    /// `start`: a chat's shell, of which macOS also tells when it becomes another program.
+    private static func ask(_ queue: Int32, _ pid: pid_t, start: Bool = false) {
         var event = Event(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_CLEAR),
-                           fflags: forked | exited, data: 0, udata: nil)
+                           fflags: forked | exited | (start ? became : 0), data: 0, udata: nil)
         _ = kevent(queue, &event, 1, nil, 0, nil)
     }
     private func listen(_ queue: Int32) {
@@ -184,6 +197,8 @@ final class ProcessKin: Sendable {
             state.withLock { state in
                 for event in events.prefix(Int(count)) {
                     let pid = pid_t(truncatingIfNeeded: event.ident)
+                    if event.fflags & Self.became != 0, let chat = state.whose[pid], let leader = state.families[chat]?.runs.last(where: { $0.pid == pid }),
+                       state.families[chat]?.ready[leader] == nil, Self.launches(pid) { state.families[chat]?.ready[leader] = Self.now }
                     if event.fflags & Self.forked != 0, !state.deaf { look(under: pid, &state) }
                     if event.fflags & Self.exited != 0, let chat = state.whose.removeValue(forKey: pid), let member = state.families[chat]?.members.removeValue(forKey: pid) {
                         state.ended[pid] = (member.under == nil ? chat : apps, member.entry, .now)
@@ -215,8 +230,28 @@ final class ProcessKin: Sendable {
         for child in Self.children(of: pid) where state.whose[child] == nil {
             guard let entry = ProcessTree.entry(child) else { continue }
             if above == nil { above = .some(parent.flatMap { under($0, in: chat, state) }) }
-            take(entry, root: parent?.root ?? child, under: above ?? nil, into: chat, &state)
+            take(entry, root: parent?.root ?? child, under: above ?? nil, top: top(entry, below: parent, in: chat, state), into: chat, &state)
         }
+    }
+    private func top(_ entry: ProcessEntry, below parent: Member?, in chat: UUID, _ state: State) -> Int64 {
+        guard let parent else { return entry.started }
+        // Its shell, which is the app's own child until the chat is known. One that lost its parent unseen is a root as well.
+        let shell = chat == apps ? parent.entry.pid == parent.root : state.families[chat]?.runs.contains(parent.entry) == true
+        return shell ? entry.started : parent.top
+    }
+    private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1_000_000) }
+    /// Whether a chat's shell has become the app's launcher, by the file it runs.
+    static func launches(_ pid: pid_t) -> Bool { ProcessTree.arguments(of: pid).prefix(3).contains { ($0 as NSString).lastPathComponent == launcher } }
+    static let launcher = "Shellstar.command"
+    /// macOS's own, which nobody can change.
+    private static let agent = "/usr/bin/ssh-agent"
+    /// Whether the files of the person's shell started a program, or one that they started did. What works below one that holds
+    /// the person's work, such as tmux, can be a chat's all the same: there each counts by its own start.
+    private static func shells(_ member: Member, _ family: Family) -> Bool {
+        !family.runs.contains(member.entry) && shells(member.under == nil ? member.top : member.entry.started, family)
+    }
+    private static func shells(_ began: Int64, _ family: Family) -> Bool {
+        family.ready.contains { run, ready in began >= run.started && began < ready }
     }
     /// What a program starts that is not the chat's alone, or that starts an engine, is no more the chat's than that one.
     private func under(_ parent: Member, in chat: UUID, _ state: State) -> ProcessStray.Kind? {
@@ -224,9 +259,9 @@ final class ProcessKin: Sendable {
         guard chat != apps, let told = ProcessTree.told(parent.entry.pid) else { return nil }
         return Self.begins(parent.entry.pid, told.arguments) ? .person : Self.apart(parent.entry, told, runs: state.families[chat]?.runs ?? [])
     }
-    private func take(_ entry: ProcessEntry, root: pid_t, under: ProcessStray.Kind?, into chat: UUID, _ state: inout State) {
+    private func take(_ entry: ProcessEntry, root: pid_t, under: ProcessStray.Kind?, top: Int64, into chat: UUID, _ state: inout State) {
         guard entry.pid > 1, entry.pid != state.app, !entry.zombie else { return }
-        state.families[chat, default: Family()].members[entry.pid] = Member(entry: entry, root: root, under: under)
+        state.families[chat, default: Family()].members[entry.pid] = Member(entry: entry, root: root, under: under, top: top)
         state.whose[entry.pid] = chat
         if chat != apps { Self.group(entry, &state.families[chat]!) }
         if state.queue >= 0 { Self.ask(state.queue, entry.pid) }
@@ -247,11 +282,30 @@ final class ProcessKin: Sendable {
 
     // MARK: What has left the tree
 
-    /// What a chat started that runs outside its living tree now, in all runs of its row. `table`: a look at all processes.
+    /// What a chat started that runs outside its living tree now, in all runs of its row, but for what the person's own shell
+    /// started. `table`: a look at all processes.
     func strays(of chat: UUID, in table: [ProcessEntry] = ProcessTree.table()) -> [ProcessStray] {
         state.withLock { state in
             find(in: table, &state)
             return strays(of: chat, in: table, state)
+        }
+    }
+    /// Of those, what can undo the fence a chat has now. A sandbox is handed on to every child and never shed, so what has none
+    /// below a start that was kept is not the harness's, nor its commands': the launcher started it. And in a row whose starts
+    /// were all kept nothing that nobody saw start can be the chat's. Nor does SSH's agent undo it, whoever started it, as a
+    /// harness does that reads the person's shell files for its commands: it does nothing but answer at its socket, which is shut.
+    func loose(of chat: UUID, in table: [ProcessEntry] = ProcessTree.table()) -> [ProcessStray] {
+        state.withLock { state in
+            find(in: table, &state)
+            let all = strays(of: chat, in: table, state).filter { ProcessTree.executable(of: $0.entry.pid) != Self.agent }
+            guard let family = state.families[chat], !family.kept.isEmpty else { return all }
+            let always = family.runs.allSatisfy(family.kept.contains)
+            return all.filter { stray in
+                if let member = family.members[stray.entry.pid], member.entry == stray.entry {
+                    return !always && !(family.runs.last { $0.pid == member.root }.map(family.kept.contains) ?? false)
+                }
+                return !always || state.before.contains { $0.pid == stray.entry.pid && $0.started == stray.entry.started }
+            }
         }
     }
     /// The chat a program belongs to that is in no chat's living tree, when it is the chat's own.
@@ -296,7 +350,7 @@ final class ProcessKin: Sendable {
         let live = Dictionary(table.filter { !$0.zombie }.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         let tree = Set(family.runs.filter { live[$0.pid] == $0 }.flatMap { ProcessTree.members(of: $0.pid, in: table) }.map(\.pid))
         var found: [ProcessStray] = []
-        for member in family.members.values where !tree.contains(member.entry.pid) {
+        for member in family.members.values where !tree.contains(member.entry.pid) && !Self.shells(member, family) {
             guard let now = live[member.entry.pid], now == member.entry else { continue }
             // While macOS says nothing of one that runs, it may be an engine. That is for this look alone: one that is just
             // becoming another program, or ending, is not read either.
@@ -309,7 +363,7 @@ final class ProcessKin: Sendable {
             guard let now = live[left.pid], now.started == left.started, !taken.contains(now), !tree.contains(now.pid) else { continue }
             found.append(ProcessStray(entry: now, kind: .unclear))
         }
-        for entry in unknown(in: table, state) where entry.started >= family.began && !tree.contains(entry.pid) { found.append(ProcessStray(entry: entry, kind: .unclear)) }
+        for entry in unknown(in: table, state) where entry.started >= family.began && !tree.contains(entry.pid) && !Self.shells(entry.started, family) { found.append(ProcessStray(entry: entry, kind: .unclear)) }
         guard !found.isEmpty else { return [] }
         // The engine, and what works below it: what serves at an engine's port. By its name alone only one that nobody saw start
         // and whose words say that it serves: any other is named, as the chat may have started it, and with it a harness.
@@ -357,7 +411,7 @@ final class ProcessKin: Sendable {
             grew = false
             for entry in table where state.whose[entry.pid] == nil && !entry.zombie {
                 guard let chat = state.whose[entry.parent], let parent = state.families[chat]?.members[entry.parent] else { continue }
-                take(entry, root: parent.root, under: under(parent, in: chat, state), into: chat, &state)
+                take(entry, root: parent.root, under: under(parent, in: chat, state), top: top(entry, below: parent, in: chat, state), into: chat, &state)
                 grew = true
             }
         }
@@ -371,7 +425,7 @@ final class ProcessKin: Sendable {
                 let environment = ProcessTree.environment(of: entry.pid)
                 chat = state.families.first { !$0.value.marks.isDisjoint(with: environment) }?.key
             }
-            if let chat { take(entry, root: entry.pid, under: nil, into: chat, &state) }
+            if let chat { take(entry, root: entry.pid, under: nil, top: entry.started, into: chat, &state) }
         }
         // A group's number can be another's once nobody has it.
         let used = Set(table.map(\.group)).union(state.whose.keys.map { getsid($0) }).union(table.map(\.pid))
@@ -398,7 +452,7 @@ final class ProcessKin: Sendable {
             state.before.removeAll { left in !table.contains { $0.pid == left.pid && $0.started == left.started } }
             var left = Set(state.before)
             for (chat, family) in state.families where chat != apps {
-                for member in state.families[chat]?.members.values ?? [:].values where member.entry.started < young {
+                for member in state.families[chat]?.members.values ?? [:].values where member.entry.started < young && !Self.shells(member, family) {
                     left.insert(ProcessLeft(pid: member.entry.pid, started: member.entry.started, folder: family.folder))
                 }
             }

@@ -251,7 +251,7 @@ extension Tests {
         hub.held = { _, _ in false }
         check(silent != nil && silent?.contains("macOS") == false && refused == LocalNetworkAsk.words && mine?.contains("macOS") == false && held.withLock { $0 } == Array(repeating: "::ffff:7f00:1 \(nobody.port)", count: 2),
               "A device that macOS keeps the app from says so in the pane, one that is off does not, and of this Mac nobody asks: \(silent ?? "opened"), \(refused ?? "opened"), \(mine ?? "opened"), \(held.withLock { $0 })")
-        check(!agent.ok && agent.text.contains(LocalNetworkAsk.words), "and to the agent: \(agent.text)")
+        check(!agent.ok && agent.text.contains(LocalNetworkAsk.words) && !agent.text.contains("dev server"), "and to the agent, without a word on a dev server: \(agent.text)")
         // What the pane says of it stays until the next page is there.
         hub.say(unopened: "Could not open it.", id)
         try await Task.sleep(for: .milliseconds(300))

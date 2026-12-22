@@ -151,6 +151,8 @@ struct ChatLaunch: Equatable, Sendable {
     var network: ChatNetwork? = nil
     /// The words of a move from the Chat view that the harness starts with (see `moveWordsVariable`).
     var moveWords: [String] = []
+    /// Whether the harness is to run in the fence of Keep to This Folder.
+    var kept: Bool { environment.contains { $0.hasPrefix(Fence.Ask.variable + "=") } }
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.

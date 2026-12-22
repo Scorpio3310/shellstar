@@ -250,6 +250,8 @@ final class ChatSessionController {
     @ObservationIgnored var checking: @MainActor () -> ChatChecker? = { nil }
     /// How the last turn ended, while that waits for its check to be over.
     @ObservationIgnored private var heldBack: (activity: ChatActivity, reason: String?)?
+    /// The turn is over, and its end is not told yet: the project's check runs.
+    var holdsEnd: Bool { heldBack != nil }
     /// When the person's messages and the model's words of this app's runs came, by their ids, and when each turn
     /// ended, by the turn's: for the time beside them. What was read from the records has none.
     var seen: [String: Date] = [:]

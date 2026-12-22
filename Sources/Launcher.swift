@@ -532,6 +532,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if PopoverEscape.takes(event, in: source) { return nil }
             if source === main, main.attachedSheet == nil,
                self.state.terminals.intercept(event, responder: main.firstResponder) { return nil }
+            // What is written goes to the field on show, not to the list beside it.
+            if source === main, WritingField.takes(event, in: main, self.state) { return nil }
             // Once something in the panel of a project's page was clicked, its popover has the keyboard.
             if source.parent === main, self.state.runsKey(event.keyCode) { return nil }
             // Settings and panels keep their own keys. A sheet takes them while it is up.

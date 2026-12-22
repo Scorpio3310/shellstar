@@ -10,8 +10,8 @@ import Foundation
     fileprivate(set) var chats: [String: OpenChat] = [:]
     /// The project whose field is to have the keyboard now: its folder, until its page has given it.
     var focus: String?
-    /// The project that the arrow keys went to in the sidebar, by its folder: they go on through the list, and its field
-    /// leaves them there. Every other way to a page is to write on it.
+    /// The row that the arrow keys or the search went to in the sidebar: a project's folder, or a chat's tag. They go on
+    /// from there, and its field leaves them the keyboard. Every other way to a page or a chat is to write there.
     @ObservationIgnored var passing: String?
     /// The panel of harness, model and engine is open on the page.
     var choosing = false { didSet { if choosing != oldValue { spot = nil } } }

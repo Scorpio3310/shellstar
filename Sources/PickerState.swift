@@ -630,7 +630,7 @@ final class PickerState {
     private var looking = false
     private var work: Task<Void, Never>?
     private var pending = 0
-    private var launching = false
+    private(set) var launching = false
     /// A chat is about to start, or the conversation to go on with is being looked for.
     var launchPending: Bool { launching || seeking != nil }
     /// The chats whose program ends for a switch that was turned on, until they have gone on (see `shut`).
@@ -3902,7 +3902,8 @@ final class PickerState {
     }
     /// Shows the chat or the project of a row of the sidebar.
     private func go(to row: String) {
-        if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat) }
+        // The keyboard stays in the list, or in the search.
+        if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat); drafts.passing = row }
         else if let task = later.list.waiting.first(where: { SidebarRow.tag(later: $0.id) == row }) { show(task) }
         else { laterShown = nil; (drafts.passing, drafts.focus) = (row, nil); terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
     }

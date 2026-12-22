@@ -395,10 +395,18 @@ extension Tests {
                 let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
                                              windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
                                              isARepeat: false, keyCode: 36)!
-                let end = scroll.map { $0.contentView.bounds.maxY } ?? 0
+                func place() -> CGFloat { scroll.map { $0.contentView.bounds.maxY } ?? 0 }
+                let end = place()
                 _ = host.performKeyEquivalent(with: event)
-                try await Task.sleep(for: .milliseconds(260))
-                if await engine.asked.contains("respond a once") { return (height, scroll?.documentView?.frame.height ?? 0, count, end) }
+                // Until the page has gone on and come to rest, however busy the Mac is, or the change was allowed.
+                var last = end, still = 0
+                for _ in 0 ..< 200 where still < 4 {
+                    try await Task.sleep(for: .milliseconds(25))
+                    if await engine.asked.contains("respond a once") { return (height, scroll?.documentView?.frame.height ?? 0, count, end) }
+                    let now = place()
+                    still = now == last && now != end ? still + 1 : 0
+                    last = now
+                }
             }
             return (height, scroll?.documentView?.frame.height ?? 0, 0, 0)
         }

@@ -1255,6 +1255,8 @@ struct ChatChangesCard: View {
     let files: [DiffModel]
     /// A turn runs, so nothing is undone. The column says it: asked here, the card would be gone through at every word.
     let busy: Bool
+    /// The newest card of the chat. Going on in a project takes the whole chat along, so it stands on this one alone.
+    var last = true
     @Environment(\.chatScroll) private var scroll
     @State private var reviewing = false
     /// The changes a command made, read once the card is open.
@@ -1273,11 +1275,11 @@ struct ChatChangesCard: View {
                      undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
                      redo: { Task { await undo.redo(turn) } },
                      review: reviews ? { reviewing = true } : nil,
-                     extras: LooseChats.is(conversation.folder) ? [GoOnButton.title]
+                     extras: LooseChats.is(conversation.folder) ? (last ? [GoOnButton.title] : [])
                          : state.chat(of: conversation).flatMap { state.git.offer(state.gitChat($0)) } == nil ? [] : ["Commit…"],
                      extra: {
                          // A chat without a project has Go On in a Project… where a project's has Commit….
-                         GoOnButton(state: state, conversation: conversation)
+                         if last { GoOnButton(state: state, conversation: conversation) }
                          if let chat = state.chat(of: conversation) { GitCommitButton(desk: state.git, chat: state.gitChat(chat)) }
                      }, check: {
                          if let checker = conversation.checker, let run = checker.runs[turn] {

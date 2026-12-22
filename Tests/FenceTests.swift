@@ -171,8 +171,13 @@ extension Tests {
               && refusal("Sandbox: zsh(1) deny(1) file-write-create /Users/a/Library/Caches/Shellstar/Fence/outside/n\nshellstar-chat-7") == nil,
               "macOS services, the harness's own places and the launcher's trial are not places a chat was kept out of")
         // A harness's own housekeeping beyond its settings, as macOS's log has it for each (22 December 2026).
+        // macOS may say each once more, as "1 duplicate report for Sandbox: …": the answer is the same.
         func told(_ harness: String, _ program: String, _ op: String, _ path: String) -> Bool {
-            Fence.refusal(from: "Sandbox: \(program)(12) deny(1) \(op) \(path)\nshellstar-chat-7", tag: "shellstar-chat-7", harness: harness, project: "/Users/a/Sites/shop", home: "/Users/a") != nil
+            let twice = ["", "1 duplicate report for ", "12 duplicate reports for "].map {
+                Fence.refusal(from: $0 + "Sandbox: \(program)(12) deny(1) \(op) \(path)\nshellstar-chat-7", tag: "shellstar-chat-7", harness: harness, project: "/Users/a/Sites/shop", home: "/Users/a") != nil
+            }
+            check(Set(twice).count == 1, "\(harness): said again, a refusal is the same one: \(program) \(op) \(path) \(twice)")
+            return twice[0]
         }
         let housekeeping: [(harness: String, program: String, op: String, paths: [String])] = [
             ("claude", "claude.exe", "file-write-create", ["Library/Caches/claude-cli-nodejs", "Library/Caches/claude-cli-nodejs/-Users-a-Sites-shop/mcp-logs-shellstar", ".claude.json.lock", ".claude.json.tmp.89008.cf6ebebba83f"]),

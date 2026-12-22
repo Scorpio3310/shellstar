@@ -210,7 +210,10 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
     /// The cells it can run: those of the tasks this Mac did not leave out.
     var runnable: Int {
         let left = Set(skipped.map(\.task))
-        return suite.tasks.filter { !left.contains($0) }.map(repeats(of:)).reduce(0, +) * harnesses.count * models.count
+        // A harness that was left out on a model has only the runs it had made there before.
+        let pairs = harnesses.reduce(0) { count, harness in count + models.count { !leftOut(harness.id, on: $0) } }
+        let before = leftOut ? Set(counted.filter { leftOut($0.harness, on: model(of: $0)) }.map(cell(of:))).count : 0
+        return suite.tasks.filter { !left.contains($0) }.map(repeats(of:)).reduce(0, +) * pairs + before
     }
     var done: Int { Set(counted.map(cell(of:))).count }
 
@@ -1172,7 +1175,7 @@ enum BenchExport {
         }
         text += "- Suite: \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "")
             + (result.suite.isPreview(installed: installed) ? " (Preview)" : "") + ", \(result.suite.tasks.count) tasks, "
-            + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), patience \(String(format: "%g", result.settings.patience))×\n"
+            + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), \(result.patienceWords.prefix(1).lowercased() + result.patienceWords.dropFirst())\n"
         if let close = result.settings.closeCalls, !close.isEmpty {
             text += "- Close calls, run \(result.settings.repeats + BenchPlan.closeCallRepeats) times: " + close.joined(separator: ", ") + "\n"
         }
@@ -1249,7 +1252,7 @@ enum BenchExport {
         text += "Two harnesses are compared over the tasks both ran, by the mean difference of their shares with a 95% t interval and an exact sign-flip "
             + "permutation test over tasks; the best is ranked over the tasks every harness ran, and no gap is called over fewer than \(BenchStats.fewestTasks) tasks. "
         if rows.contains(where: { $0.passK != nil }) { text += "pass^k and pass@k are the unbiased estimates, for k the fewest runs of a task. " }
-        text += "Patience \(String(format: "%g", result.settings.patience))×, up to \(result.settings.maxTurns) turns. "
+        text += "\(result.patienceWords), up to \(result.settings.maxTurns) turns. "
         let setup = result.runs.filter { $0.outcome == .infra }.count
         let lost = Set(result.runs.filter { $0.outcome == .infra }.map(result.cell(of:))).subtracting(result.counted.map(result.cell(of:))).count
         text += setup == 0 ? "No run was left out for a setup problem" : "\(setup) \(setup == 1 ? "run was" : "runs were") left out for setup problems"
@@ -1275,9 +1278,11 @@ struct BenchAdvice: Equatable, Sendable, Identifiable {
         case conditions
         /// A harness or the engine that changed its version between the runs, so that its figures are of two.
         case mixed
-        /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, a version
+        /// A harness whose tasks were not run on a model, as its warm-up failed or the model called no tool.
+        case leftOut
+        /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, what was left out, a version
         /// that changed on the way, what broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
-        static let lead: [Kind] = [.best, .mixed, .regressions, .tests, .overhead, .power, .crashes]
+        static let lead: [Kind] = [.best, .leftOut, .mixed, .regressions, .tests, .overhead, .power, .crashes]
     }
     var kind: Kind
     /// The whole sentence, naming all it speaks of: for the export, and the card's tooltip.
@@ -1733,8 +1738,8 @@ enum BenchAdvisor {
     private static func overhead(_ result: BenchResult, _ rows: [BenchSummary], model: String?) -> BenchAdvice? {
         // The prefill speed the engine measured, over every run on the model: prompt tokens it read, not those from its cache.
         let read = result.counted.filter { model == nil || result.model(of: $0) == model }.compactMap { run -> (Double, Double)? in
-            guard let server = run.server, server.prefill > 0 else { return nil }
-            return (Double(max(0, server.prompt - server.cached)), server.prefill)
+            guard let server = run.server, server.reading > 0 else { return nil }
+            return (Double(max(0, server.prompt - server.cached)), server.reading)
         }
         let speed = read.isEmpty ? nil : read.map(\.0).reduce(0, +) / read.map(\.1).reduce(0, +)
         let prompts = rows.compactMap { row in row.firstPrompt.map { (row, $0) } }.sorted { $0.1 > $1.1 }

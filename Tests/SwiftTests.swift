@@ -1143,6 +1143,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchsee" { try await benchSee(temp); return }
         // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchfit" { try await benchFit(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
         let store = Store(temp)
@@ -1958,6 +1959,7 @@ struct Tests {
         try await benchMatrix(temp)
         try await benchTrust(temp)
         try await benchSee(temp)
+        try await benchFit(temp)
         try await browser(temp)
         try await hooks(temp)
         try await chatClaude()

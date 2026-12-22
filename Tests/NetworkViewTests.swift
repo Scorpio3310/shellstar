@@ -725,7 +725,7 @@ extension Tests {
                 picture = NSBitmapImageRep(cgImage: part)
             }
             let data = picture.representation(using: .png, properties: [:])!
-            precondition(data.count > 9000, "Blank preview")
+            if data.count <= 9000 { check(false, "The picture " + name + " is not blank: \(data.count) bytes") }
             try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
         }
 

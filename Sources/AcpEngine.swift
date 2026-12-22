@@ -162,6 +162,8 @@ actor AcpEngine: ChatEngine {
         /// The approval's line is not the call's input, which had not said what the call does when it was asked: the call's
         /// next update may say it (see `tool`).
         var vague = false
+        /// The call as the request said it.
+        var call: AcpJSON = .null
     }
     private var asking = 0
     private var given: Set<String> = []
@@ -1055,7 +1057,7 @@ actor AcpEngine: ChatEngine {
             // of the answer name the command, not the tool.
             if waiting.vague, var approval = waiting.approval, let known = tools[id],
                let said = Self.said(known.kind, input: known.input, locations: update["locations"], folder: begun?.folder) {
-                approval.kind = known.kind
+                if !Self.within(known, waiting.call) { approval.kind = known.kind }
                 approval.summary = said
                 approval.detail = detail(known) ?? approval.detail
                 approvals[asked]?.approval = approval
@@ -1202,12 +1204,13 @@ actor AcpEngine: ChatEngine {
             return
         }
         let reason = Acp.text(call["content"])
-        let approval = ChatApproval(tool: toolID, kind: known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
+        let within = known.map { Self.within($0, call) } ?? false
+        let approval = ChatApproval(tool: toolID, kind: within ? .other : known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
                                     summary: summary(known, call: call), detail: detail(known) ?? given(known, call, reason),
                                     options: ChatApprovalChoice.options(choices), choices: choices)
         let id = unique("approval:" + toolID)
-        let vague = Self.said(approval.kind, input: known?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) == nil
-        approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking, vague: vague)
+        let vague = Self.said(within ? .execute : approval.kind, input: known?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) == nil
+        approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking, vague: vague, call: call)
         emit(.approval(id: id, approval))
     }
 
@@ -1332,6 +1335,9 @@ actor AcpEngine: ChatEngine {
         guard tool?.kind == .execute else { return nil }
         return tool?.input?["command"]?.string ?? Self.program(tool?.input)
     }
+    /// Whether a request is about something in a program that runs already, as OpenCode 2's are, and doesn't say what: a
+    /// command, a page or an MCP server's tool. So it counts as none of them: nothing that lets commands pass answers it.
+    private static func within(_ tool: Tool, _ call: AcpJSON) -> Bool { program(tool.input) != nil && Acp.kind(call["kind"]?.string) == .other }
     /// The program that a call runs, where its input is one and no command.
     static func program(_ input: AcpJSON?) -> String? {
         guard input?["command"] == nil, input?["cmd"] == nil, let code = input?["code"]?.string, !code.isEmpty else { return nil }

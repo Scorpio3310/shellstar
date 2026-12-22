@@ -486,6 +486,9 @@ final class ChatSessionController {
                 }
             }
             carryCalls(from: old, into: &turn, others: others)
+            // The lines that a commit or a merge left are the app's own: no record has them.
+            let taken = others.union(turn.items.map(\.id))
+            turn.items += old.items.filter { if case .notice(let note) = $0.content { note.git != nil && !taken.contains($0.id) } else { false } }
             if turn.began == nil { turn.began = old.began; turn.ended = old.ended }
             if let before = asking(old)?.id, let now = asking(turn)?.id { places[before] = now }
             turns[index] = turn

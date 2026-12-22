@@ -10,12 +10,15 @@ extension PickerState {
     var calling: [OpenChat] { terminals.chats.filter { SidebarMood.of($0).calls } }
 
     /// How many they are, as `ChatWaits` has them: it says so only when a chat comes or goes, and not at every change of one.
-    var callers: Int { terminals.waits.since.count }
+    /// With them the list Run Later, once it has ended with nobody there.
+    var callers: Int { terminals.waits.since.count + (later.list.news == nil ? 0 : 1) }
 
     /// The bell's click: the next of the chats it counts, after the one shown and round again. A search that hides them
     /// all is cleared.
     func answerBell() {
         guard closeRequest == nil, moveRequest == nil else { return }
+        // The night's list first: it says what its chats need.
+        if later.list.news != nil { return show(.later) }
         func next() -> OpenChat? { nextChat { SidebarMood.of($0).calls } }
         if next() == nil, !filter.isEmpty { search = "" }
         // The only one is the one shown: the keyboard goes there.
@@ -96,12 +99,12 @@ struct SidebarCorner: ToolbarContent {
     }
 }
 
-/// How many chats need the person. It is there only while one does.
+/// How many chats need the person, and whether the list Run Later has ended without them. It is there only while one does.
 struct SidebarBell: View {
     let state: PickerState
 
     var body: some View {
-        let count = state.callers
+        let count = state.callers, news = state.later.list.news
         if count > 0 {
             Button { state.answerBell() } label: {
                 HStack(spacing: 3) {
@@ -110,12 +113,15 @@ struct SidebarBell: View {
                 }
                 .padding(.horizontal, 2)
             }
-            .help(Self.words(count) + ". Click to show the next one.")
-            .accessibilityLabel(Self.words(count))
-            .accessibilityHint("Shows the next one")
+            .help(Self.words(count, news: news) + (news == nil ? ". Click to show the next one." : ". Click to open the list."))
+            .accessibilityLabel(Self.words(count, news: news))
+            .accessibilityHint(news == nil ? "Shows the next one" : "Opens the list")
         }
     }
-    static func words(_ count: Int) -> String { count == 1 ? "1 chat needs you" : "\(count) chats need you" }
+    static func words(_ count: Int, news: String? = nil) -> String {
+        let chats = news == nil ? count : count - 1
+        return [news, chats == 0 ? nil : chats == 1 ? "1 chat needs you" : "\(chats) chats need you"].compactMap { $0 }.joined(separator: ". ")
+    }
 }
 
 /// New Chat. A click begins one where the person is; its menu, on a longer press, asks where.

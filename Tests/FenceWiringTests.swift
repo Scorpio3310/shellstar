@@ -559,8 +559,13 @@ extension Tests {
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert, setup: setup)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         state.fenceLog = FenceLog { _ in nil }
-        let engine = FakeChatEngine(harness: "claude")
-        state.terminals.chatMode.engine = { _, _ in engine }
+        // A new one for each start, as the app makes them.
+        let engines = Mutex<[FakeChatEngine]>([])
+        state.terminals.chatMode.engine = { _, _ in
+            let engine = FakeChatEngine(harness: "claude")
+            engines.withLock { $0.append(engine) }
+            return engine
+        }
         state.catalog = result
         state.choose(project.path)
         state.optionHeld = { false }
@@ -605,10 +610,13 @@ extension Tests {
         _ = await until { conversation.running }
         state.switchFence(chat, on: false)
         check(chat.fenceChoice?.on == false && conversation.permission == .ask && !conversation.keeping.on(), "Switched off in the mode menu, the chat asks again")
-        check(await until { await engine.starts.count > 1 }, "And starts again")
+        check(await until { engines.withLock { $0.count } == 2 && conversation.running }, "And starts again")
         state.switchFence(chat, on: true)
+        check(state.shutting[chat.id] != nil, "Switched on in the Chat view it goes the way Block Internet does: what the chat left running ends as well")
         check(chat.fenceChoice?.on == true && conversation.permission == .ask, "Switched on again it is kept, and goes on asking until the person says otherwise")
         check(state.unfenceable(chat) == nil, "Nothing speaks against it")
+        await state.shutting[chat.id]?.value
+        check(engines.withLock { $0.count } == 3, "And it starts again, kept, before the switch is through")
         await conversation.end()
 
         // New chats open in Terminal, where nothing holds them.

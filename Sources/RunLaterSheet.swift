@@ -65,6 +65,8 @@ enum LaterWords {
 struct RunLaterSheet: View {
     let later: RunLater
     var actions = LaterActions()
+    /// What the app has a sheet for. A task that needs something else says it without a button.
+    var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
     var clock = LaterClock()
     /// Whether this Mac has a lid that must stay open.
     var lid = BenchMac.lid
@@ -121,7 +123,7 @@ struct RunLaterSheet: View {
             ForEach(Array(list.tasks.enumerated()), id: \.element.id) { index, task in
                 if index > 0 { Divider().padding(.leading, 34) }
                 LaterRow(task: task, place: index + 1, ready: later.ready[task.id], live: later.live?.id == task.id ? later.live : nil,
-                         clock: clock, act: { act(task, $0) }, fix: { actions.fix(task, $0) }, show: { actions.show(task) })
+                         fixes: fixes, clock: clock, act: { act(task, $0) }, fix: { actions.fix(task, $0) }, show: { actions.show(task) })
                     .modifier(LaterMoves(task: task, later: later))
             }
         }
@@ -204,6 +206,7 @@ struct LaterRow: View {
     var place: Int?
     var ready: LaterReadiness?
     var live: RunLater.Live?
+    var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
     var clock = LaterClock()
     var act: @MainActor (LaterResult.Action) -> Void = { _ in }
     var fix: @MainActor (LaterReadiness.Fix) -> Void = { _ in }
@@ -257,7 +260,7 @@ struct LaterRow: View {
         } else if task.running {
             Button("Open", action: show).disabled(live?.doing == nil)
         } else if let ready {
-            if let fix = ready.fix {
+            if let fix = ready.fix, fixes.contains(fix) {
                 Button(fix.title) { self.fix(fix) }
             } else if ready.starts {
                 Label("Ready", systemImage: "checkmark").foregroundStyle(.secondary).font(.callout)
@@ -389,6 +392,65 @@ struct LaterTaskCard: View {
     private func keep() {
         if let draft { later.edit(draft.id, message: draft.text) }
         draft = nil
+    }
+}
+
+/// The card of a task in the project's place, as a click on its row in the sidebar shows it.
+struct LaterTaskPage: View {
+    let state: PickerState
+    let id: LaterTask.ID
+
+    var body: some View {
+        ScrollView {
+            LaterTaskCard(later: state.later, id: id, actions: state.laterActions())
+                .padding(16).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(maxWidth: 560).padding(24).frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+/// A task that waits, under its project's chats: a clock, its name, and its place in the list.
+struct SidebarLaterRow: View {
+    let task: LaterTask
+    /// "Later, 2nd".
+    let line: String
+    var chosen = false
+    /// Its harness is named: it isn't the one its project uses.
+    var named = false
+    /// Where the middle of the clock is, as a chat's mark is measured (`SidebarChatRow`).
+    @State private var centre: CGFloat = 0
+    @Environment(\.sidebarRowSize) private var size
+    @Environment(\.sidebarLit) private var lit
+
+    var body: some View {
+        let small = SidebarText.small(size), quiet = SidebarTone.quiet(lit), harness = Harness.named(task.harness)
+        Label {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(task.name).fontWeight(chosen ? .medium : .regular).lineLimit(1).truncationMode(.tail).foregroundStyle(lit ? .white : .primary)
+                        Spacer(minLength: 4)
+                        if named { Text(harness.short).font(small).foregroundStyle(quiet).lineLimit(1).fixedSize() }
+                    }
+                    Text(line).font(small).foregroundStyle(quiet).lineLimit(1)
+                }
+            } icon: {
+                Image(systemName: "circle.fill").foregroundStyle(.clear)
+                    .overlay { Image(systemName: "clock").foregroundStyle(lit ? .white : SidebarTone.grey).fixedSize() }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("SidebarLaterRow")).midX } action: { middle in
+                        if abs(middle - centre) > 0.75 { centre = middle.rounded() }
+                    }
+            }
+            .coordinateSpace(.named("SidebarLaterRow"))
+            .padding(.leading, -centre)
+        } icon: {
+            Image(systemName: "folder").hidden()
+        }
+        .help(task.message)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(task.name), \(harness.name)")
+        .accessibilityValue(line)
     }
 }
 

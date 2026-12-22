@@ -40,6 +40,12 @@ struct SidebarList: View {
                             .environment(\.sidebarLit, lit && row.id == chosen)
                             .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit))
                             .tag(row.id)
+                    case .task(let task, let group):
+                        SidebarLaterRow(task: task, line: state.later.list.line(task.id) ?? "", chosen: row.id == chosen,
+                                        named: group.unlisted || task.harness != state.harness(in: group.project.path).id)
+                            .environment(\.sidebarLit, lit && row.id == chosen)
+                            .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit))
+                            .tag(row.id)
                     }
                 }
                 if groups.isEmpty, state.inside.below != .chats {
@@ -59,6 +65,8 @@ struct SidebarList: View {
                 guard let row = rows.first(where: { ids.contains($0.id) }) else { return }
                 if let chat = row.chat {
                     state.show(chat, focus: true)
+                } else if row.task != nil {
+                    state.show(.later)
                 } else if !row.group.unlisted {
                     state.newChat(in: row.group.project)
                 }
@@ -147,6 +155,11 @@ struct SidebarList: View {
                 Button("Network…", systemImage: NetworkStatus.symbol) { state.openNetworkHistory(NetworkHistoryChat(chat)) }
                 Divider()
                 Button("Close Chat", systemImage: "xmark") { state.requestClose(chat) }
+            } else if let task = row.task {
+                Button("Run Now", systemImage: "play") { state.later.runNow(task.id) }.disabled(state.later.ready[task.id]?.starts != true)
+                Button("Open List…", systemImage: "clock") { state.show(.later) }
+                Divider()
+                Button("Remove", systemImage: "minus.circle") { state.later.remove(task.id) }
             } else {
                 projectMenu(row.group)
             }
@@ -176,7 +189,7 @@ struct SidebarList: View {
                 Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") { state.edit(item, remove: false) }
             }
         }
-        if !group.chats.isEmpty {
+        if !group.empty {
             Divider()
             Button(group.folded ? "Expand" : "Collapse", systemImage: group.folded ? "chevron.down" : "chevron.right") {
                 state.fold(path, !group.folded)
@@ -230,7 +243,7 @@ struct SidebarProjectRow: View {
             Label {
                 Text(project.name).fontWeight(.medium)
                     // One without chats is there to begin one in: it steps back behind those where something goes on.
-                    .foregroundStyle(lit ? .white : group.chats.isEmpty && !chosen ? quiet : .primary)
+                    .foregroundStyle(lit ? .white : group.empty && !chosen ? quiet : .primary)
             } icon: {
                 Image(systemName: group.loose ? LooseChats.symbol : available ? "folder" : "externaldrive.badge.exclamationmark").fontWeight(.light)
                     .foregroundStyle(available || lit ? quiet : ChatInk.warning)
@@ -240,7 +253,7 @@ struct SidebarProjectRow: View {
             // come under the pointer, which have their own.
             .help(project.pinned ? shortened(project.path) + " · Pinned" : shortened(project.path))
             Spacer(minLength: 4)
-            if over, !group.chats.isEmpty {
+            if over, !group.empty {
                 // As Finder's disclosure triangle: Option-click folds or opens every project.
                 Button(group.folded ? "Expand" : "Collapse", systemImage: "chevron.right") {
                     fold(NSEvent.modifierFlags.contains(.option))

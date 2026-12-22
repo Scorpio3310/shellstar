@@ -27,14 +27,18 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                // What gives way in a narrow column: the sum of the counts first, as each file has its own below, and only
-                // then Undo and the rest, into a menu. Review stays.
-                ViewThatFits(in: .horizontal) {
-                    top(counts: true, menu: false)
-                    top(counts: false, menu: false)
-                    top(counts: true, menu: true)
-                    top(counts: false, menu: true)
-                }
+                if let one {
+                    ViewThatFits(in: .horizontal) {
+                        top(counts: true, menu: false, naming: one)
+                        top(counts: false, menu: false, naming: one)
+                        top(counts: false, menu: true, naming: one)
+                        // Too narrow for its name beside the buttons.
+                        VStack(alignment: .leading, spacing: 8) {
+                            title
+                            line(one).padding(.leading, ChatStep.indent).opacity(changes.undo == .undone ? 0.5 : 1)
+                        }
+                    }
+                } else { title }
                 if one == nil || changes.foot != nil {
                     VStack(alignment: .leading, spacing: 4) {
                         if one == nil { ForEach(changes.rows) { line($0) } }
@@ -70,7 +74,17 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
             if let added = row.added, let removed = row.removed { ChatCounts(added: added, removed: removed) }
         }
     }
-    private func top(counts: Bool, menu: Bool) -> some View {
+    /// What gives way in a narrow column: the sum of the counts first, as each file has its own below, and only then Undo
+    /// and the rest, into a menu. Review stays.
+    private var title: some View {
+        ViewThatFits(in: .horizontal) {
+            top(counts: true, menu: false)
+            top(counts: false, menu: false)
+            top(counts: true, menu: true)
+            top(counts: false, menu: true)
+        }
+    }
+    private func top(counts: Bool, menu: Bool, naming one: ChatTurnChanges.Row? = nil) -> some View {
         HStack(spacing: 8) {
             Button(action: toggle) {
                 HStack(spacing: 8) {
@@ -79,7 +93,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
                         Text(changes.undo == .undone ? "Undone" : "Changed").fontWeight(.medium).fixedSize()
                         // A long path gives way before the buttons do.
                         Text(shown(one)).font(type.outputFont).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
-                            .frame(idealWidth: 120, alignment: .leading).opacity(changes.undo == .undone ? 0.5 : 1)
+                            .frame(idealWidth: 130, alignment: .leading).opacity(changes.undo == .undone ? 0.5 : 1)
                     } else {
                         Text(changes.heading).fontWeight(.medium).lineLimit(menu ? 2 : 1).multilineTextAlignment(.leading)
                     }

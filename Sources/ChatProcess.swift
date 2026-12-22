@@ -201,6 +201,7 @@ struct ChatLaunch: Equatable, Sendable {
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
             ask.offline = switches.enclosed
+            if let session { ask.session = session }
             ask.shut = LocalServices.shut(tool: tool, home: home, own: port)
             ask.run = run.uuidString
             values[Fence.Ask.variable] = ask.words

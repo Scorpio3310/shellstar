@@ -297,7 +297,7 @@ struct RecoveryNote: ViewModifier {
     let desk: GitDesk
     func body(content: Content) -> some View {
         content.alert(desk.told.first?.title ?? "", isPresented: Binding(get: { !desk.told.isEmpty }, set: { _ in }), presenting: desk.told.first) { _ in
-            Button("OK", action: desk.read)
+            Button("OK", role: .cancel, action: desk.read)
         } message: { Text($0.text) }
     }
 }

@@ -49,6 +49,9 @@ extension Tests {
         }
         func ask(_ tool: String) -> Fence.Ask { Fence.Ask(project: project.path, also: ["/x/lib"], chat: "7", nonce: "n-1", harness: tool) }
 
+        let going = try ChatLaunch.make(mode: .resume, path: project.path, model: "m", tool: "pi", session: "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", fence: .kept(ask("pi")), setup: made)
+        check(try Fence.Ask.of(going.values)?.session == "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" && Fence.Ask.of(launch("pi", .kept(ask("pi"))).values)?.session == nil,
+              "A launch that goes on with a conversation says which, so that Pi is led to where it lies")
         check((try? launch("claude")) == nil, "In a project whose chats are kept, a launch that says nothing of it starts nothing")
         check(try launch("claude", in: base.path).values[Fence.Ask.variable] == nil && launch("claude", .off).values[Fence.Ask.variable] == nil,
               "Anywhere else it starts, and so does one that the person wants without it")

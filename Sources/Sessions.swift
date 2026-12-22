@@ -45,6 +45,8 @@ enum Sessions {
 
     /// Claude Code names a project's folder after its path, with every character
     /// other than an ASCII letter or digit replaced by a hyphen.
+    /// It cuts a longer name there and puts a hash behind it that this app cannot reproduce.
+    static let longestName = 200
     static func folderName(_ path: String) -> String {
         var name = ""
         for unit in path.utf16 {
@@ -60,20 +62,33 @@ enum Sessions {
             paths.append(String(cString: real))
             free(real)
         }
-        var names: [String] = []
+        var names: [String] = [], forms: [String] = []
         for item in paths {
             // The file system and the open panel can disagree about how an accent is composed.
             for form in [item, item.precomposedStringWithCanonicalMapping, item.decomposedStringWithCanonicalMapping] {
                 let name = folderName(form)
+                forms.append(form)
                 if !names.contains(name) { names.append(name) }
             }
         }
-        // Names over 200 characters are cut there and end in a hash this app cannot reproduce.
-        let cut = names.filter { $0.count > 200 }.map { String($0.prefix(200)) }
+        let cut = names.filter { $0.count > longestName }.map { String($0.prefix(longestName)) }
         if !cut.isEmpty, let all = try? fm.contentsOfDirectory(atPath: root.path) {
-            names += all.filter { name in cut.contains { name.hasPrefix($0) } && !names.contains(name) }
+            // Another project's can begin with the same 200. Its chats say where they were begun.
+            names += all.filter { name in
+                cut.contains { name.hasPrefix($0) } && !names.contains(name) && begun(in: root.appendingPathComponent(name, isDirectory: true), forms)
+            }
         }
         return names.map { root.appendingPathComponent($0, isDirectory: true) }.filter { folder($0.path) }
+    }
+
+    /// Whether a folder's chats were begun in one of these. True as well where none says it.
+    private static func begun(in folder: URL, _ paths: [String]) -> Bool {
+        for file in Histories.entries(in: folder, { $0.hasSuffix(".jsonl") }).prefix(5) {
+            guard let data = try? Data(contentsOf: file.url, options: .mappedIfSafe) else { continue }
+            let opening = data.startIndex ..< min(data.endIndex, data.startIndex + (1 << 20))
+            if let said = record("user", in: data, range: opening, newest: false)?["cwd"] as? String { return Histories.same(said, paths) }
+        }
+        return true
     }
 
     /// Terminal chats for a project, newest first.

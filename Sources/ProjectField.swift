@@ -99,7 +99,7 @@ struct ProjectRunsButton: View {
                 .background(open ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
         }
         .buttonStyle(ProjectChoiceStyle())
-        .popover(isPresented: $open, arrowEdge: .bottom) { ProjectRunsPanel(state: state) { open = false } }
+        .panel(isPresented: $open, arrowEdge: .bottom) { ProjectRunsPanel(state: state) { open = false } }
         .help("Harness, model and engine of this project’s new chats\n" + [state.harness.name, state.modelID, state.engine.name].filter { !$0.isEmpty }.joined(separator: " · "))
         .accessibilityLabel("Harness, model and engine")
         .accessibilityValue([state.harness.name, state.modelID, state.engine.name].filter { !$0.isEmpty }.joined(separator: ", "))

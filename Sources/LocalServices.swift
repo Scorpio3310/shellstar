@@ -130,7 +130,7 @@ enum LocalServices {
                // What launchd would start as the person signs in the next time.
                "(deny file-write* " + mark(tag, .login) + (try paths(home + "/Library/LaunchAgents")) + ")"]
     }
-    /// Docker's socket, in both profiles. Every socket is shut already; this one has its word in the log, so that the person learns why.
+    /// Every socket outside the chat's own places is shut already. This one has its word in the log.
     static func docker(tag: String?) -> String { "(deny network-outbound " + mark(tag, .docker) + #"(remote unix-socket (path-regex #"/docker\.sock$")))"# }
     /// The token of an editor's server, by which Claude Code has it run code.
     static func editor(tag: String?) -> String { "(deny file-read-data " + mark(tag, .editor) + #"(regex #"/\.claude/ide/[^/]*\.lock$"))"# }

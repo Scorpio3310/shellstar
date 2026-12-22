@@ -168,7 +168,9 @@ extension Tests {
               "The page lists it under This Mac with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line, $0.amount] })")
         // A chat kept to its folder has them shut too, by the same word, and only on this Mac: another computer's port 22 is git's.
         let fence = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: [22: .ssh], run: run.uuidString))
-        check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote tcp \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && !fence.contains("\"*:22\""),
+        check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote tcp \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && fence.contains(run.uuidString + ".docker\") (remote unix-socket")
+              // The last rule that fits is the one that macOS goes by, and whose word it writes.
+              && (fence.range(of: ".docker\") (remote unix-socket")?.lowerBound).flatMap { at in fence.range(of: "network-outbound", options: .backwards).map { $0.lowerBound < at } } == true && !fence.contains("\"*:22\""),
               "Keep to This Folder shuts them by the same words")
         // Docker's socket too, open or not, which no other rule there has a word for.
         let place = URL(fileURLWithPath: "/private/tmp/shellstar-\(run.uuidString.prefix(8))"), sock = place.path + "/docker.sock"

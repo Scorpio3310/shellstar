@@ -2407,6 +2407,16 @@ struct BrowserDoing: Sendable, Equatable {
         guard let list = tab.known, list.generation == tab.page.generation else { return nil }
         return list.elements[ref]
     }
+    /// What a ref or a tab of the chat's is called, for the conversation beside the browser: the element's name as the agent's
+    /// last look at the page has it, or the tab's title. Nil for one without a name, and for one nobody has seen yet.
+    func name(_ given: String, in chat: UUID) -> String? {
+        let part = Self.split(given)
+        guard Self.isRef(given) else { return Self.tabName(given).flatMap { groups[chat]?.record($0) }.flatMap { ChatMCPTool.name($0.page.title, beside: nil) } }
+        // The first tab's refs carry no tab, whether one was given with them or not.
+        guard let group = groups[chat], let record = part.tab.map({ group.record($0) }) ?? group.agentRecord,
+              let element = recalled(record, record.name == "t1" ? part.ref : record.name + ":" + part.ref) else { return nil }
+        return ChatMCPTool.name(element.name, beside: Self.word(element.near))
+    }
     /// What is at a point of the page, through shadow roots and same-origin frames.
     private func probe(_ page: any Page, at point: CGPoint) async -> Probe? {
         guard let found = try? await page.evaluate(Self.probing, arguments: ["x": Double(point.x), "y": Double(point.y)],

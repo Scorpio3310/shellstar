@@ -82,7 +82,7 @@ extension Tests {
             run.task = "own-\(number)"
             return run
         }
-        try draw("window-result", width: 900, BenchResultView(result: four, tasks: model.tasks, origins: OwnNote.origins(model.listing.tasks)).frame(height: 620))
+        try draw("window-result", width: 900, BenchTasksView(result: four, tasks: model.tasks, origins: OwnNote.origins(model.listing.tasks)).frame(height: 620))
         try draw("new-again", width: 540, VStack(alignment: .leading, spacing: 16) {
             Text("Round the total to cents").font(.title2.bold())
             OwnTrialView(phase: .refused(blind.again), again: true)

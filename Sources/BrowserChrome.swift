@@ -431,7 +431,7 @@ struct BrowserMoreMenu: View {
         .menuStyle(.button).buttonStyle(BrowserChromeButtonStyle(on: on)).menuIndicator(.hidden).fixedSize()
         .help((all ? Self.everything : Self.title) + (layout.size.map { _ in ": the page is laid out at \(layout.label)" } ?? ""))
         .accessibilityLabel(all ? Self.everything : Self.title)
-        .popover(isPresented: $choosing, arrowEdge: .bottom) {
+        .panel(isPresented: $choosing, arrowEdge: .bottom) {
             BrowserCustomSize(start: BrowserCustomSize.start(layout, tab: tab)) { size in
                 choosing = false
                 if let size { BrowserViewportMenu.choose(.size(size), hub: hub, chat: chat) }

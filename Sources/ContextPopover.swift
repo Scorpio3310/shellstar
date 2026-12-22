@@ -443,7 +443,6 @@ struct ContextPopover: View {
         }
         .padding(14)
         .frame(minWidth: yields ? 0 : Self.width, idealWidth: Self.width, maxWidth: Self.width, alignment: .leading)
-        .background(BrowserPopoverEscape(close: close))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Context")
     }

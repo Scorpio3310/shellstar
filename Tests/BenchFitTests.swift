@@ -83,6 +83,18 @@ extension Tests {
         check(plan.narrow?.hasPrefix("Qwen (32K) has a context under 64K. About half the runs of these tasks grow past that") == true,
               "A context under 64K is a caution, one of 64K or one nobody knows is not: \(plan.narrow ?? "")")
 
+        // Small models: by the name, else by the file.
+        let sizes = ["qwen3.5:9b", "Qwen4-35B-A3B-oQ4e-mtp", "gemma-4-e4b-it-4bit", "LFM3-1.7B-OptiQ-4bit", "NemoChonk-Nano-95B-A7B-Preview-oQ4e", "gpt-oss:20b"]
+            .map { BenchPlan.billions(.init(id: $0)) }
+        check(sizes == [9, 35, 4, 1.7, 95, 20] && BenchPlan.billions(.init(id: "inkling-2-mini")) == nil
+              && BenchPlan.billions(.init(id: "inkling-2-mini", sizeBytes: 16_800_000_000)).map { $0 > 25 && $0 < 32 } == true,
+              "A model's size is read from its name, not the active part of its experts, and reckoned from its file where the name is silent: \(sizes)")
+        plan.models = [.init(id: "qwen3.5:9b"), .init(id: "Qwen4-35B-A3B")]
+        let warned = plan.small
+        plan.models = [.init(id: "Qwen4-35B-A3B"), .init(id: "gemma-4-26b-a4b-it-4bit")]
+        check(warned == "qwen3.5:9b is a small model for these tasks: in our own tests a 4B solved none of Quick or Classic." && plan.small == nil,
+              "A small model is told of before the start, a larger one not")
+
         var result = benchSample()
         let tasks = result.suite.tasks.map { BenchProvenance.Task(id: $0, sha256: String(repeating: "a", count: 64), maxTurns: 80, timeout: 600) }
         result.provenance = BenchProvenance(suite: String(repeating: "b", count: 64), tasks: tasks, prompt: "{instruction}", nonce: "six", patience: 2, turns: "proxy")

@@ -6,12 +6,14 @@ enum TerminalApp {
     static func quoted(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
-    static func command(script: String, args: [String], config: String? = nil) -> String {
+    /// `first`: the first message of the chat, for the script (`ChatLaunch.firstVariable`).
+    static func command(script: String, args: [String], config: String? = nil, first: String? = nil) -> String {
         // A fresh file for each request avoids races between two Finder drops.
         let invocation = ([script] + args).map(quoted).joined(separator: " ")
         // Terminal starts the menu with its own environment, not this app's: a folder named with
         // SHELLSTAR_CONFIG_DIR is handed on, so that the menu keeps the projects and choices the window keeps.
-        let export = config.map { "export SHELLSTAR_CONFIG_DIR=\(quoted($0))\n" } ?? ""
+        let export = (config.map { "export SHELLSTAR_CONFIG_DIR=\(quoted($0))\n" } ?? "")
+            + (first.map { "export \(ChatLaunch.firstVariable)=\(quoted($0))\n" } ?? "")
         return "#!/bin/bash\n/bin/rm -f -- \"$0\"\n\(export)exec \(invocation)\n"
     }
     /// The folder this app keeps its files in when SHELLSTAR_CONFIG_DIR names one, as `Store` reads it.
@@ -69,7 +71,10 @@ enum TerminalApp {
         return lines
     }
     /// Waits for `open` to hand the request to Terminal, so it never runs on the main thread.
+    /// Before the script's words: the next one is the first message of the chat (`ChatLaunch.first`), and none of them.
+    static let firstMark = "--first-message"
     @concurrent static func open(_ args: [String] = []) async throws {
+        let first = args.first == firstMark ? args.dropFirst().first : nil, args = first == nil ? args : Array(args.dropFirst(2))
         guard let script = Bundle.main.path(forResource: "Shellstar", ofType: "command"),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         let url: URL
@@ -79,7 +84,7 @@ enum TerminalApp {
         } else {
             guard args.allSatisfy(printable), config.map(printable) ?? true else { throw LauncherError.invalid }
             let temp = fm.temporaryDirectory.appendingPathComponent("Shellstar-\(UUID().uuidString).command")
-            let bytes = Data(command(script: script, args: args, config: config).utf8)
+            let bytes = Data(command(script: script, args: args, config: config, first: first).utf8)
             try bytes.write(to: temp, options: .withoutOverwriting)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: temp.path)
             url = temp

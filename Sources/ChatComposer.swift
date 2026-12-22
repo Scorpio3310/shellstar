@@ -38,10 +38,12 @@ struct ChatComposer: View {
 
     private var hint: String {
         let size = type.words
-        return conversation.hint(chat.harness.name) { words in
+        func fits(_ words: String) -> Bool {
             guard conversation.draft.isEmpty, let fieldWidth else { return true }
             return (words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width + 4 <= fieldWidth
         }
+        if page?.terminal == true { return ProjectField.terminalHint(chat.harness.name, fits) }
+        return conversation.hint(chat.harness.name, fits: fits)
     }
 
     /// The `/` menu, while a command's name is being typed and it has not been closed.
@@ -61,7 +63,7 @@ struct ChatComposer: View {
     }
 
     private var menu: ChatSlashMenu? {
-        guard closedAt != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
+        guard page?.terminal != true, closedAt != conversation.draft, panel == nil, let query = ChatSlashMenu.query(conversation.draft) else { return nil }
         return ChatSlashMenu(commands: conversation.commands, query: query)
     }
 

@@ -2805,6 +2805,9 @@ final class PickerState {
         // Chat view, begins in its terminal.
         let surface = kind == .new && replacing == nil && words.isEmpty ? place(of: harness.id, option: optionHeld()) : .terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
+        // What is written on the page goes along to a terminal as a word of the start.
+        let first = surface == .terminal || chatPlace == .terminal ? draft?.conversation?.firstMessage : nil
+        if first != nil, let why = unsendable { notice = why; return }
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
         // The project's engine as it is now, which the launch script reads too. The selection may move while this waits.
         let runs = engine
@@ -2831,7 +2834,8 @@ final class PickerState {
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches, draft: draft)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
-                                   words: words, replacing: replacing, switches: switches, switched: switched)
+                                   words: words, first: first, replacing: replacing, switches: switches, switched: switched)
+                    if let first, let draft { wentToTerminal(first, from: draft, as: started) }
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
                     // What the person had switched for the conversation stays its own, off as well as on.
@@ -2851,7 +2855,9 @@ final class PickerState {
                     guard !self.switches(replacing: replacing, tool: harness.id, session: chat).blocked else { notice = Self.unblocked; return }
                     // So is Keep to This Folder.
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
-                    try await handoff(args)
+                    let said = first.flatMap { ChatLaunch.first($0, for: harness.id) }
+                    try await handoff((said.map { [TerminalApp.firstMark, $0] } ?? []) + args)
+                    if let first, let draft { wentToTerminal(first, from: draft) }
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
                     leave()
@@ -3163,11 +3169,11 @@ final class PickerState {
     /// still runs there is ended first. `switches`: Block Internet and Quiet for the chat.
     @discardableResult
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
-                      words: [String] = [], replacing: OpenChat?, switches: NetSwitches = NetSwitches(),
+                      words: [String] = [], first: String? = nil, replacing: OpenChat?, switches: NetSwitches = NetSwitches(),
                       switched: NetworkRestart? = nil) throws -> OpenChat {
         let kept = try fenceRun(in: path, tool: tool, session: session, chat: replacing, switches: switches)
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, engine: engine,
-                                         switches: switches, words: words, fence: kept.map { .kept($0.ask()) } ?? .off, setup: setup)
+                                         switches: switches, words: words, first: first, fence: kept.map { .kept($0.ask()) } ?? .off, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {
@@ -3786,7 +3792,7 @@ final class PickerState {
             } else if let hit = inside.hit { open(found: hit) }
             else if !matches.isEmpty || search.isEmpty {
                 // Beside words in the page's field an empty chat is not what is meant: the keyboard goes to them.
-                if drafted(path), !opensInTerminal { drafts.focus = path } else { launch("new") }
+                if drafted(path), takesWords { drafts.focus = path } else { launch("new") }
             }
             return true
         default: break

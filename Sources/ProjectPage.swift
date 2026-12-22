@@ -82,10 +82,10 @@ struct ProjectPage: View {
     }
 
     @ViewBuilder private var opening: some View {
-        let field = ProjectField(loose: loose, choosing: $choosing) { if let draft = state.draft { state.begin(draft) } }
+        let field = ProjectField(loose: loose, terminal: state.opensInTerminal, choosing: $choosing) { if let draft = state.draft { state.begin(draft) } }
         VStack(alignment: .leading, spacing: 12) {
             ChatOpening.QuestionText(words: ChatOpening.question(state.harness.name, folder: project.path))
-            if state.opensInTerminal || state.draft == nil {
+            if !state.takesWords || state.draft == nil {
                 ProjectTerminalField(state: state, field: field)
             } else if let draft = state.draft, let conversation = draft.conversation {
                 if conversation.folderTrust != nil { ChatFolderTrustCard(conversation: conversation) }
@@ -160,7 +160,7 @@ struct ProjectPage: View {
         if state.readingChats {
             Text("Reading the chats…").font(.system(size: 13)).foregroundStyle(ChatInk.secondary).padding(.horizontal, Self.inset)
         } else if state.chats.isEmpty, state.sidebar.first(where: { $0.project.path == project.path })?.chats.isEmpty != false, !loose {
-            if let draft = state.draft, let conversation = draft.conversation, let folder, !state.opensInTerminal, state.available(project.path) {
+            if let draft = state.draft, let conversation = draft.conversation, let folder, state.takesWords, state.available(project.path) {
                 ChatStarters(starters: ChatStarter.all(folder, repository: state.repository, file: ChatCommand.instructions[draft.tool]), conversation: conversation)
             }
         } else {

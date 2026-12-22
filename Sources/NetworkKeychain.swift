@@ -16,7 +16,7 @@ struct NetworkKeychain: NetworkVault {
     /// The account's home folder, as macOS has it and not as the environment says.
     var home = Self.account
     private static let item = "projects"
-    private static let account: String = {
+    static let account: String = {
         guard let entry = getpwuid(getuid()), let folder = entry.pointee.pw_dir else { return NSHomeDirectory() }
         return String(cString: folder)
     }()

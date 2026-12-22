@@ -27,6 +27,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **Block Internet holds in more places:** background downloads, web views, another chat's proxy and the browser beside the chat. A model that runs elsewhere is named as one, and with Block Internet on a chat on it doesn't start.
 - **A failure is said once,** in plain words, with the step that helps: "oMLX did not answer", and **Start oMLX**.
 - **Nothing gets lost on the way.** Resume opens the right conversation, and moving a chat between its two views asks before it stops a reply and keeps your draft.
+- **Easier to read.** Each step is one quiet line, a finished turn's work folds into one, a long command shows its newest lines and its time, and ⌘+ and ⌘− change the whole conversation.
 - **A calmer composer.** One card over it with at most one notice, a word on the button when it does something else than send, and a few ideas to begin a new chat with.
 - **A status bar in words:** "Writes 58 tok/s", "Memory 38 of 64 GB".
 - **Quicker.** Long code and long conversations keep up with the model, and the marks of a chat at work hardly cost the Mac anything.

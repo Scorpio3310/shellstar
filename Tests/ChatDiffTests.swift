@@ -78,9 +78,21 @@ extension Tests {
               "VoiceOver hears each line with its number and what became of it: \(said)")
         check(!box.text.canBecomeKeyView && box.text.acceptsFirstResponder, "Tab goes past the code, and a click takes the keys")
 
+        final class Keys: NSView { var got: [UInt16] = []; override func keyDown(with event: NSEvent) { got.append(event.keyCode) } }
+        let above = Keys(frame: NSRect(x: 0, y: 0, width: 100, height: 40)), code = ChatDiffTextView.make()
+        above.addSubview(code)
+        for (key, letter) in [(UInt16(36), "\r"), (76, "\u{3}")] {
+            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: key) { code.keyDown(with: event) }
+        }
+        check(above.got == [36, 76], "Return in the code is for the button that Return presses: \(above.got)")
+
         // What a gesture moves: the box sideways, and what it stands in up and down.
         final class Around: NSView { var got = 0; override func scrollWheel(with event: NSEvent) { got += 1 } }
-        func wheel(_ x: Int32, _ y: Int32) -> NSEvent? { CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0).flatMap(NSEvent.init(cgEvent:)) }
+        func wheel(_ x: Int32, _ y: Int32, lines: Bool = false, shift: Bool = false) -> NSEvent? {
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: lines ? .line : .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0)
+            if shift { event?.flags = .maskShift }
+            return event.flatMap(NSEvent.init(cgEvent:))
+        }
         let around = Around(frame: NSRect(x: 0, y: 0, width: 300, height: 60)), wide = NSView(frame: .zero), side = ChatSideways(wide)
         around.addSubview(side)
         side.frame = around.bounds
@@ -90,6 +102,9 @@ extension Tests {
         let first = around.got
         side.scrollWheel(with: across)
         let second = around.got
+        // macOS turns the wheel of a mouse sideways with Shift.
+        if let turned = wheel(0, -3, lines: true, shift: true) { side.scrollWheel(with: turned) }
+        check(around.got == second, "A mouse's wheel with Shift goes sideways too")
         side.show(CGSize(width: 200, height: 60))
         side.scrollWheel(with: across)
         check(first == 1 && second == 1 && around.got == 2, "Up and down goes on to what the box stands in, sideways stays, and where all shows that goes on too: \(first), \(second), \(around.got)")
@@ -212,6 +227,26 @@ extension Tests {
         let top = clip.convert(clip.bounds, to: nil).maxY
         let head = elements(window).first { $0.text.contains("tools/long.py") }.map(frame)
         check(head.map { $0.maxY <= top + 1 && $0.minY > top - 60 } == true, "Inside a long file its name stays at the top: \(head ?? .zero) under \(top)")
+
+        // Folded by its head up there, the file stays where the person looks.
+        if let fold = elements(window).first(where: { $0.text == "Hide the changes" && frame($0).maxY <= top + 1 && frame($0).minY > top - 60 }) {
+            _ = fold.press()
+            try await rest(window, 25)
+            let after = elements(window).first { $0.text.contains("tools/long.py") }.map(frame)
+            check(after.map { $0.maxY <= top + 1 && $0.minY > top - 80 } == true, "Folded by the head at the top, a file stays in view: \(after ?? .zero) under \(top)")
+            if let open = elements(window).first(where: { $0.text == "Show the changes" }) { _ = open.press() }
+            try await rest(window, 25)
+            try await go(9_000, 6)
+        } else { check(false, "The head at the top folds its file") }
+
+        // A selection drawn past the lower edge takes the sheet along.
+        if let code = within(sheetView, ChatDiffTextView.self).first(where: { !$0.visibleRect.isEmpty }) {
+            let under = clip.convert(NSPoint(x: 200, y: clip.bounds.maxY + 30), to: nil), was = clip.bounds.minY
+            let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: under, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            let went = drag.map { code.autoscroll(with: $0) }
+            try await rest(window, 2)
+            check(went == true && clip.bounds.minY > was, "A selection drawn past the edge scrolls the sheet: \(clip.bounds.minY - was)")
+        }
 
         // The keys.
         guard let keys = within(sheetView, ScrollKeys.Watcher.self).first else { return check(false, "The sheet takes keys") }

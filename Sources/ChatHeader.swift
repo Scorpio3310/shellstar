@@ -122,6 +122,9 @@ extension PickerState {
 /// toolbar has no capsule: the status bar's first item says what the chat runs on.
 struct EngineCapsule: View {
     let state: PickerState
+    /// The most it may take of the bar over a chat (`HeaderPlan`): longer words are shortened in their middle, and are whole
+    /// in the tooltip and for VoiceOver. Nil: as much as it takes.
+    var most: CGFloat?
     /// Reload was pressed and the engine is being asked again: a spinner for the dot, and the button says so until the
     /// answer is in, and a moment longer, so that an answer that comes at once is seen to have been asked for.
     @State private var checking = false
@@ -132,15 +135,20 @@ struct EngineCapsule: View {
     static func shown(_ facts: ChatHeader.Facts, starting: Bool) -> Bool {
         facts.engine == .trouble || (facts.engine == .waiting && starting)
     }
-    /// What it takes of the bar, for `HeaderPlan`: its words, its dot and its button, at the widest that one gets.
+    /// What it takes of the bar, for `HeaderPlan`, and the least it can do with.
     static func width(_ facts: ChatHeader.Facts) -> CGFloat {
+        around(facts) + HeaderText.width(facts.words, NSFont.preferredFont(forTextStyle: .callout))
+    }
+    static func least(_ facts: ChatHeader.Facts) -> CGFloat { min(width(facts), around(facts) + 72) }
+    /// Its dot, its button at the widest that one gets, and the space between.
+    private static func around(_ facts: ChatHeader.Facts) -> CGFloat {
         let font = NSFont.preferredFont(forTextStyle: .callout), bold = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
         let button: CGFloat = switch facts.action {
         case .start: HeaderText.width("Start", bold) + 18 + 8
         case .reload: HeaderText.width("Checking…", bold) + 18 + 8
         case nil: 0
         }
-        return 12 + 16 + 5 + HeaderText.width(facts.words, font) + button + (facts.action == nil ? 12 : 8)
+        return 12 + 16 + 5 + button + (facts.action == nil ? 12 : 8)
     }
 
     var body: some View {
@@ -150,14 +158,16 @@ struct EngineCapsule: View {
                 EngineDot(engine: checking ? .waiting : facts.engine)
                 // In label colours, legible on the glass in either appearance: the dot says that something is wrong,
                 // and the words say what.
-                Text(facts.words).lineLimit(1)
+                Text(facts.words).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(facts.engine == .trouble ? .primary : .secondary)
+                    .frame(maxWidth: most.map { max(0, $0 - Self.around(facts)) })
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isStaticText)
             .accessibilityLabel("\(facts.name) status")
             .accessibilityValue(facts.status)
-            .help(facts.help)
+            .help(most.map { $0 < Self.width(facts) } == true && facts.help != facts.words ? "\(facts.words). \(facts.help)" : facts.help)
             switch facts.action {
             case .start:
                 Button("Start") { state.startServer() }
@@ -342,12 +352,12 @@ struct ChatSurfacePicker: View {
         .padding(.horizontal, 4)
         .fixedSize()
         .accessibilityRepresentation {
-            Picker("Show the conversation as", selection: choice) {
+            // In its name, as a hint of a picker in the toolbar doesn't reach VoiceOver on macOS 26.
+            Picker(chat.movesLater ? "Show the conversation as. It moves when the reply ends." : "Show the conversation as", selection: choice) {
                 Text("Chat").tag(ChatSurface.chat)
                 Text("Terminal").tag(ChatSurface.terminal)
             }
             .pickerStyle(.segmented)
-            .accessibilityHint(chat.movesLater ? "The chat moves when the reply ends" : "")
         }
     }
 

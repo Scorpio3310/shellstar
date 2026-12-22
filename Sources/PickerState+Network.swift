@@ -472,9 +472,9 @@ extension PickerState {
         if guessed { notice = Self.unreadSwitches }
     }
     static let unreadSwitches = "The record of which chats have Block Internet could not be read, so earlier chats start with it on. "
-        + "Turn it off in a chat’s network menu."
+        + "Turn it off on a chat’s Network page."
     static let unsaidSwitches = "Chats from the version before don’t say whether they had Block Internet. "
-        + "If one had it, turn it on again in its network menu before you go on with it."
+        + "If one had it, turn it on again on its Network page before you go on with it."
     /// What the network history knows of rows that an earlier version kept: the harnesses and folders, by
     /// `ChatSwitches.key`, whose chats all had Block Internet, as many of the newest as have rows; whether the person ever used
     /// it (`always`: it is on for new chats); and whether nothing tells either, as no history was kept.

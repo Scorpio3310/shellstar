@@ -11,8 +11,7 @@ struct HeaderMenu: View {
 
     var body: some View {
         let hub = networkStandIn ?? state.network, project = Project(path: chat.folder), there = state.available(chat.folder), loose = LooseChats.is(chat.folder)
-        // The folder of the chats without a project is deep in the Library, and says nothing here.
-        Section(loose ? chat.harness.name : "\(chat.harness.name) in \(shortened(chat.folder))") {
+        Section(Self.place(chat)) {
             // The Chat view's own panel, over the composer. A terminal is named by its program.
             if let conversation = chat.conversation {
                 Button("Rename Chat…") { conversation.requestedPanel = .rename }
@@ -50,6 +49,11 @@ struct HeaderMenu: View {
         }
     }
 
+    /// The harness and its folder, also in the name's tooltip. The folder of the chats without a project is deep in the
+    /// Library and says nothing to a person, so the harness stands alone.
+    static func place(_ chat: OpenChat) -> String {
+        LooseChats.is(chat.folder) ? chat.harness.name : "\(chat.harness.name) in \(shortened(chat.folder))"
+    }
     static func copy(_ path: String, to board: NSPasteboard = .general) {
         board.clearContents()
         board.setString(path, forType: .string)

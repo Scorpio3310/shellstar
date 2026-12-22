@@ -52,6 +52,7 @@ extension Tests {
         walk.table("The harness's own list of chats", file,
                    none: ["opencode": "no list from the command line", "openclaw": "no list", "goose": "no list",
                           "hermes": "its list is another command than the one oMLX starts"]) { !Harness.named($0).resumes.isEmpty }
+        walk.table("A first message for a chat in the terminal", file, none: ["openclaw": "its page has no field to write it in"]) { !Harness.named($0).first.isEmpty }
         walk.table("Opening one chat by its id", file, none: ["openclaw": "its sessions say no folder"]) { !Harness.named($0).opens.isEmpty }
         walk.table("Conversation ids", file, none: ["openclaw": "no chat of its is opened by an id"], names: ids.keys) { id in
             guard let session = ids[id], let words = Harness.named(id).arguments(.resume, session: session) else { return false }
@@ -200,6 +201,12 @@ extension Tests {
         walk.same("The files a folder is asked about for", "Sources/ChatFolderTrust.swift",
                   Set(walk.ids.filter { !ChatFolderTrust.found($0, folder: project.path, top: nil, from: project.path).isEmpty }),
                   asked, "`ChatFolderTrust.asked`")
+        // Whether that yes counts in the worktree of a task of Run Later, which nobody is asked about at night.
+        let later = "Sources/RunLaterTrust.swift"
+        walk.table("What else is compared in a task's worktree", later, of: asked,
+                   none: ["omp": "its extensions, hooks, tools and plugins are among the files it is asked about for"]) { !LaterTrust.also($0).isEmpty }
+        walk.cases("Trusted by the harness's own record", later, from: "static func covers(", to: "default:",
+                   asked.subtracting(["opencode", "omp"]), "the harnesses that keep a record of trusted folders; for the others there is the app's")
     }
 
     // MARK: What a chat is given as it starts

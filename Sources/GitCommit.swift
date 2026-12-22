@@ -31,6 +31,8 @@ struct GitChange: Identifiable, Equatable, Sendable {
     /// All the paths a commit of it takes.
     var paths: [GitPath] { from.map { [$0, path] } ?? [path] }
     var secret: Bool { paths.contains(where: GitSecret.likely) }
+    /// New, not in git, and by its name a secret: nobody has to commit it to merge or to be done.
+    var aside: Bool { fresh && kind == .created && secret }
 }
 
 /// A file as the disk has it, without reading it: any change to it changes this.

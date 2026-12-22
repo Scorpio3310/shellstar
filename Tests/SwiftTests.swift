@@ -163,6 +163,7 @@ struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
+        if !result, getenv("SHELLSTAR_TEST_ON") != nil { print("FAIL  \(label)"); return }
         guard result else {
             // A failed check stops the program where it stands, and nothing that was set up to run at the end
             // runs. What the checks started must not stay behind: every process below this one, and the folders.
@@ -265,6 +266,15 @@ struct Tests {
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "wait" {
             sleep(120)
             exit(0)
+        }
+        // A stand-in for a harness's gateway: it runs the shell words of SHELLSTAR_TEST_THEN as a program of its own.
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "run" {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", ProcessInfo.processInfo.environment["SHELLSTAR_TEST_THEN"] ?? "exit 1"]
+            try? process.run()
+            process.waitUntilExit()
+            exit(process.terminationStatus)
         }
         // A stand-in for the app's helper as it becomes a harness (`EngineRun.perform`, from a task): it becomes the
         // program its words name, with SHELLSTAR_TEST_THEN as this variable. See `acpSignals`.
@@ -1137,6 +1147,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // SHELLSTAR_TEST_ONLY=revival runs the checks of Block Internet on every way a chat begins again, and of the gateways.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "revival" { try await networkRevival(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "rules" { try await networkAllow(temp); try await networkRules(temp); return }
         // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.

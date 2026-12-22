@@ -114,6 +114,7 @@ struct PickerView: View {
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
         .modifier(BlockConfirmation(state: state))
+        .modifier(OlderConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))

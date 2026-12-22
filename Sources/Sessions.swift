@@ -6,6 +6,8 @@ struct Chat: Identifiable, Equatable {
     let id: String
     var title: String
     var time: Date
+    /// When its record was last written, for a harness whose own time of it can be an older one.
+    var written: Date?
     var model = ""
     var branch = ""
     var tokens = 0

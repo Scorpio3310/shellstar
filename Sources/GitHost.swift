@@ -56,7 +56,7 @@ extension PickerState {
         let setting = fence(of: chat)
         // By the run it has, or by what it would start with next: either is enough.
         guard keeping(chat).on() || setting.on else { return nil }
-        return Self.gitFence(chat.folder, also: setting.also, offline: network.switches(of: chat.id).blocked || Fence.harnesses[chat.tool]?.offline == true)
+        return Self.gitFence(chat.folder, also: setting.also, offline: network.switches(of: chat.id).enclosed || Fence.harnesses[chat.tool]?.offline == true)
     }
     /// It is around the folder git works in: the chat's own, and for a merge the repository's. When it can't be made, git
     /// is not started.

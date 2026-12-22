@@ -533,7 +533,10 @@ extension Tests {
 
         // Under six tasks nobody is compared, however clear the figures look.
         check(OwnNote.text(four) == "With 4 tasks this shows how each did, not who is better. From 6 on it compares." && OwnNote.text(six) == nil && OwnNote.text(1).hasPrefix("With 1 task this"), "It says so, up to six")
-        let advice = BenchAdvisor.advise(four), kept = OwnNote.advice(advice, for: four), names = four.harnesses.map(\.name)
+        // The same figures from a suite of the app's own, whose advice compares.
+        var shipped = four
+        shipped.suite.id = "core"
+        let advice = BenchAdvisor.advise(shipped), kept = OwnNote.advice(advice, for: four), names = four.harnesses.map(\.name)
         check(advice.contains { $0.kind == .best } && !kept.contains { item in item.kind == .best || item.harness != nil || names.count { item.text.contains($0) } > 1 },
               "No advice sets one against another: \(kept.map(\.text))")
         check(OwnNote.advice(BenchAdvisor.advise(six), for: six) == BenchAdvisor.advise(six), "From six on it does")

@@ -33,25 +33,27 @@ struct NetQuestion: View {
     let allow: (_ scope: Scope, _ shares: Bool) -> Void
     let close: () -> Void
     @State var moment = Moment.asks
+    /// Since when this moment is there.
+    @State private var since = ContinuousClock.now
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Allow \(ChatMarks.shown(site))?").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            Text(NetworkWords.question(moment, site: ChatMarks.shown(site), whom: whom, keeps: keeps, harness: harness)).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
+            Text("Allow \(NetName.cut(site, 64))?").font(.system(size: 13, weight: .semibold)).help(site.count > 64 ? NetName.shown(site) : "").accessibilityAddTraits(.isHeader)
+            Text(NetworkWords.question(moment, site: site, whom: whom, keeps: keeps, harness: harness)).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
             switch moment {
             case .asks:
                 VStack(spacing: 6) {
                     if !projectOnly {
-                        Button { moment = .tries(.chat) } label: { Text("Allow for This Chat").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                        Button { press { moment = .tries(.chat) } } label: { Text("Allow for This Chat").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     }
                     if let project {
-                        Button { moment = .tries(.always) } label: { Text("Always in \(project)").lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity) }
+                        Button { press { moment = .tries(.always) } } label: { Text("Always in \(project)").lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity) }
                     }
                 }
             case .tries:
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.small)
-                    Text("Trying \(ChatMarks.shown(site))…").font(.system(size: 12)).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
+                    Text("Trying \(NetName.cut(site, 30))…").font(.system(size: 12)).foregroundStyle(ChatInk.secondary).lineLimit(1)
                 }
                 .frame(minHeight: 24)
             case .shares(let scope):
@@ -83,15 +85,24 @@ struct NetQuestion: View {
             case .unreachable(let why): moment = .fails(scope, why)
             }
         }
+        .onAppear { since = .now }
         .onChange(of: moment) { _, now in
+            since = .now
             guard now != .asks else { return }
-            if case .tries = now { AccessibilityNotification.Announcement("Trying \(site)").post() } else {
+            if case .tries = now { AccessibilityNotification.Announcement("Trying \(NetName.cut(site))").post() } else {
                 AccessibilityNotification.Announcement(NetworkWords.question(now, site: site, whom: whom, keeps: keeps, harness: harness)).post()
             }
         }
     }
     private func wide(_ title: String, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { Text(title).frame(maxWidth: .infinity) }
+        Button { press(act) } label: { Text(title).frame(maxWidth: .infinity) }
+    }
+    private func press(_ act: () -> Void) { if Self.meant(NSApp.currentEvent, after: .now - since) { act() } }
+    /// Whether a press is one for this question. The keys come to it as it opens, and one that was on its way to the message being
+    /// written, or is still held down from there, answers nothing. A click is always meant.
+    static func meant(_ event: NSEvent?, after time: Duration) -> Bool {
+        guard let event, event.type == .keyDown || event.type == .keyUp else { return true }
+        return time >= .milliseconds(800) && !(event.type == .keyDown && event.isARepeat)
     }
     private func done(_ scope: Scope, shares: Bool) {
         allow(scope, shares)
@@ -101,10 +112,11 @@ struct NetQuestion: View {
 
 extension NetworkWords {
     static func question(_ moment: NetQuestion.Moment, site: String, whom: Set<NetAllowance>, keeps: Bool = true, harness: String) -> String {
-        switch moment {
+        let whole = site, site = NetName.cut(site)
+        return switch moment {
         case .asks, .tries: "For \(audience(whom, harness)). Anything the chat can read could be sent there. It counts " + (keeps ? "until you take it back, also after a quit." : "only until \(appName) quits, as the Keychain can’t be used.")
         case .shares: "The provider of \(site) answers for its other sites too, so those can be reached through it as well."
-        case .fails(_, let why): why + (why.last.map(".?!".contains) == true ? "" : ".") + " So it isn’t known what else could be reached through \(site)."
+        case .fails(_, let why): NetName.words(why.replacingOccurrences(of: whole, with: site), 240) + (why.last.map(".?!".contains) == true ? "" : ".") + " So it isn’t known what else could be reached through \(site)."
         }
     }
     static func audience(_ whom: Set<NetAllowance>, _ harness: String) -> String {

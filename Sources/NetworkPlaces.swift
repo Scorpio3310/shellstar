@@ -92,11 +92,12 @@ struct NetPlace: Identifiable, Equatable {
     static func name(_ flow: NetFlow) -> String {
         if let service = flow.service { return service.name }
         guard !(flow.cause == .model && !flow.online) else { return "The model" }
-        guard let host = flow.host else { return flow.address }
+        guard let host = flow.host.map(NetName.shown) else { return NetName.shown(flow.address) }
         return [80, 443].contains(flow.port) || flow.modelElsewhere ? host : ChatNetwork.joined(host, flow.port)
     }
     /// The words stand alone, so they say who it was as well: a command by its own words, the harness by its name.
-    static func why(_ flow: NetFlow, part: NetPart, harness: String) -> String {
+    static func why(_ flow: NetFlow, part: NetPart, harness: String) -> String { NetName.words(asked(flow, part: part, harness: harness), flow.service == nil ? 120 : 400) }
+    private static func asked(_ flow: NetFlow, part: NetPart, harness: String) -> String {
         // A service that is shut says so at once: else its row reads as if Docker, say, were broken.
         if flow.service != nil, let detail = flow.detail { return detail }
         return switch flow.cause {
@@ -135,6 +136,8 @@ struct NetPlace: Identifiable, Equatable {
     }
     /// Who and why, and what to do about it where macOS is in the way.
     var reason: String { held ? why + " · " + LocalNetworkAsk.words : why }
+    /// All of it was stopped by Block Internet itself, and not though the site was let through.
+    var before: Bool { part == .stopped && latest.allSatisfy { $0.stopped == nil || $0.stopped == .internet } }
     /// The words under the name.
     var line: String { [reason, times, amount].compactMap { $0 }.joined(separator: " · ") }
     /// How it stands, for VoiceOver.
@@ -172,6 +175,8 @@ struct NetChoices: Equatable {
         guard !shut.isEmpty, let host = place.latest.first?.host, let name = NetAllowance.name(host) else { return nil }
         return shut.filter { name == $0 || name.hasSuffix("." + $0) }.max { $0.count < $1.count }.map(Rule.blocked)
     }
+    /// It was stopped before the person let it through, and is over with.
+    func past(_ place: NetPlace) -> Bool { if place.before, case .allowed = of(place) { true } else { false } }
     /// The site is let through, but not for whoever asked in this row.
     func other(_ place: NetPlace) -> NetAllowance? {
         guard let asked = place.latest.lazy.compactMap(\.allowance).first else { return nil }
@@ -187,9 +192,15 @@ struct NetChoices: Equatable {
         var places: [NetPlace]
         /// The person's sites, which stand over the rows.
         var sites: [SiteStand]
+        /// The line under the headline, which could break anew as attempts are counted.
+        var line = ""
     }
     private(set) var kept: Kept?
     @ObservationIgnored private var going: Task<Void, Never>?
+    #if TESTING
+    /// The one of the page that was drawn last: no check has a pointer.
+    static weak var used: NetStill?
+    #endif
 
     func hold(_ now: Kept) {
         going?.cancel()
@@ -214,6 +225,9 @@ struct NetChoices: Equatable {
     /// The rows as they stood, with what is known of them now, and how many wait. One that has gone, as when its reason became
     /// known, stands as it was; the connections of an open one don't grow in number.
     func rows(_ all: [NetPlace], of part: NetPart) -> (rows: [NetPlace], new: Int) {
+        #if TESTING
+        Self.used = self
+        #endif
         let now = all.filter { $0.part == part }
         guard let kept else { return (now, 0) }
         let known = Dictionary(now.map { ($0.id, $0) }) { first, _ in first }, stood = kept.places.filter { $0.part == part }

@@ -9,7 +9,7 @@ extension NetworkWords {
         if stand.here { return "On this Mac, always reached" }
         let now = switch stand.word {
         case .blocked: "Blocked"
-        case _ where above != nil: "Blocked with \(above ?? "")"
+        case _ where above != nil: "Blocked with \(NetName.cut(above ?? ""))"
         case .unsaid: blocked ? "Blocked, as everything else is" : "Not blocked now"
         case .allowed where !blocked: "Not blocked now"
         case .allowed(let whom): "Allowed" + (whom.allSatisfy(\.commands) ? " for commands" : whom.contains(where: \.commands) ? "" : " for \(harness)") + (stand.shares ? ", with others at its provider" : "")
@@ -157,7 +157,7 @@ struct YourSites: View {
             Image(systemName: stand.here ? "laptopcomputer" : on ? "checkmark.circle.fill" : "nosign").font(.system(size: stand.here ? 12 : 14))
                 .foregroundStyle(on && blocked && !stand.here ? AnyShapeStyle(.tint) : AnyShapeStyle(ChatInk.secondary)).frame(width: 16).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(ChatMarks.shown(stand.name)).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                Text(NetName.shown(stand.name)).font(.system(size: 13)).lineLimit(1).truncationMode(.head)
                 Text(line).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
             }
             // The switch says both; without one the words speak for themselves.

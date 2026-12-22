@@ -11,6 +11,7 @@ extension Tests {
         networkViewPlaces()
         try await networkViewStill()
         try await networkViewQuestion()
+        try await networkViewNames()
         try await networkViewMany(temp)
         try await networkViewHistorySums()
         try await networkViewWindow(temp)
@@ -338,12 +339,75 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         let offers = try await row(stopped, .allow(npm))
         let words = offers.1.first { $0.text == "registry.npmjs.org, npm install" && $0.role == "AXButton" }
         check(offers.0 == .allow(npm) && words?.value == "stopped 2 times", "A stopped row says so and has Allow in the row itself: \(offers.1.map { "\($0.role) \($0.text): \($0.value)" })")
-        let taken = try await row(stopped, word: .allowed("Allowed for this chat"), .takeBack(npm.host))
-        check(taken.0 == .takeBack(npm.host) && taken.1.contains { $0.value == "Allowed for this chat, stopped 2 times" } && taken.1.contains { $0.text == "Block registry.npmjs.org Again" }, "Let through, it says that in the same place, and can be taken back there")
+        let taken = try await row(stopped, word: .allowed(in: nil), .takeBack(npm.host))
+        check(taken.0 == .takeBack(npm.host) && taken.1.contains { $0.text == "registry.npmjs.org, npm install" && $0.value == "Stopped 2 times, then you allowed it" } && taken.1.contains { $0.text == "Block registry.npmjs.org Again" }, "Let through, it says that in the same place, in the order of time, and can be taken back there")
+        let place = NetPlace.list([stopped, stopped], harness: "Claude Code")[0], once = NetPlace.list([stopped], harness: "Claude Code")[0], after = NetPlace.list([went], harness: "Claude Code")[0]
+        var strange = stopped
+        strange.stopped = .other
+        let odd = NetPlace.list([strange], harness: "Claude Code")[0], rules = NetChoices(passes: [npm])
+        check(NetPlaceRow.line(.allowed(in: nil), place) == "Stopped 2 times, then you allowed it · npm install" && NetPlaceRow.line(.allowed(in: "coffee-store"), once) == "Stopped, then you allowed it in coffee-store · npm install"
+              && NetPlaceRow.said(.allowed(in: nil), after) == "Allowed for this chat" && NetPlaceRow.line(.allowed(in: nil), odd) == "You allowed it, but it asked for another site · npm install" && NetPlaceRow.line(nil, place) == place.line,
+              "What was stopped and then allowed never reads as if it were still stopped, and what is stopped all the same says why: \(NetPlaceRow.line(.allowed(in: nil), place))")
+        check(rules.past(place) && !rules.past(odd) && !NetChoices().past(place) && !rules.past(after), "Only what is over with leaves the card")
         let open = try await row(went, .block(npm.host, asks: true))
         let quiet = try await row(networkViewFlow(3, "stats.example.com", .unknown, outcome: .blocked, pass: false), .allow(NetAllowance(host: "stats.example.com", commands: false)!))
         check(open.0 == .block(npm.host, asks: true) && open.1.contains { $0.value == "2 times, sent 20 B, received 40 B" }, "One that went out has Block there")
         check(quiet.0 != nil && quiet.1.contains { $0.text == "stats.example.com, Claude Code itself" && $0.value == "stopped 2 times" }, "A row without a reason can be let through like any other")
+    }
+
+    /// The names that a program chose, which may be one that wants to be let out: whose site it is stays readable, nothing in it plays
+    /// another, and it moves neither the buttons nor what the question is about.
+    private static func networkViewNames() async throws {
+        let label = String(repeating: "a", count: 63), long = "login.example.com." + [label, label, label].joined(separator: ".") + ".evil-site.net"
+        check(long.count > 220 && NetName.cut(long) == "…" + long.suffix(39) && NetName.cut(long, 64).hasSuffix(".evil-site.net") && NetName.cut("registry.npmjs.org") == "registry.npmjs.org", "A long name is cut at its start: \(NetName.cut(long))")
+        let alike = NetName.shown("\u{430}pple.com"), full = NetName.shown("\u{FF41}pple.com")
+        check(alike.hasPrefix("xn--") && alike.hasSuffix(".com") && NetName.shown("b\u{FC}cher.example") == "xn--bcher-kva.example" && !full.unicodeScalars.contains { $0.value > 0x7E && !"‹›".unicodeScalars.contains($0) }, "One with letters that look alike is the name on the wire: \(alike), \(full)")
+        for bad in ["good.example\u{202E}ten.live", "a\nAllow everything", "a b.example", "a\t.example", "a\u{0}.example", "a\u{200B}b.example", "a\u{A0}b.example", "good.example\u{2044}x.evil.example", "good.example/\u{430}.evil.example", "\u{2028}x.example", "e\u{301}\u{202D}.example"] {
+            let shown = NetName.shown(bad)
+            check(shown.unicodeScalars.allSatisfy { (0x21 ... 0x7E).contains($0.value) || "‹›".unicodeScalars.contains($0) } && shown != "good.example" && shown.contains("‹U+"), "Nothing that turns, hides or breaks gets into a name: \(shown)")
+        }
+        check(NetName.words("npm\n install \u{202E} x") == "npm install ‹U+202E› x" && NetName.words(String(repeating: "x ", count: 900)).count == 120, "nor into what asked, which has an end")
+        let hostile = [long, "good.example\u{202E}ten.live", "a\nAllow everything.example", "\u{430}pple.com"].enumerated().map {
+            networkViewFlow(Int64($0.offset), $0.element, .mcp("fig\nma\u{202E}"), outcome: .blocked, chain: ["claude", "a\u{202E}\nb"], detail: NetToolServer.project)
+        }
+        let rows = NetPlace.list(hostile, harness: "Claude Code")
+        check(rows.count == 4 && rows.allSatisfy { row in !(row.name + row.why + row.line + row.spoken + row.id).unicodeScalars.contains { [0x202E, 0x0A].contains($0.value) } }, "The rows have none of it: \(rows.map { NetName.cut($0.name) })")
+
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 420), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        func question(_ site: String, _ moment: NetQuestion.Moment) -> NetQuestion {
+            NetQuestion(site: site, whom: NetAllowance.both(site), harness: "Claude Code", project: "coffee-store", tryOut: { _ in .fine }, allow: { _, _ in }, close: {}, moment: moment)
+        }
+        func height(_ site: String, _ moment: NetQuestion.Moment) -> CGFloat { NSHostingView(rootView: question(site, moment)).fittingSize.height }
+        let failed = NetQuestion.Moment.fails(.chat, "\(long) could not be found. Is this Mac online?")
+        check(NetAllowance(host: long, commands: true) != nil && height(long, .asks) < height("a.example", .asks) + 40 && height(long, .shares(.chat)) < height("a.example", .shares(.chat)) + 50 && height(long, failed) < 230,
+              "The question is hardly taller for the longest name: \(height(long, .asks)) for \(height("a.example", .asks)), \(height(long, failed))")
+        window.contentView = NSHostingView(rootView: question(long, .asks))
+        try await settle(window)
+        let asked = elements(window)
+        check(asked.contains { $0.text.hasPrefix("Allow …") && $0.text.hasSuffix(".evil-site.net?") } && asked.filter { $0.role == "AXButton" }.map(\.text) == ["Allow for This Chat", "Always in coffee-store"], "and says whose site it is: \(asked.map(\.text))")
+        let word = NetworkAnswer(NetSummary(), blocked: true, allowed: [long], whose: "for this chat")
+        check(word.title.hasSuffix(".evil-site.net can be reached") && word.title.count < 70 && NetworkWords.block(long, harness: "Pi").title.count < 90, "The headline too: \(word.title)")
+
+        // A flood while the question is open: the rows hold, and each still offers what it offered.
+        let first = (0 ..< 3).map { networkViewFlow(Int64($0), "host-\($0).example", .command("curl"), outcome: .blocked, pass: true) }
+        let still = NetStill(), before = NetPlace.list(first, harness: "Claude Code")
+        still.hold(.init(places: before, sites: [], line: "3 attempts were stopped."))
+        let flood = first + (10 ..< 900).map { networkViewFlow(Int64($0), $0 % 3 == 0 ? "host-1.example" : "flood-\($0).example", .command("curl"), outcome: .blocked, pass: true) }
+        let now = still.rows(NetPlace.list(flood, harness: "Claude Code"), of: .stopped)
+        check(now.rows.map(\.id) == before.map(\.id) && now.new > 500 && now.rows.map { $0.latest.first?.allowance } == before.map { $0.latest.first?.allowance } && still.kept?.line == "3 attempts were stopped.",
+              "Hundreds of new sites neither move the row that is asked about nor change what it asks: \(now.new) wait")
+
+        // A key on its way to the composer.
+        func key(_ code: UInt16, repeats: Bool = false) -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeats, keyCode: code)
+        }
+        let click = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+        check(!NetQuestion.meant(key(36), after: .milliseconds(100)) && !NetQuestion.meant(key(49), after: .milliseconds(700)) && NetQuestion.meant(key(36), after: .seconds(1)) && !NetQuestion.meant(key(36, repeats: true), after: .seconds(9))
+              && NetQuestion.meant(click, after: .zero) && NetQuestion.meant(nil, after: .zero), "A Return that was meant for the composer, or is held down from there, allows nothing; a click does")
     }
 
     /// A chat that tried 500 sites: a card shows the first few and the rest as asked for, and stays quick with all of them.
@@ -363,7 +427,7 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         func rows() -> [Element] { elements(window).filter { $0.role == "AXButton" && $0.value.hasPrefix("stopped") } }
         var found = rows()
         check(found.count == NetworkPage.most && found.first?.text.hasPrefix("host-499.") == true && elements(window).contains { $0.text == "500 sites" }, "Of 500 sites the first few are there, the newest first: \(found.count)")
-        let allow = elements(window).filter { $0.text.hasPrefix("Allow host-") && $0.role == "AXButton" }
+        let allow = elements(window).filter { $0.text.hasPrefix("Allow …") && $0.text.hasSuffix("-want-to-type.example.com") && $0.role == "AXButton" }
         check(allow.count == NetworkPage.most && allow.allSatisfy { $0.frame.width > 40 } && found.allSatisfy { $0.frame.width > 150 && $0.frame.width < BrowserSplit.pane - 60 }, "A long name leaves the button its room in the narrowest pane: \(found.map(\.frame.width))")
         for _ in 0 ..< 5 {
             _ = elements(window).first { $0.text.hasPrefix("Show ") && $0.text.hasSuffix(" More") }?.press()
@@ -650,15 +714,28 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         found = elements(window)
         check(control("shop.test").map { $0.enabled && $0.value == "0" && $0.help == "Unblock shop.test" } == true && control("video.example.com")?.help == "Allow video.example.com…" && control("shop.test")?.press() == true
               && hub.list(chat.id).on.contains("shop.test"), "A name of this Mac that was blocked is unblocked by its switch, at once and without a question: \(hub.list(chat.id))")
-        state.allow(NetAllowance.both("mcp.example.com"), in: chat, always: false, shares: false, on: hub)
+        func allow() { state.allow(NetAllowance.both("mcp.example.com"), in: chat, always: false, shares: false, on: hub) }
+        func told(_ value: String) -> Bool { found.contains { $0.text == "mcp.example.com, figma, a tool you added" && $0.value == value } }
+        // As with the pointer among the rows.
+        NetStill.used?.hold(.init(places: NetPlace.list(hub.flows[chat.id] ?? [], harness: "Claude Code"), sites: state.stands(chat, on: hub)))
+        allow()
         try await settled()
         found = elements(window)
-        check(found.contains { $0.text == "Only mcp.example.com can be reached" } && found.contains { $0.text.hasPrefix("You allowed it for this chat, ") && $0.text.hasSuffix(" 5 attempts were stopped.") } && control("mcp.example.com")?.value == "1"
-              && found.contains { $0.text == "mcp.example.com, figma, a tool you added" && $0.value == "Allowed for this chat, stopped 3 times" }, "Allowed, the headline, the list and the row say so")
+        check(found.contains { $0.text == "Only mcp.example.com can be reached" } && found.contains { $0.text.hasPrefix("You allowed it for this chat, until you take it back.") && $0.text.hasSuffix(" 5 attempts were stopped.") }
+              && told("Stopped 3 times, then you allowed it"), "Allowed, the headline and the row say so, the row in its place")
         check(found.first { $0.text == "Block mcp.example.com Again" }?.press() == true && hub.list(chat.id).passes.isEmpty, "and the same row takes it back")
         try await settled()
         found = elements(window)
-        check(found.contains { $0.text == "Nothing leaves this Mac" } && found.contains { $0.text == "Allow mcp.example.com" }, "Then nothing leaves this Mac again")
+        check(found.contains { $0.text == "Nothing leaves this Mac" } && told("stopped 3 times") && found.contains { $0.text == "Allow mcp.example.com" }, "Then nothing leaves this Mac again")
+        allow()
+        NetStill.used?.release(after: .zero)
+        try await settled()
+        found = elements(window)
+        check(!found.contains { $0.text.hasPrefix("mcp.example.com, ") } && control("mcp.example.com")?.value == "1" && found.contains { $0.text.hasPrefix("api.anthropic.com, ") }, "With the pointer elsewhere it is among the person's sites alone, and what is stopped stays")
+        state.takeBack("mcp.example.com", in: chat, on: hub)
+        try await settled()
+        found = elements(window)
+        check(told("stopped 3 times") && control("mcp.example.com") == nil, "and taken back it is there again")
         LocalNames.stand.withLock { $0 = nil }
         hub.arrange(chat.id) { $0 = ChatSites() }
         hub.change(chat.id, blocked: false, quiet: false)
@@ -907,7 +984,7 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
 
     /// A state of the Network page for the pictures: its connections and what the person chose.
     @MainActor struct NetworkPagePicture {
-        var name: String, hub: NetworkHub, chat: OpenChat, opened: Set<String> = [], stayed = false, shapes = false, height: CGFloat = 640
+        var name: String, hub: NetworkHub, chat: OpenChat, opened: Set<String> = [], stayed = false, shapes = false, height: CGFloat = 640, held = false
     }
     private static func networkViewPages(_ chat: OpenChat, _ codex: OpenChat, _ hermes: OpenChat) -> [NetworkPagePicture] {
         let start = Calendar.current.date(bySettingHour: 14, minute: 24, second: 4, of: .now)!
@@ -991,7 +1068,7 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
                 NetworkPagePicture(name: "Near", hub: hub(chat, NetSwitches(), near), chat: chat, stayed: true), NetworkPagePicture(name: "Busy", hub: hub(chat, NetSwitches(), busy), chat: chat),
                 NetworkPagePicture(name: "Blocked", hub: hub(chat, blocked, tried), chat: chat, shapes: true),
                 NetworkPagePicture(name: "Opened", hub: hub(chat, blocked, tried), chat: chat, opened: ["0 registry.npmjs.org npm install"], shapes: true),
-                NetworkPagePicture(name: "Allowed", hub: allowed, chat: chat, shapes: true, height: 720), NetworkPagePicture(name: "Taken", hub: taken, chat: chat, opened: ["0 registry.npmjs.org npm install"], stayed: true, height: 780),
+                NetworkPagePicture(name: "Allowed", hub: allowed, chat: chat, shapes: true, height: 720), NetworkPagePicture(name: "Taken", hub: taken, chat: chat, opened: ["0 registry.npmjs.org npm install"], stayed: true, height: 780, held: true),
                 NetworkPagePicture(name: "Open", hub: opens, chat: chat, shapes: true, height: 720), NetworkPagePicture(name: "Waits", hub: waits, chat: chat, shapes: true),
                 NetworkPagePicture(name: "Cloud", hub: cloud, chat: chat, shapes: true), NetworkPagePicture(name: "Cloud-Blocked", hub: cloudBlocked, chat: chat),
                 NetworkPagePicture(name: "Unwatched", hub: unwatched, chat: chat), NetworkPagePicture(name: "Quiet", hub: quiet, chat: codex),
@@ -1116,6 +1193,12 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         let deadline = Date(timeIntervalSinceNow: 3)
         while history.empty && Date() < deadline { turn(0.05) }
 
+        /// As with the pointer among the rows.
+        func still(_ each: NetworkPagePicture) -> NetStill {
+            let still = NetStill()
+            if each.held { still.hold(.init(places: NetPlace.list(each.hub.flows[each.chat.id] ?? [], harness: each.chat.harness.name), sites: state.stands(each.chat, on: each.hub))) }
+            return still
+        }
         for dark in [false, true] {
             let suffix = dark ? "Dark" : "Light", appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             NSApp.appearance = appearance
@@ -1131,12 +1214,12 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
             // The page in each of its states, at the width of a pane beside a chat; the busiest and the opened ones also narrow and wide.
             for each in pages {
                 each.hub.tabs = [each.chat.id]
-                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened, stayed: each.stayed).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
+                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened, stayed: each.stayed, still: still(each)).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
                          "Network-Page-" + each.name + "-" + suffix, appearance, width: 400, height: each.height)
                 guard each.shapes else { continue }
-                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened, stayed: each.stayed).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
+                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened, stayed: each.stayed, still: still(each)).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
                          "Network-Page-" + each.name + "-Narrow-" + suffix, appearance, width: BrowserSplit.pane, height: each.height)
-                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened, stayed: each.stayed).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
+                try part(NetworkPage(state: state, chat: each.chat, opened: each.opened, stayed: each.stayed, still: still(each)).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
                          "Network-Page-" + each.name + "-Wide-" + suffix, appearance, width: 700, height: each.height)
             }
             try part(AddSite(project: "coffee-store", costs: NetworkWords.costs("Claude Code"), text: "youtube.com") { _, _ in }, "Network-Add-Site-" + suffix, appearance, width: 332)

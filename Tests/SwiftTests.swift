@@ -271,6 +271,15 @@ struct Tests {
             sleep(120)
             exit(0)
         }
+        // A stand-in for a harness's gateway: it runs the shell words of SHELLSTAR_TEST_THEN as a program of its own.
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "run" {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", ProcessInfo.processInfo.environment["SHELLSTAR_TEST_THEN"] ?? "exit 1"]
+            try? process.run()
+            process.waitUntilExit()
+            exit(process.terminationStatus)
+        }
         // A stand-in for the app's helper as it becomes a harness (`EngineRun.perform`, from a task): it becomes the
         // program its words name, with SHELLSTAR_TEST_THEN as this variable. See `acpSignals`.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "become" {

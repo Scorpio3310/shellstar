@@ -421,8 +421,10 @@ enum Recipe {
         // `goose run`, as the benchmark starts it headless, takes the place of the session, and `goose acp`, as the
         // Chat view starts it, too, with the same tools.
         let words = gooseWords(launch.words, environment: environment)
+        // So does a first message, which only `goose run` takes: with --interactive it goes on in the terminal.
         let arguments: [String] = switch words.first {
         case "run": words
+        case _ where words.contains { $0.hasPrefix("--text=") }: ["run", "--with-builtin", "developer", "--interactive"] + words
         case "acp": ["acp", "--with-builtin", "developer"] + words.dropFirst()
         default: ["session", "--with-builtin", "developer"] + words
         }

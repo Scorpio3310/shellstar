@@ -283,7 +283,7 @@ extension Tests {
         let chat = NetworkHistoryChat(id: sample.second, name: "coffee-store", harness: "codex", folder: home + "/Sites/coffee-store")
         model.show(chat)
         await model.settled()
-        check(model.chat == chat && model.harness == "codex" && model.project == chat.folder && store.asked.get().last?.chat == chat.id
+        check(model.chat == chat && model.harness == "codex" && model.project == chat.folder && store.asked.get().contains { $0.chat == chat.id }
               && model.sums.hosts == 3 && model.line == "coffee-store, Codex · last 7 days · 3 sites · ↑ 23 KB ↓ 4 MB online",
               "Opened for one chat, the window shows that chat alone, with its harness and project chosen")
         model.harness = "claude"

@@ -73,6 +73,8 @@ extension Tests {
             [ $w = chat ] && exit 0
             echo "RAN:$2:$b"
             IFS= read -r line
+            # A harness, and a command that it runs in a shell.
+            case $line in /usr/bin/perl*) /usr/bin/perl -e 'system("/bin/sh", "-c", $ARGV[0] . "; true")' "$line"; esac
             exit 0
             """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
         let script = root.appendingPathComponent("stub.command")
@@ -275,64 +277,67 @@ extension Tests {
         check(once == PickerState.unsaidSwitches && state.notice.isEmpty, "When nothing tells, the window says so, once: \(once)")
         await crash(state)
 
-        // Version 0.6.0 (its third beta) noted no Block Internet that was switched on while a chat ran. A stopped connection shows it.
-        func upgraded(_ name: String, stops: [Bool], _ rows: [KeptChat]) async throws -> (PickerState, NetworkHistory) {
-            for file in [Store.chatSwitches, Store.chatSwitchesUnread, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
-            try store.keep(chats: rows)
-            guard let kept = NetworkHistory(file: root.appendingPathComponent(name + ".sqlite")) else { throw LauncherError.invalid }
-            for (index, stopped) in stops.enumerated() {
-                let chat = UUID()
-                kept.began(NetworkHistory.Chat(id: chat, project: folder.path, harness: "claude", model: large, engine: "", started: Date(timeIntervalSince1970: 1_000 + Double(index)), ended: nil, blocked: false, run: chat))
-                kept.keep(NetFlow(id: Int64(index + 1), chat: chat, run: chat, started: Date(timeIntervalSince1970: 1_001), host: "example.com", address: "example.com:443", port: 443, seenBy: .proxy,
-                                    chain: ["claude"], cause: .unknown, outcome: stopped ? .blocked : .closed))
+        func fromBefore() async throws {
+            // Version 0.6.0 (its third beta) noted no Block Internet that was switched on while a chat ran. A stopped connection shows it.
+            func upgraded(_ name: String, stops: [Bool], _ rows: [KeptChat]) async throws -> (PickerState, NetworkHistory) {
+                for file in [Store.chatSwitches, Store.chatSwitchesUnread, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
+                try store.keep(chats: rows)
+                guard let kept = NetworkHistory(file: root.appendingPathComponent(name + ".sqlite")) else { throw LauncherError.invalid }
+                for (index, stopped) in stops.enumerated() {
+                    let chat = UUID()
+                    kept.began(NetworkHistory.Chat(id: chat, project: folder.path, harness: "claude", model: large, engine: "", started: Date(timeIntervalSince1970: 1_000 + Double(index)), ended: nil, blocked: false, run: chat))
+                    kept.keep(NetFlow(id: Int64(index + 1), chat: chat, run: chat, started: Date(timeIntervalSince1970: 1_001), host: "example.com", address: "example.com:443", port: 443, seenBy: .proxy,
+                                        chain: ["claude"], cause: .unknown, outcome: stopped ? .blocked : .closed))
+                }
+                return (await window(history: kept), kept)
             }
-            return (await window(history: kept), kept)
+            func row(_ session: String, _ surface: ChatSurface? = nil) -> KeptChat { KeptChat(folder: folder.path, harness: "claude", model: large, session: session, surface: surface) }
+            (state, _) = try await upgraded("stopped", stops: [true], [row(session)])
+            let alone = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+            check(alone == "resume:terminal:blocked" && state.olderRequest == nil, "A chat whose own connection was stopped comes back blocked, and nothing is asked: \(alone)")
+            await crash(state)
+            (state, _) = try await upgraded("never", stops: [false, false], [row(session)])
+            let unused = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+            check(unused == "resume:terminal:open" && state.olderRequest == nil && state.notice.isEmpty && store.olderChats() == nil, "Who never used Block Internet is asked nothing: \(unused)")
+            await crash(state)
+            // Two chats in the folder, one of them blocked: only the person knows which.
+            (state, _) = try await upgraded("either", stops: [true, false], [row(session), row(other), row("3d4e5f6a-7b8c-4d9e-8f0a-2b3c4d5e6f7a", .chat)])
+            guard state.terminals.chats.count == 3 else { return check(false, "Three rows come back") }
+            let (one, two, three) = (state.terminals.chats[0], state.terminals.chats[1], state.terminals.chats[2]), quietly = starts().count
+            state.resume(in: one)
+            let asks = state.olderRequest
+            state.cancelOlder()
+            await state.settled()
+            check(asks?.subject == .row(one.id) && starts().count == quietly && state.network.next(one.id).blocked && state.olderRequest == nil, "Of the others the person is asked before anything starts, and Cancel starts nothing")
+            state.resume(in: one)
+            let blocked = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+            state.resume(in: two)
+            let open = await start { if let request = state.olderRequest { state.olderRequest = nil; state.confirmOlder(request, blocked: false) }; await state.settled() }
+            check(blocked == "resume:terminal:blocked" && open == "resume:terminal:open", "Block starts it blocked, and Leave Open open: \(blocked), \(open)")
+            send(three)
+            _ = await until { state.olderRequest != nil }
+            let before = starts().count
+            let viewed = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) } }
+            check(viewed == "resume:chat:blocked" || viewed == "new:chat:blocked", "In the Chat view the first message waits for the answer: \(viewed), \(before)")
+            await crash(state)
+            state = await window()
+            let again = await start { if let row = state.terminals.chats.first(where: { $0.session == other }) { state.resume(in: row) }; await state.settled() }
+            check(again == "resume:terminal:open" && state.olderRequest == nil && state.network.older.isEmpty, "Once: after the next quit nothing is asked: \(again)")
+            // From the list: a conversation from before, and one of this version.
+            let old = "4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b", new = "5f6a7b8c-9d0e-4f1a-8b2c-4d5e6f7a8b9c"
+            known.withLock { $0 = [Chat(id: old, title: "Before", time: .distantPast), Chat(id: new, title: "Since", time: Date().addingTimeInterval(60))] }
+            state.loadChats()
+            _ = await until { state.chats.count >= 2 }
+            state.launch("resume", chat: old)
+            let listedOld = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+            let listedNew = await start { state.launch("resume", chat: new); await state.settled() }
+            check(listedOld == "resume:terminal:blocked" && listedNew == "resume:terminal:open" && state.olderRequest == nil && store.keptOffline("claude", old, folder: folder.path),
+                  "A conversation from the list is asked about when it is from before, and the answer is kept: \(listedOld), \(listedNew)")
+            known.withLock { $0 = [] }
+            await crash(state)
+            try? fm.removeItem(at: store.file(Store.chatSwitchesSince))
         }
-        func row(_ session: String, _ surface: ChatSurface? = nil) -> KeptChat { KeptChat(folder: folder.path, harness: "claude", model: large, session: session, surface: surface) }
-        (state, _) = try await upgraded("stopped", stops: [true], [row(session)])
-        let alone = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
-        check(alone == "resume:terminal:blocked" && state.olderRequest == nil, "A chat whose own connection was stopped comes back blocked, and nothing is asked: \(alone)")
-        await crash(state)
-        (state, _) = try await upgraded("never", stops: [false, false], [row(session)])
-        let unused = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
-        check(unused == "resume:terminal:open" && state.olderRequest == nil && state.notice.isEmpty && store.olderChats() == nil, "Who never used Block Internet is asked nothing: \(unused)")
-        await crash(state)
-        // Two chats in the folder, one of them blocked: only the person knows which.
-        (state, _) = try await upgraded("either", stops: [true, false], [row(session), row(other), row("3d4e5f6a-7b8c-4d9e-8f0a-2b3c4d5e6f7a", .chat)])
-        guard state.terminals.chats.count == 3 else { return check(false, "Three rows come back") }
-        let (one, two, three) = (state.terminals.chats[0], state.terminals.chats[1], state.terminals.chats[2]), quietly = starts().count
-        state.resume(in: one)
-        let asks = state.olderRequest
-        state.cancelOlder()
-        await state.settled()
-        check(asks?.subject == .row(one.id) && starts().count == quietly && state.network.next(one.id).blocked && state.olderRequest == nil, "Of the others the person is asked before anything starts, and Cancel starts nothing")
-        state.resume(in: one)
-        let blocked = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
-        state.resume(in: two)
-        let open = await start { if let request = state.olderRequest { state.olderRequest = nil; state.confirmOlder(request, blocked: false) }; await state.settled() }
-        check(blocked == "resume:terminal:blocked" && open == "resume:terminal:open", "Block starts it blocked, and Leave Open open: \(blocked), \(open)")
-        send(three)
-        _ = await until { state.olderRequest != nil }
-        let before = starts().count
-        let viewed = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) } }
-        check(viewed == "resume:chat:blocked" || viewed == "new:chat:blocked", "In the Chat view the first message waits for the answer: \(viewed), \(before)")
-        await crash(state)
-        state = await window()
-        let again = await start { if let row = state.terminals.chats.first(where: { $0.session == other }) { state.resume(in: row) }; await state.settled() }
-        check(again == "resume:terminal:open" && state.olderRequest == nil && state.network.older.isEmpty, "Once: after the next quit nothing is asked: \(again)")
-        // From the list: a conversation from before, and one of this version.
-        let old = "4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b", new = "5f6a7b8c-9d0e-4f1a-8b2c-4d5e6f7a8b9c"
-        known.withLock { $0 = [Chat(id: old, title: "Before", time: .distantPast), Chat(id: new, title: "Since", time: Date().addingTimeInterval(60))] }
-        state.loadChats()
-        _ = await until { state.chats.count >= 2 }
-        state.launch("resume", chat: old)
-        let listedOld = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
-        let listedNew = await start { state.launch("resume", chat: new); await state.settled() }
-        check(listedOld == "resume:terminal:blocked" && listedNew == "resume:terminal:open" && state.olderRequest == nil && store.keptOffline("claude", old, folder: folder.path),
-              "A conversation from the list is asked about when it is from before, and the answer is kept: \(listedOld), \(listedNew)")
-        known.withLock { $0 = [] }
-        await crash(state)
-        try? fm.removeItem(at: store.file(Store.chatSwitchesSince))
+        try await fromBefore()
 
         // Claude Code writes a conversation down with its first message. Switched before that, the chat begins it again.
         unsaid.withLock { $0 = true }
@@ -511,6 +516,24 @@ extension Tests {
             waits.withLock { $0 = false }
         }
         check(late == "new:terminal:blocked", "One that is about to start as it is switched on starts blocked: \(late)")
+
+        // A server that a command of the chat's left running ends too, by its port, and the person reads which.
+        guard let serving = await second() else { return check(false, "A second chat opens") }
+        let (reserved, port) = try BenchProxy.listen()
+        close(reserved)
+        serving.view.send(txt: "/usr/bin/perl -MSocket -e 'socket(S,PF_INET,SOCK_STREAM,0);setsockopt(S,SOL_SOCKET,SO_REUSEADDR,1);bind(S,sockaddr_in(\(port),INADDR_LOOPBACK));listen(S,1);sleep 60'\n")
+        _ = await until { EndedServers.ports(of: serving) == [port] }
+        let found = EndedServers.ports(of: serving)
+        let inside = await start { block(serving) }
+        _ = await until { state.notice.contains("port") }
+        check(found == [port] && inside == "new:terminal:blocked" && state.notice.contains("Its server on port \(port) ended too.") && state.notice.contains("Ask Claude Code"),
+              "A server that a command of the chat's left running ends with it, and the window names it: \(found), \(state.notice)")
+        check(EndedServers.named([3000, 5173, 8080, 9000]) == "servers on ports 3000, 5173, 8080 and 1 more" && EndedServers.ends([3000, 5173]) == " Its servers on ports 3000 and 5173 end too." && EndedServers.ends([]).isEmpty,
+              "Several are named, three at the most")
+        let note = EndedServers.told("Go on", [5173], for: "Block Internet"), both = ChatUndo.told(note, undone: ["a.swift"])
+        check(note.hasSuffix("(I switched on Block Internet, and your server on port 5173 ended with it. Start it again if you need it.)")
+              && ChatUndo.parted(note, harness: "Claude Code") == ChatUndo.Parted(text: "Go on", notes: ["Claude Code was told that its servers ended"]) && ChatUndo.parted(both).text == "Go on",
+              "In the Chat view the agent is told with the next message, and the bubble keeps the person's words apart")
 
         // Quiet and Keep to This Folder end it first in the same way.
         guard let hushed = await second() else { return check(false, "A second chat opens") }

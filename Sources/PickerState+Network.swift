@@ -18,9 +18,12 @@ struct BlockRequest: Equatable {
     let known: Bool
     /// It waits for an answer of the person's.
     let asks: Bool
+    /// The ports of the servers that end with its programs.
+    var servers: [Int] = []
 
     var title: String { known ? "Block the internet when the reply ends?" : "Block the internet for this chat now?" }
-    var words: String {
+    var words: String { reply + EndedServers.ends(servers) }
+    private var reply: String {
         known ? "\(harness) is " + (asks ? "waiting for your answer" : "still replying") + ". Blocking now stops the reply, and what it has written so far may be lost. If you wait, the chat stays open until the reply has ended."
             : "\(harness) does not say when it is replying. If it is, blocking stops the reply, and what it has written so far may be lost."
     }
@@ -73,7 +76,8 @@ extension PickerState {
         }
         let replies = chat.replying || chat.mayReply
         if replies, switches.blocked, !network.switches(of: id).blocked, network.waiting[id]?.switches.blocked != true {
-            blockRequest = BlockRequest(chat: id, switches: switches, harness: chat.harness.name, known: chat.replying, asks: SidebarMood.of(chat) == .waiting)
+            blockRequest = BlockRequest(chat: id, switches: switches, harness: chat.harness.name, known: chat.replying, asks: SidebarMood.of(chat) == .waiting,
+                                        servers: EndedServers.ports(of: chat))
             return
         }
         if replies || switchStarts[id] != nil { return switchLater(chat, switches) }
@@ -99,16 +103,26 @@ extension PickerState {
         }
         networkRestarts[chat.id] = nil
         switchWatches.removeValue(forKey: chat.id)?.cancel()
+        let servers = EndedServers.ports(of: chat), mark = chat.network?.mark
         shutting[chat.id]?.cancel()
         shutting[chat.id] = Task { [weak self, weak chat] in
             guard let self, let chat else { return }
             // What a move starts takes the switch too, but for a program that began in the moment before.
             while chat.moving != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
             // The Chat view ends its program first by itself, and says on its card why another can't start.
-            if chat.conversation != nil { return await chat.restartChat(keepsQueue: keepsQueue) }
+            if let conversation = chat.conversation {
+                if !servers.isEmpty {
+                    conversation.endedServers = (servers, what)
+                    conversation.note(EndedServers.ended(servers) + "\(chat.harness.name) is told with your next message.")
+                }
+                await chat.restartChat(keepsQueue: keepsQueue)
+                // What left it for the background has the internet for as long as it runs.
+                if let mark { await ProcessTree.end(ProcessTree.Targets(leftovers: ProcessTree.strays(mark))) }
+                return
+            }
             await self.terminals.halt(chat)
             guard !Task.isCancelled, self.terminals.chats.contains(where: { $0 === chat }) else { return }
-            await self.goOn(chat, what)
+            await self.goOn(chat, what, servers)
         }
     }
     /// Which of the two these switch on for a chat whose programs run without. Nil for neither.
@@ -116,8 +130,8 @@ extension PickerState {
         let runs = network.switches(of: id)
         return switches.blocked && !runs.blocked ? "Block Internet" : switches.quiet && !runs.quiet ? NetworkWords.skip : nil
     }
-    private func goOn(_ chat: OpenChat, _ what: String) async {
-        let name = harness(chat.tool).name, stopped = "\(what) is on, so \(name) was stopped here. "
+    private func goOn(_ chat: OpenChat, _ what: String, _ servers: [Int]) async {
+        let name = harness(chat.tool).name, stopped = "\(what) is on, so \(name) was stopped here. " + EndedServers.ended(servers)
         guard chatPlace == .window else {
             notice = stopped + "New chats open in Terminal: choose This Window for chats in Settings › Chats to go on with it."
             return
@@ -153,6 +167,9 @@ extension PickerState {
         if chat.over, chat.began == run, screen == .projects {
             networkRestarts[chat.id] = nil
             notice = stopped + notice
+        } else if !servers.isEmpty, notice.isEmpty {
+            // In its terminal the app can't tell the agent itself.
+            notice = "\(what) is on. " + EndedServers.ended(servers) + "Ask \(name) to start \(servers.count == 1 ? "it" : "them") again if you need \(servers.count == 1 ? "it" : "them")."
         }
         if chat.aside { goBack(to: place) }
     }

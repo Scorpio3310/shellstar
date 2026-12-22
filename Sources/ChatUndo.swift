@@ -454,7 +454,9 @@ final class ChatUndo {
                 return count(line.dropFirst(start.count).dropLast(end.count))
             }
             let note: String
-            if let number = files("(I undid your changes to ", [". It is as it was before that message.)", ". They are as they were before that message.)"]) {
+            if EndedServers.tells(line) {
+                note = "\(harness) was told that its servers ended"
+            } else if let number = files("(I undid your changes to ", [". It is as it was before that message.)", ". They are as they were before that message.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") undone"
             } else if let number = files("(I put your changes to ", [" back.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") redone"

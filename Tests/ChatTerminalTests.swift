@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftTerm
+import SwiftUI
 import Synchronization
 
 /// An engine whose program ends when a check says so, or never.
@@ -65,6 +66,61 @@ extension Tests {
         try await suspends(bench)
         try await finds(bench)
         await bench.terminals.closeAll()
+        try await newChatKeys(root.appendingPathComponent("new-chat"))
+    }
+
+    // MARK: Who has the keyboard
+
+    /// The window as it is, in one that is never shown: a chat that comes in the place of another one has the keyboard,
+    /// however it came.
+    private static func newChatKeys(_ root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try TerminalBench(root), picker = bench.picker, terminals = bench.terminals
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: PickerView(state: picker))
+        defer { window.contentView = nil; window.close() }
+        let folder = try bench.project("shop", "echo READY; exec cat")
+        picker.choose(folder.path)
+        picker.pickModel(large)
+        await picker.settled()
+        /// The shown chat's terminal is in the window and runs, and has the keyboard, for as long as things settle.
+        func keys(_ what: String) async {
+            let there = await until { terminals.shown?.view.window === window && terminals.shown.map { screen($0).contains("READY") } == true }
+            for _ in 0 ..< 20 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            let chat = terminals.shown
+            check(there && window.firstResponder === chat?.view && chat?.view.hasFocus == true, "\(what) has the keyboard: \(window.trace)")
+            window.trace = []
+        }
+        picker.launch("new")
+        await picker.settled()
+        await keys("A new chat from the project's page")
+        let first = terminals.shown
+        picker.perform(.newChat)
+        await picker.settled()
+        check(terminals.chats.count == 2 && terminals.shown !== first, "New Chat from a running chat opens another")
+        await keys("New Chat (⌘N) from a running chat")
+        picker.perform(.newChat)
+        await picker.settled()
+        await keys("and once more")
+        picker.perform(.previousChat)
+        await keys("The chat before it")
+        picker.perform(.nextChat)
+        await keys("and the one after it")
+        await terminals.closeAll()
+    }
+    /// A window that says it is the one in use, and notes who gets the keyboard.
+    final class KeyWindow: NSWindow {
+        var trace: [String] = []
+        override var isKeyWindow: Bool { true }
+        override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+            let done = super.makeFirstResponder(responder)
+            trace.append("\(responder.map { String(describing: type(of: $0)) } ?? "nil") \(done) -> \(firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
+            return done
+        }
     }
 
     /// The window's state with a stand-in for the launcher script, and chats in a window that is never shown.
@@ -873,4 +929,9 @@ extension Tests {
               && (OpenChat.still(folder: "/p", model: "m", phase: .running).view.glyphFallbackProvider as? TerminalGlyphs) === glyphs,
               "Only that sign is taken from another font, in every chat's terminal")
     }
+}
+
+extension OpenChats {
+    /// The window's question for the chat it shows.
+    func takeFocusRequest() -> Bool { shown.map { takeFocusRequest(for: $0) } ?? false }
 }

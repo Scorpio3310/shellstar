@@ -409,9 +409,10 @@ final class OpenChats {
         }
     }
     func focus() { if shown != nil { focusRequests += 1 } }
-    /// True once for each request to put the keyboard into the terminal. The window asks when it draws.
-    func takeFocusRequest() -> Bool {
-        guard focusHandled != focusRequests else { return false }
+    /// True once for each request to put the keyboard into the terminal of `chat`. The window asks when it draws. The
+    /// terminal of the chat before it may be drawn once more first, and must not take the request with it as it goes.
+    func takeFocusRequest(for chat: OpenChat) -> Bool {
+        guard focusHandled != focusRequests, shownID == chat.id else { return false }
         focusHandled = focusRequests
         return true
     }

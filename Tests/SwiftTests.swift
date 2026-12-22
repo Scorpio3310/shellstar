@@ -8834,7 +8834,7 @@ extension Tests {
         // A turn that ended in an error: the memory, the engine by its name, the model's limits.
         let engines = [EngineKind.omlx, .ollama].map(\.name) + EndpointPreset.allCases.map(\.name)
         let errors = [TurnError.memoryAborted, TurnError.memoryExceeded, TurnError.connection, TurnError.timedOut, "The model server answered with an error"]
-            + [502, 400].compactMap { TurnError.describe("API Error: \($0) {}", status: $0) }
+            + ([502, 400] as [Int]).compactMap { TurnError.describe("API Error: \($0) {}", status: $0) }
         for engine in engines { said += errors.map { row("claude", ChatCall.stopped($0).on(engine)) } }
         said += [ChatTurn.Stop.maxTokens, .refusal, .error("Prompt is too long")].map { row("claude", .stopped(ChatRunState.ending($0).1 ?? "")) }
         // A limit says which one and when it is over.
@@ -8843,7 +8843,7 @@ extension Tests {
         check(limits.allSatisfy { row("claude", .stopped($0.0)) == $0.1 }, "A limit is said without the words before it and the time zone: \(limits.map { row("claude", .stopped($0.0)) })")
         said.append(limits[0].1)
         // A program that was not started: what kept it.
-        said += [("OpenCode", AcpOpenCode.unreadable.title), ("OpenCode", AcpOpenCode.shellUnreadable.title), ("Codex", Fence.problem(.open, harness: "codex", folder: shop).title),
+        said += [("OpenCode", OpenCodeRules.unreadable.title), ("OpenCode", OpenCodeRules.shellUnreadable.title), ("Codex", Fence.problem(.open, harness: "codex", folder: shop).title),
                  ("Codex", Fence.problem(.firstStart(""), harness: "codex", folder: shop).title), ("Goose", "Goose can’t open this conversation"), ("Pi", "Your shell didn’t start the chat"),
                  ("Pi", "Chat view can’t follow it")].map { SidebarWords.refused($0.1, $0.0) }
         // Run Later's tasks.
@@ -8853,7 +8853,7 @@ extension Tests {
         let time = 12 + (["59 min", "23 h", "365 d"].map(width).max() ?? 0)
         let cut = all.filter { $0.width > room }, alone = all.filter { $0.width > room - time }
         print("SECOND LINES room \(wide), \(narrow) in the narrowest window, time \(time): " + all.map { "\($0.words) \(Int($0.width.rounded(.up)))" }.joined(separator: " | "))
-        check(all.count > 30 && cut.isEmpty, "Whatever the app says itself in a second line is whole in a sidebar as wide as it is at first: \(cut.map(\.words))")
+        check(all.count > 30 && said.contains("oMLX error (502)") && said.contains("oMLX refused (400)") && cut.isEmpty, "Whatever the app says itself in a second line is whole in a sidebar as wide as it is at first: \(cut.map(\.words))")
         check(!alone.contains { words in ["Same", "Edits", "Later", "Waiting", "Has"].contains { words.words.hasPrefix($0) } },
               "and what a chat that may be stuck or a task for later says is whole beside a time too: \(alone.map(\.words))")
 

@@ -214,6 +214,11 @@ final class ChatSessionController {
     private(set) var keptOut: [String: [Fence.Refusal]] = [:]
     /// The program is being ended to start again (see `restart`). A message waits for the next one.
     @ObservationIgnored private var restarting: Task<Void, Never>?
+    /// What the person queued goes on after that start, and not back into the composer: no turn was cut short for it.
+    @ObservationIgnored private var keepsQueue = false
+    /// What is to be done before the next message goes, once no turn runs: the program starts again with switches that waited
+    /// for the reply's end (see `NetworkWait`). Messages of the queue wait for it too.
+    @ObservationIgnored var beforeNext: (@MainActor () async -> Void)?
     /// The conversation is being moved here from its terminal (see `arrive`). A message waits for its turns.
     @ObservationIgnored private var arriving: Task<Void, Never>?
     @ObservationIgnored private var left = false
@@ -647,6 +652,8 @@ final class ChatSessionController {
     /// The engine, once its program has started and taken what it says as it starts. A chat with nothing running
     /// starts its harness.
     func ready() async throws -> any ChatEngine {
+        // Not for what goes into a turn that runs.
+        if transcript.openTurn == nil, let beforeNext { await beforeNext() }
         if let restarting { await restarting.value }
         if let arriving { await arriving.value }
         if engine == nil { begin() }
@@ -910,10 +917,13 @@ final class ChatSessionController {
     /// Ends the program that runs and starts the next one on the same conversation once it has gone, for what a
     /// program takes only as it starts: Block Internet and Quiet, which the next engine is made with, or another model.
     /// With nothing running nothing starts, and the next message starts the program with them. Nothing starts either
-    /// when `gone` says the chat has left Chat mode meanwhile.
-    func restart(model next: String? = nil, unless gone: @MainActor () -> Bool = { false }) async {
+    /// when `gone` says the chat has left Chat mode meanwhile. `keepsQueue`: no turn runs, so what is queued goes on after
+    /// the start.
+    func restart(model next: String? = nil, keepsQueue: Bool = false, unless gone: @MainActor () -> Bool = { false }) async {
         if let next { model = next }
         guard engine != nil else { return }
+        self.keepsQueue = keepsQueue
+        defer { self.keepsQueue = false }
         let ending = Task { await end() }
         restarting = ending
         await ending.value
@@ -1133,7 +1143,7 @@ final class ChatSessionController {
         phase = .ended(error: error)
         line?.leave()
         // What waits for the engine waits on while the program only starts again.
-        if held == nil || restarting == nil { unqueue() }
+        if restarting == nil || held == nil && !keepsQueue { unqueue() }
         // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
         if error != nil || unfollowed != nil || !stopping { giveBack() } else { unanswered = nil }
         settleLoss()

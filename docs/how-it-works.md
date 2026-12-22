@@ -643,6 +643,8 @@ Both are only for chats in the window. While new chats open in Terminal and **Bl
 
 **The harnesses' needs** are data, `Fence.harnesses`: what each may read and write in the home folder, and the variables that lead the rest into the chat's own folder. Claude Code gets `"sandbox":{"enabled":false}` in the app's settings file, and Codex `externalSandbox` in the Chat view and `sandbox_mode="danger-full-access"` in its terminal, for that start alone: the words of a chat's next start don't have it, and a conversation whose records say it goes on with Codex's own sandbox when the chat is not kept (`CodexAppServerEngine.unkept`). Codex with Block Internet is always kept (`PickerState.alwaysKept`): its own sandbox can't start inside that one, and every command failed.
 
+**macOS's services** are all shut but a short list (`Fence.services`). One more, `com.apple.TrustEvaluationAgent`, is open only while the chat's internet is: `curl` and macOS's Python ask it about a certificate whose root their own list lacks, and it has `trustd` fetch the issuer's address that a certificate names, also for a program that may not reach it.
+
 **What was refused** comes from macOS's log: each deny rule carries the run's name, and one `log stream` for the app reads the kernel's lines (`FenceLog`), only while a kept chat runs in the Chat view.
 
 ### The views and the history

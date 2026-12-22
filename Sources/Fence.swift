@@ -645,11 +645,15 @@ enum Fence {
     /// The one question before the lock shows and before each answer that is not asked: this start's trial passed, in a
     /// process below the chat's launcher (`leader`) that is still there, and macOS says that this very process is kept.
     static func keeps(_ ask: Ask, leader: pid_t, root: URL? = nil, home: String = Fence.home) -> Bool {
-        guard let found = process(in: receipt(for: ask, root: root)), found.nonce == ask.nonce else { return false }
+        kept(ask, leader: leader, root: root, home: home) != nil
+    }
+    /// The process that is the harness, while both proofs hold for it.
+    static func kept(_ ask: Ask, leader: pid_t, root: URL? = nil, home: String = Fence.home) -> pid_t? {
+        guard let found = process(in: receipt(for: ask, root: root)), found.nonce == ask.nonce else { return nil }
         let parents = Dictionary(ProcessTree.table().map { ($0.pid, $0.parent) }) { $1 }
         var above = found.pid
         for _ in 0 ..< 64 where above != leader { above = parents[above] ?? 0 }
-        return above == leader && holds(pid: found.pid, project: ask.project, home: home)
+        return above == leader && holds(pid: found.pid, project: ask.project, home: home) ? found.pid : nil
     }
 
     // MARK: A chat's start: its folders and its variables

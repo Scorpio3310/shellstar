@@ -23,6 +23,7 @@ import AppKit
 
     let chat: GitChat
     let work: GitWork
+    let going = GitGoing()
     private(set) var phase = Phase.trying
     private(set) var problem: Problem?
     private(set) var copied = false
@@ -77,7 +78,9 @@ import AppKit
         phase = .merging(tried)
         problem = nil
         copied = false
-        switch await work.merge(tried, working: working) {
+        let end = await work.merge(tried, going: going.begin(), working: working)
+        going.end()
+        switch end {
         case .done(let before):
             phase = .done(tried, before: before)
             chat.note(.merged(tried.target))
@@ -152,24 +155,16 @@ struct MergeSheet: View {
                     Button("Send to Chat") { if model.handHook() { dismiss() } }.buttonStyle(.borderedProminent)
                 }
             case .words(let words): GitBox { GitStateRow(tone: .warning, text: words) }
-            case .half(let command?):
-                GitBox {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(command).font(.system(.callout, design: .monospaced)).lineLimit(6).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button("Copy") { GitDesk.copy([command]) }.controlSize(.small)
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 8)
-                }
+            case .half(let command?): GitBox { GitCommandRow(command: command) }
             case .half(nil), nil: EmptyView()
             }
         } foot: {
+            if model.busy { GitGoingLine(going: model.going, doing: "Merging…") }
             Spacer()
-            if model.busy { ProgressView().controlSize(.small) }
             if finished {
                 Button("Done") { dismiss() }.closesSheet { dismiss() }
             } else {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
+                if model.busy { GitStopButton(going: model.going) } else { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
                 Button("Merge") { Task { await model.merge() } }
                     .modifier(GitMainButton(on: !hooked)).disabled(!model.ready)
             }

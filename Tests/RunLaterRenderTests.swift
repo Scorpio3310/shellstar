@@ -93,6 +93,7 @@ extension Tests {
             for (index, note) in [(1, "FAIL  prices.test.ts\nexpected 1999 to be 19.99\nTests  1 failed | 12 passed (13)"), (2, "Which colour should the shop have? (Red, Blue)")] {
                 guard var result = list.tasks[index].result else { continue }
                 result.note = note
+                if index == 2 { result.because = "ssh-agent runs outside its folder, so it had to ask." }
                 list.tasks[index].state = .over(result)
             }
         }

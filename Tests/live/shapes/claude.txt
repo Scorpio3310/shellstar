@@ -148,6 +148,7 @@ result error_during_execution  result_index: number
 result error_during_execution  safety_stops: number
 result error_during_execution  session_id: string
 result error_during_execution  stop_reason: null
+result error_during_execution  stop_reason: string
 result error_during_execution  subagent_stats.by_type: object
 result error_during_execution  subagent_stats.completed: number
 result error_during_execution  subagent_stats.failed: number
@@ -463,6 +464,7 @@ user  parent_tool_use_id: null
 user  session_id: string
 user  timestamp: string
 user  tool_result_meta: list
+user  tool_result_meta[].call_ended: string
 user  tool_result_meta[].denial_words.only_names_call: bool
 user  tool_result_meta[].denial_words: object
 user  tool_result_meta[].id: string

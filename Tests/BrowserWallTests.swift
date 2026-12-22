@@ -239,6 +239,26 @@ extension Tests {
         let away = await hub.navigate(chat, to: server.url("/far").absoluteString)
         check(away == "Block Internet is on for this chat, so its browser opens only this Mac and your network.", "A page that sends on to the internet goes nowhere: \(away ?? "opened")")
 
+        // A device that does not answer, and one that macOS keeps the app from: WebKit says the same of both.
+        let nobody = try BenchProxy.listen(), dead = "http://[::ffff:7f00:1]:\(nobody.port)/", held = Mutex<[String]>([])
+        close(nobody.fd)
+        let silent = await hub.navigate(chat, to: dead)
+        hub.held = { host, port in held.withLock { $0.append("\(host) \(port)") }; return true }
+        let refused = await hub.navigate(chat, to: dead), mine = await hub.navigate(chat, to: "http://127.0.0.1:\(nobody.port)/")
+        hub.handBack(id)
+        let agent = await send(hub, chat, .open, .init(url: dead))
+        hub.takeOver(id)
+        hub.held = { _, _ in false }
+        check(silent != nil && silent?.contains("macOS") == false && refused == LocalNetworkAsk.words && mine?.contains("macOS") == false && held.withLock { $0 } == Array(repeating: "::ffff:7f00:1 \(nobody.port)", count: 2),
+              "A device that macOS keeps the app from says so in the pane, one that is off does not, and of this Mac nobody asks: \(silent ?? "opened"), \(refused ?? "opened"), \(mine ?? "opened"), \(held.withLock { $0 })")
+        check(!agent.ok && agent.text.contains(LocalNetworkAsk.words), "and to the agent: \(agent.text)")
+        // What the pane says of it stays until the next page is there.
+        hub.say(unopened: "Could not open it.", id)
+        try await Task.sleep(for: .milliseconds(300))
+        let said = hub.tabProblems[id]
+        _ = try? await hub.frontTab(id)?.open(server.url("/plain"))
+        check(said == "Could not open it." && hub.tabProblems[id] == nil, "Why a page did not open stays until the next one is there: \(said ?? "gone"), \(hub.tabProblems[id] ?? "gone")")
+
         // Off again: a device's page closes, this Mac's stays, and reaches the device no more.
         guard let second = hub.newTab(chat) else { return check(false, "Two tabs") }
         _ = await hub.navigate(second, to: server.url("/plain").absoluteString)

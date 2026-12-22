@@ -130,7 +130,7 @@ struct ProjectBranchMenu: View {
     var body: some View {
         Menu {
             MenuSwitch(title: "Here, on \(branch)", note: Self.changes(state.repository), on: .constant(true))
-            MenuButton(title: "In a New Worktree…", note: "On a branch of its own, beside the others", off: !state.enabled(.worktreeChat)) { state.perform(.worktreeChat) }
+            MenuButton(title: "In a New Worktree…", note: state.git.pending(in: state.path) == nil ? "On a branch of its own, beside the others" : GitOffer.under(GitPending.reason), off: !state.enabled(.worktreeChat)) { state.perform(.worktreeChat) }
         } label: {
             ChatMenuLabel(title: branch, symbol: "arrow.triangle.branch")
         }

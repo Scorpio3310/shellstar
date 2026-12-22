@@ -12,7 +12,8 @@ import Foundation
     /// Hands the task's message over. True: the harness has it, or it waits for its turn on the engine. The project's
     /// check follows its turn, with `RunLater.tries` tries where the project has none of its own.
     func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool
-    /// Ends the turn and the harness's program. The chat stays in the sidebar, at rest. False: something of it still runs.
+    /// Ends the turn, the harness's program, and what the task left running. The chat stays in the sidebar, at rest. False:
+    /// something of it still runs.
     func end() async -> Bool
     /// The chat is the person's from now on, as it asks them something or they wrote in it: it calls them as any other.
     func handOver()
@@ -404,13 +405,13 @@ final class RunLater {
         let id = task.id
         var watch = LaterWatch(minutes: list.settings.minutes, blocked: blocked, harness: name, at: port.moment()), end: LaterWatch.End?
         let engine = Pulse(at: port.moment().awake)
-        var asked: String?
+        var asked: String?, because: String?
         while end == nil {
             await tick(Self.step)
             guard !closed else { return nil }
             let sight = chat.sight(), now = port.moment()
             end = watch.look(sight, at: now)
-            if sight.doing == .asking { asked = sight.asks }
+            if sight.doing == .asking { (asked, because) = (sight.asks, sight.because) }
             live = Live(id: id, doing: sight.doing, worked: watch.worked)
             if let session = chat.session, list[id]?.work?.session != session {
                 list[id]?.work?.session = session
@@ -445,7 +446,7 @@ final class RunLater {
         case (.rest(let rest), .failing): rest.check.flatMap { LaterResult.tail($0.output) }
         default: nil
         }
-        return LaterResult(kind: kind, files: changed?.count, seconds: watch.worked, slept: watch.slept, note: note)
+        return LaterResult(kind: kind, files: changed?.count, seconds: watch.worked, slept: watch.slept, note: note, because: kind == .asks ? because : nil)
     }
     private func outcome(_ rest: LaterSight.Rest, _ task: LaterTask, _ work: LaterTask.Work, _ changed: [String]?) async -> LaterResult.Kind {
         // A turn that ended in an error, as its engine went away: the engine is what the person has to look at.
@@ -578,6 +579,7 @@ final class RunLater {
                 var result = result
                 result.kind = sight.doing == .gone ? .stopped : .yours
                 result.note = nil
+                result.because = nil
                 list[id]?.state = .over(result)
             }
         }

@@ -567,6 +567,11 @@ extension Tests {
         }
         check(AcpHistory.stopped("[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.\n\nCommand was cancelled by user before it could complete. There was no output before it was cancelled.")
               && AcpHistory.stopped("begun\n[aborted]") && !AcpHistory.stopped(String(repeating: "The order was cancelled. ", count: 20)), "Qwen Code's and Oh My Pi's words for it are known")
+        // As OpenCode 2.6.7 wrote it down: longer than a few words by the path of the file it keeps the output in.
+        let shell = "/Users/someone/.local/share/opencode/shell/d1279c3113f34d39e7ff0214671e2b36cc005e64/sh_29dd33e74001nZFVmvyXBFbSPk.out"
+        let interrupted = "Command interrupted by the user (shell ID: sh_29dd33e74001nZFVmvyXBFbSPk)."
+        check(AcpHistory.stopped("[no output; output file: \(shell)]\n\n\(interrupted)") && AcpHistory.stopped(String(repeating: "ok 1\n", count: 200) + "\n" + interrupted)
+              && !AcpHistory.stopped(interrupted + "\n" + String(repeating: "and more of a log ", count: 20)), "OpenCode 2's words for a stopped command are known at the end of its output, however long that is")
 
         // What Claude Code gives back for a refused call, live or in its transcript.
         check(ClaudeStreamTools.refused("Permission to use Bash has been denied.") == ChatToolUpdate(denied: true)

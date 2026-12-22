@@ -84,6 +84,30 @@ enum ProcessTree {
         }
         return paths
     }
+    /// The named pipes a process has open. Their kind is asked first, for all it has open, as a path costs far more.
+    static func pipes(of pid: pid_t) -> [String] {
+        let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return [] }
+        let stride = MemoryLayout<proc_fdinfo>.stride, size = Int32(MemoryLayout<vnode_fdinfo>.size), whole = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
+        var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 32)
+        let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
+        guard filled > 0 else { return [] }
+        return list.prefix(Int(filled) / stride).filter { $0.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) }.compactMap { item in
+            var kind = vnode_fdinfo(), info = vnode_fdinfowithpath()
+            guard proc_pidfdinfo(pid, item.proc_fd, PROC_PIDFDVNODEINFO, &kind, size) == size, kind.pvi.vi_stat.vst_mode & S_IFMT == S_IFIFO,
+                  proc_pidfdinfo(pid, item.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, whole) == whole else { return nil }
+            let path = withUnsafeBytes(of: &info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            return path.hasPrefix("/") ? path : nil
+        }
+    }
+    /// The folder a process works in. Nil for one that has gone or belongs to someone else.
+    static func folder(of pid: pid_t) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return path.hasPrefix("/") ? path : nil
+    }
     static func entry(_ pid: pid_t) -> ProcessEntry? {
         guard pid > 1 else { return nil }
         return read([CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]).first { $0.pid == pid }

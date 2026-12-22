@@ -253,7 +253,7 @@ struct BrowserTool: Sendable {
     static let all: [BrowserTool] = [
         BrowserTool(command: .status, summary: "Which page the chat's browser shows, and whether you or the person has it.",
                     parameters: [], positional: []),
-        BrowserTool(command: .open, summary: "Open a URL in the chat's browser, usually the project's dev server. The reply lists the page.",
+        BrowserTool(command: .open, summary: "Open a web page in this chat's browser, beside the person: a page on this Mac (localhost), such as the project's dev server, or any URL. Use this, not curl, to see, test or show a page. The reply lists the page.",
                     parameters: [.init(name: "url", type: "string", required: true, summary: "http(s) URL")], positional: ["url"]),
         BrowserTool(command: .back, summary: "Go back one page.", parameters: [], positional: []),
         BrowserTool(command: .forward, summary: "Go forward one page.", parameters: [], positional: []),

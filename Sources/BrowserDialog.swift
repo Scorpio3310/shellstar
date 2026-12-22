@@ -204,7 +204,7 @@ extension BrowserHub {
             lines.append("Answered: " + answers.joined(separator: ", ") + ".")
             if let refused = heard.last(where: { $0.answer == .cancel }) {
                 lines.append((refused.unread ? "It was not OK because you had not read it yet. " : "")
-                             + "To answer OK, do the step that opened it again with dialog \"accept\""
+                             + "If it asks about the right thing and OK is what is wanted, do the step that opened it again with dialog \"accept\""
                              + (refused.dialog.kind == .prompt ? ", or with the text to put in it." : "."))
             }
             for item in heard where item.dialog.kind != .alert {

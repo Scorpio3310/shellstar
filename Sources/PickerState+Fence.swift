@@ -157,9 +157,9 @@ extension PickerState {
         chat.fenceChoice = Fence.Setting(on: on, unasked: on && project.unasked, also: project.also)
         if !on { chat.conversation?.asksAgain() }
         guard !chat.over else { return }
-        if chat.conversation != nil { Task { await chat.restartChat() }; return }
-        // In its terminal, as with Block Internet: switched on, it counts whatever comes after.
+        // As with Block Internet: switched on, it counts whatever comes after, also for what the chat left running.
         if on { return shut(chat, nil, "Keep to This Folder") }
+        if chat.conversation != nil { Task { await chat.restartChat() }; return }
         if !startAgain(chat, with: network.next(chat.id)) { chat.fenceChoice = before }
     }
     /// Start Without It and Start Once Without It on a card of the fence: the chat starts this once as if it were off.

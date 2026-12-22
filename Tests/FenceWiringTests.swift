@@ -589,6 +589,7 @@ extension Tests {
         check(chat.fenceChoice?.on == false && conversation.permission == .ask && !conversation.keeping.on(), "Switched off in the mode menu, the chat asks again")
         check(await until { await engine.starts.count > 1 }, "And starts again")
         state.switchFence(chat, on: true)
+        check(state.shutting[chat.id] != nil, "Switched on in the Chat view it goes the way Block Internet does: what the chat left running ends as well")
         check(chat.fenceChoice?.on == true && conversation.permission == .ask, "Switched on again it is kept, and goes on asking until the person says otherwise")
         check(state.unfenceable(chat) == nil, "Nothing speaks against it")
         await conversation.end()

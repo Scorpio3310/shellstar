@@ -197,8 +197,9 @@ extension Tests {
         guard let slow = ollama(recorded) else { return check(false, "Ollama's list reads") }
         let word = bar(slow, 8 * gigabyte)
         check(word?.said == "Model 7.8 GB, 100% on CPU" && word?.brief == "7.8 GB" && word?.pressure == .normal
-              && word?.help.contains("100% of it is on the processor, not in graphics memory, which is slower") == true && word?.help.hasSuffix("Its server was measured to take 8 GB in all") == true,
+              && word?.help.contains("100% of it is on the processor, not in graphics memory, which is slower") == true && word?.help.hasPrefix("Memory the model takes, as Ollama counts it. ") == true && word?.help.hasSuffix("Measured on this Mac, its server takes 8 GB now") == true,
               "A model that Ollama runs on the processor says so quietly: \(word?.said ?? "-"), \(word?.help ?? "-")")
+        check(bar(slow, 8 * gigabyte, launched: "b") == nil, "A chat whose model Ollama has let go of takes nothing, though its server holds another")
         check(slow.model("a")?.slowness == "100% on the processor, slow", "and in its row")
         let shares = [(10.0, 6.0, 40), (10, 10, nil), (10, 9.97, nil), (10, nil, nil), (nil, 3, nil), (10, 0, 100)] as [(Double?, Double?, Int?)]
         check(shares.allSatisfy { OllamaEngine.outside(size: $0.0, graphics: $0.1) == $0.2 }, "Its share is what ollama ps says, and nothing for a model wholly in graphics memory or an Ollama that doesn't tell")

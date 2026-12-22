@@ -410,7 +410,8 @@ struct StatusItem: Identifiable, Equatable {
         }
         let own = known.map { $0.loaded ? catalog.memory($0) : "" } ?? ""
         // An endpoint's list has a model's weights at the most, and a chat on another engine than the window's has no list.
-        if let server, catalog.weighs || own.isEmpty {
+        // Ollama's says what each model takes: one that isn't loaded takes nothing, whatever else its server holds.
+        if let server, catalog.weighs || known == nil {
             return StatusItem(kind: .modelMemory, text: Catalog.bytes(server), named: "Server",
                               help: "Memory the server takes on this Mac with all it has loaded, contexts too"
                                 + (own.isEmpty ? "" : ". This model's weights are \(own) of it"))
@@ -427,9 +428,9 @@ struct StatusItem: Identifiable, Equatable {
         let together = catalog.together.map(Catalog.bytes)
         let more = [known.outside.map { "\($0)% on CPU" }, together.map { "all models \($0)" }].compactMap { $0 }
         return StatusItem(kind: .modelMemory, text: ([own] + more).joined(separator: ", "), brief: more.isEmpty ? nil : own,
-                          help: "Memory the model takes"
+                          help: "Memory the model takes, as \(catalog.engine) counts it"
                             + (known.outside.map { ". \($0)% of it is on the processor, not in graphics memory, which is slower" } ?? "")
                             + (together.map { ". All models \(catalog.engine) has loaded take \($0)" } ?? "")
-                            + (server.map { ". Its server was measured to take \(Catalog.bytes($0)) in all" } ?? ""))
+                            + (server.map { ". Measured on this Mac, its server takes \(Catalog.bytes($0)) now" } ?? ""))
     }
 }

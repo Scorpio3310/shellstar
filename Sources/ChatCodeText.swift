@@ -29,27 +29,7 @@ final class ChatCodeTextView: NSTextView {
     private var measured: CGSize?
 
     static func make() -> ChatCodeTextView {
-        let storage = NSTextStorage(), layout = NSLayoutManager()
-        storage.addLayoutManager(layout)
-        // The lines are as long as they are: the block scrolls sideways.
-        let endless = CGFloat.greatestFiniteMagnitude
-        let container = NSTextContainer(size: NSSize(width: endless, height: endless))
-        container.lineFragmentPadding = 0
-        container.widthTracksTextView = false
-        layout.addTextContainer(container)
-        let view = ChatCodeTextView(frame: .zero, textContainer: container)
-        view.isEditable = false
-        view.isSelectable = true
-        // What is copied is the code, without the colours it has here.
-        view.isRichText = false
-        view.drawsBackground = false
-        view.textContainerInset = .zero
-        view.isVerticallyResizable = false
-        view.isHorizontallyResizable = false
-        view.usesFindBar = false
-        // Selected code keeps its colours, as in an editor.
-        view.selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor]
-        return view
+        NSTextView.chatCode { ChatCodeTextView(frame: $0, textContainer: $1) }
     }
 
     func show(_ new: ChatCodeText.Content) {

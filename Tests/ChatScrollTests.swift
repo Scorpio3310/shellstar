@@ -117,6 +117,7 @@ extension Tests {
         try await chatScrollLong(root, watch)
         try await chatScrollNet(watch)
         try await chatScrollOthers(watch)
+        try await chatDiffs(root, alive: watch.alive)
     }
 
     // MARK: Conversations

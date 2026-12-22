@@ -390,6 +390,12 @@ struct ChatReviewSheet: View {
                     HStack(spacing: 6) {
                         Text(files.count == 1 ? "1 file" : "\(files.count) files").foregroundStyle(ChatInk.secondary)
                         ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
+                        if files.count > 1 {
+                            let every = Set(files.map(\.path)), shut = every.isSubset(of: folded)
+                            Button(shut ? "Open All" : "Fold All") { folded = shut ? [] : every }
+                                .buttonStyle(ChatActionStyle())
+                                .help(shut ? "Show every file’s changes" : "Show the files’ names alone")
+                        }
                     }
                     .font(.callout)
                 }
@@ -433,6 +439,7 @@ struct ChatReviewSheet: View {
                         }
                     }
                     .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 4)
+                    .background { ScrollKeys() }
                 }
             }
         }
@@ -449,9 +456,19 @@ struct ChatReviewSheet: View {
     }
 
     private func cards(_ files: [DiffModel], outside: Bool = false) -> some View {
-        LongRows(items: files, id: \.path, guess: { file in
-            52 + (folded.contains(file.path) || file.binary ? 0 : file.hunks.reduce(0) { $0 + 50 + CGFloat($1.lines.count) * 17 })
+        // What a card comes out at: where it is guessed wrong, the files under it jump once it is measured.
+        let measures = ChatDiffBox.Measures(ChatType.standard.code)
+        return LongRows(items: files, id: \.path, guess: { file in
+            guard !folded.contains(file.path) else { return 49 }
+            return 49 + (Self.words(file) == nil ? 0 : 30) + file.hunks.reduce(0) { $0 + 43 + measures.height($1.lines.count) }
         }) { file in fileCard(file, outside: outside).padding(.bottom, 12) }
+    }
+    /// What a file's card says in place of its lines.
+    private static func words(_ file: DiffModel) -> String? { file.binary ? "Not text, so there are no lines to show." : nil }
+    /// How far a file's head has gone down its card to stay in view: at the top of the sheet while any of the card is there.
+    nonisolated private static func kept(_ head: GeometryProxy) -> CGFloat {
+        guard let shown = head.bounds(of: .scrollView(axis: .vertical)), let card = head.bounds(of: .named("card")) else { return 0 }
+        return max(0, min(shown.minY, card.maxY - head.size.height))
     }
     private func fileCard(_ file: DiffModel, outside: Bool = false) -> some View {
         let open = !folded.contains(file.path)
@@ -485,15 +502,24 @@ struct ChatReviewSheet: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
-            if open, !file.binary {
+            .background { if open { ChatReviewHead() } }
+            .visualEffect { head, place in head.offset(y: Self.kept(place)) }
+            .zIndex(1)
+            if open {
+                if let words = Self.words(file) {
+                    Text(words).font(.callout).foregroundStyle(ChatInk.secondary).padding(.horizontal, 12).padding(.vertical, 7)
+                }
                 ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
-                    Divider()
+                    if index > 0 { Divider() }
                     hunkView(hunk, of: file, index: index, outside: outside)
                 }
             }
         }
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
+            shape.fill(ChatColumn.card).overlay(shape.strokeBorder(ChatColumn.line))
+        }
+        .coordinateSpace(.named("card"))
     }
 
     private func hunkView(_ hunk: DiffModel.Hunk, of file: DiffModel, index: Int, outside: Bool) -> some View {
@@ -572,5 +598,13 @@ struct ChatReviewSheet: View {
             let failed = await conversation.takeBack(files)
             problem = failed.isEmpty ? nil : failed.joined(separator: " ")
         }
+    }
+}
+
+/// The ground of an open file's head, which the file's lines go under: the top of its card, with a line that parts it from them.
+private struct ChatReviewHead: View {
+    var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: ChatRadius.card, topTrailingRadius: ChatRadius.card, style: .continuous)
+        Rectangle().fill(ChatColumn.page).overlay(shape.fill(ChatColumn.card)).overlay(shape.strokeBorder(ChatColumn.line))
     }
 }

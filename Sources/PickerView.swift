@@ -92,7 +92,7 @@ struct PickerView: View {
                     }
                 }
                 // The branch and the changes under the chat's name, again when a reply begins or ends and the window comes in use.
-                .task(id: placeKey) { if let chat = state.terminals.shown { await state.places.look(chat.folder, state.services) } }
+                .task(id: state.placeKey(active)) { if let chat = state.terminals.shown { await state.places.look(chat.folder, state.services) } }
         }
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
                                placement: .sidebar, prompt: "Search"))
@@ -144,11 +144,6 @@ struct PickerView: View {
 
     /// The conversation that Review shows. Nil once its chat is closed or in the terminal.
     private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == state.reviewed }?.conversation }
-    /// What a look at the branch and the changes follows: which chat is shown, its replies, the window in use, and a commit.
-    private var placeKey: String {
-        guard let chat = state.terminals.shown else { return "" }
-        return "\(chat.id) \(chat.replying) \(active) \(state.git.open)"
-    }
     private func headerRoom(_ chat: OpenChat) -> some View {
         // The name and what stands beside it change what there is to lay out.
         HeaderRoom(found: $found,

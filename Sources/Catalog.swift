@@ -385,6 +385,10 @@ struct Catalog {
         }
         catalog.tool = tool
         catalog.source = source
+        // What oMLX's launcher tells OpenCode of each model, whatever the harness here: see `OpenCodeLimit`.
+        OpenCodeLimit.note(byID.compactMapValues { entry in
+            entry.max_context_window.flatMap { $0 > 0 ? OpenCodeLimit.Window(context: $0, output: entry.max_tokens?.value) : nil }
+        })
         return catalog
     }
 

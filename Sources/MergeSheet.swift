@@ -49,6 +49,11 @@ import AppKit
         let commits = tried.commits == 1 ? "1 commit" : "\(tried.commits) commits", files = tried.files == 1 ? "1 file" : "\(tried.files) files"
         return "\(commits) with \(files) \(tried.commits == 1 ? "goes" : "go") into \(GitPath.shown(tried.target)), which \(GitPath.shown(tried.into.name)) has open. Nothing is pushed."
     }
+    /// "Not in git, and staying in the worktree: .env.local."
+    var left: String? {
+        guard case .tried(let tried) = phase, !tried.left.isEmpty else { return nil }
+        return "Not in git, and staying in the worktree: \(MergeSheet.names(tried.left))."
+    }
     var ready: Bool { if case .tried(let tried) = phase, case .clean = tried.finding, !chat.working(chat.folder) { true } else { false } }
 
     private var working: @Sendable (String) async -> Bool {
@@ -128,6 +133,7 @@ struct MergeSheet: View {
         GitSheetFrame(title: model.title, project: model.chat.project) {
             if let says = model.says { Text(says).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             GitBox { row }
+            if let left = model.left { Text(left).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             switch model.problem {
             case .hook(let hook, let output):
                 GitProblemCard(title: "The repository's \(hook) hook refused", text: "Nothing was merged. \(GitPath.shown(model.tried?.into.name ?? "")) is as it was.", output: output) {
@@ -186,7 +192,7 @@ struct MergeSheet: View {
             GitStateRow(tone: .warning, text: "Both sides changed \(Self.names(paths))." + (model.copied ? " " + GitDesk.pasted : "")) {
                 Button("Let the Chat Merge") { if model.hand() { dismiss() } }.disabled(model.chat.working(model.chat.folder))
             }
-        case .uncommitted(let count): GitStateRow(tone: .warning, text: GitRemoval.uncommitted(count)) { Button("Commit…", action: commit) }
+        case .uncommitted(let paths): GitStateRow(tone: .warning, text: "\(Self.names(paths)) \(paths.count == 1 ? "is" : "are") not committed.") { Button("Commit…", action: commit) }
         case .inTheWay(let paths):
             GitStateRow(tone: .warning, text: "Your own changes to \(Self.names(paths)) in \(shop) are in the way.") {
                 Button("Show in Finder") { model.chat.reveal(paths.prefix(20).map { URL(fileURLWithPath: tried.into.file($0)) }) }

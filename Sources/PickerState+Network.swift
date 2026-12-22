@@ -357,6 +357,9 @@ extension PickerState {
     /// harness's gateway runs the other way (see `NetworkGateway`). Nil when it can. `chat`: the one it is, when it is
     /// listed already. A gateway that a chat with Block Internet left behind is ended for one that is to have the internet.
     func startProblem(_ tool: String, _ switches: NetSwitches, _ engine: any Engine, _ names: [String] = [], for chat: OpenChat? = nil) async -> String? {
+        #if TESTING
+        if let chat, terminals.chats.contains(where: { $0 === chat }) { network.mustKnow(chat) }
+        #endif
         if switches.blocked, let problem = await blockProblem(engine, names) { return problem }
         // Single sites and the local network: the sandbox again, with the chat's proxy as the only way out.
         if switches.enclosed, !switches.blocked {

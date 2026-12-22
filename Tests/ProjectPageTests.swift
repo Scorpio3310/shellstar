@@ -419,8 +419,24 @@ extension Tests {
         check(state.terminals.chats.count == 1, "With nothing written Return begins a chat, as ever")
         mac.open("shop")
         state.perform(.changeRuns)
-        check(state.drafts.choosing, "The panel of harness, model and engine has a key as well")
-        state.drafts.choosing = false
+        check(state.drafts.choosing && state.drafts.spot == nil, "The panel of harness, model and engine has a key as well")
+        // Its popover is not the window that has the keyboard: the page's window gives it the keys.
+        let project = state.path
+        _ = await press(125)
+        let first = state.drafts.spot
+        _ = await press(125)
+        check(first == .init(column: 0, id: "claude") && state.drafts.spot?.column == 0 && state.drafts.spot?.id != "claude" && state.path == project && state.terminals.shown == nil,
+              "While it is open the arrows go through its lists, and not through the projects")
+        let next = state.drafts.spot!.id
+        _ = await press(36, "\r")
+        check(state.tool == next && state.drafts.choosing, "Return chooses there and leaves it open")
+        _ = await press(36, "\r")
+        check(!state.drafts.choosing && state.drafts.spot == nil, "and on what is chosen it closes it")
+        state.perform(.changeRuns)
+        _ = await press(53)
+        check(!state.drafts.choosing && quits == 0, "Escape closes the panel, and not the app")
+        state.pickHarness("claude")
+        await state.settled()
         check([Command.changeModel, .changeRuns, .load, .continueChat, .resume, .openFolder, .pin, .find].allSatisfy { $0.shortcut?.modifiers.contains(.command) == true },
               "What the bare letters did has a key with ⌘")
         let menu = MainMenu.make(target: NSObject(), action: #selector(NSText.copy(_:))).bar

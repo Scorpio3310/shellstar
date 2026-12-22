@@ -1181,7 +1181,11 @@ actor CodexAppServerEngine: ChatEngine {
     private func failed(_ event: CodexAppServer.ErrorEvent) {
         var text = event.error.message
         if let more = event.error.additionalDetails, !more.isEmpty { text += "\n" + more }
-        guard event.willRetry else { return emit(.notice(id: nil, ChatNote(level: .error, text: text))) }
+        guard event.willRetry else {
+            // The turn's end says it, with a card of its own.
+            if Self.cut(text) { return }
+            return emit(.notice(id: nil, ChatNote(level: .error, text: text)))
+        }
         retries += 1
         let said = Self.attempt(in: event.error.message)
         emit(.notice(id: nil, ChatNote(level: .warning, text: text,
@@ -1464,10 +1468,14 @@ extension CodexAppServerEngine {
     static func stop(_ turn: CodexAppServer.Turn) -> ChatTurn.Stop {
         switch turn.status {
         case .interrupted, .inProgress: .cancelled
-        case .failed: .error(turn.error?.message)
+        case .failed: cut(turn.error?.message) ? .maxTokens : .error(turn.error?.message)
         default: .endTurn
         }
     }
+    /// The reply stopped at the longest it may be. Codex 0.179.0 has no word for that and fails the turn with this sentence,
+    /// where the engine ends the stream with `response.incomplete`. One that ends it with `response.completed` tells Codex
+    /// nothing, and the turn is one that ended.
+    static func cut(_ words: String?) -> Bool { words?.contains("Incomplete response returned, reason: max_output_tokens") == true }
 
     /// A command as it was written: Codex 0.179.0 runs each in the person's shell and says it so, `/bin/zsh -lc '…'`.
     /// One that is not just that is left as it is.

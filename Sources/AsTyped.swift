@@ -24,11 +24,10 @@ import AppKit
         }
     }
 
-    /// Before each key, in the field that gets it: no switch of an app turns off the replacements of System Settings › Keyboard
-    /// ("omw"), and in a field that underlines spelling SwiftUI turns corrections on again after every key.
+    /// Before each key, in the field that gets it: the replacements of System Settings › Keyboard ("omw") have no switch for
+    /// a whole app, and SwiftUI's own fields leave them on, also with `autocorrectionDisabled`.
     static func keep(_ responder: NSResponder?) {
         guard let view = responder as? NSTextView, view.isEditable else { return }
-        if view.isAutomaticSpellingCorrectionEnabled { view.isAutomaticSpellingCorrectionEnabled = false }
         if view.isAutomaticTextReplacementEnabled { view.isAutomaticTextReplacementEnabled = false }
     }
 }

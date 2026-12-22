@@ -460,7 +460,7 @@ final class BenchWindowModel {
         guard state.harness(in: target.path).id != harness, choice.installed, choice.unavailable.isEmpty else { return nil }
         return "Use \(choice.name) for \(target.name)"
     }
-    /// Makes a harness the project's, as its Harness row does.
+    /// Makes a harness the project's, as choosing it on the project's page does.
     func use(_ harness: String) {
         guard let state, let target, useTitle(harness) != nil else { return }
         state.useHarness(harness, for: target.path)
@@ -1727,7 +1727,7 @@ struct BenchAdviceCard: View {
             if offered, let harness = item.harness, let title = useTitle(harness) {
                 Button(title) { use(harness) }
                     .controlSize(.small).fixedSize()
-                    .help("Makes it the harness the project starts with, as its Harness row does")
+                    .help("Makes it the harness the project starts with, as choosing it on the project's page does")
             }
         }
     }

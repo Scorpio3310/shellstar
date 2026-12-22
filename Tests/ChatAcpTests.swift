@@ -378,6 +378,7 @@ extension Tests {
         try await acpCrossLoads()
         try await acpStopFallback()
         try await acpLoadedStop()
+        try await acpSearchFailed()
         try await acpEnds()
         try await acpSignIn()
         try await acpModelRelaunch()
@@ -397,6 +398,7 @@ extension Tests {
         try acpOpenCodePackage()
         try await acpOpenCodePrograms()
         try await acpQwenTool()
+        try await acpOpenCodeCut()
         try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
@@ -810,6 +812,47 @@ extension Tests {
               && calls.last.flatMap(ChatToolSummary.of)?.text == "Denied" && calls.last.map(ChatToolWords.verb) == "Run",
               "acp: a stopped call said again as the session loads reads Stopped; one that went wrong, Failed; one refused, Run … Denied: \(calls.map(\.status)) \(script.mismatches)")
         await engine.stop()
+    }
+
+    /// OpenCode's own search without ripgrep, in the words of 1.19.6 and 2.6.6 as recorded on 2026-12-22 in a chat that was
+    /// shut in: the model gets them and searches on, and the chat says why, once. Not for another harness, for another
+    /// tool's failure, or when an earlier turn is said again.
+    static func acpSearchFailed() async throws {
+        func update(_ body: String) -> AcpScript.Step {
+            .agent(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":"# + body + "}}")
+        }
+        func failed(_ id: String, _ kind: String, _ words: String) -> [AcpScript.Step] {
+            [update(#"{"sessionUpdate":"tool_call","toolCallId":"\#(id)","title":"grep","kind":"\#(kind)","status":"in_progress"}"#),
+             update(#"{"sessionUpdate":"tool_call_update","toolCallId":"\#(id)","status":"failed","kind":"\#(kind)","title":"grep","locations":[],"rawInput":{"pattern":"needle"},"content":[{"type":"content","content":{"type":"text","text":"\#(words)"}}],"rawOutput":{"error":"\#(words)"}}"#)]
+        }
+        func told(_ harness: String, _ words: [String], loaded: Bool = false, missing: Bool = false) async throws -> [String] {
+            let calls = words.enumerated().flatMap { failed("call_\($0.offset)", "search", $0.element) }
+            var steps: [AcpScript.Step] = [.app(#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+                                           .agent(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#)]
+            if missing { steps.append(.error(ChatLaunch.noteMark + OpenCodeSearch.missing)) }
+            if loaded {
+                steps += [.app(#"{"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":"ses_1"}}"#)] + calls
+                    + [.agent(#"{"jsonrpc":"2.0","id":2,"result":{\#(AcpScript.asking(harness))}}"#)]
+            } else {
+                steps += [.app(#"{"jsonrpc":"2.0","id":2,"method":"session/new"}"#), .agent(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_1",\#(AcpScript.asking(harness))}}"#),
+                          .app(#"{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"Find it"}]}}"#)] + calls
+                    + [.agent(#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#)]
+            }
+            let script = AcpScript(steps), engine = AcpEngine(harness: harness, grace: .milliseconds(100)) { _, _ in script.connection }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: loaded ? "ses_1" : nil))
+            if !loaded { try await engine.send(ChatUserMessage(text: "Find it")) }
+            await watch.quiet()
+            await engine.stop()
+            check(script.mismatches.isEmpty, "acp: \(harness) goes on as recorded: \(script.mismatches)")
+            return watch.chat.acpNotices.map(\.text)
+        }
+        let first = "ripgrep execution failed", second = "Unable to grep for needle", third = "Unable to find files matching **/*.lantern"
+        check(try await told("opencode", [first, first]) == [OpenCodeSearch.failure], "acp: OpenCode 1's search that has no ripgrep is said once, with what to do")
+        check(try await told("opencode", [second, third]) == [OpenCodeSearch.failure], "acp: and so is OpenCode 2's")
+        check(try await told("opencode", [first], missing: true) == [OpenCodeSearch.missing], "acp: a chat that said so as it began does not say it again")
+        let other = try await told("opencode", ["cat: missing.txt: No such file or directory"]), goose = try await told("goose", [first])
+        let earlier = try await told("opencode", [first], loaded: true)
+        check(other.isEmpty && goose.isEmpty && earlier.isEmpty, "acp: nothing is said of another failure, of another harness, or of an earlier turn: \(other + goose + earlier)")
     }
 
     /// A program that ends in an error says why; requests the app has no answer to are refused at once.
@@ -1525,6 +1568,35 @@ extension Tests {
             let shown = ChatToolWords.command(call, harness: "opencode").map { ChatToolWords.shown($0, of: call) }
             check(approval.kind == .execute && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
                   "acp: what OpenCode 2 asks about is on the card: \(approval.summary) | \(shown ?? "-") | \(call?.title ?? "-")")
+            // A program goes on after a no and ends as done: its row says that it was denied all the same.
+            if let id = chat.pendingApproval?.id, want.0 == ChatApprovalWords.program, let call = lines.last?.firstMatch(of: /call_fake[0-9]+/) {
+                try await engine.respond(to: id, with: .deny)
+                program.say(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","#
+                            + #""toolCallId":"\#(call.0)","status":"completed","locations":[],"content":[{"type":"content","content":{"type":"text","text":"noted: hello"}}]}}}"#)
+                let last = await watch.wait { $0.acpCalls.last?.status == .failed }.acpCalls.last
+                check(last?.denied == true, "acp: a program the person refused reads Denied: \(last.map { "\($0.status) \($0.denied)" } ?? "-")")
+            }
+            await engine.stop()
+        }
+    }
+
+    /// OpenCode 1's agent answers `end_turn` for a reply that stopped at its limit. Its records say so, and the chat then does.
+    static func acpOpenCodeCut() async throws {
+        for cut in [true, false] {
+            let asked = Mutex<[String]>([])
+            let engine = AcpEngine(harness: "opencode", cut: { session, folder in asked.withLock { $0.append(session + " " + folder) }; return cut }) { _, _ in
+                MadeProgram.acp(AcpScript.asking("opencode")) { program, method, said in
+                    guard method == "session/prompt" else { return false }
+                    program.reply(said, #"{"stopReason":"end_turn"}"#)
+                    return true
+                }.agent
+            }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/Users/someone/project", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            let stop = await watch.wait { $0.turns.last?.stop != nil }.turns.last?.stop
+            check(stop == (cut ? .maxTokens : .endTurn) && asked.withLock { $0 } == ["ses_1 /Users/someone/project"],
+                  "acp: OpenCode's reply that was cut says so, and another ends as it did: \(String(describing: stop)) \(asked.withLock { $0 })")
             await engine.stop()
         }
     }
@@ -1649,6 +1721,23 @@ extension Tests {
             check(["mcp", "plugin", "permission", "agent"].allSatisfy { made[member: $0] == sent[member: $0] } && made.count == sent.count
                   && again[OpenCodeRules.ownVariable] == nil, "acp: a configuration the shell left be is the app's as it was: \(again[variable] ?? "-")")
         } else { check(false, "acp: a configuration the shell left be still starts") }
+
+        // Version 1's agent has a server on 127.0.0.1, which runs a command for any program that asks: it gets a password that
+        // is new for each start, whatever the shell files say, on every engine and in the environment alone.
+        let named = try shell("export OPENCODE_SERVER_PASSWORD=theirs\n")
+        let direct = (0 ..< 2).compactMap { _ -> String? in
+            guard case .become(_, let words, let values) = OpenCodeRules.guarding([omlx, "launch", "opencode", "--model", "m1", "--", "acp"], environment: named, folder: folder.path),
+                  let word = values["OPENCODE_SERVER_PASSWORD"], !words.contains(where: { $0.contains(word) }) else { return nil }
+            return word
+        }
+        var routed: String?
+        if case .become(_, let words, let values) = await EngineRun.step(["launch", "opencode", "--model", "m1", "--", "acp"], engine: engine, store: store,
+                                                                         environment: named, here: folder.path) {
+            routed = values["OPENCODE_SERVER_PASSWORD"].flatMap { word in words.contains { $0.contains(word) } ? nil : word }
+        }
+        let words = direct + [routed].compactMap { $0 }
+        check(words.count == 3 && Set(words).count == 3 && words.allSatisfy { $0.count == 64 && $0.allSatisfy(\.isHexDigit) },
+              "acp: OpenCode's own server gets a password that is new for each start: \(words.map(\.count))")
 
         // One the app cannot read, set by a shell file: nothing starts, and the app is told on the agent's output.
         let broken = try shell("export OPENCODE_CONFIG_CONTENT='{ broken'\n")

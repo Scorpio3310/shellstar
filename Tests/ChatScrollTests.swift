@@ -1,0 +1,386 @@
+import SwiftUI
+import AppKit
+
+// MARK: The reading column, scrolled through
+
+// On macOS 26 the column hung for good as a person scrolled up: SwiftUI's lazy stack went round between two guesses at its
+// length (see ChatRows.swift). So here chats of many shapes are scrolled through, each step under a limit, and what made it
+// go round is looked at itself: with every row measured once, the column is as long at each of its places.
+
+/// Watches the main thread from another one: work that never comes back can only be ended from outside. It says where it
+/// was and ends the program, as a failed check does.
+private final class ScrollWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var since = Date(), place = "", over = false
+    private let limit: TimeInterval
+
+    init(limit: TimeInterval) {
+        self.limit = limit
+        Thread.detachNewThread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: 0.25)
+                lock.lock()
+                let (began, at, done) = (since, place, over)
+                lock.unlock()
+                if done { return }
+                guard Date().timeIntervalSince(began) > limit else { continue }
+                print("FAILED: The column comes to rest: \(at), and not within \(Int(limit)) seconds")
+                fflush(stdout)
+                _exit(1)
+            }
+        }
+    }
+    func at(_ now: String) { lock.lock(); (since, place) = (Date(), now); lock.unlock() }
+    func done() { lock.lock(); over = true; lock.unlock() }
+}
+
+/// A chat in a window that is never shown, and its column.
+@MainActor private final class ScrolledChat {
+    let name: String, state: PickerState, chat: OpenChat, conversation: ChatSessionController, fake = FakeChatEngine(), window: NSWindow, watch: ScrollWatch
+    private(set) var column: NSScrollView!
+    /// How long the column has been.
+    var lengths: Set<CGFloat> = []
+
+    init(_ root: URL, _ name: String, _ turns: [ChatTurn], size: CGSize, watch: ScrollWatch) async throws {
+        self.name = "\(name) in \(Int(size.width)) by \(Int(size.height))"
+        self.watch = watch
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) }), folder = "/tmp/coffee-store"
+        state = PickerState(store: Store(root.appendingPathComponent("scrolling")), handoff: { _ in }, chats: { _ in [] },
+                            fetch: { _, _ in Catalog(state: .timeout) }, services: Tests.inert, engines: { _, _ in engine })
+        chat = OpenChat.still(folder: folder, model: Tests.large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        let fake = fake
+        conversation = ChatSessionController(harness: "claude", folder: folder, model: Tests.large, session: nil) { _ in fake }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(ChatHistory(turns: turns))
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        watch.at(self.name + ", as it opens")
+        for _ in 0 ..< 60 {
+            try await rest(10)
+            column = views(ChatScrollWatch.Finder.self).first?.enclosingScrollView
+            if let column, column.documentView!.frame.height > size.height / 2 { break }
+        }
+        Tests.check(column != nil, "The column is there")
+        // For as long as it holds the turn it opened at.
+        try await rest(650)
+    }
+    func close() async {
+        window.contentView = nil
+        window.close()
+        await conversation.end()
+    }
+    func rest(_ milliseconds: Int = 2) async throws {
+        try await Task.sleep(for: .milliseconds(milliseconds))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+    func views<Kind: NSView>(_ kind: Kind.Type) -> [Kind] {
+        func within(_ view: NSView) -> [Kind] { ((view as? Kind).map { [$0] } ?? []) + view.subviews.flatMap(within) }
+        return within(window.contentView!)
+    }
+
+    var end: ChatScrollEnd { ChatScrollEnd(column) }
+    var length: CGFloat { column.documentView!.frame.height }
+    /// The last place the column can be scrolled to, and the first.
+    var most: CGFloat { max(least, end.length - end.room) }
+    var least: CGFloat { -end.top }
+
+    /// As a wheel moves it.
+    func go(_ offset: CGFloat, rest wait: Int = 2) async throws {
+        watch.at("\(name), \(Int(end.offset)) to \(Int(offset)) of \(Int(length))")
+        column.contentView.scroll(to: NSPoint(x: 0, y: min(max(least, offset), most)))
+        column.reflectScrolledClipView(column.contentView)
+        try await rest(wait)
+        lengths.insert(length)
+    }
+    /// To its end, however long it turns out to be on the way.
+    func toEnd() async throws {
+        for _ in 0 ..< 8 where abs(end.gap) > 0.5 { try await go(most, rest: 8) }
+    }
+    func through(_ step: CGFloat, up: Bool) async throws {
+        while up ? end.offset > least + 0.5 : end.gap > 0.5 { try await go(end.offset + (up ? -step : step)) }
+    }
+}
+
+extension Tests {
+    /// Part of SHELLSTAR_TEST_ONLY=chatmodel, and all of SHELLSTAR_TEST_ONLY=scrolling.
+    @MainActor static func chatScrolling(_ root: URL) async throws {
+        chatRowTable()
+        let watch = ScrollWatch(limit: 10)
+        defer { watch.done() }
+        try await chatScrollShapes(root, watch)
+        try await chatScrollRead(root, watch)
+        try await chatScrollLong(root, watch)
+        try await chatScrollNet(watch)
+    }
+
+    // MARK: Conversations
+
+    private static func talk(_ turns: Int, ends: (Int) -> ChatTurn.Stop = { _ in .endTurn }, _ events: (Int) -> [ChatEvent]) -> [ChatTurn] {
+        var chat = ChatTranscript(session: ChatSession(harness: "claude", folder: "/tmp/coffee-store", model: large, permission: .ask))
+        for turn in 0 ..< turns {
+            chat.apply(.turnStarted(id: "turn-\(turn)"))
+            for event in events(turn) { chat.apply(event) }
+            chat.apply(.turnEnded(ends(turn), usage: nil))
+        }
+        return chat.turns
+    }
+    private static func change(_ path: String, _ lines: Int = 1) -> DiffModel {
+        DiffModel(path: "/tmp/coffee-store/" + path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (0 ..< lines).flatMap {
+            [DiffModel.Line(kind: .removed, text: "canned line \($0)"), DiffModel.Line(kind: .added, text: "edited line \($0)")]
+        })])
+    }
+    private static func call(_ id: String, _ kind: ChatToolCall.Kind, _ title: String, output: String = "", failed: Bool = false, diffs: [DiffModel] = []) -> [ChatEvent] {
+        [.toolStarted(id: id, name: kind == .edit ? "Edit" : kind == .read ? "Read" : "Bash", kind: kind, title: title),
+         .toolInput(id: id, kind == .execute ? "{\"command\":\"\(title)\"}" : "{\"file_path\":\"\(title)\"}")]
+            + (diffs.isEmpty ? [] : [.toolUpdated(id: id, ChatToolUpdate(diffs: diffs))]) + [.toolFinished(id: id, output: output, failed: failed)]
+    }
+    /// The seven turns of the chat that hung.
+    private static let hung: [ChatTurn] = {
+        let probe = "umask; ls -l src/total.js link-to-readme; touch umask-probe.txt; ls -l umask-probe.txt"
+        let asked = ["", "What did I undo?", "sh /someone/run/make.sh", probe, "sleep 14; echo agent >> README.md", "sleep 14; echo agent >> README.md", "sleep 20; echo agent >> README.md"]
+        return talk(7) { turn in
+            switch turn {
+            case 0: return [.user(id: "u0", ChatUserMessage(text: "[edit edit-me.txt]"))] + call("read", .read, "/tmp/coffee-store/edit-me.txt", output: "one\ncanned line\nthree")
+                + call("edit", .edit, "/tmp/coffee-store/edit-me.txt", diffs: [change("edit-me.txt")])
+                + [.text(id: "a0", "Edit said: The file edit-me.txt has been updated successfully. (file state is current in your context — no need to Read it back)")]
+            case 1: return [.user(id: "u1", ChatUserMessage(text: asked[1])), .text(id: "a1", "Hello from the canned model.")]
+            default: return [.user(id: "u\(turn)", ChatUserMessage(text: "[run \(asked[turn])]")), .text(id: "b\(turn)", "I will run a command.")]
+                + call("run\(turn)", .execute, asked[turn], output: "done")
+                + [.text(id: "a\(turn)", turn == 3 ? "The command printed: 077\nlrwx------  1 someone  staff    9 Dec 22 05:26 link-to-readme -> README.md\n-rw"
+                         : "The command printed: (Bash completed with no output)")]
+                + (turn == 2 ? [.turnDiff((1 ... 7).map { change("made/file-\($0).txt") })] : [])
+            }
+        }
+    }()
+    /// A picture of the person's.
+    private static let picture: String = {
+        let file = fm.temporaryDirectory.appendingPathComponent("scrolled-\(UUID().uuidString).png")
+        let drawn = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        memset(drawn.bitmapData!, 190, drawn.bytesPerRow * 400)
+        try? drawn.representation(using: .png, properties: [:])?.write(to: file)
+        return file.path
+    }()
+    /// Every kind of row there is, long and short ones mixed.
+    private static func kinds(_ turns: Int) -> [ChatTurn] {
+        let words = "The totals are put together in one place now, and rounded once, where they are shown, so that a cart of many lines adds up."
+        let page = "# What changed\n\n" + words + "\n\n- one\n- two, `src/total.js`\n- three\n\n> " + words
+            + "\n\n| File | Lines |\n| --- | ---: |\n| `src/total.js` | 12 |\n| `src/server.js` | 3 |\n\n```swift\nlet total = items.map(\\.price).reduce(0, +)\nprint(total)\n```\n\n" + words
+        return talk(turns, ends: { $0 % 16 == 7 ? .error("The program stopped: " + words) : $0 % 16 == 15 ? .maxTokens : .endTurn }) { turn in
+            let id = "\(turn)"
+            var said: [ChatEvent] = [.user(id: "u" + id, ChatUserMessage(text: turn % 4 == 1 ? String(repeating: words + "\n\n", count: 5) : "Question \(turn)",
+                                                                         attachments: turn % 8 == 6 ? [ChatAttachment(path: picture, kind: .image), ChatAttachment(path: "/someone/notes.md", kind: .file)] : []))]
+            switch turn % 8 {
+            case 0: said += [.text(id: "a" + id, page)]
+            case 1: said += call("c" + id, .execute, "npm test", output: (1 ... 40).map { "line \($0) of what it printed" }.joined(separator: "\n"), failed: true) + [.text(id: "a" + id, words)]
+            case 2: said += [.thinking(id: "t" + id, text: String(repeating: words + " ", count: 6), summary: nil)] + call("c" + id, .read, "/tmp/coffee-store/src/total.js", output: "x") + [.text(id: "a" + id, "Yes.")]
+            case 3: said += (0 ..< 8).flatMap { call("r\($0)-" + id, .execute, "swift build --step \($0)", output: "done") } + call("c" + id, .edit, "/tmp/coffee-store/src/total.js", diffs: [change("src/total.js", 9)])
+                + call("d" + id, .edit, "/tmp/coffee-store/src/server.js", diffs: [change("src/server.js", 2)]) + [.text(id: "a" + id, words)]
+            case 4: said += [.plan(id: "p" + id, [ChatTodo(text: "Read the notes", status: .done), ChatTodo(text: "Write the summary", status: .pending)]), .text(id: "a" + id, String(repeating: words + "\n\n", count: 12))]
+            case 5: said += [.question(id: "q" + id, ChatQuestion(parts: [ChatQuestion.Part(text: "Which one?", choices: [ChatQuestion.Choice(label: "This"), ChatQuestion.Choice(label: "That")])])),
+                             .questionResolved(id: "q" + id, .answered([["This"]])), .text(id: "a" + id, "This one, then.")]
+            case 6: said += [.compaction(id: "m" + id, ChatCompaction(automatic: false, before: nil, done: true)), .text(id: "a" + id, words)]
+            default: said += [.notice(id: "n" + id, ChatNote(level: .warning, text: words)), .thinking(id: "t" + id, text: words, summary: "**A plan**\n\n" + words)]
+                + call("e" + id, .execute, "rm -r build", output: "gone") + [.approval(id: "k" + id, ChatApproval(tool: "f" + id, kind: .execute, summary: "Run make", options: [.once, .deny])),
+                                                                            .approvalResolved(id: "k" + id, .chosen(.deny)), .text(id: "a" + id, "Done.")]
+            }
+            return said
+        }
+    }
+
+    // MARK: Through every place
+
+    @MainActor private static func chatScrollShapes(_ root: URL, _ watch: ScrollWatch) async throws {
+        // The window that hung, its column as wide and as tall; the least window beside an open pane; and heights a few points apart, as the place where
+        // the rows end in view decides it.
+        var sizes: [CGSize] = [CGSize(width: 824, height: 685), CGSize(width: 500, height: 520)]
+        sizes += stride(from: 600, through: 720, by: 24).map { CGSize(width: 824, height: CGFloat($0)) }
+        for (name, turns) in [("The chat that hung", hung), ("A chat of every kind of row", kinds(16))] {
+            var off: [String] = []
+            for (number, size) in sizes.enumerated() where number < 4 || turns.count < 10 {
+                let open = try await ScrolledChat(root, name, turns, size: size, watch: watch)
+                try await open.go(open.least)
+                try await open.through(size.height * 0.8, up: false)
+                try await open.toEnd()
+                // Every row has been in view.
+                let length = open.length
+                open.lengths = []
+                open.conversation.rows.heights.again = []
+                // What a wheel did there: up by 69 points, and then by 602 in one go.
+                try await open.go(open.most - 69)
+                try await open.go(open.end.offset - 602)
+                try await open.through(37, up: true)
+                try await open.through(211, up: false)
+                for part in [0.4, 0.7, 0.1, 0.55, 0.9, 0.25] {
+                    try await open.go(open.most * part)
+                    try await open.toEnd()
+                }
+                let again = open.conversation.rows.heights.again
+                if open.lengths.contains(where: { abs($0 - length) > 0.01 }) || !again.isEmpty {
+                    off.append("\(open.name): \(length), and then \(open.lengths.sorted().prefix(6)); \(again.prefix(6))")
+                }
+                await open.close()
+            }
+            check(off.isEmpty, "\(name) is as long wherever it is scrolled to, once its rows have been seen: \(off.first ?? "")")
+        }
+    }
+
+    // MARK: What is read stays
+
+    /// The text views in view, and how far each is from the top of what shows.
+    @MainActor private static func seen(_ open: ScrolledChat) -> [ObjectIdentifier: CGFloat] {
+        let clip = open.column.contentView
+        return Dictionary(open.views(ChatProseTextView.self).compactMap { view in
+            let frame = clip.convert(view.bounds, from: view)
+            guard frame.intersects(clip.bounds) else { return nil }
+            return (ObjectIdentifier(view), frame.minY - clip.bounds.minY)
+        }) { $1 }
+    }
+
+    @MainActor private static func chatScrollRead(_ root: URL, _ watch: ScrollWatch) async throws {
+        // Up from the end through rows that nobody has seen: each is a guess until it comes near.
+        for (width, step) in [(824.0, 40.0), (500, 90), (824, 400)] {
+            let open = try await ScrolledChat(root, "A chat read upwards", kinds(40), size: CGSize(width: width, height: 640), watch: watch)
+            try await open.toEnd()
+            let guess = open.length
+            var (worst, steps, first) = (CGFloat(0), 0, "")
+            while open.end.offset > open.least + 0.5 {
+                let before = seen(open), offset = open.end.offset, move = min(step, offset - open.least)
+                open.conversation.rows.heights.again = []
+                try await open.go(offset - move)
+                try await open.rest(2)
+                let after = seen(open)
+                for (view, place) in after { if let old = before[view] { worst = max(worst, abs(place - old - move)) } }
+                if worst > 1, first.isEmpty {
+                    first = "\(open.conversation.rows.heights.again)"
+                }
+                steps += 1
+                if steps > 4_000 { break }
+            }
+            check(worst <= 1, "A row that is read moves with the hand alone, as the ones over it are measured: \(worst) points off in \(steps) steps of \(step), \(Int(width)) wide \(first)")
+            // Rows that were built later stand where they belong for VoiceOver too.
+            enhancedAccessibility(true)
+            try await open.rest(20)
+            let asked = elements(open.window).compactMap { element in element.text.hasPrefix("Question ") ? Int(element.text.dropFirst(9)) : nil }
+            enhancedAccessibility(false)
+            check(asked.count > 1 && asked == asked.sorted(), "VoiceOver goes through the turns in their order: \(asked)")
+            check(abs(open.length - guess) / open.length < 0.25, "The guess at the whole length was near: \(guess), and it is \(open.length)")
+            await open.close()
+        }
+
+        // Scrolled up, words come at the end, a turn's work far above is folded, and the window changes: what is read stays.
+        let open = try await ScrolledChat(root, "A chat that goes on", kinds(12), size: CGSize(width: 824, height: 640), watch: watch)
+        try await open.toEnd()
+        try await open.conversation.send("And now?")
+        await open.fake.say(.textDelta(id: "live", "Some words"))
+        for _ in 0 ..< 5 { try await open.rest(20) }
+        check(abs(open.end.gap) <= 1, "Words that come keep the column at its end: \(open.end.gap)")
+        try await open.go(open.end.offset - 900, rest: 30)
+        var before = seen(open)
+        for _ in 0 ..< 20 { await open.fake.say(.textDelta(id: "live", " and more of them, line after line\n\n")); try await open.rest(5) }
+        func off() -> CGFloat { seen(open).compactMap { view, place in before[view].map { abs(place - $0) } }.max() ?? .infinity }
+        check(off() <= 1, "Scrolled up, what is read stays while words come: \(off()) points off")
+        let turn = "turn-3", above = open.length
+        open.conversation.folds.flip(ChatWork.id(turn))
+        for _ in 0 ..< 5 { try await open.rest(20) }
+        check(off() <= 1 && open.length > above + 20, "and as the work of a turn above it opens: \(off()) points off, the column \(above) and then \(open.length)")
+        open.conversation.folds.flip(ChatWork.id(turn))
+        for _ in 0 ..< 5 { try await open.rest(20) }
+        check(off() <= 1, "and folds: \(off()) points off")
+        // Find takes it to its match and opens a bar over the column. At the end, the bar alone lets go of nothing.
+        await open.fake.say(.turnEnded(.endTurn, usage: nil))
+        open.conversation.sends += 1
+        for _ in 0 ..< 10 { try await open.rest(20) }
+        check(abs(open.end.gap) <= 1, "Sent, it is at its end: \(open.end.gap)")
+        open.conversation.find.open()
+        for _ in 0 ..< 15 { try await open.rest(20) }
+        await open.fake.say(.turnStarted(id: "own"), .text(id: "own-1", String(repeating: "More words.\n\n", count: 20)))
+        for _ in 0 ..< 10 { try await open.rest(20) }
+        check(abs(open.end.gap) <= 1, "The find bar opens over a column at its end, which goes on following it: \(open.end.gap)")
+        before = [:]
+        await open.close()
+    }
+
+    // MARK: A long one
+
+    @MainActor private static func chatScrollLong(_ root: URL, _ watch: ScrollWatch) async throws {
+        let turns = kinds(500), started = Date()
+        let open = try await ScrolledChat(root, "A chat of 500 turns", turns, size: CGSize(width: 824, height: 640), watch: watch)
+        try await open.toEnd()
+        var most = 0
+        for part in [0.0, 0.5, 1, 0.2, 0.8] {
+            try await open.go(open.least + (open.most - open.least) * part, rest: 30)
+            most = max(most, open.views(ChatProseTextView.self).count)
+            check(!seen(open).isEmpty, "A chat of 500 turns shows its rows wherever it is thrown to: \(part)")
+        }
+        check(most > 0 && most < 120, "Only the rows near what shows are built: \(most) texts of \(open.conversation.turns.count) turns")
+        print("       500 turns, opened and thrown to six places in \(String(format: "%.1f", Date().timeIntervalSince(started))) s, \(most) texts at most")
+        await open.close()
+    }
+
+    // MARK: The table, and the net under it
+
+    @MainActor private static func chatRowTable() {
+        func rows(_ ids: [String]) -> [ChatBlock.Placed] {
+            ids.map { ChatBlock.Placed(block: .text(ChatItem(id: $0, content: .assistant(ChatText(text: "Words", streaming: false))), ChatText(text: "Words", streaming: false)), turn: "t") }
+        }
+        let table = ChatRowTable(), ids = (0 ..< 400).map { "row-\($0)" }
+        let first = table.rows(of: rows(ids), type: .standard), guess = table.heights.length
+        check(!first.isEmpty && first.count < 200 && first.last?.id == "row-399" && guess > 0, "A column that has not been shown builds its last rows: \(first.count)")
+        table.stand(top: 0, room: 100, over: 0, ended: false, moved: true)
+        let near = table.rows(of: rows(ids), type: .standard)
+        check(near.first?.id == "row-0" && near.count < 30, "Scrolled to its top, it builds the first ones: \(near.count)")
+        table.stand(top: 10, room: 100, over: 0, ended: false, moved: true)
+        check(table.rows(of: rows(ids), type: .standard).map(\.id) == near.map(\.id), "A small step builds no others")
+        // A height stays once it is known, and is no guess at another's.
+        table.heights.measured("row-0", 70)
+        check(table.heights.height("row-0") == 70 && abs(table.heights.length - (guess + 70 - guess / 400)) < 0.01, "One row measured changes the length by its own difference: \(table.heights.length)")
+        table.stand(top: 500, room: 100, over: 0, ended: false, moved: true)
+        _ = table.rows(of: rows(ids), type: .standard)
+        check(table.heights.height("row-0") == 70 && abs(table.heights.length - (guess + 70 - guess / 400)) < 0.01, "and it is that long still, out of view")
+        // What is over the row that is read moves it by as much.
+        let anchor = table.anchor?.id ?? ""
+        table.heights.measured("row-1", 100)
+        check(!anchor.isEmpty && abs(table.shift - (100 - guess / 400)) < 0.01, "A row over it that comes out taller moves the one that is read by the difference: \(table.shift)")
+        table.stand(top: 500 + table.shift, room: 100, over: 0, ended: false, moved: false)
+        check(table.anchor?.id == anchor && table.shift == 0, "and once the column has gone with it, by nothing more")
+        let less = ids.filter { $0 != "row-0" && $0 != anchor }
+        _ = table.rows(of: rows(less), type: .standard)
+        check(table.anchor.map { less.contains($0.id) } == true && abs(table.shift + 70 + guess / 400) < 0.01, "It is folded away with the first row: the next one keeps its place: \(table.shift)")
+        // Pulled past an edge the column goes nowhere, and owes it.
+        let owes = table.shift
+        table.stand(top: -40, room: 100, over: 0, ended: false, moved: true, owed: true)
+        check(owes != 0 && table.shift == owes, "What the column could not follow yet is not forgotten: \(owes), \(table.shift)")
+        // A harness that starts again gives its turns new ids.
+        let known = table.heights.length
+        _ = table.rows(of: rows(less.map { "new-" + $0 }), type: .standard)
+        check(abs(table.heights.length - known) < 0.01 && table.anchor?.id.hasPrefix("new-") == true, "Rows that come again under other ids keep what is known of them")
+    }
+
+    /// A row that is never as tall as it was a moment ago.
+    private struct Restless: View {
+        @State private var tall = false
+        var body: some View { Color.clear.frame(height: tall ? 40 : 61).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in tall.toggle() } }
+    }
+    @MainActor private static func chatScrollNet(_ watch: ScrollWatch) async throws {
+        let table = ChatRowTable()
+        table.stand(top: 0, room: 400, over: 0, ended: false, moved: true)
+        check(!table.heights.stopped, "Nothing goes round yet")
+        for _ in 0 ... ChatRowHeights.most { _ = table.heights.begin(500) }
+        check(table.heights.stopped, "Rows laid out more than \(ChatRowHeights.most) times in one turn of the run loop keep the heights they have")
+        table.stand(top: 10, room: 400, over: 0, ended: false, moved: true)
+        check(!table.heights.stopped, "until the column is scrolled")
+        // A row that goes round by itself, in the column.
+        watch.at("a row that never rests")
+        let host = NSHostingView(rootView: ScrollView { ChatRows(heights: table.heights) { Restless().layoutValue(key: ChatRowPlace.self, value: ChatRowPlace(id: "a", place: 0)) } })
+        host.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        for _ in 0 ..< 20 { try await Task.sleep(for: .milliseconds(10)); host.layoutSubtreeIfNeeded() }
+        window.contentView = nil
+        window.close()
+        check(true, "A row that is never as tall as it was leaves the app its turn")
+    }
+}

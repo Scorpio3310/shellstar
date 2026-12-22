@@ -26,7 +26,8 @@ struct BenchSampling: Equatable, Hashable, Sendable, Codable {
     /// Anthropic's `thinking`: its `type` ("enabled", "disabled", "adaptive") and its `budget_tokens`.
     var thinking: String?
     var thinkingBudget: Int?
-    /// OpenAI's `reasoning.effort` or `reasoning_effort`: "minimal", "low", "medium", "high".
+    /// The effort it asked for, by the name each API has for it: OpenAI's `reasoning.effort` or `reasoning_effort`,
+    /// Anthropic's `output_config.effort`. "minimal", "low", "medium", "high".
     var reasoning: String?
     /// `enable_thinking`, as Qwen's chat templates take it, on its own or in `chat_template_kwargs`.
     var enableThinking: Bool?
@@ -66,6 +67,7 @@ struct BenchSampling: Equatable, Hashable, Sendable, Codable {
             thinkingBudget = Self.whole(thinking["budget_tokens"])
         }
         reasoning = Self.word((object["reasoning"] as? [String: Any])?["effort"]) ?? Self.word(object["reasoning_effort"])
+            ?? Self.word((object["output_config"] as? [String: Any])?["effort"])
         enableThinking = Self.flag(object["enable_thinking"]) ?? Self.flag((object["chat_template_kwargs"] as? [String: Any])?["enable_thinking"])
         tools = (object["tools"] as? [Any])?.count
     }
@@ -107,6 +109,13 @@ struct BenchSampling: Equatable, Hashable, Sendable, Codable {
                 item.requests = counts[key]
                 return item
             }
+    }
+
+    /// The effort a run asked for: that of the settings most of its requests named, or "off" where they turned thinking
+    /// off. Nil where they named none: the model's own then applied.
+    static func effort(_ items: [BenchSampling]?) -> String? {
+        guard let main = items?.first else { return nil }
+        return main.reasoning ?? (main.thinking == "disabled" || main.enableThinking == false ? "off" : nil)
     }
 
     /// The settings it named, in words: "temperature 1, max tokens 32,000 and reasoning medium". Nil when it named none:
@@ -324,8 +333,9 @@ struct BenchProvenance: Equatable, Sendable, Codable {
     /// "1a2b3c4d": enough of a hash to tell two apart at a glance.
     static func short(_ sha: String) -> String { String(sha.prefix(8)) }
 
-    /// Whether a result keeps the standard rules, and why, for the mark beside its facts. Standard: Patience 1×, the
-    /// limit of turns kept by the proxy for every harness, and every task's hash the one of the suite in this app.
+    /// Whether a result keeps the standard rules, and why, for the mark beside its facts. Standard: Patience 1×, or as the
+    /// model's speed asks for by the app's own rule (`BenchPlan.patience(slowness:)`), the limit of turns kept by the
+    /// proxy for every harness, and every task's hash the one of the suite in this app.
     /// Nil until the window has read this app's hashes.
     static func standing(_ result: BenchResult, installed: [String: String]) -> BenchStanding? {
         // The person's own tasks are nobody's standard.
@@ -335,8 +345,8 @@ struct BenchProvenance: Equatable, Sendable, Codable {
                                  + "so it can't be checked against the tasks in this app.")
         }
         var reasons: [String] = []
-        if result.settings.patience != 1 {
-            reasons.append("Patience was \(String(format: "%g", result.settings.patience))×; Standard gives each task its own time limit, 1×.")
+        if result.settings.patience != 1, !result.bySpeed {
+            reasons.append("Patience was \(BenchPlan.times(result.settings.patience)), chosen by hand; Standard goes by the model's speed on this Mac.")
         }
         if provenance.turns != "proxy" {
             reasons.append("Its runs reached the engine without the benchmark's proxy, so not every harness had the same limit of turns.")
@@ -352,7 +362,7 @@ struct BenchProvenance: Equatable, Sendable, Codable {
             }
         }
         guard reasons.isEmpty else { return BenchStanding(standard: false, why: "Custom: " + reasons.joined(separator: " ")) }
-        return BenchStanding(standard: true, why: "Standard: Patience 1×, the same limit of turns for every harness, kept by the proxy, "
+        return BenchStanding(standard: true, why: "Standard: \(result.patienceWords), the same limit of turns for every harness, kept by the proxy, "
                              + "and every task as it ships in this app (suite \(short(provenance.suite))).")
     }
 }
@@ -405,6 +415,8 @@ extension BenchAdvisor {
     /// say less, and tasks that differ from this app's though the suite's version is the same.
     static func comparability(_ result: BenchResult, installed: [String: String]) -> [BenchAdvice] {
         var advice: [BenchAdvice] = []
+        advice += leftOut(result)
+        if let limits = limits(of: [result]) { advice.append(BenchAdvice(kind: .limits, text: limits)) }
         if let conditions = conditions(result) { advice.append(conditions) }
         // A suite's version says when its tasks change; a hash that differs at the same version says it too.
         if let provenance = result.provenance, let now = installed["sha256:" + result.suite.id], provenance.suite != now,

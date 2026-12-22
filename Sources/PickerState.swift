@@ -131,6 +131,10 @@ struct Services: Sendable {
     /// The gateway that a chat of a harness would run its tools in now, and the end of one that was left behind.
     var gateway: @Sendable (String) async -> NetworkGateway.State = { await NetworkGateway.state($0) }
     var retireGateway: @Sendable ([ProcessEntry]) async -> Bool = { await NetworkGateway.retire($0) }
+    /// Whether macOS keeps a gateway of the harness as a service of the person's.
+    var keptGateway: @Sendable (String) -> Bool = { NetworkGateway.kept($0) }
+    /// Stops the gateway of a harness by the harness's own command, and says whether it went.
+    var stopGateway: @Sendable (String, ChatSetup) async -> Bool = { await NetworkGateway.stop($0, setup: $1) }
     /// The MCP servers a harness is set up with in a folder, which name its connections to them.
     var toolServers: @Sendable (String, String) -> [NetToolServer] = { NetToolServer.read($0, folder: $1) }
     /// Whether a harness has written a conversation down, so that it can go on with it: harness, folder and id.
@@ -221,8 +225,6 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
-    /// The programs outside a chat's sandbox that the person stopped once already (see `noticeStrays`).
-    @ObservationIgnored var strayStops: Set<NetStray.ID> = []
     /// Switches that wait for a chat's reply to end (`NetworkHub.waiting`): who watches for its end, and the start under way.
     @ObservationIgnored var switchWatches: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var switchStarts: [UUID: Task<Void, Never>] = [:]
@@ -241,6 +243,8 @@ final class PickerState {
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
     let setup: ChatSetup
+    /// What each project gives its new chats of the network. See `NetworkBook`.
+    let networks: NetworkBook
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
          chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
          fetch: @escaping @Sendable (any Engine, String) async -> Catalog = { await $0.catalog(for: $1) }, services: Services = Services(),
@@ -256,6 +260,7 @@ final class PickerState {
         catalog = Catalog(state: .checking, engine: first.name)
         self.setup = setup
         network.policy = NetworkPolicy.load(from: store)
+        networks = NetworkBook(store)
         updates = SoftwareUpdate(store: store)
         load = LoadMonitor(sample: services.sample)
         // The watch asks each engine that a running chat is on, whichever project is selected.
@@ -303,9 +308,18 @@ final class PickerState {
         }
         network.refuses = { [weak self] host in host == "ollama.com" || self?.modelHosts.values.contains { $0.values.contains(host) } ?? false }
         // Switching Block Internet or Quiet starts the chat again with them.
-        network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
+        network.restart = { [weak self] in self?.switchNetwork($0, $1) }
+        network.ruled = { [weak self] in self?.rulesChanged($0) }
+        network.unruled = { [weak self] in self?.unruled($0) ?? true }
+        network.usual = { [weak self] id in
+            guard let self, let chat = self.terminals.chats.first(where: { $0.id == id }) else { return nil }
+            return self.usualSwitches(in: chat.folder)
+        }
+        networks.trouble = { [weak self] in self?.notice = $0 }
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
+        // And beside one with sites blocked, none of those.
+        network.walls = { [browsers] in browsers.shut = $0.compactMapValues { $0.sites.isEmpty ? nil : $0.sites } }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         terminals.chatMode = countingContext(chatModeHost())
         // The chats on one engine take turns (see ChatTurns.swift): on whichever engine a chat runs, but not with a model
@@ -460,6 +474,8 @@ final class PickerState {
     var blockRequest: BlockRequest?
     /// The question whether Block Internet was on in a chat that an older version left, and what goes on with the answer.
     var olderRequest: OlderRequest?
+    /// The question whether a harness's gateway is to be stopped.
+    var gatewayRequest: GatewayRequest?
     @ObservationIgnored var olderAnswer: (@MainActor (Bool) -> Void)?
     /// `Store.olderChats`, read once.
     @ObservationIgnored lazy var olderSince: Date? = store.olderChats()
@@ -1102,6 +1118,7 @@ final class PickerState {
         inspect()
         // Files may have changed, or a folder gone, while the person was in another app.
         if let chat = terminals.shown { lookAtGit([chat]) }
+        places.again()
         measure()
     }
     private func look() {
@@ -2233,7 +2250,7 @@ final class PickerState {
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
                      turns: Self.lasting($0),
-                     blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept,
+                     blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan,
                      older: network.older.contains($0.id) ? true : nil).mended
         }.filter(\.sound)
     }
@@ -2825,7 +2842,8 @@ final class PickerState {
     /// `replacing` names an ended chat in the window that the new one takes the place of. `words` go to the harness
     /// after the launcher's own, for a chat in the window (see `ChatLaunch.moveWordsVariable`).
     /// `draft`: the chat written on the project's page, which begins with what its composer holds (see ProjectDraft.swift).
-    /// `sure`: a chat that began a new conversation nobody knows is known to have said something in it (see `goOn`).
+    /// `sure`: what this start needs to know was asked before it: whether a chat that began a new conversation nobody knows
+    /// said something in it (see `goOn`), and whether an older one had Block Internet.
     func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", words: [String] = [],
                 replacing: OpenChat? = nil, draft: OpenChat? = nil, sure: Bool = false) {
         guard !launching else { return }
@@ -2838,7 +2856,7 @@ final class PickerState {
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
         guard harness.installed else { installRequest = harness; return }
         // An older version left the conversation, and only the person knows whether it had Block Internet.
-        if let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
+        if !sure, let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
             return askOlder(subject, harness: harness.name) { [self] in
                 launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure)
             }
@@ -2911,9 +2929,10 @@ final class PickerState {
             do {
                 if chatPlace == .window {
                     // Block Internet or Quiet switched for the chat this one takes the place of, which it now starts with.
+                    await networks.ready()
                     @MainActor func asked() -> (switched: NetworkRestart?, switches: NetSwitches) {
                         let switched = replacing.flatMap { networkRestarts[$0.id] }
-                        var switches = switched?.switches ?? self.switches(replacing: replacing, tool: harness.id, session: chat)
+                        var switches = switched?.switches ?? self.switches(replacing: replacing, in: project.path, tool: harness.id, session: chat)
                         // The harness's own list: which conversation is chosen there nobody hears. With one among them that is
                         // to be kept off the internet, all of them are.
                         if kind == .resume, chat == nil, keepsOffline(harness.id, in: project.path) { switches.blocked = true }
@@ -2947,8 +2966,9 @@ final class PickerState {
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own
+                        network.listed[started.id] = own.listed
                         keep(started, own)
-                    }
+                    } else if switched == nil, started !== replacing { network.give(started.id, networks.of(project.path).network.list) }
                     noteSwitches()
                     started.limit = model.limit
                     if !topic.isEmpty { started.name(topic: topic) }
@@ -2958,7 +2978,9 @@ final class PickerState {
                 } else {
                     // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
                     // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
-                    guard !self.switches(replacing: replacing, tool: harness.id, session: chat).blocked else { notice = Self.unblocked; return }
+                    await networks.ready()
+                    let asked = self.switches(replacing: replacing, in: project.path, tool: harness.id, session: chat)
+                    guard !asked.enclosed else { notice = asked.blocked ? Self.unblocked : Self.unruledTerminal; return }
                     // So is Keep to This Folder.
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
                     let said = first.flatMap { ChatLaunch.first($0, for: harness.id) }
@@ -2972,6 +2994,8 @@ final class PickerState {
         }
     }
     /// Why a chat that is to start with Block Internet is not handed to Terminal.
+    static let unruledTerminal = "This chat has sites blocked, or its local network off, and that can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats in Settings › Chats."
     static let unblocked = "This chat is to start with Block Internet, and it can’t hold for a chat in Terminal, where new chats open. "
         + "Choose This Window for chats in Settings › Chats, or turn Block Internet off there or for the chat."
     /// Why a chat that is to be kept to its folder is not handed to Terminal.
@@ -2993,8 +3017,9 @@ final class PickerState {
                 self.unswitch(replacing)
                 return
             }
-            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title,
-                        replacing: self.terminals.chats.first { $0.id == replacing })
+            // Of a row the person was asked as it was to go on: its conversation is not another question.
+            let row = self.terminals.chats.first { $0.id == replacing }
+            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title, replacing: row, sure: row != nil)
         }
     }
     func openTerminal() {
@@ -3724,7 +3749,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && blockRequest == nil && olderRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -3887,7 +3912,7 @@ final class PickerState {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil, olderRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil, olderRequest == nil, gatewayRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

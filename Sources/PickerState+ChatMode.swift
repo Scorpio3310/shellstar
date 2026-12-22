@@ -100,6 +100,11 @@ extension PickerState {
     /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did. In the
     /// Chat view the conversation says that itself, over the composer, until the next turn has ended.
     func move(_ chat: OpenChat, to surface: ChatSurface) async {
+        // Its program starts there: what only the person knows of an older chat is asked first. Cancelled, it stays where it is.
+        if network.older.contains(chat.id) {
+            await settleOlder(chat)
+            guard !network.older.contains(chat.id) else { return }
+        }
         // The conversation that runs in the terminal at this moment: the harness may have begun another in the same
         // process since it was last asked, as after /clear.
         if surface == .chat, chat.surface == .terminal { await identify(chat) }
@@ -255,7 +260,8 @@ extension PickerState {
         case let tool where AcpHarness.harnesses.contains(tool):
             // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
-            return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] }, connect: { start, words in
+            return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] },
+                             cut: { tool == "opencode" && OpenCodeStore.cut($0, in: $1) }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, fence: fence(), setup: setup)
                 let browser = BrowserWiring.session(tool, launch: launch, setup: setup.browser())

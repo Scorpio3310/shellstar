@@ -85,6 +85,9 @@ actor AcpEngine: ChatEngine {
     /// The chat has heard of the session: a change of what the engine can do is then said with another `.session`.
     private var introduced = false
     private var session: String?
+    /// Whether the newest reply of a conversation in a folder stopped at its limit, for an agent that says only that its
+    /// turn ended (`OpenCodeStore.cut`).
+    private let cut: @Sendable (String, String) -> Bool
     private var agent = Acp.Agent()
     private var offer = Acp.Offer()
     /// The session's mode, model and effort by the agent's ids for them.
@@ -109,6 +112,8 @@ actor AcpEngine: ChatEngine {
     private var tasksTold: [String: String] = [:]
     /// `session/load` is saying the session's turns again.
     private var loading = false
+    /// The chat has said why OpenCode can't search in it.
+    private var toldOfSearch = false
     /// The engine is starting its program again on the same session, after a model it was not started with, and what
     /// the program says of the turns before is not said again.
     private var quiet = false
@@ -142,6 +147,8 @@ actor AcpEngine: ChatEngine {
         /// The card stands for a permission request alone, for an agent that asks about no call it said (Hermes
         /// Agent's "Approve edit"): it ends as the request is answered.
         var asked = false
+        /// The person's last answer about it was no.
+        var refused = false
     }
     private var approvals: [String: Asked] = [:]
     private var questions: [String: Asked] = [:]
@@ -175,10 +182,11 @@ actor AcpEngine: ChatEngine {
     /// by their other names, under which a recipe may register them, as oMLX's does for Copilot CLI: it is asked only
     /// where the agent runs a model that isn't the chat's by its name, or offers none by it.
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
-         aliases: @escaping @Sendable () async -> [String: String] = { [:] },
+         aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
          connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
+        self.cut = cut
         self.connect = connect
         self.patience = patience
         self.grace = grace
@@ -698,6 +706,7 @@ actor AcpEngine: ChatEngine {
     /// alone ends.
     private func settle(_ tool: String, allowed: Bool) {
         guard let call = tools[tool], !call.done else { return }
+        tools[tool]?.refused = !allowed
         if call.asked {
             tools[tool]?.done = true
             if allowed { emit(.toolFinished(id: tool, output: nil, failed: false)) }
@@ -754,6 +763,11 @@ actor AcpEngine: ChatEngine {
             if data.elementsEqual(Self.refusalMark) { refused = OpenCodeRules.shellUnreadable; return }
             read(Acp.read(data))
         case .errorLine(let text):
+            if let note = ChatLaunch.note(text) {
+                if !quiet { emit(.notice(id: nil, note)) }
+                if note.text == OpenCodeSearch.missing { toldOfSearch = true }
+                return
+            }
             // The launcher's word that it left out the folder's own words for the harness's terminal.
             if text.hasPrefix(Self.leftOutMark) {
                 let words = text.dropFirst(Self.leftOutMark.count).trimmingCharacters(in: .whitespaces)
@@ -818,7 +832,9 @@ actor AcpEngine: ChatEngine {
         guard prompts.values.contains(turn) == false, self.turn == turn else { return }
         let stop: ChatTurn.Stop
         switch result {
-        case .success(let value): stop = Acp.stop(value["stopReason"]?.string)
+        case .success(let value):
+            let said = Acp.stop(value["stopReason"]?.string)
+            stop = said == .endTurn && session.map { cut($0, begun?.folder ?? "") } == true ? .maxTokens : said
         case .failure(let failure): stop = .error(failure.code == Acp.authRequired ? failure.said : failure.words)
         }
         close(stop)
@@ -1065,7 +1081,14 @@ actor AcpEngine: ChatEngine {
         if status == .done || status == .failed {
             tools[id]?.done = true
             let output = text ?? Acp.output(update["rawOutput"])
-            emit(.toolFinished(id: id, output: output, failed: status == .failed))
+            // A program of the model's (OpenCode 2) goes on after the person refused what it asked to do, and ends as done.
+            // Its card asked whether it may run, so its row says that it was denied.
+            let refused = tools[id]?.refused == true && Self.program(tools[id]?.input) != nil
+            emit(.toolFinished(id: id, output: output, failed: status == .failed || refused))
+            if status == .failed, harness == "opencode", !loading, !toldOfSearch, let output, OpenCodeSearch.failed(output) {
+                toldOfSearch = true
+                emit(.notice(id: nil, ChatNote(level: .info, text: OpenCodeSearch.failure)))
+            }
             // A call the person or the mode refused reads Denied, also said again as a session loads, where no question
             // came with it (Oh My Pi's "Tool call rejected by user"). One the person stopped, said again, comes as one
             // that failed, as the records keep it (Goose's "Tool call was interrupted before completing"), and reads

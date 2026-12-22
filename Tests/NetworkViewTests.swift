@@ -118,6 +118,32 @@ extension Tests {
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats.", looks: true, "Not watched")
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false, problem: "The chat's proxy could not start"), "Not watched", "What this chat sends can’t be shown: The chat's proxy could not start.", looks: true, "Why it is not")
         says(NetworkAnswer(NetSummary(), blocked: true, over: true), "Nothing leaves this Mac", "The chat is stopped, and starts blocked.", "Blocked, and its program was ended")
+        func left(_ names: String..., unclear: Bool = false, counted: Bool = false) -> [NetStray] { names.map { NetStray(id: $0, name: $0, unclear: unclear, counted: counted) } }
+        says(NetworkAnswer(NetSummary(blocked: 2), blocked: true, outside: left("python3 -m http.server")), "python3 -m http.server can still reach the internet", "It was started before Block Internet was switched on.",
+             looks: true, "Blocked, with a program from before")
+        says(NetworkAnswer(NetSummary(), blocked: true, outside: left("tmux", "curl") + left("omp", unclear: true), certain: false), "2 programs of this chat can still reach the internet",
+             "They were started before Block Internet was switched on. 1 more may be this chat’s.", looks: true, "Blocked, with several")
+        says(NetworkAnswer(NetSummary(), blocked: true, outside: left("omp", unclear: true)), "A program that may be this chat’s can reach the internet", "Nobody saw which chat started it.", looks: true, "Blocked, with one that may be another chat's")
+        says(NetworkAnswer(NetSummary(hosts: 1), blocked: false, shut: 1, outside: left("tmux")), "tmux can still reach blocked sites", "It was started before the first site was blocked.", looks: true, "A site blocked, with a program from before")
+        says(NetworkAnswer(NetSummary(), blocked: true, looked: false), "The internet is blocked", "Looking for programs that still run from before.", "Blocked a moment ago: nothing is promised before the first look")
+        says(NetworkAnswer(NetSummary(blocked: 1), blocked: true, certain: false), "The internet is blocked", "macOS doesn’t say whether a program from before still runs without the block. 1 attempt was stopped.", "Blocked, and nobody can tell")
+        says(NetworkAnswer(model, blocked: false, outside: left("npm run dev", counted: true)), "Nothing has left this Mac", "Only the model on it was reached.", "Open: the chat's own programs count wherever they run")
+        says(NetworkAnswer(model, blocked: false, outside: left("tmux")), "Nothing is known to have left this Mac", "tmux was left running and isn’t counted.", "Open, with one that isn't counted")
+        says(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000), blocked: false, outside: left("tmux", "omp")), "1 site was reached", "↑ 1 KB ↓ 0 B. 2 programs were left running and aren’t counted. The model runs on this Mac.", "Online, with some")
+        says(NetworkAnswer(model, blocked: false, certain: false), "Nothing is known to have left this Mac", "Programs that were left running may not be counted.", "Open, and nobody can tell")
+        let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: .now)!
+        let server = NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: noon.addingTimeInterval(-600), reached: ["example.com:443", "1.1.1.1:22"])
+        check(NetStrays.line(server, now: noon) == "Server on port 8000 · Since 11:50 · Reached example.com and 1 more" && NetStrays.line(server, .asked) == "Asked to end…" && NetStrays.line(server, .stayed).hasPrefix("It did not end when asked."),
+              "Each program with what is known of it: \(NetStrays.line(server, now: noon))")
+        let others = NetStray(id: "2", name: "omp", sharedBy: "Oh My Pi", unclear: true)
+        check(NetStrays.line(others) == "Other Oh My Pi chats use it · May belong to another chat" && NetStrays.all([server, others, NetStray(id: "3", name: "curl"), NetStray(id: "4", name: "tmux", personal: true)], ["3": .asked]).map(\.id) == ["1"]
+              && NetStrays.line(NetStray(id: "4", name: "tmux", personal: true)) == "May hold work of yours",
+              "Stop All asks neither what other chats use, nor what may be another chat's or hold the person's work, nor one that was asked")
+        check(NetworkAnswer(NetSummary(), blocked: true).help.hasPrefix("Not covered: a container") && NetworkAnswer(NetSummary(), blocked: false).help.isEmpty, "What the look can't find is said beside the promise")
+        let again = NetStray(id: "1", name: "x", reached: ["9.9.9.9:443", "1.1.1.1:22"]).after(server) { $0 == "9.9.9.9:443" ? "quad9.net" : nil }
+        check(again.reached == ["quad9.net", "1.1.1.1:22", "example.com:443"], "Where one went stays known when the connection is over: \(again.reached)")
+        check(NetworkWords.block("youtube.com", harness: "Claude Code", servers: [5173]).text.hasSuffix(" Its server on port 5173 ends too."), "The question names the servers that end")
+        check(EndedServers.told("Go", [5173], for: "A block for single sites").contains("(I switched on a block for single sites, and your server on port 5173 ended with it."), "and the harness is told in a whole sentence")
         says(NetworkAnswer(NetSummary(), blocked: true, watched: false), "Nothing leaves this Mac", "What the chat tries is not listed, as it runs without a proxy of its own.", "Blocked and not watched")
         check(NetworkWords.block(on: true, wait: nil, place: nil, allowed: 0, harness: "codex").contains("also kept to its folder")
               && NetworkWords.block(on: false, wait: nil, place: "ollama.com", allowed: 0, harness: "claude") == "Can’t help here: the model isn’t on this Mac."
@@ -170,11 +196,11 @@ extension Tests {
         let npm = NetAllowance(host: "registry.npmjs.org", commands: true)!, figma = NetAllowance(host: "mcp.figma.com", commands: false)!
         var stopped = flow(5, "registry.npmjs.org", .command("npm install"), outcome: .blocked)
         stopped.allowance = npm
-        let rules = NetRules(passes: [npm, figma]), listed = rules.first(rows([stopped, flow(6, "z.example", .command("curl"))]))
+        let rules = NetChoices(passes: [npm, figma]), listed = rules.first(rows([stopped, flow(6, "z.example", .command("curl"))]))
         check(listed.map(\.name) == ["mcp.figma.com", "registry.npmjs.org", "z.example"] && listed[0].why == "Allowed by you" && listed[0].who == .tool && rules.of(listed[1]) == .allowed(npm) && rules.of(listed[2]) == nil,
               "Sites let through come first: \(listed.map(\.name))")
-        let shut = NetRules(shut: ["youtube.com", "never.example"]), held = shut.first(rows([flow(7, "www.youtube.com", .command("curl")), flow(8, "notyoutube.com", .command("curl"))]))
-        check(held.map(\.name) == ["never.example", "www.youtube.com", "notyoutube.com"] && shut.of(held[1]) == .blocked("youtube.com") && shut.of(held[2]) == nil, "Blocked ones too, with the names under them and no others: \(held.map(\.name))")
+        let shut = NetChoices(shut: ["youtube.com", "never.example"]), held = shut.first(rows([flow(7, "www.youtube.com", .command("curl")), flow(8, "notyoutube.com", .command("curl"))]))
+        check(held.map(\.name) == ["notyoutube.com", "www.youtube.com"] && shut.of(held[1]) == .blocked("youtube.com") && shut.of(held[0]) == nil, "Blocked ones stay where they are, with the names under them and no others: \(held.map(\.name))")
 
         // A chat at the limit of what the hub keeps: the page works its rows out at each change.
         var flows: [NetFlow] = []
@@ -325,7 +351,7 @@ extension Tests {
         let hub = NetworkHub(), browsers = BrowserHub(persistent: false)
         for flow in networkViewSample(chat.id) { hub.record(flow) }
         var asked: [(Bool, Bool)] = []
-        hub.restart = { _, blocked, quiet in asked.append((blocked, quiet)) }
+        hub.restart = { asked.append(($1.blocked, $1.quiet)) }
 
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
@@ -407,6 +433,32 @@ extension Tests {
         check(control("Block Internet")?.value == "1" && found.contains { $0.text == "Nothing leaves this Mac" } && found.contains { $0.text == "5 sites were reached before." },
               "Once the chat runs with it, the headline says so, and that sites were reached before")
         hub.change(chat.id, blocked: false, quiet: false)
+        // The person's sites: a switch each, and the row of a site says what can be done about it.
+        hub.enclosed.insert(chat.id)
+        hub.arrange(chat.id) { $0.set("youtube.com", on: false, given: true) }
+        try await settled()
+        found = elements(window)
+        check(control("youtube.com")?.value == "0" && control("youtube.com")?.help == "Let youtube.com be reached" && found.contains { $0.text == "Add Site…" && $0.role == "AXButton" }
+              && found.contains { $0.text == "Your Sites" } && !found.contains { $0.text.contains("proxy") }, "Your Sites is a list with a switch for each")
+        check(control("youtube.com")?.press() == true && hub.list(chat.id) == ChatSites(on: ["youtube.com"]), "Switched on, the site may be reached, and stays in the list as this chat's own: \(hub.list(chat.id))")
+        try await settled()
+        found = elements(window)
+        check(control("youtube.com")?.value == "1" && control("youtube.com")?.press() == true && hub.list(chat.id) == ChatSites(off: ["youtube.com"]), "and off again, in the same place")
+        let npm = found.first { $0.text.hasPrefix("registry.npmjs.org, npm install, ") }
+        check(npm?.press() == true, "A row opens")
+        try await settled()
+        found = elements(window)
+        check(found.first { $0.text == "Block" && $0.role == "AXButton" }?.press() == true && hub.list(chat.id).off == ["youtube.com", "registry.npmjs.org"], "The open row of a site blocks it: \(hub.list(chat.id))")
+        try await settled()
+        found = elements(window)
+        check(found.contains { $0.text == "Always in \(URL(fileURLWithPath: folder).lastPathComponent)" && $0.role == "AXButton" } && found.first { $0.text == "Unblock registry.npmjs.org" }?.press() == true
+              && hub.list(chat.id) == ChatSites(off: ["youtube.com"], on: ["registry.npmjs.org"]), "and undoes it there, or makes it the project's: \(hub.list(chat.id))")
+        hub.arrange(chat.id) { $0 = ChatSites() }
+        hub.enclosed.remove(chat.id)
+        try await settled()
+        found = elements(window)
+        check(found.contains { $0.text == NetworkWords.noSites } && found.contains { $0.text == "Block…" }, "With none of them one quiet line stands there, and the first is asked about")
+        check(found.first { $0.text.hasPrefix("registry.npmjs.org, npm install, ") }?.press() == true, "The row closes")
         try await settled()
         found = elements(window)
         check(button()?.press() == true && hub.tabs.isEmpty && browsers.shown.isEmpty, "Pressed again, the button hides the pane")
@@ -638,7 +690,24 @@ extension Tests {
         unwatched.unwatched = [chat.id]
         let quiet = hub(codex, NetSwitches(quiet: true), [model(codex, 910_000, 402_000), flow(2, codex, "github.com", .harness("plugins"), sent: 21_000, received: 180_000, chain: ["codex", "git"]),
                                                           flow(3, codex, "api.github.com", .harness("update"), sent: 1_900, received: 74_000)])
-        return [NetworkPagePicture(name: "Nothing", hub: hub(chat, NetSwitches(), [model(chat, 31_000, 4_200)]), chat: chat), NetworkPagePicture(name: "Online", hub: hub(chat, NetSwitches(), online), chat: chat, shapes: true),
+        // Sites of the person's own: with the rest open, with the internet blocked, and while a reply is under way.
+        let own = [flow(2, chat, "registry.npmjs.org", .command("npm install"), sent: 9_000, received: 1_200_000, chain: ["claude", "zsh", "npm", "node"]),
+                   flow(3, chat, "www.youtube.com", .command("curl"), address: "www.youtube.com:443", outcome: .blocked, chain: ["claude", "zsh", "curl"])]
+        let list = [OwnSite(name: "youtube.com"), OwnSite(name: "github.com", on: true)], ruled = NetRules(sites: ["youtube.com", "api.anthropic.com"])
+        let sited = hub(chat, NetSwitches(rules: ruled), own), rested = hub(chat, NetSwitches(blocked: true, rules: ruled), [model(chat, 31_000, 4_200), tried[3]]), pends = hub(chat, NetSwitches(), own)
+        for each in [sited, rested] { each.give(chat.id, list) }
+        pends.wait(chat.id, NetSwitches(rules: NetRules(sites: ["youtube.com"])), ends: true)
+        pends.rules[chat.id] = NetRules(sites: ["youtube.com"])
+        let strays = hub(chat, NetSwitches(blocked: true), tried)
+        let ago = start.addingTimeInterval(-1_900)
+        strays.outside[chat.id] = [NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: ago), NetStray(id: "2", name: "curl", since: ago, reached: ["example.com:443"]),
+                                   NetStray(id: "3", name: "omp daemon", port: 4096, sharedBy: "Oh My Pi", since: ago), NetStray(id: "4", name: "node", unclear: true, since: ago)]
+        strays.strayStops = ["2": .stayed]
+        let several = hub(chat, NetSwitches(blocked: true), [model(chat, 31_000, 4_200)])
+        several.outside[chat.id] = [NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: ago), NetStray(id: "2", name: "curl", since: ago, reached: ["example.com:443"]), NetStray(id: "3", name: "tmux new", personal: true, since: ago), NetStray(id: "4", name: "node", unclear: true, since: ago)]
+        return [NetworkPagePicture(name: "Strays", hub: strays, chat: chat, shapes: true), NetworkPagePicture(name: "Strays-All", hub: several, chat: chat), NetworkPagePicture(name: "Sites", hub: sited, chat: chat, opened: ["0 www.youtube.com curl"], shapes: true), NetworkPagePicture(name: "Sites-Blocked", hub: rested, chat: chat),
+                NetworkPagePicture(name: "Sites-Waits", hub: pends, chat: chat), NetworkPagePicture(name: "Codex", hub: hub(codex, NetSwitches(), [model(codex, 910_000, 402_000)]), chat: codex),
+                NetworkPagePicture(name: "Nothing", hub: hub(chat, NetSwitches(), [model(chat, 31_000, 4_200)]), chat: chat), NetworkPagePicture(name: "Online", hub: hub(chat, NetSwitches(), online), chat: chat, shapes: true),
                 NetworkPagePicture(name: "Near", hub: hub(chat, NetSwitches(), near), chat: chat), NetworkPagePicture(name: "Busy", hub: hub(chat, NetSwitches(), busy), chat: chat),
                 NetworkPagePicture(name: "Blocked", hub: hub(chat, blocked, tried), chat: chat, shapes: true),
                 NetworkPagePicture(name: "Opened", hub: hub(chat, blocked, tried), chat: chat, opened: ["0 registry.npmjs.org npm install"], shapes: true),
@@ -653,6 +722,8 @@ extension Tests {
         _ = NSApplication.shared
         func turn(_ seconds: Double) { RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds)) }
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        // One project's list is only in the file, as another program would leave it.
+        try store.keep(networkSites: JSONEncoder().encode([home + "/Sites/design-system": ProjectNetwork(sites: [OwnSite(name: "files.example.net", on: true), OwnSite(name: "youtube.com")])]))
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") }, services: inert)
         state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
@@ -668,6 +739,8 @@ extension Tests {
         for flow in networkViewSample(chat.id) { hub.record(flow) }
         let hermes = OpenChat.still(folder: state.projects[1].path, model: large, tool: "hermes", phase: .running, title: "Sort the order list")
         let pages = networkViewPages(chat, other, hermes)
+        state.networks.save(chat.folder) { $0.sites = [OwnSite(name: "youtube.com"), OwnSite(name: "github.com", on: true)] }
+        state.networks.save(other.folder) { $0.blocked = true; $0.sites = [OwnSite(name: "youtube.com")] }
         ChatHeader.drawnActive = true
         defer { ChatHeader.drawnActive = false }
 
@@ -783,6 +856,11 @@ extension Tests {
                 try part(NetworkPage(state: state, chat: each.chat, opened: each.opened).environment(\.networkHub, each.hub).background(BrowserSurface.colour),
                          "Network-Page-" + each.name + "-Wide-" + suffix, appearance, width: 700, height: 640)
             }
+            try part(AddSite(project: "coffee-store", costs: NetworkWords.costs("Claude Code"), text: "youtube.com") { _, _ in }, "Network-Add-Site-" + suffix, appearance, width: 332)
+            try part(AddSite(project: "coffee-store", text: "github.io") { _, _ in }, "Network-Add-Site-Refused-" + suffix, appearance, width: 332)
+            try part(NetworkSheet(state: state, path: chat.folder), "Network-Sheet-" + suffix, appearance, width: 432)
+            try part(NetworkSheet(state: state, path: other.folder), "Network-Sheet-Blocked-" + suffix, appearance, width: 432)
+            try part(NetworkSheet(state: state, path: hermes.folder), "Network-Sheet-Doubted-" + suffix, appearance, width: 432)
             try part(NetworkHistoryView(model: history), "Network-History-" + suffix, appearance,
                      width: NetworkHistoryWindow.size.width, height: NetworkHistoryWindow.size.height)
         }

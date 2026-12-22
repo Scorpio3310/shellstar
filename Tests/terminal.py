@@ -1102,12 +1102,31 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         assert found == plain + words, (said, found)
         assert fenced("opencode", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + words, said
         assert fenced("opencode", inside=False)["args"] == plain + words, said
+        moved = fenced("opencode", SHELLSTAR_MOVE_WORDS="--agent\nbuild")["args"]
+        assert moved == plain + (words or ["--", "--agent", "build"]), (said, moved)
     executable(program, "exit 3")
     assert fenced("opencode")["args"] == plain
     chat("new", str(one), "Qwen4", tool="opencode", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_OMLX_CLI=str(root/"probe"))
     wait_for("Nothing was started")
     stop(78)
     assert not (root/"probed").exists(), "a blocked OpenCode started though it said no version"
+    # OpenCode 1's agent has a server on this Mac: it gets the port the app gave the chat, and a password that is new for each start.
+    def piped(says, **given):
+        executable(program, f"printf -- '{says}\\n'")
+        said = subprocess.run([str(script), "--native", "new", str(one), "Qwen4", "opencode"], cwd=temp, input="", capture_output=True, text=True,
+                              env=dict(env, SHELLSTAR_OMLX_CLI=str(root/"probe"), SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="acp",
+                                       SHELLSTAR_PIPE_READY="a-word", **given))
+        assert said.returncode == 0, (said.stdout, said.stderr)
+        found = json.loads((root/"probed").read_text())
+        (root/"probed").unlink()
+        assert "SHELLSTAR_HARNESS_PORT" not in found["environment"], given
+        return found["args"], found["environment"].get("OPENCODE_SERVER_PASSWORD", "")
+    first, second = "      --port   port to listen on", "  --login    Run auth login"
+    runs = [piped(first, SHELLSTAR_HARNESS_PORT="47311"), piped(first, SHELLSTAR_HARNESS_PORT="47311; x"), piped(first), piped(second, SHELLSTAR_HARNESS_PORT="47311")]
+    assert [words for words, _ in runs] == [plain + ["--", "acp"] + more for more in (["--port", "47311"], [], [], [])], runs
+    assert len({word for _, word in runs}) == 4 and all(re.fullmatch("[0-9a-f]{64}", word) for _, word in runs), "OpenCode's server without a password"
+    assert "SHELLSTAR_HARNESS_PORT" not in fenced("opencode", SHELLSTAR_HARNESS_PORT="47311")["environment"]
+    print("PASS  OpenCode's agent has its server on the port of the chat, where it takes one, and a new password at each start")
     program.unlink() if kept is None else program.write_text(kept)
     print("PASS  Every OpenCode 2 terminal gets a server of its own, and a blocked one whose version isn't known does not start")
     theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"
@@ -1306,6 +1325,29 @@ else:
     print("PASS  A cloud provider in the person's shell files doesn't take Claude Code away from the engine, and their other variables stay")
     print("PASS  Nor does a proxy there take a harness away from this Mac, in the terminal, the window and on pipes" + (", with oMLX at the Mac's own address in a network" if address else ""))
 
+    # OpenCode in a chat that can't fetch ripgrep: the app names a folder with one, or says what is missing.
+    searching = root/"searching"
+    searching.mkdir()
+    executable(searching/"rg", "echo found")
+    for word, inside in ((str(searching), True), ("OpenCode can’t search the files in this chat", True), (str(searching), False)):
+        given = dict(SHELLSTAR_OMLX_CLI=str(root/"probe"), SHELLSTAR_SEARCH=word)
+        if inside:
+            chat("new", str(one), "Qwen4", tool="opencode", **given)
+            stop()
+            shown = quiet()
+        else:
+            start("--native", "new", str(one), "Qwen4", "opencode", **given)
+            shown = wait_for("session ended")
+            press("\r")
+            stop()
+        found = json.loads((root/"probed").read_text())["environment"]
+        (root/"probed").unlink()
+        added = inside and word.startswith("/")
+        assert found["PATH"] == env["PATH"] + (":" + word if added else "") and "SHELLSTAR_SEARCH" not in found, (word, inside, found["PATH"])
+        assert ("can’t search the files" in shown) == (not word.startswith("/")), (word, shown[-800:])
+    shutil.rmtree(searching)
+    print("PASS  An OpenCode chat that can't fetch ripgrep finds the one this Mac has at the end of its PATH, or says in its card what is missing; in Terminal nothing changes")
+
     # The app's helper keeps what it writes to this account alone, and gives the harness it becomes the mask it was started with.
     private = root/"private-config"
     def helped(*words):
@@ -1353,6 +1395,21 @@ else:
             press("\r")
         stop()
         assert (root/"probed").exists() == (not asked), words
+    # A project may keep its new chats off the internet, or have sites blocked for them.
+    networks = config/"network-sites.json"
+    for project, asked in (({"blocked": True}, True), ({"sites": [{"name": "youtube.com", "on": False}]}, True), ({"sites": [{"name": "youtube.com", "on": True}]}, False)):
+        (root/"probed").unlink(missing_ok=True)
+        networks.write_text(json.dumps({str(one): project}))
+        start("--native", "new", str(one), "Qwen4", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        if asked:
+            assert "This project keeps its new chats off the internet or off some sites" in wait_for("[y/N]"), project
+            press("n")
+        else:
+            assert "off some sites" not in wait_for("session ended"), project
+            press("\r")
+        stop()
+        assert (root/"probed").exists() == (not asked), project
+    networks.unlink()
     # So is one that Keep to This Folder was switched on for alone.
     switches.write_text(json.dumps([{"harness": "claude", "session": kept, "folder": str(one), "own": {"kept": True}, "time": "2026-12-22T00:00:00Z"}]))
     for words, asked in ((["resume", str(one), "Qwen4", "claude", kept], True), (["new", str(one), "Qwen4", "claude"], False)):

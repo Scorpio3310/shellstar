@@ -36,6 +36,8 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// What the person can let through of a connection that Block Internet stopped, or let through of one that passed
     /// although it is on. Nil for every other. See `NetAllowance`.
     var allowance: NetAllowance? = nil
+    /// By which rule the chat's proxy stopped it.
+    var stopped: NetStop? = nil
 
     /// The program that opened it.
     var process: String { chain.last ?? "" }
@@ -197,7 +199,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// models: that host, and the engine's name. Nil for a model that runs where the engine is. Set by the window.
     @ObservationIgnored var modelPlace: (@MainActor (UUID) -> (host: String, engine: String)?)?
     /// What a chat started that runs outside its sandbox now, such as a server from before Block Internet was switched on: it
-    /// can still reach what the chat can't. Only for the chats that are to be kept off something (see `noticeStrays`).
+    /// can still reach what the chat can't. Only for the chats that are to be kept off something, and those whose page is open
+    /// (see `noticeStrays`). Nil for one that nobody has looked for yet.
     var outside: [UUID: [NetStray]] = [:]
     /// The same for the chats that are kept to their folder: what of theirs still runs outside that fence.
     var unkept: [UUID: [NetStray]] = [:]
@@ -205,6 +208,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var outsideCertain = true
     /// Ends one of those, as the person asks. Set by the window.
     @ObservationIgnored var stopOutside: (@MainActor (UUID, NetStray.ID) -> Void)?
+    /// What came of that.
+    var strayStops: [NetStray.ID: NetStray.Stop] = [:]
     /// Told of the chats with Block Internet each time that changes. Set by the window, for the browser beside them.
     @ObservationIgnored var blocks: (@MainActor (Set<UUID>) -> Void)?
     /// The chats that run with Quiet: the harness was told, by its own settings, not to send telemetry or look for
@@ -227,6 +232,23 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var allowed: [UUID: Set<NetAllowance>] = [:] {
         didSet { if allowed != oldValue { allowances?(allowed) } }
     }
+    /// Each chat's blocked sites, and the local network (see `NetRules`). `block`, `unblock` and `setLAN` change them.
+    var rules: [UUID: NetRules] = [:] {
+        didSet { if rules != oldValue { gates?(rules); walls?(rules) } }
+    }
+    /// What a chat's list has beside its rules: the sites that are on, and which it has from its project (see `list`).
+    var listed: [UUID: ChatSites] = [:]
+    /// The chats whose programs started in the sandbox of Block Internet, for that or for their rules.
+    var enclosed: Set<UUID> = []
+    /// Told of the rules at once, for the chats' proxies and browsers. Set by the watch and the window.
+    @ObservationIgnored var gates: (@MainActor ([UUID: NetRules]) -> Void)?
+    @ObservationIgnored var walls: (@MainActor ([UUID: NetRules]) -> Void)?
+    /// A chat's rules changed: the window notes them, and starts the chat again where they don't hold for all of it yet.
+    @ObservationIgnored var ruled: (@MainActor (UUID) -> Void)?
+    /// Whether a chat can have none (`ruleable`). Set by the window, which knows its harness and its engine.
+    @ObservationIgnored var unruled: (@MainActor (UUID) -> Bool)?
+    /// What new chats of the chat's project start with, but for its sites. Set by the window.
+    @ObservationIgnored var usual: (@MainActor (UUID) -> NetSwitches?)?
     /// Told of them at once, for the chats' proxies: what is taken back ends there. Set by the watch.
     @ObservationIgnored var allowances: (@MainActor ([UUID: Set<NetAllowance>]) -> Void)?
     /// Whether a site is one that no chat may be let through to: where a cloud model runs. Set by the window.
@@ -248,7 +270,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var reasons: [UUID: String] = [:]
     /// Starts the chat again with Block Internet and Quiet as given: either one changes how the chat's programs are
     /// started, so switching restarts the chat. Set by the window.
-    @ObservationIgnored var restart: (@MainActor (UUID, _ blocked: Bool, _ quiet: Bool) -> Void)?
+    @ObservationIgnored var restart: (@MainActor (UUID, NetSwitches) -> Void)?
     /// Each chat's recent tool calls, as its hooks told of them, which say what its connections were for. See
     /// NetworkTools.swift.
     @ObservationIgnored var toolCalls: [UUID: [ToolCall]] = [:]
@@ -261,10 +283,11 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     /// The person switched Block Internet or Quiet for a chat. Asked for what it is to have already, nothing happens.
     func change(_ chat: UUID, blocked: Bool, quiet: Bool) {
-        guard NetSwitches(blocked: blocked, quiet: quiet) != wanted(chat) else { return }
-        if let restart { restart(chat, blocked, quiet); return }
-        choose(chat, NetSwitches(blocked: blocked, quiet: quiet))
-        set(chat, NetSwitches(blocked: blocked, quiet: quiet))
+        let made = wanted(chat).turned(blocked: blocked, quiet: quiet)
+        guard made != wanted(chat) else { return }
+        if let restart { restart(chat, made); return }
+        choose(chat, made)
+        set(chat, made)
     }
     @ObservationIgnored private var index: [UUID: [Int64: Int]] = [:]
     static let limit = 2_000
@@ -332,6 +355,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         quiet.remove(chat)
         waiting[chat] = nil
         allowed[chat] = nil
+        rules[chat] = nil
+        listed[chat] = nil
+        enclosed.remove(chat)
         told.remove(chat)
         older.remove(chat)
         own[chat] = nil

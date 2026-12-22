@@ -31,7 +31,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with a quiet line for each step, the new colours in a code block, the two files it changed with Undo and Review, and the composer with the model; the sidebar with four projects, one chat at work, one finished and one that asks, with the bell over them; and the status bar with the engine, the model, the context and the Mac's load" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with its five steps folded into one line, the new colours in a code block, the two files it changed with Undo, Review and Commit…, and the composer with the model and Ask First; the sidebar with four projects, one chat at work, two finished and one that asks Run npm test -- auth?, with the bell over them; and the status bar with the engine, the context, the speed and the model's memory" width="840">
 </picture></p>
 
 ## Why Shellstar
@@ -43,19 +43,19 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the model, Qwen3.8-27B-oQ4e-mtp, and its 256K, and the status bar: oMLX, Context 19K of 256K, Writes 61 tok/s, the CPU and the memory" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the two files it changed, the composer with the model, Qwen3.8-27B-oQ4e-mtp, and Ask First, and the status bar: oMLX, Context 19K of 256K, Writes 58 tok/s, Model 17 of 48 GB" width="400">
 </picture><br><b>Runs on your Mac</b><br>Claude Code, Codex and nine more harnesses work on a model of your own, through oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-harnesses-light.png">
-  <img src="docs/images/why-harnesses-light.png" alt="The panel of harness, model and engine in a project's field: oMLX at the top, Claude Code, Codex, OpenCode, Pi and the other harnesses on the left, the models on the right, one of them grey as too small for the harness" width="400">
+  <img src="docs/images/why-harnesses-light.png" alt="The panel of harness, model and engine: oMLX, Ollama and Custom Endpoint at the top, Claude Code, Codex, OpenCode, Hermes Agent, Pi, Qwen Code, Oh My Pi and Goose on the left, the models with their context windows on the right, one of them grey because Claude Code needs more" width="400">
 </picture><br><b>Eleven harnesses, one click</b><br>Each folder remembers its engine, harness and model. Write your task and press Return: no launch command to type, in any of them.</td>
 </tr></tbody>
 <tbody><tr>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-chat-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-chat-light.png">
-  <img src="docs/images/why-chat-light.png" alt="A Qwen Code chat in the Chat view, with Chat and Terminal in the toolbar: the edit it was allowed to make, the tests it ran and its reply" width="400">
+  <img src="docs/images/why-chat-light.png" alt="A Qwen Code chat in the Chat view, with Chat and Terminal in the toolbar: a line for each file it read and each edit it was allowed to make, the checkout tests it ran, 9 passed, and its reply with a code block" width="400">
 </picture><br><b>One Chat view for every harness</b><br>Every harness but OpenClaw reads as a conversation: steps fold into rows, approvals and plans are cards, and @ adds a file. ⌘J shows the same chat in its terminal.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
@@ -116,13 +116,22 @@ It needs:
 
 ## Features
 
+### A project's page
+
+A project is a folder, and its page is where a chat begins: write the task, choose the harness, the model and the engine by their names in the field, and press Return.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/page-dark.png">
+  <img src="docs/images/page-light.png" alt="A project's page: What should Claude Code do in design-system?, and the field with a task in it, Claude Code, Qwen3.8-27B and oMLX by their names, Ask First, the branch and Send; under it that the model is loaded, the project's AGENTS.md and Project Settings…, and two things to begin with, Explain this project and Run the tests" width="840">
+</picture></p>
+
 ### The Chat view
 
 A new chat opens as a conversation. Its steps fold into rows that say what each came to, such as "12 passed". Approvals, questions and plans are cards, with the whole command or the edit's diff. A turn that changed files ends with **Undo**, which puts them all back, and **Review**, where you take back only what you don't want. With [Check After Each Turn](docs/guide.md#check-after-each-turn) your own tests say whether it is really done. **Chat | Terminal** (⌘J) shows the same conversation in its terminal and back; OpenClaw alone stays in its terminal.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat-light.png" alt="A Claude Code chat in the Chat view that changed the cookie a session is read from and asks before it runs npm test -- auth, with Deny, Allow Commands Like This in This Project and Allow Once; under it the file it changed with Review, and the composer" width="840">
+  <img src="docs/images/chat-light.png" alt="A Claude Code chat in the Chat view that found why the sign-in loops, changed the cookie the session is read from, and asks before it runs npm test -- auth, with Deny, Allow Commands Like This in This Project and Allow Once; under it the file it changed with Review, and the composer" width="840">
 </picture></p>
 
 ### Many chats at once
@@ -159,7 +168,7 @@ The model list (⌘K) shows every model with its size and speed, the memory in u
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/check-setup-dark.png">
-  <img src="docs/images/check-setup-light.png" alt="Check Setup for a project with Codex on oMLX: the engine answers, the model is loaded and fits in memory, tool calls work, Codex knows the model's window, and Claude Code has an update" width="840">
+  <img src="docs/images/check-setup-light.png" alt="Check Setup for a project with Claude Code on oMLX, where everything checks out: the engine answers, the model is loaded and fits in memory, tool calls work, Claude Code knows the model's window, the Mac has memory to spare, and Keep to This Folder holds" width="840">
 </picture></p>
 
 ### Browser for agents
@@ -173,7 +182,7 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 ### Network
 
-The Network page says whether anything leaves your Mac, which sites a chat has reached and why, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Skip Statistics and Updates** asks the harness, through its own switches, not to send usage statistics or look for updates.
+The Network page says whether anything leaves your Mac, which sites a chat has reached and why, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. With **Your Sites** you block single sites instead, for one chat or for a project's new chats. **Skip Statistics and Updates** asks the harness, through its own switches, not to send usage statistics or look for updates.
 
 **Keep to This Folder** holds a project's chats in a sandbox of their own: they change files only in the project, and read neither your keys nor your other projects. Then they can also work without asking. [What it holds, and what it doesn't](docs/guide.md#keep-to-this-folder), is in the guide.
 

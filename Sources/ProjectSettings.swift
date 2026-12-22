@@ -27,7 +27,7 @@ struct ProjectSetting: Equatable, Identifiable {
         let loose = LooseChats.is(state.path)
         let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: state.path),
                           terminal: state.chatPlace == .terminal)
-        return [loose ? nil : instructions(state), fence, options(state)].compactMap { $0 }
+        return [loose ? nil : instructions(state), fence, loose ? nil : check(state.check(for: state.path)), options(state)].compactMap { $0 }
     }
 
     @MainActor private static func instructions(_ state: PickerState) -> ProjectSetting {
@@ -49,6 +49,13 @@ struct ProjectSetting: Equatable, Identifiable {
         case .available: if setting.on, terminal { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept to a folder", true) }
         }
         return row
+    }
+    /// Off is a check that was removed.
+    static func check(_ check: ProjectCheck?) -> ProjectSetting {
+        let runs = check?.on == true
+        return ProjectSetting(kind: .check, title: CheckSheet.title, symbol: "checkmark.seal", value: check.map { $0.on ? $0.command : "Off" } ?? "None", command: runs,
+                              note: runs && check.map { $0.tries > 0 } == true ? "Sends failures back by itself" : nil,
+                              help: runs ? "Runs this command after each turn that changed files" : "A command, such as npm test, that says after each turn whether the project still works")
     }
     @MainActor private static func options(_ state: PickerState) -> ProjectSetting {
         let text = state.optionsText

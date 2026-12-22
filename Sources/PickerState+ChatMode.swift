@@ -111,7 +111,7 @@ extension PickerState {
             return PiRpcEngine(files: files, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
                                                  switches: switches, setup: setup)
-                return .pipe(try run.start(launch, words: words))
+                return .pipe(try run.start(launch, words: words), unasked: setup.browser()?.unasked == true)
             })
         default:
             throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view")

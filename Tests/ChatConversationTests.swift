@@ -144,7 +144,10 @@ extension Tests {
             return ChatToolWords.verb(call) + " | " + ChatToolWords.title(call, folder: "/p")
         }
         let clicked = "Clicked: button \"Add Mug to Cart\" [e12]\nThe page: Products"
-        for name in ["mcp__shellstar-browser__browser_click", "mcp__shellstar_browser__browser_click", "shellstar-browser_browser_click"] {
+        // As Claude Code, Qwen Code, Codex, OpenCode, Copilot CLI, Goose, Oh My Pi and Hermes Agent name it (seen in the VM).
+        for name in ["mcp__shellstar-browser__browser_click", "mcp__shellstar_browser__browser_click", "shellstar-browser_browser_click",
+                     "shellstar-browser-browser_click", "shellstar-browser__browser_click", "mcp__shellstar_browser_browser_click",
+                     "mcp__editor_shellstar_browser_02874d31__browser_click", "mcp__editor_shellstar_browser_02874d31__browser_click: e12"] {
             check(row(name, #"{"ref":"@e12"}"#, clicked) == "Clicked | Add Mug to Cart", "\(name) reads as the browser's step: \(row(name, #"{"ref":"@e12"}"#, clicked))")
         }
         let browser = "mcp__shellstar-browser__browser_"
@@ -165,6 +168,61 @@ extension Tests {
         check(row("mcp__x__y", #"{"title":"a\nb\u001b[31mc"}"#).unicodeScalars.allSatisfy { $0.value >= 0x20 }, "An argument stays on its line, without control characters")
         check(ChatMCPTool.words("Bash", input: nil) == nil && ChatMCPTool.browser("mcp__other__browser_click") == nil && ChatMCPTool.browser("browser_click") == nil,
               "Only a server's tool is one, and only the app's own server is the browser")
+        check(ChatMCPTool.browser("mcp__my_editor_shellstar_browser_x__browser_click") == nil && ChatMCPTool.browser("mcp__shellstar_browser_other__browser_click") == nil
+              && ChatMCPTool.browser("shellstar-browserbrowser_click") == nil, "Nor is a server whose name only has the browser's in it")
+        chatConversationSteps()
+    }
+
+    /// A step in the browser that came as a command for the shell (`BrowserStepCommand`): Pi's and Oh My Pi's.
+    private static func chatConversationSteps() {
+        func row(_ command: String) -> String {
+            let input = String(decoding: try! JSONSerialization.data(withJSONObject: ["command": command]), as: UTF8.self)
+            let call = ChatToolCall(name: "bash", kind: .execute, title: command, input: input, inputState: .whole, status: .done)
+            return ChatToolWords.verb(call) + " | " + ChatToolWords.title(call, folder: "/p")
+        }
+        for (command, said) in [
+            (#""$SHELLSTAR_BROWSER_HELPER" open 'http://127.0.0.1:5173/products?a=1&b=2'"#, "Opened | 127.0.0.1:5173/products?a=1&b=2"),
+            (#"$SHELLSTAR_BROWSER_HELPER open http://localhost:5173/login"#, "Opened | localhost:5173/login"),
+            (#""${SHELLSTAR_BROWSER_HELPER}" fill e2 "ada@example.test""#, "Filled | e2"), ("shellstar-browser click e4 --wait_for \"Signed in\"", "Clicked | e4"),
+            ("mcp__shellstar_browser_browser_open http://127.0.0.1:5173/", "Opened | 127.0.0.1:5173"), ("mcp__shellstar_browser_browser_snapshot", "Read | the page’s controls"),
+            ("mcp__shellstar_browser_browser_fill --ref e1 --text=Ada", "Filled | e1"), ("shellstar-browser tabs new http://localhost:5173/stats", "Opened | a new tab at localhost:5173/stats"),
+            (#""$SHELLSTAR_BROWSER_HELPER" click e4 --dialog accept"#, "Clicked | e4"), (#""$SHELLSTAR_BROWSER_HELPER" network --failed"#, "Read | the requests"),
+        ] { check(row(command) == said, "\(command) reads as the step: \(row(command))") }
+        let helper = #""$SHELLSTAR_BROWSER_HELPER" "#
+        for command in [helper + "open http://localhost:1; rm -rf x", helper + "click e1 && make", helper + "text | sh", helper + "text > ~/.zshrc", helper + "open $(whoami)",
+                        helper + "open `whoami`", helper + #"open "$(whoami)""#, helper + #"open "$HOME""#, helper + "click e1\nmake", helper + "click e1 & make", helper + "click e1 #x",
+                        "PATH=. " + helper + "click e1", #""$SHELLSTAR_BROWSER_HELPER"x click e1"#, "$SHELLSTAR_BROWSER_HELPER.sh click e1", "sh " + helper + "click e1",
+                        helper + "--mcp", helper + "help", helper + "click e1 --socket /tmp/x", helper + "click e1 e2 e3", helper + "open 'http://localhost", helper,
+                        "./shellstar-browser click e1", "/tmp/shellstar-browser click e1", "mcp__shellstar_browser_browser_click_it e1", "mcp__other_browser_click e1", "echo shellstar-browser click e1"] {
+            check(BrowserStepCommand.parse(command) == nil && row(command).hasPrefix("Ran | "), "\(command) is a command like any other: \(row(command))")
+        }
+        check(BrowserStepCommand.parse(helper + "scroll down --amount 2").map { $0.input["amount"] as? NSNumber } == 2
+              && BrowserStepCommand.parse(helper + #"fill e1 'it'\''s "$5"'"#)?.input["text"] as? String == #"it's "$5""#
+              && BrowserStepCommand.parse(helper + #"fill e1 "a \"b\" \$c \d""#)?.input["text"] as? String == #"a "b" $c \d"#
+              && BrowserStepCommand.parse(helper + #"fill e1 """#)?.input["text"] as? String == "",
+              "Its words are cut as a shell cuts them, quotes and backslashes too")
+        // Read as the shell reads it: a return and its line feed, or a sign with an accent on it, are one Character to Swift.
+        for sneaked in [helper + "click e1\r\nmake", helper + "click e1;\u{301}make", helper + "click e1&\u{FE0F} make", helper + "fill e1 'x'\u{301};make", helper + "click e1 \u{0}x",
+                        helper + "text >\u{301}x", helper + "open \"`\u{301}make`\"", helper + "open \"$\u{301}HOME\"", helper + "click e1\\\nmake", helper + "fill e1 'a\nb'"] {
+            check(BrowserStepCommand.parse(sneaked) == nil, "\(sneaked.debugDescription) is no plain step")
+        }
+        // What the app lets through without a card has to be a step for certain.
+        func certain(_ name: String, _ input: [String: Any]?) -> Bool { ChatMCPTool.certain(name, input: input) }
+        let goose = "shellstar-browser: browser open · http://127.0.0.1:18591/sub"
+        check(certain("mcp__shellstar_browser_browser_open", ["url": "http://a"]) && certain("shellstar-browser__browser_snapshot", nil) && certain(goose, ["url": "http://a"])
+              && certain("shellstar-browser: browser clear data", nil) && certain("bash", ["command": helper + "click e1"]),
+              "A step in the browser is, by its tool, Goose's title for a subagent's, or the command of the skill")
+        check(!certain("mcp__shellstar_browser_browser_open http://a; make", nil) && !certain("mcp__shellstar_browser_browser_open; make", ["command": "mcp__shellstar_browser_browser_open; make"])
+              && !certain("shellstar-browser__browser_open", ["command": "make"]) && !certain("shellstar-browser__browser_open", ["url": "http://a", "script": "make"])
+              && !certain(goose, nil) && !certain("shellstar-browser: browser open; make", nil) && !certain("shellstar-browser: browser jump", nil),
+              "A title that only begins like one, or a call with other arguments, is not")
+        check(!certain("bash", ["command": "shellstar-browser click e1"]) && !certain("bash", ["command": "'$SHELLSTAR_BROWSER_HELPER' click e1"]) && !certain("bash", ["command": "\\$SHELLSTAR_BROWSER_HELPER click e1"])
+              && !certain("bash", ["command": "mcp__shellstar_browser_browser_open http://a"]) && !certain("bash", ["command": helper + "click e1; make"]) && !certain("bash", ["command": 1]) && !certain("bash", nil),
+              "Nor is a command by a name that a program of the project's could have")
+        check(ChatMCPTool.step(goose, input: ["url": "http://127.0.0.1:18591/sub"]) == "Open 127.0.0.1:18591/sub in the browser", "A step of a subagent of Goose's reads as one")
+        check(ChatMCPTool.step("bash", input: ["command": helper + "open http://localhost:5173/"]) == "Open localhost:5173 in the browser"
+              && ChatMCPTool.step("bash", input: ["command": "make"]) == nil && ChatMCPTool.step("mcp__github__list", input: nil) == nil,
+              "A card asks about the step, and about nothing else in these words")
     }
 
     static func chatConversationBlocks() {

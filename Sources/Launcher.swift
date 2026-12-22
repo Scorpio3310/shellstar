@@ -418,6 +418,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         #endif
         if !opened { present() }
+        #if !TESTING
+        // Once the projects are known.
+        state.takeBackMerges()
+        #endif
     }
     /// The Terminal menu opens the app again when a session ends. A copy that is still running gets this
     /// and no arguments: its window comes forward, or is made, and shows what the session changed.
@@ -675,7 +679,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let coordinator = BenchCoordinator(runner: BenchRunner(engine: BenchEngine.make(state.engine)), archive: BenchArchive(state.store))
         coordinator.chatsBusy = { [weak state] in state?.terminals.chats.contains { $0.activity == .working } ?? false }
         coordinator.versions = { [weak state] id in await state?.benchmarkVersion(of: id) }
-        let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state)
+        // Their own tasks stay out of every run's reach, wherever they are: the project, the app's copies and results, and
+        // what the harnesses wrote down of the chats.
+        let own = BenchOwn()
+        coordinator.places = { [weak state] tasks in
+            guard let state else { return nil }
+            let app = [homeURL.appendingPathComponent("Library/Application Support/Shellstar"), UndoKeeper.standard, state.store.dir.appendingPathComponent("benchmark")]
+            return await OwnPlaces.find(tasks, store: own.root, projects: state.projects.map(\.path), app: app)
+        }
+        let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state, own: own)
         var line = state.engine.line
         // The engine is read again at each start: the project shown, its port or its tool may have changed since.
         model.refresh = { [weak state, weak coordinator] in
@@ -754,6 +766,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         item.title = state.title(command)
         item.state = state.checked(command) ? .on : .off
+        // Why it is off, where that is not plain to see.
+        if [.commit, .mergeBack, .removeWorktree].contains(command) { item.subtitle = state.reason(command) }
         return state.enabled(command)
     }
     /// The first chat needs more room than the list of projects. After that the size is the owner's.

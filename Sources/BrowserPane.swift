@@ -503,8 +503,8 @@ struct BrowserPane: View {
         case HermesBrowser.tool where chatView: "\(harness.name) opens pages here. You can also type an address above."
         case HermesBrowser.tool where !hermesSkill:
             "\(harness.name) uses the browser once Settings › Browser for Agents › Browser Skill for Hermes Agent is on. You can still open pages here: type an address above."
-        // Pi, and Hermes Agent and Oh My Pi in their terminals, have the command line, through a skill, and no MCP tools.
-        case "pi", HermesBrowser.tool: "\(harness.name) opens pages here, with the shellstar-browser command. You can also type an address above."
+        // In its terminal Hermes Agent has the command line, through the skill, and no tools.
+        case HermesBrowser.tool: "\(harness.name) opens pages here, with the shellstar-browser command. You can also type an address above."
         default: "\(harness.name) opens pages here. You can also type an address above."
         }
     }

@@ -205,6 +205,8 @@ final class PickerState {
     private(set) var engine: any Engine
     /// The chats that run in this window.
     let terminals = OpenChats()
+    /// Commit…, Merge Back… and Remove Worktree…: their sheets, and what the menus say of them. See GitHost.swift.
+    @ObservationIgnored var git = GitDesk()
     /// The chats' browsers. See `BrowserHub`.
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
@@ -215,6 +217,9 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// Switches that wait for a chat's reply to end (`NetworkHub.waiting`): who watches for its end, and the start under way.
+    @ObservationIgnored var switchWatches: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var switchStarts: [UUID: Task<Void, Never>] = [:]
     /// Keep to This Folder of the projects the window has shown, as last read (see PickerState+Fence.swift).
     var fences: [String: Fence.Setting] = [:]
     /// What the kept chats in the Chat view were refused.
@@ -280,6 +285,7 @@ final class PickerState {
                 try? await Task.sleep(for: .seconds(1))
                 self?.measureContext(chat)
             }
+            self?.lookAtGit([chat])
             guard let self, chat.folder == self.path else { return }
             self.loadChats()
             self.inspect()
@@ -2346,7 +2352,7 @@ final class PickerState {
     }
     /// The benchmark's history changed: Settings says the newest finished result in a line.
     func noteBenchmark(_ history: [BenchResult]) {
-        let verdict = history.first { $0.state == .finished && !$0.counted.isEmpty }.map(BenchAdvisor.verdict) ?? ""
+        let verdict = history.first { $0.state == .finished && !$0.counted.isEmpty && !$0.suite.own }.map(BenchAdvisor.verdict) ?? ""
         if verdict != benchmarkVerdict { benchmarkVerdict = verdict }
     }
     /// Reads the benchmark's history, for the verdict in Settings.
@@ -3334,6 +3340,7 @@ final class PickerState {
         browsers.close(chat.id)
         network.forget(chat.id)
         networkRestarts[chat.id] = nil
+        switchWatches.removeValue(forKey: chat.id)?.cancel()
         // Its project's details show what it left: the changed files and the conversation to resume.
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil
@@ -3445,6 +3452,7 @@ final class PickerState {
         let usable = present && available(target) && catalog.state == .ready && !launching
         switch command {
         case .newChat: return usable
+        case .commit, .mergeBack, .removeWorktree: return gitCan(command)
         // What the project's harness can be asked for. A chat's project is the one that would start.
         case .continueChat: return usable && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
@@ -3486,7 +3494,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && (screen == .projects && !git.open || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -3551,6 +3559,9 @@ final class PickerState {
         case .previousTab: if let chat { switchTab(chat, by: -1) }
         case .nextTab: if let chat { switchTab(chat, by: 1) }
         case .chatView: if let chat { requestMove(chat, to: chat.surface.other) }
+        case .commit: if let chat { git.commit(gitChat(chat)) }
+        case .mergeBack: if let chat { git.merge(gitChat(chat)) }
+        case .removeWorktree: if let chat { git.remove(gitChat(chat)) }
         }
     }
     /// ⌘W closes the browser's front tab while the keyboard is in the browser and the chat has two tabs or more;

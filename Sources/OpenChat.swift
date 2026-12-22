@@ -609,7 +609,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Starts the program in Chat mode again on the same conversation, once the one that runs has gone: after Block
     /// Internet or Quiet was switched, which its next engine is made with, or on another model, which the chat runs on
     /// from then on. A chat whose program does not run takes them with its next message.
-    func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil) async {
+    /// `keepsQueue`: no reply was cut off, and what is queued goes on after the start.
+    func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil, keepsQueue: Bool = false) async {
         guard let controller = conversation else { return }
         stay()
         if let next {
@@ -617,7 +618,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if let runs { engine = runs }
         }
         // The chat may be closed meanwhile, or moved to its terminal: nothing starts then.
-        await controller.restart(model: next) { [weak self] in self?.conversation !== controller }
+        await controller.restart(model: next, keepsQueue: keepsQueue) { [weak self] in self?.conversation !== controller }
     }
     /// How the run in Chat mode goes, said as the terminal and the hooks say it for a chat in its terminal.
     private func heard(_ update: ChatSessionController.Update) {

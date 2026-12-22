@@ -437,6 +437,28 @@ extension Tests {
               "A failure whose hook comes after the turn's end still says why, in the app's words where it knows the error")
         chats.close(spoken)
 
+        // OpenCode 2 reports there too, with the same few words for every question: its plugin names the command, before
+        // or after them.
+        let second = OpenChat.still(folder: project.path, model: "m", tool: "opencode", phase: .running)
+        chats.add(second)
+        func opencodeSays(_ body: String) async {
+            second.view.feed(text: "\u{1B}]7501;" + body + "\u{1B}\\")
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let wants = HookReport(state: .waiting, kind: "permission", text: "approve shell: touch asked.txt")
+        let asks = "state=blocked:app=opencode:kind=permission:msg=" + Data("Permission needs input".utf8).base64EncodedString()
+        await opencodeSays("state=working:app=opencode")
+        second.hookReported(wants)
+        await opencodeSays(asks)
+        let first = SidebarWords.ask(second)
+        await opencodeSays("state=working:app=opencode")
+        await opencodeSays(asks)
+        let bare = SidebarWords.ask(second)
+        second.hookReported(wants)
+        check([first, bare, SidebarWords.ask(second)] == ["Run touch asked.txt?", "Permission needs input?", "Run touch asked.txt?"],
+              "OpenCode 2's question is the command that its plugin names, whichever comes first: \(first) | \(bare) | \(SidebarWords.ask(second))")
+        chats.close(second)
+
         // Copilot CLI reports through the terminal as well. It asks its permission hook also about a tool it then
         // approves on its own, and its notification hook comes only while it shows the question. (Payloads as
         // Copilot CLI 1.0.128 sends them.)

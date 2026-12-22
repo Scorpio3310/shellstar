@@ -933,7 +933,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // An error's own words, where the program gives them, say why the turn stopped until a hook says more.
         if next == .failed, let said = ChatActivity.reason(reports), turnReason?.isEmpty ?? true { turnReason = said }
         if case .waiting(let call) = next {
-            if call.text.isEmpty, let hookCall, hookCall.headline == call.headline { next = .waiting(hookCall) }
+            if HookWiring.namesMore(tool, than: call.text), let hookCall, hookCall.headline == call.headline { next = .waiting(hookCall) }
         } else {
             hookCall = nil
         }
@@ -1002,7 +1002,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         switch said {
         case .waiting(let call) where !call.text.isEmpty:
             hookCall = call
-            if case .waiting(let shown) = activity, shown.text.isEmpty, shown.headline == call.headline { move(to: said) }
+            if case .waiting(let shown) = activity, HookWiring.namesMore(tool, than: shown.text), shown.headline == call.headline { move(to: said) }
         case .failed:
             turnReason = reason
             // The program may have said that the turn ended, done or failed, before its hook said why.

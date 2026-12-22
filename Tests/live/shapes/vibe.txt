@@ -152,6 +152,7 @@ session/update tool_call_update  params.update.locations: list
 session/update tool_call_update  params.update.locations[]._meta: object
 session/update tool_call_update  params.update.locations[].path: string
 session/update tool_call_update  params.update.rawOutput: object
+session/update tool_call_update  params.update.rawOutput: string
 session/update tool_call_update  params.update.sessionUpdate: string
 session/update tool_call_update  params.update.status: string
 session/update tool_call_update  params.update.toolCallId: string

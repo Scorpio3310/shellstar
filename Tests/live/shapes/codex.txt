@@ -28,6 +28,11 @@ answer to initialize  result.platformFamily: string
 answer to initialize  result.platformOs: string
 answer to initialize  result.userAgent: string
 answer to initialize  result: object
+answer to thread/backgroundTerminals/list
+answer to thread/backgroundTerminals/list  id: number
+answer to thread/backgroundTerminals/list  result.data: list
+answer to thread/backgroundTerminals/list  result.nextCursor: null
+answer to thread/backgroundTerminals/list  result: object
 answer to thread/resume
 answer to thread/resume  id: number
 answer to thread/resume  result.activePermissionProfile: null
@@ -486,6 +491,47 @@ thread/goal/cleared  emittedAtMs: number
 thread/goal/cleared  method: string
 thread/goal/cleared  params.threadId: string
 thread/goal/cleared  params: object
+thread/readState/changed
+thread/readState/changed  emittedAtMs: number
+thread/readState/changed  method: string
+thread/readState/changed  params.readState.firstUnread.turnId: string
+thread/readState/changed  params.readState.firstUnread.type: string
+thread/readState/changed  params.readState.firstUnread: object
+thread/readState/changed  params.readState.revision: string
+thread/readState/changed  params.readState: object
+thread/readState/changed  params.threadId: string
+thread/readState/changed  params: object
+thread/settings/updated
+thread/settings/updated  emittedAtMs: number
+thread/settings/updated  method: string
+thread/settings/updated  params.threadId: string
+thread/settings/updated  params.threadSettings.activePermissionProfile: null
+thread/settings/updated  params.threadSettings.approvalPolicy: string
+thread/settings/updated  params.threadSettings.approvalsReviewer: string
+thread/settings/updated  params.threadSettings.collaborationMode.mode: string
+thread/settings/updated  params.threadSettings.collaborationMode.settings.developer_instructions: null
+thread/settings/updated  params.threadSettings.collaborationMode.settings.model: string
+thread/settings/updated  params.threadSettings.collaborationMode.settings.reasoning_effort: null
+thread/settings/updated  params.threadSettings.collaborationMode.settings: object
+thread/settings/updated  params.threadSettings.collaborationMode: object
+thread/settings/updated  params.threadSettings.cwd: string
+thread/settings/updated  params.threadSettings.disabledPluginIds: list
+thread/settings/updated  params.threadSettings.effort: null
+thread/settings/updated  params.threadSettings.environments: list
+thread/settings/updated  params.threadSettings.environments[].cwd: string
+thread/settings/updated  params.threadSettings.environments[].environmentId: string
+thread/settings/updated  params.threadSettings.environments[].runtimeWorkspaceRoots: list
+thread/settings/updated  params.threadSettings.model: string
+thread/settings/updated  params.threadSettings.modelProvider: string
+thread/settings/updated  params.threadSettings.multiAgentMode: string
+thread/settings/updated  params.threadSettings.personality: null
+thread/settings/updated  params.threadSettings.sandboxPolicy.networkAccess: string
+thread/settings/updated  params.threadSettings.sandboxPolicy.type: string
+thread/settings/updated  params.threadSettings.sandboxPolicy: object
+thread/settings/updated  params.threadSettings.serviceTier: null
+thread/settings/updated  params.threadSettings.summary: null
+thread/settings/updated  params.threadSettings: object
+thread/settings/updated  params: object
 thread/started
 thread/started  emittedAtMs: number
 thread/started  method: string

@@ -120,7 +120,7 @@ extension Tests {
                 switch harness {
                 case "claude":
                     let hyphens = hyphens(folder.own.precomposedStringWithCanonicalMapping)
-                    own = places.claude.path + "/" + (hyphens.count > 200 ? hyphens.prefix(200) + "-cdzvp" : hyphens)
+                    own = places.claude.path + "/" + (hyphens.count > 200 ? hyphens.prefix(200) + "-cdzv" + String(index, radix: 36) : hyphens)
                     name = { $0 + ".jsonl" }
                     text = { line(["type": "user", "sessionId": $0, "cwd": folder.own, "timestamp": "2026-12-21T02:04:57.447Z", "message": ["role": "user", "content": "Which beans?"]])
                         + line(["type": "assistant", "sessionId": $0, "cwd": folder.own, "timestamp": "2026-12-21T02:04:58.447Z", "message": ["role": "assistant", "model": "demo-model", "content": [["type": "text", "text": "Yirgacheffe."]]]]) }

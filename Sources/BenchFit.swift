@@ -32,7 +32,7 @@ extension BenchPlan {
         if let warm {
             if warm.completion >= 64, warm.generation >= 0.5 { written = Double(warm.completion) / warm.generation }
             let fresh = warm.prompt - warm.cached
-            if fresh >= 1000, warm.prefill > 0 { read = Double(fresh) / warm.prefill }
+            if fresh >= 1000, warm.reading > 0 { read = Double(fresh) / warm.reading }
         }
         return (written ?? question?.speed).map { Speed(generation: $0, prompt: read) }
     }
@@ -67,6 +67,27 @@ extension BenchPlan {
         let names = BenchAdvisor.list(small.map { "\($0.id) (\(Catalog.size($0.window ?? 0)))" })
         return "\(names) \(small.count == 1 ? "has" : "have") a context under 64K. About half the runs of these tasks grow past that, so a harness "
             + "has to shorten its conversation on the way, or fails. The result then says as much of the context as of the model."
+    }
+    /// What to expect of a small model, said before the start: a 4B solved none of Quick's and Classic's tasks in our own
+    /// checks (22 December 2026, Qwen3 4B in Pi and OpenCode, 20 runs, six of them ended by the engine's memory guard), and
+    /// no model from 5B to 26B has been tried. Nil for a larger one, for one whose size nothing says, and for the
+    /// person's own tasks.
+    var small: String? {
+        guard suite.id != BenchOwn.suite else { return nil }
+        let little = lineup.filter { (Self.billions($0) ?? .infinity) < 15 }.map(\.id)
+        guard !little.isEmpty else { return nil }
+        return "\(BenchAdvisor.list(little)) \(little.count == 1 ? "is a small model" : "are small models") for these tasks: in our own tests a 4B solved none of Quick or Classic."
+    }
+    /// A model's size in billions of parameters: as its name says it ("qwen3.5:9b", "Qwen4-35B-A3B", "gemma-4-e4b"), else
+    /// reckoned from its file, as if at 4 bits. The active part of a mixture of experts, "A3B", is not its size.
+    static func billions(_ model: BenchSetup.Model) -> Double? {
+        let parts = model.id.lowercased().split { !($0.isLetter || $0.isNumber || $0 == ".") }
+        let named = parts.compactMap { part -> Double? in
+            guard part.last == "b" else { return nil }
+            return Double(part.dropLast().drop { $0 == "e" })
+        }
+        if let largest = named.max() { return largest }
+        return model.sizeBytes.map { Double($0) / 1_000_000_000 / 0.58 }
     }
     /// Why a model's tasks are not run after the tool question.
     static func noTools(_ model: String, text: Bool, engine: String) -> String {

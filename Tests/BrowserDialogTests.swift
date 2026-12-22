@@ -74,7 +74,9 @@ extension Tests {
 
         await press(tab, "#name")
         check(await until { hub.dialog(id)?.kind == .prompt } && hub.dialog(id)?.standard == "Ada", "A prompt starts with the page's text")
+        let keyboard = hub.pageFocus[id] ?? 0
         if let dialog = hub.dialog(id) { hub.answerDialog(id, dialog, .text("Grace")) }
+        check(hub.pageFocus[id] == keyboard + 1, "After a prompt's field the keyboard goes back to the page")
         check(await until { tab.title == "name Grace" }, "And gives back what the person wrote: \(tab.title)")
         await press(tab, "#name")
         check(await until { hub.dialog(id) != nil }, "It asks for a name again")

@@ -353,7 +353,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", Store.turns,
-          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence, ProjectChecks.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -812,6 +812,14 @@ struct Store {
     func assign(_ path: String, harness: String?) throws {
         guard path.hasPrefix("/"), printable(path), harness.map(Harness.valid) ?? true else { throw LauncherError.invalid }
         try choose(path, harness, in: Store.harnesses)
+    }
+    /// The checks after each turn, by project (see ProjectCheck.swift). None of a file that can't be read, and nothing runs.
+    func checks() -> [String: ProjectCheck] { ProjectChecks.read(file(ProjectChecks.file)) ?? [:] }
+    func check(for path: String) -> ProjectCheck? { ProjectChecks.check(for: path, in: checks()) }
+    /// Nil takes the project's check out of the file.
+    func assign(_ path: String, check: ProjectCheck?) throws {
+        guard path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
+        try locked { try ProjectChecks.write(check, for: path, in: file(ProjectChecks.file)) }
     }
     /// What an entry of the options file is called: the harness, a colon, the folder. A harness's name
     /// has no colon in it, so the first one ends it.

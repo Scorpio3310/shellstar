@@ -33,6 +33,12 @@ struct NetEngine: Sendable, Equatable {
         host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
     }
 
+    /// Its address when that is one of this Mac's own in a network, which a list of hosts to reach around a proxy has to
+    /// name beside 127.0.0.1 (`around_proxy` in Shellstar.command). Nil for any other.
+    static func own(_ engine: any Engine) -> String? {
+        of(engine).map(\.host).flatMap { ChatNetwork.here($0) && ChatNetwork.numeric($0) && !["127.0.0.1", "0.0.0.0", "::1"].contains($0) ? $0 : nil }
+    }
+
     /// Where an engine listens, as it says now. Nil when it cannot say.
     static func of(_ engine: any Engine) -> NetEngine? {
         guard let port = engine.port() else { return nil }
@@ -156,6 +162,9 @@ final class ChatNetwork: Sendable, Equatable {
         var report: @Sendable (NetFlow) -> Void = { _ in }
         /// Whether the chat runs with Block Internet, asked at each request.
         var blocked: @Sendable (UUID) -> Bool = { _ in false }
+        /// The chat is kept to its folder with the internet closed to its harness and its commands, as Codex's own sandbox
+        /// closes it (`FenceHarness.offline`). Its sandbox lets it reach this Mac, and so this proxy.
+        var sealed = false
         /// Whether the person lets the chat through to a site although it does (see `NetAllowance`), asked at each request.
         var allowed: @Sendable (UUID, NetAllowance) -> Bool = { _, _ in false }
         /// Whether an address is on the internet, and how it is connected to. The checks have their own.
@@ -514,6 +523,7 @@ final class ChatNetwork: Sendable, Equatable {
             var flow = NetFlow(id: NetworkWatch.newID(), chat: chat, run: run, started: started, host: target.host,
                                address: ChatNetwork.joined(target.host, target.port), port: target.port, seenBy: .proxy, chain: origin.chain,
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
+            if origin.shared { flow.detail = NetworkGateway.shared(setup.tool) }
             /// The one place where Block Internet lets anything through that is not on this Mac.
             var pass: NetAllowance?, addresses: [String]?
             func stop(_ why: String) {
@@ -521,6 +531,9 @@ final class ChatNetwork: Sendable, Equatable {
                 flow.outcome = .blocked
                 flow.ended = Date()
                 setup.report(flow)
+            }
+            if setup.sealed, !setup.blocked(chat), !ChatNetwork.here(target.host) {
+                return stop("Keep to This Folder is on for this chat in \(appName), which closes the internet to \(Harness.named(setup.tool).name) and its commands.")
             }
             if setup.blocked(chat) && !ChatNetwork.here(target.host) {
                 flow.allowance = offer(target, origin, upstream)
@@ -610,7 +623,7 @@ final class ChatNetwork: Sendable, Equatable {
         private func learn(_ client: Int32, _ text: String, chat: UUID) {
             let lines = text.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
             var leave: String?
-            if !setup.blocked(chat), let theirs = NetUpstream.theirs(lines[0], bypass: lines.count > 1 ? lines[1] : "") {
+            if !setup.sealed, !setup.blocked(chat), let theirs = NetUpstream.theirs(lines[0], bypass: lines.count > 1 ? lines[1] : "") {
                 state.withLock { state in
                     // Once, and before any program of the chat has connected: no program sends the others elsewhere.
                     guard !state.settled else { return }

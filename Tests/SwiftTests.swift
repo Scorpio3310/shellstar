@@ -141,10 +141,13 @@ final class FakeServer: Sendable {
     }
 }
 
-/// The application object of the checks. It cannot quit, answer a quit or show in the Dock: it writes down
-/// what it was asked instead, so that the app delegate can be tried as it runs in the app.
+/// The application object of the checks. It cannot quit, answer a quit, show in the Dock or come to the front, where it
+/// would take the keyboard from whoever works on this Mac: it writes down what it was asked instead, so that the app
+/// delegate can be tried as it runs in the app.
 final class TestApp: NSApplication {
-    var quits = 0
+    var quits = 0, fronts = 0
+    override func activate() { fronts += 1 }
+    override func activate(ignoringOtherApps flag: Bool) { fronts += 1 }
     var replies: [Bool] = []
     override func terminate(_ sender: Any?) { quits += 1 }
     override func reply(toApplicationShouldTerminate shouldTerminate: Bool) { replies.append(shouldTerminate) }
@@ -163,22 +166,24 @@ struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
-        guard result else {
-            // A failed check stops the program where it stands, and nothing that was set up to run at the end
-            // runs. What the checks started must not stay behind: every process below this one, and the folders.
-            let own = getpid(), table = ProcessTree.table()
-            var below: Set<pid_t> = [own], grew = true
-            while grew {
-                grew = false
-                for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
-            }
-            for pid in below where pid != own { kill(pid, SIGKILL) }
-            for folder in scratch { try? FileManager.default.removeItem(at: folder) }
-            // What passed before it is still on its way to the log.
-            fflush(stdout)
-            fatalError("FAILED: \(label)")
-        }
+        guard result else { halt(label) }
         print("PASS  \(label)")
+        ScreenGuard.passed(label)
+    }
+    /// A failed check stops the program where it stands, and nothing that was set up to run at the end runs. What the
+    /// checks started must not stay behind: every process below this one, and the folders.
+    static func halt(_ label: String) -> Never {
+        let own = getpid(), table = ProcessTree.table()
+        var below: Set<pid_t> = [own], grew = true
+        while grew {
+            grew = false
+            for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
+        }
+        for pid in below where pid != own { kill(pid, SIGKILL) }
+        for folder in scratch { try? FileManager.default.removeItem(at: folder) }
+        // What passed before it is still on its way to the log.
+        fflush(stdout)
+        fatalError("FAILED: \(label)")
     }
     /// The folder a process is in.
     static func place(of pid: pid_t) -> String? {
@@ -266,6 +271,15 @@ struct Tests {
             sleep(120)
             exit(0)
         }
+        // A stand-in for a harness's gateway: it runs the shell words of SHELLSTAR_TEST_THEN as a program of its own.
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "run" {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", ProcessInfo.processInfo.environment["SHELLSTAR_TEST_THEN"] ?? "exit 1"]
+            try? process.run()
+            process.waitUntilExit()
+            exit(process.terminationStatus)
+        }
         // A stand-in for the app's helper as it becomes a harness (`EngineRun.perform`, from a task): it becomes the
         // program its words name, with SHELLSTAR_TEST_THEN as this variable. See `acpSignals`.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "become" {
@@ -282,6 +296,8 @@ struct Tests {
             print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
             exit(0)
         }
+        // Before any check: none of them comes to the screen.
+        ScreenGuard.set()
         // Tests/BrowserHarness/run.sh, in a virtual machine: a real harness with the browser. Before the checks' own
         // variables: the harness reads the throwaway home that the script made.
         if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-wire" {
@@ -1096,6 +1112,12 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrashes" { try await gitCrashes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
+        // SHELLSTAR_TEST_ONLY=screen runs the checks of what keeps the checks from the screen alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "screen" {
+            if ProcessInfo.processInfo.environment["SHELLSTAR_SCREEN_PROBE"] != nil { return screenProbe() }
+            try await screenGuard()
+            return
+        }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
         // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
@@ -1791,21 +1813,21 @@ struct Tests {
         check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
-        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, or the chat into a project: \(chatMenu)")
+        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
               && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Three commands move between open chats, three are about the chat that is shown, two go on finding in it and four
+        // Three commands move between open chats, four are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree, .runCheck]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the fifteen that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the sixteen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1971,6 +1993,7 @@ struct Tests {
         try await gitWork(temp)
         try await gitSheets(temp)
         try await looseChats(temp)
+        try await screenGuard()
         try await projectPage(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
@@ -2264,7 +2287,7 @@ struct Tests {
         check(codex.launcher.isEmpty && codex.harness == ["--cross-session", "--tools-profile", "x", "--opus", "big"]
               && claw.launcher == ["--tools-profile", "minimal"] && claw.harness == ["--cross-session"],
               "An option oMLX has for one harness is just a word for another")
-        check(fault("--model x") == "--model cannot be set here. The model is chosen in the Model row." && fault("--model=x") != nil
+        check(fault("--model x") == "--model cannot be set here. The model is chosen on the project's page." && fault("--model=x") != nil
               && fault("--api-key secret", for: "codex")?.hasPrefix("--api-key cannot be set here.") == true && fault("-- --model x") == nil
               && fault("--cross-session=1") == "--cross-session takes no value." && fault("--opus") == "--opus needs a value after it."
               && fault("--opus --sonnet") != nil && fault("--sonnet=") != nil
@@ -4153,10 +4176,13 @@ struct Tests {
               "A copy that comes through a symlink is refused the window, and names the settings folder as the first copy does")
         let second = AppDelegate(forceWindow: true, state: state(aliased))
         second.front = { _, _ in fatalError("FAILED: A second copy must not put up a window") }
+        // The first copy is this program here, which must not come to the front.
+        var yielded: [pid_t] = []
+        second.yield = { yielded.append($0.processIdentifier) }
         let shown = fronted.count, quits = app.quits
         second.application(app, open: [URL(fileURLWithPath: paths[3])])
         try await wait { fronted.count > shown && app.quits > quits }
-        check(fronted.count == shown + 1 && fronted.last === window && app.quits == quits + 1 && desk.path == paths[3],
+        check(fronted.count == shown + 1 && fronted.last === window && app.quits == quits + 1 && desk.path == paths[3] && yielded == [getpid()],
               "It summons the first copy, hands it the folder it was asked to open, and quits")
 
         // Quitting while a change is still being saved.
@@ -7164,8 +7190,9 @@ extension Tests {
               "Choosing a chat in the menu brings the window back, whatever app is in front, and shows that chat")
         check(barDelegate.applicationShouldTerminate(app) == .terminateCancel && barQuestions == ["Quit and end 3 running chats?"] && barChat.running,
               "Quit still asks about the chats that run")
+        let barFronts = app.fronts
         barChoose("Quit Shellstar")
-        check(app.quits == barQuits + 1, "Quit in the menu is the app's Quit")
+        check(app.quits == barQuits + 1 && app.fronts == barFronts + 1, "Quit in the menu is the app's Quit, which comes forward first: its question would not be seen behind")
         for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
         check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
               "Closed chats leave the item and its menu")

@@ -10,7 +10,7 @@ enum Command: Int, CaseIterable {
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
     case updateHarness, launchOptions, worktreeChat
     case newTab, reopenTab, previousTab, nextTab
-    case chatView, nextNeeding
+    case chatView, nextNeeding, runCheck
     case findNext, findPrevious
     case looseChat, goOn
     case commit, mergeBack, removeWorktree
@@ -54,6 +54,7 @@ enum Command: Int, CaseIterable {
         // Named after the other mode: the one the chat shown would move to. See `PickerState.title`.
         case .chatView: "Show in Chat View"
         case .nextNeeding: "Next Chat Needing You"
+        case .runCheck: "Run Check"
         case .looseChat: "New Chat Without a Project"
         case .goOn: GoOnButton.title
         case .commit: "Commit…"
@@ -103,7 +104,7 @@ enum Command: Int, CaseIterable {
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck: nil
         }
     }
 }
@@ -359,6 +360,8 @@ enum MainMenu {
         // What comes of the chat that is shown: its changes into the project, and a chat without a project into one.
         let chat = menu("Chat")
         add(.commit, .mergeBack, .removeWorktree, to: chat)
+        chat.addItem(.separator())
+        add(.runCheck, to: chat)
         chat.addItem(.separator())
         add(.goOn, to: chat)
 

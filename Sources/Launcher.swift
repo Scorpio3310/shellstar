@@ -22,7 +22,7 @@ enum TerminalApp {
     }
     /// What `--snapshot` prints for the Terminal menu: one line per fact, a kind and then its values, with tabs between.
     /// `engine` is the engine that gave `result`: the saved models are that engine's.
-    static func snapshot(_ result: Catalog, _ store: Store, engine: EngineKind = .standard) -> [String] {
+    static func snapshot(_ result: Catalog, _ store: Store, engine: EngineKind = .standard, here: String? = nil) -> [String] {
         var lines = ["status\t\(result.state.rawValue)\t\(result.message)"]
         // Which engine the models are of, its name, and the engine of projects that have none of their own.
         lines.append(["engine", engine.rawValue, engine.name, store.engine.rawValue].joined(separator: "\t"))
@@ -53,6 +53,7 @@ enum TerminalApp {
         let network = NetworkPolicy.load(from: store)
         if network.blockNewChats { lines.append("net\tblock") }
         if network.quietNewChats { lines.append("net\tquiet") }
+        if let here { lines.append("net\there\t\(here)") }
         // The harnesses oMLX has no integration for: on oMLX the menu starts them through this helper, not `omlx-cli`.
         for harness in Harness.known where !harness.integrated { lines.append("own\t\(harness.id)") }
         for (path, id) in store.harnesses() where printable(path) { lines.append("uses\t\(path)\t\(id)") }
@@ -156,7 +157,7 @@ struct Launcher {
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }
                 let engine = Engines.make(kind, store: store)
                 Task.detached {
-                    for line in TerminalApp.snapshot(await engine.catalog(for: args[1]), store, engine: kind) { print(line) }
+                    for line in TerminalApp.snapshot(await engine.catalog(for: args[1]), store, engine: kind, here: NetEngine.own(engine)) { print(line) }
                     exit(0)
                 }
                 dispatchMain()
@@ -328,6 +329,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Puts a window up among the app's own without bringing the app forward or taking the keyboard: what the daily
     /// update check shows when it may not notify. The checks replace it, because they must never show one.
     var raise: (_ window: NSWindow) -> Void = { $0.orderFront(nil) }
+    /// Lets another copy come forward in this one's place. The checks replace it: there the other copy is the checks themselves.
+    var yield: (_ other: NSRunningApplication) -> Void = { other in
+        NSApp.yieldActivation(to: other)
+        other.activate(from: .current)
+    }
     /// Asks before a benchmark under way is cut off. The checks replace it, because they must never show an alert.
     var confirmBenchmark: () -> Bool = {
         let alert = NSAlert()
@@ -598,8 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let store = state.store
         if let pid = WindowClaim.owner(store), let other = NSRunningApplication(processIdentifier: pid),
            other.bundleIdentifier == Bundle.main.bundleIdentifier {
-            NSApp.yieldActivation(to: other)
-            other.activate(from: .current)
+            yield(other)
         }
         DistributedNotificationCenter.default().postNotificationName(
             Self.show, object: WindowClaim.key(store), userInfo: asked.isEmpty ? nil : ["folders": asked],

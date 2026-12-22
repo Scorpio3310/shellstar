@@ -580,6 +580,7 @@ extension Tests {
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
+        "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]
 
     private static func tablesNobodyWalks(_ walk: inout HarnessWalk) {

@@ -37,6 +37,7 @@ extension PickerState {
         host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.checker = { [weak self] chat, conversation in self?.checker(for: chat, conversation) }
         host.keptTo = { [weak self] chat in
             // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
             // chat that was started without it.
@@ -45,7 +46,9 @@ extension PickerState {
         }
         host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
-            return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
+            if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }
+            // Switched since its engine was made: that one never starts, and the switch starts another.
+            return chat.madeWith.map { $0 == self.network.next(chat.id) } ?? true ? nil : "Its switches changed as it was starting. Send the message again."
         }
         host.beforeNext = { [weak self] chat in _ = await self?.switchWaiting(chat) }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
@@ -211,6 +214,7 @@ extension PickerState {
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
         let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
+        chat.madeWith = switches
         // This is the start that a switch of an ended chat waited for. Left there, it would count for a later one.
         networkRestarts[chat.id] = nil
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.

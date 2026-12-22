@@ -104,6 +104,12 @@ struct PickerView: View {
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
+        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck() }) {
+            if let editor = state.checkEditor {
+                CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent,
+                           remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })
+            }
+        }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))

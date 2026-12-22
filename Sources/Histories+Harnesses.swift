@@ -434,6 +434,7 @@ enum VibeStore {
         guard !places.isEmpty, let title = Sessions.tidy(fields["title"]) ?? Sessions.tidy(fields["first_prompt_preview"]) else { return nil }
         let ended = Histories.moment(fields["end_time"] as? String) ?? Histories.moment(fields["start_time"] as? String)
         var chat = Chat(id: id, title: title, time: ended ?? time)
+        chat.written = time
         chat.model = Histories.word(fields["model"] ?? (fields["config"] as? [String: Any])?["active_model"], limit: 120)
         return FoundChat(chat: chat, folder: places.joined(separator: "\n"))
     }

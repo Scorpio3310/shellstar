@@ -28,13 +28,13 @@ enum NetworkWiring {
 
     /// A chat's proxy and the variables that send the chat's programs to it. Nil without a setup, or when no
     /// proxy could be started.
-    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?) -> ChatNetwork? {
+    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, sealed: Bool = false) -> ChatNetwork? {
         guard let setup else { return nil }
         let place = engine.flatMap(NetEngine.of)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
-                                                     report: setup.report, blocked: setup.blocked, allowed: setup.allowed, began: setup.began, ended: setup.ended,
-                                                     apart: setup.apart))
+                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, allowed: setup.allowed,
+                                                     began: setup.began, ended: setup.ended, apart: setup.apart))
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")
             return nil

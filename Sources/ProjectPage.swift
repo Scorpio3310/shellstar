@@ -140,7 +140,7 @@ struct ProjectPage: View {
             Button(loose ? "Settings…" : "Project Settings…") { setting = true }
                 .buttonStyle(.plain).fixedSize()
                 .popover(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
-                .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder and Launch Options")
+                .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder, Check After Each Turn and Launch Options")
         }
     }
 
@@ -151,8 +151,7 @@ struct ProjectPage: View {
         case .instructions: state.showInstructions()
         case .options: state.show(.options)
         case .fence: keeping = true
-        // Check After Each Turn: state.showCheck(), with feature f-check.
-        case .check: break
+        case .check: state.showCheck()
         }
     }
 

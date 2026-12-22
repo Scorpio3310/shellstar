@@ -25,16 +25,12 @@ extension BenchPlan {
         for chosen in lineup { slowness[chosen.id] = Self.slowness(speeds[chosen.id] ?? Self.speed(of: chosen.id, in: history)) }
         patience = lineup.map { patience(of: $0.id) }.max() ?? 1
     }
-    /// A model's speed from its first answers: writing from the warm-ups where they wrote enough to time it, else from the
-    /// tool question, and reading from the harnesses' own prompts. Nil where nothing timed its writing.
-    static func speed(question: ToolProbe.Answer?, warm: BenchUsage?) -> Speed? {
-        var written: Double?, read: Double?
-        if let warm {
-            if warm.completion >= 64, warm.generation >= 0.5 { written = Double(warm.completion) / warm.generation }
-            let fresh = warm.prompt - warm.cached
-            if fresh >= 1000, warm.reading > 0 { read = Double(fresh) / warm.reading }
-        }
-        return (written ?? question?.speed).map { Speed(generation: $0, prompt: read) }
+    /// A model's speed: writing as `BenchPace` timed it, and reading from the harnesses' own prompts in the warm-ups. Nil
+    /// where its writing wasn't timed.
+    static func speed(writing: Double?, warm: BenchUsage?) -> Speed? {
+        guard let writing, writing > 0 else { return nil }
+        let fresh = warm.map { $0.prompt - $0.cached } ?? 0, reading = warm?.reading ?? 0
+        return Speed(generation: writing, prompt: fresh >= 1000 && reading > 0 ? Double(fresh) / reading : nil)
     }
 
     /// "1×", "2×".
@@ -52,6 +48,53 @@ extension BenchPlan {
         let patience = patience(of: model)
         return patience == 1 ? "Each task has its own time limit: \(model) is fast enough for it on this Mac."
             : "Each task has \(Self.times(patience)) its time limit: on this Mac \(model) is about \(String(format: "%.1f", slow)) times slower than the limits were made for."
+    }
+}
+
+/// How fast a loaded model writes, timed by two replies to one small task of code, a short one and a long one: what the
+/// engine takes for any reply, and for reading the prompt, is in both and falls out. One short reply won't do: Qwen3 4B
+/// wrote its 20 tokens of a tool call at 9 and at 60 tokens a second, where it writes a task at 120.
+enum BenchPace {
+    static let prompt = "Write a Python class for a bank account, with deposits, withdrawals, a history of both, and a test for each."
+    static let short = 16, long = 272
+
+    static func body(_ route: ToolProbe.Route, model: String, limit: Int) -> Data {
+        var request: [String: Any] = ["model": model, "stream": false]
+        switch route {
+        case .responses:
+            request["input"] = prompt
+            request["max_output_tokens"] = limit
+            request["store"] = false
+        case .messages, .chat:
+            request["messages"] = [["role": "user", "content": prompt]]
+            request["max_tokens"] = limit
+        }
+        return (try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])) ?? Data()
+    }
+    /// The tokens a reply says it wrote: `completion_tokens` of chat completions, `output_tokens` of the two others.
+    static func written(_ data: Data) -> Int? {
+        let usage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["usage"] as? [String: Any]
+        return usage?["completion_tokens"] as? Int ?? usage?["output_tokens"] as? Int
+    }
+    /// Tokens a second between two replies. Nil where they are too near each other to tell.
+    static func speed(short: (written: Int, seconds: Double), long: (written: Int, seconds: Double)) -> Double? {
+        let written = long.written - short.written, seconds = long.seconds - short.seconds
+        return written >= 64 && seconds > 0.05 ? Double(written) / seconds : nil
+    }
+    static func measure(_ request: ToolProbe.Request) async -> Double? {
+        func timed(_ limit: Int) async -> (written: Int, seconds: Double)? {
+            let clock = SuspendingClock(), began = clock.now
+            guard let (code, data) = try? await ToolProbe.post(request, body(request.route, model: request.model, limit: limit)), code == 200,
+                  let written = written(data) else { return nil }
+            return (written, BenchRunner.seconds(clock.now - began))
+        }
+        // Twice, and the faster counts: another program may take the Mac for a moment, and nothing makes a model too fast.
+        var best: Double?
+        for _ in 1 ... 2 {
+            guard let first = await timed(short), let second = await timed(long) else { return best }
+            if let speed = speed(short: first, long: second) { best = max(best ?? 0, speed) }
+        }
+        return best
     }
 }
 

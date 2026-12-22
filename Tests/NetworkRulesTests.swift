@@ -262,7 +262,7 @@ extension Tests {
     private static func networkRulesLAN(_ root: URL) async throws {
         let server = try NetServer(size: 300), reports = NetReports(), log = RulesLog(), chat = UUID(), program = try tunnelProgram(root)
         defer { server.stop() }
-        func addresses(_ name: String) -> [String] {
+        @Sendable func addresses(_ name: String) -> [String] {
             ["nas.local": ["192.168.1.20"], "trick.local": ["192.168.1.20", "93.184.215.14"], "router.example": ["192.168.1.1"], "half.example": ["93.184.215.14", "10.0.0.1"], "shop.example": ["93.184.215.14"]][name] ?? []
         }
         func ask(_ target: String, _ rules: NetRules, blocked: Bool, upstream: NetUpstream? = nil) async throws -> (String, NetStop?) {

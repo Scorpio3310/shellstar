@@ -67,7 +67,7 @@ extension Tests {
         let asked = Mutex<[String]>([]), connected = Mutex<[String]>([]), allowed = Mutex<Set<NetAllowance>>([])
         func reset() { asked.withLock { $0 = [] }; connected.withLock { $0 = [] } }
     }
-    nonisolated nonisolated private static let allowSite = "registry.shellstar-check.example"
+    nonisolated private static let allowSite = "registry.shellstar-check.example"
     /// A chat's proxy with Block Internet on, whose look-ups and connections all end at `server` on this Mac.
     private static func allowNetwork(_ reports: NetReports, _ log: AllowLog, _ server: NetServer, tool: String = "claude", engine: NetEngine? = nil, upstream: NetUpstream? = nil,
                                      addresses: @escaping @Sendable (String) -> [String] = { _ in ["93.184.215.14"] }) throws -> ChatNetwork {

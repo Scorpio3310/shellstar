@@ -56,6 +56,13 @@ enum ChatSurface: String, Codable, Sendable {
         return "Claude Code rereads the whole conversation with your next message. On a local model the reply may take a while to start."
     }
 
+    /// And what Claude Code's terminal starts with that the chat did not have: its own word for ultracode takes the effort
+    /// to xhigh (see `terminalWords`).
+    static func raised(_ harness: Harness, effort: String?, ultracode: Bool) -> String? {
+        guard harness.id == "claude", ultracode, effort != "xhigh" else { return nil }
+        return "With Ultracode on it starts there at XHigh."
+    }
+
     /// The words that start the harness in its terminal in the mode and at the effort the chat had in the Chat view: a
     /// harness that goes on with a conversation starts in its own default mode otherwise. Claude Code takes them as
     /// options. Codex takes the mode as its options for it, `-a` and `-s`, in the nearest it has to the chat's (see

@@ -12,6 +12,7 @@
 //   [think]          a thinking block, then text
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   [workflow <n> <command>]  a Workflow call with n agents side by side, each of which makes a Bash call with the command
+//   [agents <n> <command>]  n subagents, each of which makes a Bash call with the command
 //   [tool <name> <text>]  a call of the tool by that name, an MCP server's too, with the text as its words, then text
 //   [grep <word>], [glob <pattern>]  a call of Grep or Glob, then text
 //   [late]           one line of text after 10 seconds of nothing, as a local model reading a long prompt
@@ -61,7 +62,7 @@ const checks = { question: 'Which checks should run?', header: 'Checks', multiSe
 function plan(body) {
   const { prompt, results, lastResult, lastError } = scene(body);
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  const word = hasTools ? (prompt.match(/\[(bash|write|many|edit|ask|todo|think|slow|late|tool|grep|glob|workflow)(?:\s+([^\]]+))?\]/) || []) : [];
+  const word = hasTools ? (prompt.match(/\[(bash|write|many|edit|ask|todo|think|slow|late|tool|grep|glob|workflow|agents)(?:\s+([^\]]+))?\]/) || []) : [];
   const arg = (word[2] || '').trim();
   const id = 'toolu_fake' + String(count).padStart(4, '0');
   const tool = (name, input) => ({ type: 'tool_use', id, name, input });
@@ -75,6 +76,12 @@ function plan(body) {
       const [, n, command] = arg.match(/^(\d+)\s*(.*)$/) || [0, 1, arg];
       return [text('I will split this up.'), tool('Workflow', { script: "export const meta = { name: 'canned', description: 'Canned agents' }\n"
         + 'return await parallel(Array.from({ length: ' + n + ' }, (_, i) => () => agent(' + JSON.stringify('[bash ' + command + '] Agent ') + ' + i)))' })];
+    }
+    case 'agents': {
+      if (results) return [text('The agents are under way.')];
+      const [, n, command] = arg.match(/^(\d+)\s*(.*)$/) || [0, 1, arg];
+      return [text('I will set agents to work.'), ...Array.from({ length: +n }, (_, i) => ({ type: 'tool_use', id: id + '_' + i, name: 'Agent',
+        input: { description: 'Agent ' + i, prompt: '[bash ' + command + '] Agent ' + i, subagent_type: 'general-purpose', run_in_background: true } }))];
     }
     case 'write':
       return results === 0 ? [tool('Write', { file_path: arg, content: 'one\n' })] : [text('Write said: ' + lastResult.trim().slice(0, 120))];

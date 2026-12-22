@@ -343,6 +343,9 @@ extension Tests {
         let again = await chat.switchToTerminal()
         check(again == .switched(note: ChatSurface.prefill(chat.harness)) && log.lines == ["terminal \(id): --permission-mode default"],
               "Moved back then, its terminal goes on with it")
+        check(ChatSurface.raised(chat.harness, effort: "low", ultracode: true) == "With Ultracode on it starts there at XHigh."
+              && ChatSurface.raised(chat.harness, effort: "xhigh", ultracode: true) == nil && ChatSurface.raised(chat.harness, effort: "low", ultracode: false) == nil,
+              "Ultracode takes the effort to XHigh in the terminal, and the move says so where that is a change")
         chats.close(chat)
         _ = await until { !chats.busy }
     }

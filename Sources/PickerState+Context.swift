@@ -54,7 +54,9 @@ extension PickerState {
         guard let conversation = chat.conversation else { return "Only a chat in the Chat view goes on from a summary." }
         guard ChatSurface.begins(chat.tool) else { return "\(chat.harness.name) cannot begin a chat in the Chat view." }
         guard available(chat.folder) else { return LauncherError.missing.rawValue }
-        guard conversation.turns.contains(where: { !$0.items.isEmpty }) else { return "This chat has nothing to sum up yet." }
+        guard conversation.turns.contains(where: { !$0.items.isEmpty }) else {
+            return conversation.loaded ? "This chat has nothing to sum up yet." : "This chat’s messages are still being read. Try again in a moment."
+        }
         return nil
     }
     /// New Chat from Summary, over a chat whose context is nearly full: a new chat of the same harness in the same

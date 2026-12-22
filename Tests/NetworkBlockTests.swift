@@ -77,6 +77,9 @@ extension Tests {
         check(helped.problem == "The sandbox did not hold: " + openHelpers.joined(separator: ", ") + ".",
               "The self-test's rows for downloads, names, proxy scripts, web pages, shortcuts and mounts each notice a sandbox that lets them through: " + helped.problem)
         // Out of time is not refused: what was not seen is not known, and neither self-test takes it for a sandbox that holds.
+        let cut = BenchSandbox.SelfTest.seen("write=1\nloopback=0\nother=0\n", timedOut: true), whole = BenchSandbox.SelfTest.seen("write=1\nloopback=0\nother=0\n", timedOut: false)
+        check(cut == ["write": true] && whole == ["write": true, "loopback": false, "other": false],
+              "A program that is ended writes what a refused one writes, so after the time is up no refusal counts")
         let rushed = await NetworkBlock.selfTest(patience: .milliseconds(1))
         check(!rushed.ok && rushed.unknown && rushed.checks.count == 15
               && rushed.problem == "This Mac took too long to find out whether the sandbox holds. Try again in a moment.",

@@ -29,6 +29,23 @@ struct BlockRequest: Equatable {
     }
 }
 
+/// Whether to stop a harness's gateway that runs with the internet, for a chat that is to be kept off it.
+struct GatewayRequest: Equatable {
+    /// Nil for a chat that is only to begin.
+    let chat: OpenChat.ID?
+    let tool: String
+    /// macOS starts it as a service the person set up. Else a chat of the harness did, and the next one does it again: the
+    /// harness's `gateway start` would only set up a service that nobody asked for.
+    var service = false
+    private var name: String { Harness.named(tool).name }
+    var title: String { "Stop \(name)’s gateway?" }
+    var words: String {
+        "\(name) runs this chat’s tools in a gateway, and the one that runs now has the internet. Once it is stopped, the chat starts blocked, with a gateway of its own. "
+            + (service ? "It is a service on this Mac: whatever else goes through it, such as messages and scheduled jobs, stops until you sign in again or start it with “\(tool) gateway start”."
+                : "Your next chat of \(name) with the internet starts it again by itself.")
+    }
+}
+
 /// The question whether Block Internet was on in a chat that an older version left. That version kept no word of it.
 struct OlderRequest: Equatable {
     enum Subject: Equatable {
@@ -352,10 +369,33 @@ extension PickerState {
             let used = terminals.chats.contains { $0 !== chat && $0.tool == tool && !$0.over && network.blocked.contains($0.id) }
             if !used, await services.retireGateway(left) { return nil }
         }
+        // With no other chat of the harness here, the gateway may be this very chat's from before the switch: the app can stop
+        // it, if the person says so.
+        if state == .open, switches.blocked, !terminals.chats.contains(where: { $0 !== chat && $0.tool == tool && !$0.over }) {
+            gatewayRequest = GatewayRequest(chat: chat?.id, tool: tool, service: services.keptGateway(tool))
+        }
         return NetworkGateway.problem(tool, blocked: switches.blocked, state)
     }
     static let unruledStart = "This chat has sites blocked, or its local network off, and that holds only with a model on this Mac and with "
         + "Watch Network Traffic on, so the chat was not started. Watching is in Settings › Chats, and the sites are on the chat’s Network page."
+
+    /// Stop Gateway: the harness's own command for it, then the chat that asked starts.
+    func stopGateway(_ request: GatewayRequest) {
+        gatewayRequest = nil
+        let name = harness(request.tool).name
+        Task {
+            guard await services.stopGateway(request.tool, setup) else {
+                notice = "\(name)’s gateway still runs. Stop it with “\(request.tool) gateway stop” in a terminal, then start the chat again."
+                return
+            }
+            notice = ""
+            guard let chat = terminals.chats.first(where: { $0.id == request.chat }) else {
+                notice = "\(name)’s gateway was stopped. You can start the chat now."
+                return
+            }
+            if let conversation = chat.conversation { conversation.begin() } else if chat.over { resume(in: chat) }
+        }
+    }
     /// Ends a chat with Block Internet whose harness's gateway is no longer in the sandbox: one that the person or another
     /// chat started since has taken over, and would run this chat's tools with the internet.
     func watchGateways() async {
@@ -364,8 +404,13 @@ extension PickerState {
             for chat in kept where chat.tool == tool && !chat.over {
                 guard let leader = chat.process else { continue }
                 notice = NetworkGateway.ended(tool)
-                chat.conversation?.note(NetworkGateway.ended(tool))
-                await ProcessTree.end(ProcessTree.targets(for: leader))
+                if let conversation = chat.conversation {
+                    // Its engine ends it: a program that goes without its word is lost, and leaves its log in the conversation.
+                    await conversation.end()
+                    conversation.note(NetworkGateway.ended(tool))
+                } else {
+                    await ProcessTree.end(ProcessTree.targets(for: leader))
+                }
             }
         }
     }

@@ -241,6 +241,8 @@ struct Tests {
         writing: { _ in nil },
         // Nor does any harness's gateway.
         gateway: { _ in .none },
+        keptGateway: { _ in false },
+        stopGateway: { _, _ in false },
         // No settings of a harness's are read for the names of its MCP servers.
         toolServers: { _, _ in [] },
         // Every conversation was written down.
@@ -6659,6 +6661,17 @@ extension Tests {
         check(await until { screen(other).contains("it\\'s.txt") }, "The dropped paths arrive in the terminal")
         other.view.send(txt: "\n")
         check(await until { screen(other).contains(#"did:/tmp/My\ File\ \(1\).png /tmp/it\'s.txt"#) }, "They are typed as quoted paths with a space after each")
+        // One that is kept to its folder can't read the person's file: it gets a copy, and the window says so.
+        let desktop = root.appendingPathComponent("desktop"), aside = root.appendingPathComponent("aside").path, mode = other.chatMode
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        try Data("beans".utf8).write(to: desktop.appendingPathComponent("beans.txt"))
+        other.chatMode.keptTo = { KeptFiles(readable: [$0.folder], into: aside, tells: false, aside: true) }
+        check(other.drop([desktop.appendingPathComponent("beans.txt")]) && !FileManager.default.fileExists(atPath: other.folder + "/beans.txt"), "A file from elsewhere is taken in a chat that is kept to its folder")
+        check(await until { picker.notice == "beans.txt goes as a copy: the chat can't change your file." } && FileManager.default.fileExists(atPath: aside + "/beans.txt"),
+              "It goes as a copy that the chat can read: \(picker.notice)")
+        check(await until { screen(other).contains("beans.txt") }, "whose path is typed")
+        other.chatMode = mode
+        picker.notice = ""
 
         picker.show(other)
         picker.perform(.biggerText)

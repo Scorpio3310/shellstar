@@ -52,9 +52,9 @@ extension Tests {
         check(mixed.undo == .can && mixed.count == 3 && mixed.rows.map(\.path) == ["src/a.ts", "src/b.ts", "package-lock.json"] && mixed.added == 22 && mixed.removed == 4 && mixed.foot == nil,
               "What commands changed counts with what the harness said it edited")
         let commands = ChatTurnChanges([], undoTurn([undoFile("package-lock.json", 18, 4)], aside: [.init(shown: ".env", why: .secret)]), folder: folder)
-        check(commands.undo == .can && commands.heading == "1 file changed" && commands.foot == "By commands it ran. Never copied, so not undone: .env", "A turn whose commands alone changed files has a card, which names what is never copied")
+        check(commands.undo == .can && commands.heading == "1 file changed" && commands.foot == "By a command it ran, or by you meanwhile. Never copied, so not undone: .env.", "A turn whose commands alone changed files has a card, which names what is never copied")
         let only = ChatTurnChanges([], undoTurn([], aside: [.init(shown: "vendor/lib", why: .repository)]), folder: folder)
-        check(only.undo == .none && only.rows.map(\.path) == ["vendor/lib"] && only.foot == "By commands it ran. Changes in vendor/lib, a repository of its own, are not undone.", "One that changed only such things has no Undo, and says why")
+        check(only.undo == .none && only.rows.map(\.path) == ["vendor/lib"] && only.foot == "By a command it ran, or by you meanwhile. Changes in vendor/lib, a repository of its own, are not undone.", "One that changed only such things has no Undo, and says why")
         check(ChatTurnChanges.aside([.init(shown: "a", why: .secret), .init(shown: "b", why: .large), .init(shown: "c", why: .closed), .init(shown: "d", why: .ignored), .init(shown: "v", why: .repository), .init(shown: "w", why: .repository)])
               == "Never copied, so not undone: a, b, c and 1 more. Changes in v and w, repositories of their own, are not undone.", "More of them")
         check(ChatTurnChanges(edited, turn, folder: folder, busy: true).blocked == "Wait for the turn to end" && ChatTurnChanges(edited, turn, folder: folder, busy: true, working: true, slow: true) .slow,

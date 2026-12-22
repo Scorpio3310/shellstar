@@ -22,7 +22,7 @@ final class BenchWindowModel {
     enum SuiteChoice: String, CaseIterable, Identifiable {
         /// The tiers are nested: Standard holds Quick's tasks, Full holds Standard's.
         case quick, standard, full
-        /// The suite of tasks that a local model often fails, to tell harnesses apart by what they solve.
+        /// The suite of tasks meant to be harder, to tell harnesses apart by what they solve.
         case hard
         /// The suite of before, kept for one release as Classic. Without a suite of tiers, Quick is three of its tasks.
         case core
@@ -223,8 +223,8 @@ final class BenchWindowModel {
     var preview: String {
         guard previewed(suiteChoice) else { return "" }
         if suiteChoice == .hard {
-            return "Preview: tasks a local model is meant to fail about half the time, to tell harnesses apart by what they solve and not only "
-                + "by their time. How hard they are is still being checked against real models, so read its results as a first look."
+            return "Preview: tasks meant to be harder, to tell harnesses apart by what they solve and not only by their time. How hard they are "
+                + "is not yet measured, so read its results as a first look."
         }
         guard let work else { return "" }
         return "Preview: the \(work.title) suite is new, and how hard its tasks are is still being checked against real models. "
@@ -276,6 +276,8 @@ final class BenchWindowModel {
         return BenchHarness.supported.filter { chosen.contains($0.id) && open.contains($0.id) }
     }
     var skipped: Set<String> { suite.map(skipped) ?? [] }
+    /// What was kept of a run of the result shown.
+    func notes(_ run: BenchRun) -> BenchNotes? { shown.flatMap { archive.notes(of: run, in: $0.id) } }
     /// Every task of the suites, by name, for the kind and language the grid says beside each.
     var tasks: [String: BenchTask] {
         Dictionary(all.flatMap(\.tasks).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -302,6 +304,7 @@ final class BenchWindowModel {
     /// Why Start is not there to press, in a sentence. Empty when it is.
     var blocker: String {
         if coordinator.phase.busy { return "A benchmark is running." }
+        if trial != nil { return "One of your tasks is being tried." }
         if state?.engine.local == false { return BenchCoordinator.remote(engine) }
         if suites.isEmpty { return "The benchmark's tasks are missing from the app." }
         if models.isEmpty, state?.catalog.models.contains(where: \.cloud) == true {
@@ -611,7 +614,7 @@ struct BenchmarkView: View {
         }
         .sheet(isPresented: $model.confirming) { BenchStartSheet(model: model) }
         .modifier(OwnQuestions(model: model))
-        .sheet(item: $model.detail) { run in BenchRunDetail(run: run, result: model.shown, tasks: model.tasks, close: { model.detail = nil }) }
+        .sheet(item: $model.detail) { run in BenchRunDetail(run: run, result: model.shown, tasks: model.tasks, notes: model.notes, close: { model.detail = nil }) }
         .task { await model.look() }
     }
 
@@ -834,7 +837,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks a local model often fails. Classic is the suite of before, for comparing with its results.")
+                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
                     Label(model.preview, systemImage: "flask")
@@ -958,7 +961,8 @@ struct BenchCellMark: View {
     }
     /// A run's outcome with its tests' groups, or its score: "Failed · target 3/8, keep 10/10".
     static func detail(_ run: BenchRun) -> String {
-        var text = run.outcome.title
+        var text = BenchWhy.outcome(run)
+        if run.outcome == .failed, BenchStats.cutOff(run).is || BenchStats.wordsOnly(run) { return text + " · " + (BenchWhy.line(run) ?? "") }
         if run.verdict.tampered != nil {
             text += " · its tests were tampered with"
         } else if let groups = run.verdict.groups, !groups.isEmpty {
@@ -1004,9 +1008,9 @@ struct BenchGrid: View {
     var select: (BenchRun) -> Void = { _ in }
 
     /// "Bug · TypeScript", "Python": what a task is, under its name.
-    /// A task as a person knows it: the app's own by their names, one of theirs by the name they gave it.
+    /// A task as a person knows it: by its title. One that no suite of this app has is known by its folder's name alone.
     static func name(_ task: String, _ tasks: [String: BenchTask]) -> String {
-        BenchOwn.valid(task) ? tasks[task]?.title ?? "A task that was deleted" : task
+        tasks[task]?.title ?? (BenchOwn.valid(task) ? "A task that was deleted" : task)
     }
     static func label(_ task: BenchTask) -> String {
         let language = ["python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "sh": "Shell", "go": "Go", "rust": "Rust",
@@ -1152,7 +1156,7 @@ struct BenchStepRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol).foregroundStyle(step.failed ? Color.red : Color.secondary).frame(width: 16)
-            Text(step.text).lineLimit(1).truncationMode(.tail)
+            Text(BenchWhy.step(step)).lineLimit(1).truncationMode(.tail)
             if !step.result.isEmpty {
                 Text("· " + step.result).foregroundStyle(step.failed ? ChatInk.critical : Color.secondary).lineLimit(1)
             }
@@ -1760,126 +1764,6 @@ struct BenchAdviceCard: View {
         case .stale: "arrow.triangle.2.circlepath"
         case .conditions: "thermometer.medium"
         case .mixed: "arrow.triangle.branch"
-        }
-    }
-}
-
-// MARK: One run
-
-struct BenchRunDetail: View {
-    let run: BenchRun
-    let result: BenchResult?
-    /// The tasks by their ids, for the names of the person's own.
-    var tasks: [String: BenchTask] = [:]
-    let close: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                BenchCellMark(outcome: run.outcome)
-                Text(headline).font(.headline)
-                Spacer()
-                Text(run.outcome.title).foregroundStyle(BenchCellMark.colour(run.outcome))
-            }
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                row("Tests", tests)
-                if let regression = run.regression {
-                    row("Broke", regression == 0 ? "No test that passed before"
-                        : BenchRunDetail.count(regression, "test") + " that passed before" + (run.verdict.tests == 0 ? ": no test passed at all" : ""))
-                }
-                if let use = run.testUse {
-                    row("Its Tests", use.runs == 0 ? "Never ran them"
-                        : "Ran them " + (use.runs == 1 ? "once" : "\(use.runs) times")
-                          + (use.endedGreen.map { $0 ? ", ending green" : ", ending red" } ?? "")
-                          + (use.doneWhileRed ? ", and said it was done while they were red" : ""))
-                }
-                // Requests at once, as OpenCode's title beside its work, add up to more than the run took.
-                row("Time", BenchFormat.duration(run.wall) + (run.modelSeconds.map { model in
-                    model >= run.wall * 0.95 ? ", nearly all of it waiting for the model" : ", \(BenchFormat.duration(model)) in the model"
-                } ?? ""))
-                row("Tokens", run.server.map { "\(BenchFormat.tokens($0.prompt)) in (\(BenchFormat.tokens($0.cached)) cached), \(BenchFormat.tokens($0.completion)) out, " + BenchRunDetail.count($0.requests, "request") } ?? "Unknown")
-                row("Tools", tools)
-                if let diff = run.diff { row("Changes", BenchRunDetail.count(diff.files, "file") + ", +\(diff.added) −\(diff.removed)") }
-                // A failed run's problem is often its score again, which the Tests row says already. A crash always says why.
-                if let error = run.error, error != run.verdict.problem || run.outcome.crash { row("Ended", error) }
-                if let sampling = run.sampling, let said = BenchSampling.detail(sampling) { row("Sampling", said) }
-                if let counted = BenchRunDetail.counted(run) { row("Counted", counted) }
-                if let conditions = BenchRunDetail.conditions(run) { row("Conditions", conditions) }
-            }
-            .font(.callout)
-            GroupBox("Steps") {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if run.steps.isEmpty { Text("The harness reported no steps.").foregroundStyle(.secondary) }
-                        if let harness = BenchHarness.named(run.harness), harness.summarizes, !run.steps.isEmpty {
-                            Text("\(harness.name) says only which tools it used, as it ends, not each call.").foregroundStyle(.secondary)
-                        }
-                        ForEach(Array(run.steps.enumerated()), id: \.offset) { _, step in BenchStepRow(step: step) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(height: 150)
-            }
-            GroupBox("Tests' Output") {
-                ScrollView {
-                    Text(verifyLog).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(height: 110)
-            }
-            HStack {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: run.files.folder)]) }
-                    .help(run.files.folder)
-                    .disabled(!FileManager.default.fileExists(atPath: run.files.folder))
-                Button("Open Event Log") { NSWorkspace.shared.open(URL(fileURLWithPath: run.files.events)) }
-                    .disabled(!FileManager.default.fileExists(atPath: run.files.events))
-                Spacer()
-                Button("Done", action: close).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 620)
-    }
-    static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
-
-    /// "js-ttl-cache · Pi · Run 2 · Qwen3-8B": the model where the result ran on several, the run where a task ran more
-    /// than once, and the harness's version where its runs are of more than one.
-    private var headline: String { Self.headline(run, in: result, tasks: tasks) }
-    static func headline(_ run: BenchRun, in result: BenchResult?, tasks: [String: BenchTask] = [:]) -> String {
-        var text = "\(BenchGrid.name(run.task, tasks)) · \(result?.name(of: run.harness) ?? run.harness)"
-        if let result, result.versions(of: run.harness).count > 1, let version = result.version(of: run) { text += " \(version)" }
-        if (result?.repeats(of: run.task) ?? 1) > 1 { text += " · Run \(run.repeat)" }
-        if let result, result.matrix { text += " · " + result.model(of: run) }
-        return text
-    }
-    /// The hidden tests' score, by group where they print groups: "Target 3 of 8, keep 10 of 10 passed".
-    private var tests: String {
-        let edited = run.verdict.editedTests ? ", its tests were edited" : ""
-        if let tampered = run.verdict.tampered {
-            return "None counted: they were tampered with, " + BenchVerdict.short(tampered)
-        }
-        if let groups = run.verdict.groups, !groups.isEmpty {
-            let text = groups.map { "\($0.name) \($0.tests) of \($0.total)" }.joined(separator: ", ")
-            return text.prefix(1).uppercased() + text.dropFirst() + " passed" + edited
-        }
-        return run.verdict.total.map { "\(run.verdict.tests ?? 0) of \($0) passed" + edited } ?? "No score"
-    }
-    /// The calls, then only the kinds of failure there were.
-    private var tools: String {
-        let tools = run.tools
-        let failures = [(tools.invalid, "malformed"), (tools.editFailed, tools.editFailed == 1 ? "edit not applied" : "edits not applied"),
-                        (tools.commandFailed, tools.commandFailed == 1 ? "command failed" : "commands failed"), (tools.denied, "denied")]
-            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
-        return BenchRunDetail.count(tools.calls, "call") + (failures.isEmpty ? "" : ": " + failures.joined(separator: ", "))
-    }
-    private var verifyLog: String {
-        guard let text = try? String(contentsOfFile: run.files.verify, encoding: .utf8) else { return "The folder is gone." }
-        return String(text.suffix(6000))
-    }
-    private func row(_ title: String, _ value: String) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
-            Text(value).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

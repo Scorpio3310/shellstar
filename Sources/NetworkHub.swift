@@ -207,6 +207,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored var own: [UUID: OwnSwitches] = [:]
     /// The chats from the app's last run, and of conversations opened again, that have started nothing yet.
     @ObservationIgnored var revived: Set<UUID> = []
+    /// The chats that an older version left, of which only the person knows whether Block Internet was on (`PickerState.olderChat`).
+    /// Until they have said it, one that starts all the same starts with it.
+    var older: Set<UUID> = []
     /// The switches that wait for a running chat's reply to end (see `NetworkWait`). Its programs run on as `blocked` and
     /// `quiet` say, which is what every view shows of it.
     var waiting: [UUID: NetworkWait] = [:]
@@ -225,6 +228,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var policy = NetworkPolicy()
     /// The chats whose pane beside the terminal shows the Network tab rather than the browser. See `NetworkTab`.
     var tabs: Set<UUID> = []
+    /// The chats whose pane had the Network page last. The pane's button opens it there again (`SidePane`).
+    @ObservationIgnored var last: Set<UUID> = []
     /// The chats that run without a proxy of their own, whose connections the app does not see: started while Watch
     /// Network Traffic was off, or when their proxy could not start.
     var unwatched: Set<UUID> = [] {
@@ -317,9 +322,11 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         waiting[chat] = nil
         allowed[chat] = nil
         told.remove(chat)
+        older.remove(chat)
         own[chat] = nil
         revived.remove(chat)
         tabs.remove(chat)
+        last.remove(chat)
         unwatched.remove(chat)
     }
 }

@@ -946,8 +946,8 @@ extension Tests {
     // MARK: The feature
 
     /// Waits for what comes over the main queue. The limit only ends a check that has failed.
-    private static func searchUntil(_ done: () -> Bool) async -> Bool {
-        let end = ContinuousClock.now + .seconds(60)
+    private static func searchUntil(_ seconds: Int = 60, _ done: () -> Bool) async -> Bool {
+        let end = ContinuousClock.now + .seconds(seconds)
         while !done() {
             if ContinuousClock.now >= end { return false }
             try? await Task.sleep(for: .milliseconds(3))
@@ -1091,10 +1091,44 @@ extension Tests {
               "search: under a row: the project, the harness and the day, or that the folder is gone")
         check(ChatSearchSetting.counts(ChatIndex.Standing(chats: 1930, bytes: 107_000_000)) == "1,930 chats, 107 MB." && ChatSearchSetting.counts(ChatIndex.Standing(chats: 1, bytes: 2_400_000)) == "1 chat, 2 MB."
               && ChatSearchSetting.counts(ChatIndex.Standing()) == nil, "search: how much it holds, in words")
+        // The offer has all of its words in a sidebar as narrow as it can be: on two lines, not cut off.
+        guard let defaults = LooseDefaults(suiteName: nil) else { return check(false, "search: settings for the offer") }
+        let off = ChatSearch(folder: nil, places: nil, defaults: defaults)
+        func tall(_ width: CGFloat) -> CGFloat { NSHostingView(rootView: ChatSearchOffer(search: off).frame(width: width)).fittingSize.height }
+        check(tall(SidebarRoom.sidebar.least - 36) > tall(400) + 8, "search: where the sidebar is narrow the offer's button is under its words: \(tall(SidebarRoom.sidebar.least - 36)), \(tall(400))")
         check(ChatHit.tag("claude/x") == "said:claude/x" && !ChatHit.tag("a").hasPrefix("/"), "search: a row's name in the sidebar's list is no project's")
     }
 
     // MARK: In the window
+
+    /// A view in a window that is never shown.
+    private static func searchHost(_ content: some View, _ size: CGSize) -> (view: NSView, window: NSWindow) {
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return (host, window)
+    }
+    private static func searchClose(_ window: NSWindow) {
+        window.contentView = nil
+        window.close()
+    }
+    private static func searchView<Kind: NSView>(in view: NSView, _ kind: Kind.Type) -> Kind? {
+        (view as? Kind) ?? view.subviews.lazy.compactMap { searchView(in: $0, kind) }.first
+    }
+    /// The words a view shows, as VoiceOver has them, once they are there.
+    private static func searchTexts(_ host: (view: NSView, window: NSWindow), _ ready: ([String]) -> Bool = { !$0.isEmpty }) async -> [String] {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        var texts: [String] = []
+        _ = await searchUntil(20) {
+            host.view.layoutSubtreeIfNeeded()
+            texts = elements(host.window).map(\.text).filter { !$0.isEmpty }
+            return ready(texts)
+        }
+        return texts
+    }
 
     /// The search beside the projects of a window: its keys, a chat opened at the place, a turn's end, and the reset.
     private static func searchWindow(_ temp: URL) async throws {
@@ -1108,6 +1142,10 @@ extension Tests {
         try fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
         try store.record(world.shop, time: 1000, limit: 50)
         try store.record(world.notes, time: 900, limit: 50)
+        let old = world.root.path + "/Projects/old"
+        try fm.createDirectory(atPath: old, withIntermediateDirectories: true)
+        try store.record(old, time: 800, limit: 50)
+        try world.claude(9, [.person("Hello"), .model("The leftoverword.")], in: old, time: 1_797_100_000)
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
         state.catalog = result
@@ -1143,6 +1181,26 @@ extension Tests {
         check(press(down) && state.listSelection == tags[0] && press(down) && state.listSelection == tags[1] && press(up) && state.listSelection == tags[0],
               "search: down from the last project goes into the rows of In Chats")
         check(press(up) && inside.chosen == nil && state.listSelection == world.shop, "search: up from the first goes back to the projects")
+        // What the sidebar draws: a ground behind the row that Return opens, and behind no other. Its list draws no selection.
+        let sidebar = searchHost(SidebarList(state: state, selection: Binding(get: { state.listSelection }, set: { _ in })), CGSize(width: SidebarRoom.sidebar.ideal, height: 420))
+        func grounds() -> [Int] {
+            sidebar.view.layoutSubtreeIfNeeded()
+            guard let list = searchView(in: sidebar.view, NSOutlineView.self), let rep = list.bitmapImageRepForCachingDisplay(in: list.bounds) else { return [] }
+            list.cacheDisplay(in: list.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / list.bounds.width
+            return (0 ..< list.numberOfRows).filter { row in
+                let place = list.rect(ofRow: row)
+                return (rep.colorAt(x: Int((place.maxX - 20) * scale), y: Int((place.maxY - 4) * scale))?.alphaComponent ?? 0) > 0.05
+            }
+        }
+        var drawn: [[Int]] = []
+        for (code, rows) in [(nil, [0]), (down, [2]), (down, [3]), (up, [2]), (up, [0])] as [(UInt16?, [Int])] {
+            if let code { _ = press(code) }
+            _ = await searchUntil(5) { grounds() == rows }
+            drawn.append(grounds())
+        }
+        check(drawn == [[0], [2], [3], [2], [0]], "search: the row that Return opens is marked in the sidebar, the project or the chat, and no other: \(drawn)")
+        searchClose(sidebar.window)
         for _ in 0 ..< 9 { _ = press(down) }
         check(state.listSelection == tags[2], "search: down stops at the last")
 
@@ -1150,6 +1208,10 @@ extension Tests {
         state.search = "gatewayword"
         check(await searchUntil { inside.answer?.typed == "gatewayword" && inside.hits.count == 3 } && inside.chosen == inside.hits[0].id && state.listSelection == inside.hits[0].tag,
               "search: without such a project the first row is Return's")
+        let beside = searchHost(ProjectDetail(state: state), CGSize(width: 700, height: 500))
+        let page = await searchTexts(beside)
+        check(state.selected == nil && page.contains("Found in 3 Chats") && !page.contains("No Matching Projects"), "search: the page beside the list says that it was found: \(page)")
+        searchClose(beside.window)
         let hit = inside.hits[0]
         check(press(enter) && !terminals.chats.contains { $0.running }, "search: Return is taken")
         check(await searchUntil { terminals.shown?.conversation?.fromSearch == true }, "search: and opens the chat")
@@ -1171,7 +1233,7 @@ extension Tests {
         let steps = (0 ..< 5).map { SearchWorld.Line.tool(input: "ls \($0)", output: "x") }
         try world.claude(7, [.person("Mend it"), .model("First the midwayword.")] + steps + [.edit(world.shop + "/src/mend.ts"), .model("It is mended now.")], time: 1_797_300_000)
         state.reopen(Chat(id: SearchWorld.id(7), title: "Mend it", time: Date(timeIntervalSince1970: 1_797_300_000), harness: "claude"))
-        guard let mended = terminals.shown, mended !== chat, let rest = mended.conversation, await searchUntil({ rest.loaded && !rest.turns.isEmpty }) else {
+        guard let mended = terminals.shown, mended !== chat, let rest = mended.conversation, await searchUntil(60, { rest.loaded && !rest.turns.isEmpty }) else {
             return check(false, "search: a chat with work in it")
         }
         let said = ChatPiece.pieces(of: rest.turns, folder: world.shop)
@@ -1196,10 +1258,7 @@ extension Tests {
         state.reopen(Chat(id: SearchWorld.id(8), title: "Where", time: Date(timeIntervalSince1970: 1_797_200_000), harness: "claude"))
         guard let far = terminals.shown, far !== chat, let talk = far.conversation else { return check(false, "search: a long chat") }
         talk.look(for: "columnword", at: ChatSpot(block: "another name", at: 3, text: "The columnword is in here."))
-        let host = NSHostingView(rootView: ChatConversationView(state: state, chat: far, conversation: talk))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620), styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let (host, window) = searchHost(ChatConversationView(state: state, chat: far, conversation: talk), CGSize(width: 760, height: 620))
         enhancedAccessibility(true)
         /// How far the words are from the window's middle, as a part of its height.
         func off() -> CGFloat? {
@@ -1210,17 +1269,46 @@ extension Tests {
         try await pass(24)
         let middle = off()
         check(middle.map { abs($0) < 0.25 } == true, "search: the column shows the words in its middle: \(String(describing: middle))")
-        func find<Kind: NSView>(_ view: NSView, _ kind: Kind.Type) -> Kind? { (view as? Kind) ?? view.subviews.lazy.compactMap { find($0, kind) }.first }
-        guard let column = find(host, ChatScrollWatch.Finder.self)?.enclosingScrollView else { return check(false, "search: the column is there") }
+        guard let column = searchView(in: host, ChatScrollWatch.Finder.self)?.enclosingScrollView else { return check(false, "search: the column is there") }
         let place = column.contentView.bounds.minY
         column.contentView.scroll(to: NSPoint(x: 0, y: place + 400))
         column.reflectScrolledClipView(column.contentView)
         try await pass(8)
         check(abs(column.contentView.bounds.minY - place - 400) <= 1, "search: and goes where the person scrolls it: \(column.contentView.bounds.minY - place)")
         enhancedAccessibility(false)
-        window.contentView = nil
-        window.close()
+        let writes = "Claude Code starts when you send a message", gone = "The folder is gone"
+        let under = await searchTexts((host, window)) { texts in
+            // To the end of the column, which is longer once what is there has been laid out.
+            let end = ChatScrollEnd(column)
+            if !texts.contains(writes), end.gap > 1 {
+                column.contentView.scroll(to: NSPoint(x: 0, y: end.length - end.room))
+                column.reflectScrolledClipView(column.contentView)
+            }
+            return texts.contains(writes)
+        }
+        let composer = "Message to Claude Code", field = under.contains(composer)
+        check(under.contains(writes) && !under.contains(gone) && field, "search: under it one can write, and is told that nothing runs yet: \(field), \(under.suffix(12)), \(ChatScrollEnd(column).gap)")
+        searchClose(window)
         terminals.close(far)
+
+        // A chat of a folder that is not there any more: it can be read, and says why it can't go on.
+        try fm.removeItem(atPath: old)
+        state.reload()
+        await state.settled()
+        check(await searchUntil { !state.available(old) }, "search: a project whose folder went")
+        state.search = "leftoverword"
+        check(await searchUntil { inside.answer?.typed == "leftoverword" && inside.hits.count == 1 } && inside.found == "Found in 1 Chat", "search: its chat is still found")
+        if let left = inside.hits.first { state.open(found: left) }
+        check(await searchUntil { terminals.shown?.folder == old && terminals.shown?.conversation?.loaded == true }, "search: and opens")
+        guard let kept = terminals.shown, let read = kept.conversation else { return check(false, "search: a chat without its folder") }
+        let last = searchHost(ChatConversationView(state: state, chat: kept, conversation: read), CGSize(width: 760, height: 620))
+        let told = await searchTexts(last) { $0.contains(gone) }
+        check(told.contains(gone) && told.contains { $0.contains("The leftoverword.") } && !told.contains(writes) && !told.contains(composer) && told.contains("Look Again"),
+              "search: it is there to be read, and in the composer's place stands that the folder is gone: \(told)")
+        searchClose(last.window)
+        terminals.close(kept)
+        state.search = "gatewayword"
+        check(await searchUntil { inside.answer?.typed == "gatewayword" && inside.hits.count == 3 }, "search: the rows from before")
         terminals.show(chat)
 
         // A chat that is gone.

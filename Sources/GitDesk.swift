@@ -24,6 +24,9 @@ import AppKit
     }
     /// Asked when it is needed, not with every look at a menu.
     var changes: @MainActor () -> [DiffModel]? = { nil }
+    /// What the chat's turns changed without its harness saying so, with whole paths: a command did, or the person while the
+    /// turn ran. Undo's pictures know of it.
+    var commanded: @MainActor () async -> Set<String> = { [] }
     /// The fence of Keep to This Folder, for a chat that is kept. Nil runs git as `GitDesk.work` does. Asked for with each
     /// step, not with every look at a menu.
     var fence: @MainActor () -> GitWork.Fence? = { nil }
@@ -151,6 +154,8 @@ struct GitOffer: Equatable, Sendable {
     /// The chat whose sheet is open.
     @ObservationIgnored private var shown: GitChat?
     @ObservationIgnored private var looking: Set<String> = []
+    /// Folders that were asked for while they were being looked at.
+    @ObservationIgnored private var again: Set<String> = []
     /// Whether a folder is in a repository, as it was when it was last looked at. The card of every turn asks.
     @ObservationIgnored private var repositories: [String: Bool] = [:]
 
@@ -230,20 +235,26 @@ struct GitOffer: Equatable, Sendable {
 
     // MARK: What the menus say
 
-    /// Looks at a chat's folder for the menus. Call it when a turn ends, when the window comes to the front, when a menu is
-    /// about to open, and after each of the three steps. It asks git nothing that could start a program of the repository's.
+    /// Looks at a chat's folder for the menus. Call it when a turn ends, when the chat is shown, when the app comes to the
+    /// front, and after each of the three steps. It asks git nothing that could start a program of the repository's.
     func look(_ chat: GitChat) async {
         let folder = chat.folder
         guard !chat.loose else { return }
-        // One look at a time for a folder: a big repository may take a second.
-        guard looking.insert(folder).inserted else { return }
+        // One look at a time for a folder: a big repository may take a second. Asked meanwhile, it looks once more after it.
+        guard looking.insert(folder).inserted else {
+            again.insert(folder)
+            return
+        }
         defer { looking.remove(folder) }
-        repositories[folder] = Git.repository(folder) != nil
-        let listed = chat.listed(folder), working = chat.working
         // A menu is no reason to keep git at it for minutes. Without an answer the items are offered, and the click looks.
         var work = work
         work.patience = .seconds(20)
-        glances[folder] = await work.glance(folder, listed: listed) { await working($0) }
+        let working = chat.working
+        repeat {
+            again.remove(folder)
+            repositories[folder] = Git.repository(folder) != nil
+            glances[folder] = await work.glance(folder, listed: chat.listed(folder)) { await working($0) }
+        } while again.contains(folder)
     }
     /// What can be done in a chat's folder. Nil outside a git repository, where none of the three is shown.
     func offer(_ chat: GitChat) -> GitOffer? {

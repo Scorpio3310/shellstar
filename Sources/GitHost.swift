@@ -26,6 +26,13 @@ extension PickerState {
         git.reveal = { NSWorkspace.shared.activateFileViewerSelecting($0) }
         if let conversation {
             git.note = { [weak conversation] in conversation?.note($0) }
+            let folder = chat.folder
+            git.commanded = { [weak conversation] in
+                guard let conversation else { return [] }
+                // What the harness said it changed is in `changes`, unless the person has taken it back since.
+                let said = Set(conversation.chatDiff.flatMap { [$0.path, $0.oldPath].compactMap(\.self) }.map { ChatChanges.placed($0, folder: folder) })
+                return Set(await conversation.undo.changed().map { ChatChanges.placed(folder + "/" + $0, folder: folder) }).subtracting(said)
+            }
             // What was never copied, and a chat whose turns were not, nobody can tell of: then nothing is said.
             git.changedSince = { [weak conversation] paths in
                 guard !paths.isEmpty, case .success(let still)? = await conversation?.undo.compare(paths) else { return [] }
@@ -45,7 +52,7 @@ extension PickerState {
         }
         git.forget = { [weak self] folder in
             guard let self, let project = projects.first(where: { $0.path == folder }) else { return }
-            edit(project, remove: true)
+            edit(project, remove: true, trashed: true)
         }
         return git
     }
@@ -89,6 +96,7 @@ extension PickerState {
 
     /// What the menu bar's Chat menu says of the chat shown. Nil for every other command, and where there is nothing to say.
     func reason(_ command: Command) -> String? {
+        if command == .keepTask { return keepsNewest?.reason }
         guard [.commit, .mergeBack, .removeWorktree].contains(command), let chat = terminals.shown, let offer = git.offer(gitChat(chat)) else { return nil }
         let reason = switch command {
         case .commit: offer.commit

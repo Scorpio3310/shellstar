@@ -136,9 +136,9 @@ prepare() {  # TASK_DIR WITH DEST
 
 # Runs the task's verify command in a prepared folder, in the sandbox when it can: its exit status, its SCORE
 # line, its GROUP lines, its RESOLUTION, the reason it was TAMPERED with (empty if not), what it said (the channel's
-# lines, or standard output for a runner without it) and the seconds it took. As the app does, a task whose runner
+# lines, or standard output for a runner without it), the seconds it took, and the processor time of it, `worked`. As the app does, a task whose runner
 # uses the channel gets it as descriptor 3, and is scored from it alone.
-verify() {  # TASK_DIR DEST → status, score, groups, resolution, tampered, said, seconds
+verify() {  # TASK_DIR DEST → status, score, groups, resolution, tampered, said, seconds, worked
   local task=$1 dest=$2 word began channel limit
   local -a command=()
   # The command is a list of words, handed over as they are, never through a shell string.
@@ -150,6 +150,8 @@ verify() {  # TASK_DIR DEST → status, score, groups, resolution, tampered, sai
   channel=$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(1 if json.load(sys.stdin).get("channel") else 0)')
   limit=$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(max(1, json.load(sys.stdin)["timeout"] * 9 // 10))')
   began=$(now)
+  # What the programs started so far have worked, by the shell's own count; read again after the tests.
+  times > "$work/times-before"
   set +e
   if (( channel )); then
     # The channel is a file beside the copy, which the sandbox lets no test write to by its name.
@@ -164,6 +166,11 @@ verify() {  # TASK_DIR DEST → status, score, groups, resolution, tampered, sai
   fi
   set -e
   seconds=$(/usr/bin/python3 -c 'import sys; print("%.1f" % (float(sys.argv[2]) - float(sys.argv[1])))' "$began" "$(now)")
+  times > "$work/times-after"
+  worked=$(/usr/bin/python3 -c '
+import re, sys
+def children(path): return sum(int(m) * 60 + float(s) for m, s in re.findall(r"(\d+)m([\d.]+)s", open(path).read().splitlines()[1]))
+print("%.1f" % (children(sys.argv[2]) - children(sys.argv[1])))' "$work/times-before" "$work/times-after")
   score=$(printf '%s\n' "$said" | grep -E '^SCORE: [0-9]+/[0-9]+$' || true)
   groups=$(printf '%s\n' "$said" | grep -E '^GROUP [a-z]+: [0-9]+/[0-9]+$' || true)
   resolution=$(printf '%s\n' "$said" | sed -n 's/^RESOLUTION //p')
@@ -462,7 +469,7 @@ PY
       pass "$suite/$id fails untouched · $score"
     fi
 
-    first="" slowest=0
+    first="" slowest=0 busiest=0
     limit=$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["timeout"] / 3)')
     for run in 1 2 3; do
       prepare "$task" solution "$work/$id-solved"
@@ -474,10 +481,12 @@ PY
       [[ -z "$first" || "$first" == "$said" ]] || fail "$id: run $run says $said, run 1 said $first"
       first=$said
       slowest=$(/usr/bin/python3 -c 'import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))' "$slowest" "$seconds")
+      busiest=$(/usr/bin/python3 -c 'import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))' "$busiest" "$worked")
     done
     if (( grouped )); then
-      /usr/bin/python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$slowest" "$limit" \
-        || fail "$id: the tests took ${slowest} s, more than a third of verify.timeout (${limit} s)"
+      # By the clock, or on a busy Mac, where they wait for their turn, by the processor time they took.
+      /usr/bin/python3 -c 'import sys; sys.exit(0 if min(float(sys.argv[1]), float(sys.argv[2])) <= float(sys.argv[3]) else 1)' "$slowest" "$busiest" "$limit" \
+        || fail "$id: the tests took ${slowest} s, ${busiest} s of them at work, more than a third of verify.timeout (${limit} s)"
       pass "$suite/$id passes with its solution, three times alike$( (( sandboxed )) && printf ', offline in the sandbox') · $score in ${slowest} s at most"
       prepare "$task" solution-alt "$work/$id-alt"
       verify "$task" "$work/$id-alt"

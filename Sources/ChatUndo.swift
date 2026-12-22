@@ -37,7 +37,7 @@ final class ChatUndo {
 
     @ObservationIgnored private let keeper: UndoKeeper
     @ObservationIgnored private let chat = UUID().uuidString
-    @ObservationIgnored private lazy var store = keeper.store(folder)
+    @ObservationIgnored private(set) lazy var store = keeper.store(folder)
     /// The message whose turn has not ended, since when, when it had gone, and whether its turn has begun.
     @ObservationIgnored private var going: (ticket: UndoTicket, at: Date, sent: Date?, began: Bool)?
     /// The messages that wait for that one to go, so that none overtakes it.
@@ -48,7 +48,7 @@ final class ChatUndo {
     /// A turn that no message began.
     @ObservationIgnored private var unasked: (ticket: UndoTicket, at: Date)?
     /// The answers for the turns that ended while the chat is open, and who waits for the ones to come.
-    @ObservationIgnored private var answers: [String: Answer] = [:]
+    private var answers: [String: Answer] = [:]
     @ObservationIgnored private var waiters: [String: [CheckedContinuation<Answer, Never>]] = [:]
     @ObservationIgnored private var ending = Set<String>()
     /// The turns of the chat as it last showed them, by which the kept ones are found.
@@ -258,10 +258,26 @@ final class ChatUndo {
         if let turn = turns[id] { return .success(turn) }
         return answers[id] ?? .failure(.gone)
     }
+    /// It has ended in this run of the app, and its pictures are the same.
+    func unchanged(_ id: String) -> Bool { if case .success(nil)? = answers[id] { true } else { false } }
     /// Every file the turn changed, however many.
     func files(of id: String) async -> Result<[UndoFile], UndoReason> {
         guard let turn = turns[id] else { return .failure(.gone) }
         return await store.files(of: turn.id)
+    }
+    /// Every file of the project that the chat's turns changed and nobody has put back, by its path in the project: also
+    /// what a command changed, of which the harness says nothing. Not of a turn while another chat worked in the folder:
+    /// that could be the other one's.
+    func changed() async -> Set<String> {
+        var found: Set<String> = []
+        for turn in kept where turn.others.isEmpty {
+            var files = turn.files
+            // A turn keeps the names of the first few hundred by itself.
+            if turn.count > files.count, case .success(let all) = await store.files(of: turn.id) { files = all }
+            let back = Set(turn.undone?.files ?? [])
+            for file in files where !back.contains(file.path) && turn.prefix.map(file.path.below) != false { found.insert(turn.shown(file.path)) }
+        }
+        return found
     }
     /// One more picture for a turn that has ended, once what ran after it is done: what that wrote belongs to the turn.
     /// Ask before the chat's next message goes.
@@ -454,7 +470,9 @@ final class ChatUndo {
                 return count(line.dropFirst(start.count).dropLast(end.count))
             }
             let note: String
-            if let number = files("(I undid your changes to ", [". It is as it was before that message.)", ". They are as they were before that message.)"]) {
+            if EndedServers.tells(line) {
+                note = "\(harness) was told that its servers ended"
+            } else if let number = files("(I undid your changes to ", [". It is as it was before that message.)", ". They are as they were before that message.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") undone"
             } else if let number = files("(I put your changes to ", [" back.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") redone"
@@ -564,7 +582,7 @@ struct ChatTurnChanges: Equatable {
         var hidden = max(0, turn.count - turn.files.count)
         // A turn that changed nothing but what is never copied has a card too, without Undo.
         if rows.isEmpty { rows = turn.aside.map { Row(path: $0.shown) } }
-        foot = [files.isEmpty ? "By commands it ran." : nil, Self.aside(turn.aside)].compactMap { $0 }.joined(separator: " ")
+        foot = [files.isEmpty ? turn.others.isEmpty ? "By a command it ran, or by you meanwhile." : "By a command it ran, or by others meanwhile." : nil, Self.aside(turn.aside)].compactMap { $0 }.joined(separator: " ")
         if foot == "" { foot = nil }
 
         if let undone = turn.undone {
@@ -595,7 +613,7 @@ struct ChatTurnChanges: Equatable {
     static func aside(_ aside: [UndoAside]) -> String? {
         func some(_ names: [String]) -> String { ChatRevert.list(names.prefix(3) + (names.count > 3 ? ["\(names.count - 3) more"] : [])) }
         let files = aside.filter { $0.why != .repository }.map(\.shown), inside = aside.filter { $0.why == .repository }.map(\.shown)
-        let said = [files.isEmpty ? nil : "Never copied, so not undone: " + some(files) + (inside.isEmpty ? "" : "."),
+        let said = [files.isEmpty ? nil : "Never copied, so not undone: " + some(files) + ".",
                     inside.isEmpty ? nil : "Changes in " + some(inside) + (inside.count == 1 ? ", a repository of its own, are not undone." : ", repositories of their own, are not undone.")]
         return said.contains { $0 != nil } ? said.compactMap { $0 }.joined(separator: " ") : nil
     }

@@ -470,7 +470,7 @@ extension Tests {
         check(back?.help == "Show the chat beside the browser (⇧⌥⌘B)" && back?.press() == true && hub.expanded.isEmpty,
               "Then it is Show Chat Beside Browser, which gives the terminal its share back")
 
-        // The window's toolbar keeps the Browser button, and no longer has Expand Browser beside it.
+        // The window's bar has one button for the pane, which says that the browser is there. Expand Browser is over the page.
         state.terminals.add(chat)
         state.show(chat)
         state.browsers.shown.insert(chat.id)
@@ -484,8 +484,10 @@ extension Tests {
         launcher.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
         let items = (launcher.toolbar?.items ?? []).map { [$0.label, $0.paletteLabel, $0.itemIdentifier.rawValue].joined(separator: " ") }
-        check(state.browserShown && items.contains { $0.contains("Browser") } && !items.contains { $0.contains("Expand") || $0.contains("Beside") },
-              "With the browser shown, the window's toolbar has the Browser button and not Expand Browser: \(items)")
+        let sides = elements(launcher).filter { $0.text == SidePane.title && ["AXButton", "AXCheckBox"].contains($0.role) }
+        check(state.browserShown && sides.count == 1 && sides[0].value == "Browser" && items.last?.contains(SidePane.title) == true
+              && !items.contains { $0.contains("Expand") || $0.contains("Beside") || $0.contains("Browser") },
+              "With the browser shown, the bar ends with the side pane's one button, which says Browser, and has neither a Browser button nor Expand Browser: \(sides.map(\.value)), \(items)")
     }
 
     // MARK: Pictures
@@ -633,7 +635,7 @@ extension Tests {
             }
             NSGraphicsContext.restoreGraphicsState()
             let data = rep.representation(using: .png, properties: [:])!
-            precondition(data.count > 9000, "Blank preview")
+            if data.count <= 9000 { check(false, "The picture " + name + " is not blank: \(data.count) bytes") }
             try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
         }
 

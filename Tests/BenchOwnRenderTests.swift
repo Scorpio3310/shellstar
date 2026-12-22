@@ -60,6 +60,10 @@ extension Tests {
         try draw("new-sheet-not-kept", width: nil, sheet(phase: .refused(offline)))
         try draw("new-not-kept-output", card(.refused(offline)))
         try draw("new-tasks-empty", list(.init(), height: 90))
+        // The menu where it stands, under a reply.
+        let chat = OpenChat.still(folder: "/p/coffee-store", model: large, phase: .running), talk = ChatSessionController(harness: "claude", folder: "/p/coffee-store", model: large) { _ in FakeChatEngine() }
+        talk.load(ChatHistory(turns: [ChatTurn(id: "t", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Fix it")))], stop: .endTurn, began: Date(timeIntervalSince1970: 1_797_863_520), ended: Date(timeIntervalSince1970: 1_797_863_561))]))
+        try draw("new-footer", ChatReplyFooter(conversation: talk, turn: "t", words: "Done.", shown: true, more: ChatKeepMenu(state: state, chat: chat, conversation: talk, turn: "t")))
         // In the window: My Tasks chosen, a result of four tasks, and one tried again.
         let archive = BenchArchive(folder: fm.temporaryDirectory.appendingPathComponent("own-render-" + UUID().uuidString)), core = benchSample()
         let coordinator = BenchCoordinator(runner: BenchRunner(engine: inertEngine), archive: archive)

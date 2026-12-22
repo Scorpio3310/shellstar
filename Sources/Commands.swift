@@ -10,10 +10,12 @@ enum Command: Int, CaseIterable {
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
     case updateHarness, launchOptions, worktreeChat
     case newTab, reopenTab, previousTab, nextTab
-    case chatView, nextNeeding, runCheck
+    case chatView, nextNeeding, runCheck, keepTask
     case findNext, findPrevious
     case looseChat, goOn
     case commit, mergeBack, removeWorktree
+    case changeRuns
+    case runLater, sendLater
 
     var title: String {
         switch self {
@@ -23,6 +25,7 @@ enum Command: Int, CaseIterable {
         case .openFolder: "Open Folder…"
         case .terminal: "Open Terminal Menu"
         case .changeModel: "Change Model…"
+        case .changeRuns: "Harness, Model and Engine…"
         case .load: "Load Model"
         case .editor: "Open in Editor"
         case .pin: "Pin"
@@ -53,11 +56,14 @@ enum Command: Int, CaseIterable {
         case .chatView: "Show in Chat View"
         case .nextNeeding: "Next Chat Needing You"
         case .runCheck: "Run Check"
+        case .keepTask: OwnTurn.title
         case .looseChat: "New Chat Without a Project"
         case .goOn: GoOnButton.title
         case .commit: "Commit…"
         case .mergeBack: "Merge Back…"
         case .removeWorktree: "Remove Worktree…"
+        case .runLater: "Run Later…"
+        case .sendLater: "Run Later"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -70,6 +76,8 @@ enum Command: Int, CaseIterable {
         case .resume: ("o", [.command, .shift])
         case .openFolder: ("o", .command)
         case .changeModel: ("k", .command)
+        // The panel under a project's field. Tab leads there only with macOS's Keyboard Navigation on.
+        case .changeRuns: ("k", [.command, .option])
         case .load: ("l", .command)
         case .pin: ("d", .command)
         case .find: ("f", .command)
@@ -99,14 +107,16 @@ enum Command: Int, CaseIterable {
         case .chatView: ("j", .command)
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
+        // Beside the Return that sends it.
+        case .sendLater: ("\r", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree, .runCheck: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .runLater: nil
         }
     }
 }
 
 /// The View menu's Show Browser and Hide Browser, for the chat that is shown. The item asks the window's state
-/// itself, by the same rules as the toolbar's Browser button.
+/// itself, by the same rules as the side pane's button.
 @MainActor final class BrowserMenu: NSObject, NSMenuItemValidation {
     static let shortcut = (key: "b", modifiers: NSEvent.ModifierFlags([.command, .option]))
     private let state: @MainActor () -> PickerState?
@@ -128,7 +138,7 @@ enum Command: Int, CaseIterable {
 }
 
 /// The View menu's Show Network and Hide Network, for the chat that is shown: its connections in the pane beside the
-/// terminal, as the toolbar's Network button shows them.
+/// terminal, as the side pane's Network page shows them.
 @MainActor final class NetworkMenu: NSObject, NSMenuItemValidation {
     private let state: @MainActor () -> PickerState?
     init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
@@ -273,6 +283,8 @@ enum MainMenu {
         opening.representedObject = recents
         add(.terminal, to: file)
         file.addItem(.separator())
+        // The list of tasks for the night. A new chat's Send button and the Chat menu put one on it.
+        add(.runLater, to: file)
         // For the chat that is shown, with a checkmark while it is on.
         add(.keepAwake, to: file)
         file.addItem(.separator())
@@ -344,7 +356,7 @@ enum MainMenu {
         add(.reload, to: view)
 
         let project = menu("Project")
-        add(.changeModel, .load, .launchOptions, to: project)
+        add(.changeRuns, .changeModel, .load, .launchOptions, to: project)
         project.addItem(.separator())
         // Named after the shown project's harness.
         add(.updateHarness, to: project)
@@ -355,9 +367,11 @@ enum MainMenu {
 
         // What comes of the chat that is shown: its changes into the project, and a chat without a project into one.
         let chat = menu("Chat")
+        add(.sendLater, to: chat)
+        chat.addItem(.separator())
         add(.commit, .mergeBack, .removeWorktree, to: chat)
         chat.addItem(.separator())
-        add(.runCheck, to: chat)
+        add(.runCheck, .keepTask, to: chat)
         chat.addItem(.separator())
         add(.goOn, to: chat)
 

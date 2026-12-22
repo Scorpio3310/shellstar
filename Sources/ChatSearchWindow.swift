@@ -99,3 +99,30 @@ struct ChatRestingLine: View {
             .font(.callout).foregroundStyle(ChatInk.secondary)
     }
 }
+
+/// In the composer's place while the chat's folder is not there.
+struct ChatFolderGone: View {
+    let folder: String
+    let look: () -> Void
+
+    var body: some View {
+        ChatBanner(symbol: "externaldrive.badge.exclamationmark", title: "The folder is gone",
+                   text: "You can read this chat. To go on with it, put the folder back: \(shortened(folder))", actions: { Button("Look Again", action: look) })
+    }
+}
+
+/// Beside the list, when the words are in no project's name but were said in chats.
+struct ChatSearchBeside: View {
+    let found: String
+    let clear: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(found, systemImage: "text.bubble")
+        } description: {
+            Text("Choose one in the sidebar, or press Return.")
+        } actions: {
+            Button("Clear Search", action: clear)
+        }
+    }
+}

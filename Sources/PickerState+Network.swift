@@ -18,11 +18,29 @@ struct BlockRequest: Equatable {
     let known: Bool
     /// It waits for an answer of the person's.
     let asks: Bool
+    /// The ports of the servers that end with its programs.
+    var servers: [Int] = []
 
     var title: String { known ? "Block the internet when the reply ends?" : "Block the internet for this chat now?" }
-    var words: String {
+    var words: String { reply + EndedServers.ends(servers) }
+    private var reply: String {
         known ? "\(harness) is " + (asks ? "waiting for your answer" : "still replying") + ". Blocking now stops the reply, and what it has written so far may be lost. If you wait, the chat stays open until the reply has ended."
             : "\(harness) does not say when it is replying. If it is, blocking stops the reply, and what it has written so far may be lost."
+    }
+}
+
+/// The question whether Block Internet was on in a chat that an older version left. That version kept no word of it.
+struct OlderRequest: Equatable {
+    enum Subject: Equatable {
+        case row(UUID)
+        /// A conversation from a list, by its harness and its id, and its folder.
+        case session(String, String, String)
+    }
+    let subject: Subject
+    let harness: String
+    var words: String {
+        "An earlier version of \(appName) ran this \(harness) chat, and did not keep whether Block Internet was on. "
+            + "If you are not sure, choose Block: you can turn it off in the chat at any time."
     }
 }
 
@@ -58,7 +76,8 @@ extension PickerState {
         }
         let replies = chat.replying || chat.mayReply
         if replies, switches.blocked, !network.switches(of: id).blocked, network.waiting[id]?.switches.blocked != true {
-            blockRequest = BlockRequest(chat: id, switches: switches, harness: chat.harness.name, known: chat.replying, asks: SidebarMood.of(chat) == .waiting)
+            blockRequest = BlockRequest(chat: id, switches: switches, harness: chat.harness.name, known: chat.replying, asks: SidebarMood.of(chat) == .waiting,
+                                        servers: EndedServers.ports(of: chat))
             return
         }
         if replies || switchStarts[id] != nil { return switchLater(chat, switches) }
@@ -84,16 +103,26 @@ extension PickerState {
         }
         networkRestarts[chat.id] = nil
         switchWatches.removeValue(forKey: chat.id)?.cancel()
+        let servers = EndedServers.ports(of: chat), mark = chat.network?.mark
         shutting[chat.id]?.cancel()
         shutting[chat.id] = Task { [weak self, weak chat] in
             guard let self, let chat else { return }
             // What a move starts takes the switch too, but for a program that began in the moment before.
             while chat.moving != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
             // The Chat view ends its program first by itself, and says on its card why another can't start.
-            if chat.conversation != nil { return await chat.restartChat(keepsQueue: keepsQueue) }
+            if let conversation = chat.conversation {
+                if !servers.isEmpty {
+                    conversation.endedServers = (servers, what)
+                    conversation.note(EndedServers.ended(servers) + "\(chat.harness.name) is told with your next message.")
+                }
+                await chat.restartChat(keepsQueue: keepsQueue)
+                // What left it for the background has the internet for as long as it runs.
+                if let mark { await ProcessTree.end(ProcessTree.Targets(leftovers: ProcessTree.strays(mark))) }
+                return
+            }
             await self.terminals.halt(chat)
             guard !Task.isCancelled, self.terminals.chats.contains(where: { $0 === chat }) else { return }
-            await self.goOn(chat, what)
+            await self.goOn(chat, what, servers)
         }
     }
     /// Which of the two these switch on for a chat whose programs run without. Nil for neither.
@@ -101,8 +130,8 @@ extension PickerState {
         let runs = network.switches(of: id)
         return switches.blocked && !runs.blocked ? "Block Internet" : switches.quiet && !runs.quiet ? NetworkWords.skip : nil
     }
-    private func goOn(_ chat: OpenChat, _ what: String) async {
-        let name = harness(chat.tool).name, stopped = "\(what) is on, so \(name) was stopped here. "
+    private func goOn(_ chat: OpenChat, _ what: String, _ servers: [Int]) async {
+        let name = harness(chat.tool).name, stopped = "\(what) is on, so \(name) was stopped here. " + EndedServers.ended(servers)
         guard chatPlace == .window else {
             notice = stopped + "New chats open in Terminal: choose This Window for chats in Settings › Chats to go on with it."
             return
@@ -138,6 +167,9 @@ extension PickerState {
         if chat.over, chat.began == run, screen == .projects {
             networkRestarts[chat.id] = nil
             notice = stopped + notice
+        } else if !servers.isEmpty, notice.isEmpty {
+            // In its terminal the app can't tell the agent itself.
+            notice = "\(what) is on. " + EndedServers.ended(servers) + "Ask \(name) to start \(servers.count == 1 ? "it" : "them") again if you need \(servers.count == 1 ? "it" : "them")."
         }
         if chat.aside { goBack(to: place) }
     }
@@ -395,6 +427,12 @@ extension PickerState {
             guard !own.isEmpty else {
                 // All that was noted of it was that it is kept to its folder, and the person switched that off.
                 if chat.fenceChoice?.on == false, record.of.removeValue(forKey: key) != nil { changed = true }
+                // It ran with this version, so it is none of the older one's that the person is asked about.
+                if olderSince != nil, record.of[key] == nil, network.told.contains(chat.id), !network.revived.contains(chat.id) {
+                    record.of[key] = ChatSwitches(harness: chat.tool, session: session, folder: chat.folder, own: own,
+                                                  time: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
+                    changed = true
+                }
                 continue
             }
             guard record.of[key]?.own != own else { continue }
@@ -413,7 +451,9 @@ extension PickerState {
     /// Lists chats again, from the app's last run or a conversation from a list, each with the switches it had: its row's,
     /// else its conversation's. `ran`: the harnesses and folders whose newest chat ran with Block Internet, for rows that an
     /// earlier version kept, which say nothing of it.
-    func revive(_ kept: [KeptChat], ran: Set<String> = []) {
+    /// `older`: they are from such a version, and the person had used Block Internet: those of which nothing tells are asked
+    /// about before their programs start.
+    func revive(_ kept: [KeptChat], ran: Set<String> = [], older: Bool = false) {
         let whole = switchRecord().whole
         var guessed = false
         terminals.restore(kept) { chat, item in
@@ -426,23 +466,93 @@ extension PickerState {
             }
             if own.blocked == nil, ran.contains(ChatSwitches.key(item.harness, item.folder)) { own.blocked = true }
             network.revive(chat.id, own)
+            if own.blocked == nil, older || item.older == true || item.session.map({ olderChat(item.harness, $0) }) == true { network.older.insert(chat.id) }
             keep(chat, own)
         }
         if guessed { notice = Self.unreadSwitches }
     }
     static let unreadSwitches = "The record of which chats have Block Internet could not be read, so earlier chats start with it on. "
-        + "Turn it off in a chat’s network menu."
+        + "Turn it off on a chat’s Network page."
     static let unsaidSwitches = "Chats from the version before don’t say whether they had Block Internet. "
-        + "If one had it, turn it on again in its network menu before you go on with it."
+        + "If one had it, turn it on again on its Network page before you go on with it."
     /// What the network history knows of rows that an earlier version kept: the harnesses and folders, by
-    /// `ChatSwitches.key`, whose newest run had Block Internet, and whether there is one it knows nothing of.
-    nonisolated static func ran(_ kept: [KeptChat], _ history: NetworkHistory?) -> (blocked: Set<String>, unknown: Bool) {
-        var blocked = Set<String>(), unknown = false
-        for item in kept where item.blocked == nil {
-            let newest = history?.chats(from: .distantPast, to: .distantFuture, harness: item.harness, project: item.folder).max { $0.started < $1.started }
-            if newest?.blocked == true { blocked.insert(ChatSwitches.key(item.harness, item.folder)) }
-            unknown = unknown || newest == nil
+    /// `ChatSwitches.key`, whose chats all had Block Internet, as many of the newest as have rows; whether the person ever used
+    /// it (`always`: it is on for new chats); and whether nothing tells either, as no history was kept.
+    nonisolated static func ran(_ kept: [KeptChat], _ history: NetworkHistory?, always: Bool = false) -> (blocked: Set<String>, used: Bool, untold: Bool) {
+        let unsaid = kept.filter { $0.blocked == nil }, used = always || history?.everBlocked() == true
+        guard let history else { return ([], used, !used && !unsaid.isEmpty) }
+        guard used else { return ([], false, false) }
+        var blocked = Set<String>()
+        for rows in Dictionary(grouping: unsaid, by: { ChatSwitches.key($0.harness, $0.folder) }) {
+            guard let row = rows.value.first else { continue }
+            let newest = history.blocked(harness: row.harness, project: row.folder, newest: rows.value.count)
+            if newest.count == rows.value.count, newest.allSatisfy({ $0 }) { blocked.insert(rows.key) }
         }
-        return (blocked, unknown)
+        return (blocked, true, false)
+    }
+
+    // MARK: Chats that an older version left
+
+    /// Whether the person is asked about a conversation before it goes on: an older version ran it last, they had used Block
+    /// Internet with that one, and the record says nothing of it. One that can't be found in the lists may be such a one.
+    func olderChat(_ tool: String, _ session: String) -> Bool {
+        guard let olderSince, switchRecord().of[ChatSwitches.key(tool, session)] == nil else { return false }
+        let time = chats.first { $0.harness == tool && $0.id == session }?.time ?? viewChatRecord().first { $0.harness == tool && $0.session == session }?.time
+        return time.map { $0 < olderSince } ?? true
+    }
+    /// Whose Block Internet a start needs to know of the person first. Nil when it is known, or the chat is this run's own.
+    func olderSubject(_ mode: String, _ session: String?, _ tool: String, replacing: OpenChat?) -> OlderRequest.Subject? {
+        if let replacing, session == nil || session == replacing.conversationID { return network.older.contains(replacing.id) ? .row(replacing.id) : nil }
+        guard mode != ChatMode.new.rawValue, olderSince != nil else { return nil }
+        if let session { return olderChat(tool, session) ? .session(tool, session, path) : nil }
+        // The harness's own way to continue takes the folder's newest.
+        guard mode == ChatMode.continue.rawValue, let newest = chats.filter({ $0.harness == tool }).max(by: { $0.time < $1.time }) else { return nil }
+        return olderChat(tool, newest.id) ? .session(tool, newest.id, path) : nil
+    }
+    func askOlder(_ subject: OlderRequest.Subject, harness: String, then: @escaping @MainActor () -> Void) {
+        // One question at a time. The one that is open keeps its answer.
+        guard olderRequest == nil else { return }
+        if screen != .projects { show(.projects) }
+        olderRequest = OlderRequest(subject: subject, harness: harness)
+        olderAnswer = { answered in if answered { then() } }
+    }
+    /// The answer is the chat's own from now on, on or off, and is never asked for again. The question may have been taken down
+    /// a moment before it arrives.
+    func confirmOlder(_ request: OlderRequest, blocked: Bool) {
+        guard olderRequest == nil || olderRequest == request, let go = olderAnswer else { return }
+        (olderRequest, olderAnswer) = (nil, nil)
+        switch request.subject {
+        case .row(let id):
+            var own = network.own[id] ?? OwnSwitches()
+            own.blocked = blocked
+            network.older.remove(id)
+            network.revive(id, own)
+            noteSwitches()
+            Task { await remember() }
+        case .session(let tool, let session, let folder):
+            var record = switchRecord()
+            let entry = ChatSwitches(harness: tool, session: session, folder: folder, own: OwnSwitches(blocked: blocked),
+                                     time: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
+            record.of[entry.key] = entry
+            switchesRead = record
+            let list = Array(record.of.values)
+            enqueue { [self] in do { try await save { try $0.record(chatSwitches: list) } } catch { notice = "The answer could not be saved, so \(appName) will ask again. " + error.localizedDescription } }
+        }
+        go(true)
+    }
+    func cancelOlder() {
+        let go = olderAnswer
+        (olderRequest, olderAnswer) = (nil, nil)
+        go?(false)
+    }
+    /// Asks about a chat in the Chat view before its next message, and returns once the person has said it. Cancelled, the
+    /// message goes nowhere until it is sent again: a chat that starts all the same is blocked (`NetworkHub.next`).
+    func settleOlder(_ chat: OpenChat) async {
+        guard network.older.contains(chat.id), terminals.chats.contains(where: { $0 === chat }) else { return }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            guard olderRequest == nil else { return done.resume() }
+            askOlder(.row(chat.id), harness: chat.harness.name) {}
+            olderAnswer = { _ in done.resume() }
+        }
     }
 }

@@ -18,12 +18,14 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 
 - **The Chat view** for every harness but OpenClaw. New chats begin there, unless you choose the terminal in **Settings › Chats › Open New Chats In** or hold ⌥ as you start one.
 - **A project's page you write on.** The field for your next task is the first thing on it, with harness, model and engine in it.
+- **A bar that says which chat this is** and where it works, and **Prompts Leave This Mac** or **Internet Blocked** while it is so.
 - **Keep to This Folder.** A project's chats change files only there and can't read your keys or your other projects. Then you can let them work without asking.
 - **Undo a turn.** One click puts back the files a turn changed, also the ones its commands changed.
 - **Check After Each Turn.** Your own command, such as `npm test`, says after each turn whether the project still works, and a failure can go back to the chat by itself.
+- **Benchmark your own work.** Keep a turn as a task, and the benchmark says which harness and model solve it on your Mac.
 - **Harness updates that don't break your chats.** When the Chat view can't follow a new version, the chat goes on in its terminal.
 - **Commit, Merge Back and Remove Worktree** take a chat's work home, with a message the model drafts. Nothing is ever pushed.
-- **Chats take turns** on one engine, as three at once are slow in all three.
+- **Chats take turns** on one engine, as three at once are slow in all three, and **Run Later** works through a list overnight, each task in a worktree of its own.
 - **Search Inside Chats** finds what was said, in the chats of every harness but OpenClaw, once you turn it on.
 - **Chats without a project** (⌃⌘N), also with a shortcut from any app.
 - **Instructions for a project,** once for every harness, and **what fills the context,** for Claude Code and Codex.
@@ -42,7 +44,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 
 ### Good to know
 
-- **Updating.** From beta 3 to beta 8, **Shellstar › Check for Updates…** installs this version. From beta 1, beta 2 or 0.6.1, download the disk image below and drag Shellstar to Applications. It takes nothing over from 0.6.1, and leaves that version's folder as it is. From now on your copy gets final versions only, unless you choose Beta in **Settings › About › Update Channel**.
+- **Updating.** From beta 3 to beta 8, **Shellstar › Check for Updates…** installs this version. From beta 1, beta 2 or 0.6.1, download the disk image below and drag Shellstar to Applications. It takes nothing over from 0.6.1, and leaves that version's folder as it is. From now on your copy gets final versions only, unless you choose Beta in **Settings › About › Update Channel**. If you used Block Internet in a beta, the app asks about a chat from then, before it goes on, whether it was on: the betas didn't keep that.
 - **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous. OpenClaw stays in its terminal and has no browser for agents, and neither of the two can be kept to a folder. A small model doesn't always take the browser by itself: say so in your task. A chat that opens in Terminal can't be kept off the internet or to its folder. [Block Internet](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#network) and [Keep to This Folder](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#keep-to-this-folder) leave some things open, and the guide says which.
 
 [Every change since 0.6.1, in full](https://github.com/Scorpio3310/shellstar/blob/main/docs/history/1.0.0-betas.md) has the rest.

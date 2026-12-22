@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What the sheet Keep as Benchmark Task is about to keep, and how trying it goes (see BenchOwn.swift).
 @MainActor @Observable
-final class KeepTaskEditor {
+final class KeepTaskEditor: Identifiable {
     /// Where the task begins: with the files from before this message, or from before the chat's first.
     enum Start: CaseIterable, Sendable {
         case message, chat
@@ -381,6 +381,14 @@ struct KeepTurnMenu: View {
         .help("More for this turn")
         .accessibilityLabel("More")
     }
+}
+/// The menu as it is under a reply in the column. A view of its own, so that only it is gone through when a turn can be kept.
+struct ChatKeepMenu: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+    let turn: String
+    var body: some View { KeepTurnMenu(turn: state.keeps(conversation, turn)) { state.keepTask(chat, turn) } }
 }
 /// The item itself, for that menu and any other.
 struct KeepTurnItem: View {

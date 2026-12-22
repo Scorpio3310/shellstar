@@ -102,6 +102,8 @@ final class ChatSessionController {
     /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the next
     /// reply begins, or the turn after it has ended.
     private(set) var notice: String?
+    /// The id of the last line that a commit or a merge left: that one has the next step.
+    private(set) var gitLine: String?
     /// Why the chat did not do what the person last asked of it, for the line under the chat. It goes with its reason: once
     /// the chat does what is asked next, its harness starts, as when the folder is trusted, or the turn it was in the way
     /// of is over.
@@ -137,6 +139,9 @@ final class ChatSessionController {
     /// The files the person took changes back from since the last message, by their paths in the project: the next
     /// message tells the harness, which would otherwise go on from the files as it left them (see `ChatRevert.told`).
     var untold: [String] = []
+    /// The servers that ended with its programs as something was switched on, and what that was. The harness is told with the
+    /// next message (`EndedServers`).
+    @ObservationIgnored var endedServers: (ports: [Int], what: String)?
     /// Which of the turns can be undone, and what their cards say of it (ChatUndo.swift).
     @ObservationIgnored let undo: ChatUndo
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
@@ -145,6 +150,8 @@ final class ChatSessionController {
     /// end for each. A turn that begins by itself, as a queued message's at a turn's end, leaves the column where the
     /// person reads, unless it keeps to its end.
     var sends = 0
+    /// How many of those were a message that waited already, sent on with Send Anyway: no words of the person's own.
+    @ObservationIgnored var passes = 0
     /// The first of the messages sent while the program started has gone, and its turn has not ended: the others wait
     /// for it in the queue (see `submit`).
     @ObservationIgnored var opening = false
@@ -552,7 +559,9 @@ final class ChatSessionController {
     func refuse(_ words: String) { refusal = words }
     /// The person committed or merged what the chat did: a quiet line after its last turn, with the next step.
     func note(_ line: GitLine) {
-        transcript.apply(.notice(id: "git-" + UUID().uuidString, ChatNote(level: .info, text: line.text, git: line)))
+        let id = "git-" + UUID().uuidString
+        gitLine = id
+        transcript.apply(.notice(id: id, ChatNote(level: .info, text: line.text, git: line)))
     }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
@@ -671,14 +680,15 @@ final class ChatSessionController {
         let engine = try await ready()
         guard mayGo(text, attachments) else { return }
         wrote(text)
-        let files = untold
+        let files = untold, servers = endedServers
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
             let given = Self.seen(try await brought(attachments), by: sight)
             try await pictured {
                 // What was undone until now: an undo made while the picture is taken is told with the next message.
                 let undone = undo.untold
-                let words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
+                var words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
+                if let servers { words = EndedServers.told(words, servers.ports, for: servers.what) }
                 try await engine.send(ChatUserMessage(text: words, attachments: given))
                 undo.told(undone.ids)
             }
@@ -687,6 +697,7 @@ final class ChatSessionController {
             throw error
         }
         untold.removeAll { files.contains($0) }
+        if servers != nil { endedServers = nil }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
         // The program was lost as the message went to it.
         if self.engine == nil, unfollowed != nil { giveBack() }
@@ -715,9 +726,9 @@ final class ChatSessionController {
         return nil
     }
     /// Sends a failure back, as any message goes: while another chat has the engine it stands in the queue. Only to the
-    /// program that runs: a check starts no harness.
-    func sendCheck(_ text: String) async -> Bool {
-        guard phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
+    /// program that runs, as a check starts no harness, unless the person `asked`.
+    func sendCheck(_ text: String, asked: Bool) async -> Bool {
+        guard asked || phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
         do { try await send(text) } catch { return false }
         return true
     }
@@ -942,6 +953,11 @@ final class ChatSessionController {
         switch event {
         case .child(let parent, let inner):
             return .child(of: parent, answering(inner, run: run))
+        // An agent's engine says an approval once more as its answer goes, with the choice that was taken: that asks nothing.
+        // One that the app allowed stays allowed by the app. Asked again, the engine would not know it, and its card came back.
+        case .approval(let id, var approval) where approval.picked != nil:
+            if case .approval(let there)? = transcript.item(id)?.content { (approval.resolution, approval.unasked) = (there.resolution, there.unasked) }
+            return .approval(id: id, approval)
         case .approval(let id, var approval) where approval.pending:
             if approval.plan == nil, approval.choices.isEmpty, keeping.on() { approval.options.removeAll { $0 == .always } }
             guard allows(approval) else { return .approval(id: id, approval) }
@@ -1497,6 +1513,11 @@ struct ChatChanges: Equatable, Sendable {
     static func absolute(_ path: String, folder: String) -> String {
         let expanded = path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : (path as NSString).expandingTildeInPath
         return expanded.hasPrefix("/") ? expanded : folder + "/" + expanded
+    }
+    /// A file's own place: the links on the way to it are followed, and not one that it is itself.
+    static func placed(_ path: String, folder: String) -> String {
+        let whole = absolute(path, folder: folder) as NSString
+        return resolved(whole.deletingLastPathComponent) + "/" + whole.lastPathComponent
     }
     /// A path as the disk has it: the links of the part of it that is there followed, as `realpath` does, and the rest,
     /// a file not made yet or one deleted, added with its "." and ".." taken out; without the "/private" that /tmp and

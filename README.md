@@ -127,7 +127,7 @@ A new chat opens as a conversation. Its steps fold into rows that say what each 
 
 ### Many chats at once
 
-Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a sign, a number on the Dock icon and a notification that takes you there. Chats on one engine take turns, so that each is answered at full speed. A project's page has the earlier conversations of every harness, and **Search Inside Chats**, once you turn it on, finds what was said in them.
+Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a sign, a number on the Dock icon and a notification that takes you there. Chats on one engine take turns, so that each is answered at full speed, and [Run Later](docs/guide.md#run-later) works through a list of tasks overnight. A project's page has the earlier conversations of every harness, and **Search Inside Chats**, once you turn it on, finds what was said in them.
 
 A chat in a worktree (⌥⌘N) works on a branch of its own, beside the others. **Commit…**, **Merge Back…** and **Remove Worktree…** then [take its work home](docs/guide.md#git-worktrees-and-your-editor).
 
@@ -184,7 +184,7 @@ The Network page says whether anything leaves your Mac, which sites a chat has r
 
 ### Harness Benchmark
 
-**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result says in plain sentences what each solved, its time and its tokens, and [what that can and can't tell you](docs/guide.md#how-the-benchmark-works).
+**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result says in plain sentences what each solved, its time and its tokens, and [what that can and can't tell you](docs/guide.md#how-the-benchmark-works). A turn of your own can be [kept as a task](docs/guide.md#my-tasks).
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
@@ -201,7 +201,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 - **What it asks the internet by itself.** Two things a day, each with its switch in Settings: the npm registry for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or the repository and Shellstar's version, and nothing else.
 - **What harnesses report to it.** That a chat works, waits, finished or failed, with one short line and token counts, and of a tool call its name, a command's first words, an edited file's name and a fingerprint. Never a prompt, a reply or a tool's output. It comes over a socket that only your user can open.
 - **The agent's browser** keeps each project's website data apart from Safari and from other projects, and clears it when you ask.
-- **What a harness, its tools and your scripts connect to is up to them.** The Network button shows you, and **Block Internet** keeps a harness and what it runs to this Mac, within the limits above.
+- **What a harness, its tools and your scripts connect to is up to them.** The Network page shows you, and **Block Internet** keeps a harness and what it runs to this Mac, within the limits above.
 
 [What stays on your Mac](docs/guide.md#what-stays-on-your-mac) in the guide names every file the app reads and every request it makes.
 

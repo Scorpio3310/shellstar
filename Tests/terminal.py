@@ -142,7 +142,7 @@ except OSError:
 json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.environ),
            "ignored": [n for n in numbers if signal.getsignal(n) == signal.SIG_IGN],
            "blocked": sorted(signal.pthread_sigmask(signal.SIG_BLOCK, [])),
-           "terminal": [os.isatty(n) for n in (0, 1, 2)], "group": os.getpgrp(), "front": front,
+           "terminal": [os.isatty(n) for n in (0, 1, 2)], "group": os.getpgrp(), "front": front, "umask": os.umask(0o77),
            "sandboxed": ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check(os.getpid(), None, 0) == 1},
           open(os.environ["HOME"] + "/probed", "w"))
 ''')
@@ -1291,8 +1291,12 @@ else:
             wait_for("session ended")
             press("\r")
             stop()
-        found = json.loads((root/"probed").read_text())["environment"]
+        found = json.loads((root/"probed").read_text())
         (root/"probed").unlink()
+        usual = os.umask(0o77)
+        os.umask(usual)
+        assert found["umask"] == usual, (way, oct(found["umask"]), oct(usual))
+        found = found["environment"]
         assert not set(clouds) & set(found) and found["AWS_PROFILE"] == "work", (way, set(clouds) & set(found))
         # The app watches no traffic here, so a proxy from the shell files stays, and what is on this Mac is reached around it.
         around = ["intranet", "localhost", ".localhost", "127.0.0.1", "0.0.0.0", "::1"] + ([address] if address else [])
@@ -1301,6 +1305,19 @@ else:
     (root/"fixture").write_text('{"server":{"port":99999}}')
     print("PASS  A cloud provider in the person's shell files doesn't take Claude Code away from the engine, and their other variables stay")
     print("PASS  Nor does a proxy there take a harness away from this Mac, in the terminal, the window and on pipes" + (", with oMLX at the Mac's own address in a network" if address else ""))
+
+    # The app's helper keeps what it writes to this account alone, and gives the harness it becomes the mask it was started with.
+    private = root/"private-config"
+    def helped(*words):
+        return subprocess.run([HELPER, *words], env=dict(env, SHELLSTAR_CONFIG_DIR=str(private)), cwd=temp, capture_output=True, text=True,
+                              preexec_fn=lambda: os.umask(0o027))
+    said = helped("--asks", "/bin/sh", "-c", "umask")
+    assert said.stdout.strip() == "0027", (said.stdout, said.stderr[-300:])
+    assert helped("--record", str(one), str(int(time.time())), "15").returncode == 0
+    modes = {path.name: oct(path.stat().st_mode & 0o777) for path in [private, *private.iterdir()]}
+    assert len(modes) > 1 and all(mode == ("0o700" if name == private.name else "0o600") for name, mode in modes.items()), modes
+    shutil.rmtree(private)
+    print("PASS  A harness makes files with the mask that its chat was started with, also one that the helper becomes, and the helper's own files stay private")
 
     # Block Internet and Quiet for new chats are the window's to give. The menu starts none that is to be blocked without
     # a yes, and says that Quiet is left out.

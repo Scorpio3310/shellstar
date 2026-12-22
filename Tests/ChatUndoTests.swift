@@ -176,6 +176,15 @@ extension Tests {
         await chat.undo("b", edits: half + edit("both.txt", "one\n2\nthree\n", "one\n2\nthree, and mine\n"))
         check(chat.asking == nil && read("both.txt") == "one\ntwo\nthree\n", "When the harness said that edit as well, it goes back at once")
         chat.told(chat.untold.ids)
+        // So too when a command made the file a program, whose words are the harness's.
+        turns.append(try await turn("p", "edit both again") {
+            try write("both.txt", "one\n2\nthree\n")
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: project + "/both.txt")
+        })
+        _ = await chat.result(of: "p")
+        await chat.undo("p", edits: half)
+        check(chat.asking?.plan.files(.unsaid).map(\.shown) == ["both.txt"], "One whose permissions somebody changed is asked about")
+        chat.asking = nil
         try fm.removeItem(atPath: project + "/both.txt")
 
         // A command changed something too: it asks.

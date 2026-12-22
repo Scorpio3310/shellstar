@@ -340,6 +340,8 @@ final class PickerState {
     private(set) var extras: [String: String] = [:]
     /// What the sheet's field holds while the options are being changed.
     var optionsDraft = ""
+    /// What is being written on the projects' pages (see ProjectDraft.swift).
+    let drafts = ProjectDrafts()
     /// The Instructions sheet's drafts, and what the project page says of each project's instructions.
     let instructions = InstructionsEditor()
     /// The name of the new branch in the worktree sheet. What it leads to is worked out as it is typed.
@@ -554,6 +556,8 @@ final class PickerState {
     private var requestedChat: String?
     /// The harness of the chat a pending launch goes on with, when that is not the project's own.
     private var requestedTool: String?
+    /// The pending launch is Return in the page's field: the chat begins with what is written there.
+    private var requestedWritten = false
     private var chatsPath = ""
     /// The folder whose earlier chats the list holds, once they have been read. A list read again for the same folder
     /// keeps it meanwhile.
@@ -581,14 +585,19 @@ final class PickerState {
     private var seen: [Date?] = []
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
-    private var pendingPath: String?
+    private var pendingPath: String? {
+        // A folder dropped on the app meanwhile waits in its place, and starts a chat of its own.
+        didSet { if pendingDraft?.folder != pendingPath { pendingDraft = nil } }
+    }
+    /// The chat of the project's page that begins as soon as the engine answers.
+    private var pendingDraft: OpenChat?
     /// The request for the model list that is on its way, and the engine it was sent to.
     private var retrieval: (engine: String, task: Task<Void, Never>)?
     /// How many were sent, so that each knows whether another has been since.
     @ObservationIgnored private var retrievals = 0
     private var staged: [Project] = []
     private var removed: (Project, Int)?
-    private static let removedNotice = "Removed from history. Press U to undo."
+    private static let removedNotice = "Removed from history."
     /// Whether the notice shown is about a removal that can still be taken back.
     var offersUndo: Bool { removed != nil && notice == Self.removedNotice }
     private(set) var transitions: [String: Transition] = [:]
@@ -826,6 +835,7 @@ final class PickerState {
     func begin() {
         began = true
         reload()
+        restoreDrafts()
         restoreChats()
         beginSearch()
         Task {
@@ -1399,8 +1409,9 @@ final class PickerState {
         }
         loadStarts = loadStarts.filter { transitions[$0.key] == .loading || result.model($0.key)?.loading == true }
         if let dropped = pendingPath, dropped == path, result.state == .ready {
+            let draft = pendingDraft
             pendingPath = nil
-            launch("new")
+            launch("new", draft: draft)
         }
         if screen == .models && !options.contains(where: { $0.id == highlightedModel && !$0.blocked }) {
             highlightedModel = options.first(where: { !$0.blocked })?.id ?? ""
@@ -1419,6 +1430,7 @@ final class PickerState {
         requestedChat = nil
         requestedTool = nil
         requestedReplacing = nil
+        requestedWritten = false
         pendingPath = nil
         cancelUnload()
         screen = next
@@ -1485,6 +1497,12 @@ final class PickerState {
             if catalog.state == .ready { self.launch("new") }
             else if [.loading,.checking].contains(catalog.state) { pendingPath = path }
         }
+    }
+    /// The page's chat waits for the engine, and begins with its first answer. Choosing another project, or opening a
+    /// sheet, takes that back.
+    func beginWhenReady(_ chat: OpenChat) {
+        pendingPath = path
+        pendingDraft = chat
     }
     func chooseFolder() {
         let panel = NSOpenPanel()
@@ -2112,7 +2130,8 @@ final class PickerState {
                 return
             }
             show(.projects)
-            choose(plan.project, launch: true)
+            // What was written on the project's page is for this chat.
+            if drafted(origin) { choose(plan.project); beginInWorktree(of: origin) } else { choose(plan.project, launch: true) }
         }
     }
 
@@ -2215,7 +2234,7 @@ final class PickerState {
     /// Keeps the list of open chats in the settings folder up to date, for a start after a quit, a
     /// crash or a power cut alike. It is written only when it has changed.
     func remember() async {
-        if !frozen { noteViewChats(); noteSwitches() }
+        if !frozen { noteViewChats(); noteSwitches(); keepDrafts() }
         guard !frozen, keptChats != nil else { return }
         remembered += 1
         if remembered % 5 == 1 { await identify() }
@@ -2237,6 +2256,7 @@ final class PickerState {
     /// left alone: the chats that close on the way out are not chats that someone closed.
     func freeze() {
         guard !frozen else { return }
+        keepDrafts()
         frozen = true
         terminals.leaving = true
         defer { noteSwitches() }
@@ -2265,6 +2285,7 @@ final class PickerState {
                 settingsNotice = ""
                 // Turned off, the file is gone. Turned on, the next look writes what is open now.
                 if keptChats != nil { keptChats = [] }
+                drafts.gone()
             } catch {
                 restoresChats = previous
                 settingsNotice = explain(error, "Could not save your preference.")
@@ -2500,12 +2521,14 @@ final class PickerState {
         guard !model.blocked, selected != nil else { notice = model.reason; return }
         // Taken now, so that a second Return while the first is being saved cannot launch twice.
         let target = path, mode = requestedMode, chat = requestedChat, tool = requestedTool, replacing = requestedReplacing, asked = touched
+        let written = requestedWritten
         // The model is of the engine whose list it was chosen from, which is the one it is saved for.
         let kind = engine.kind
         requestedMode = nil
         requestedChat = nil
         requestedTool = nil
         requestedReplacing = nil
+        requestedWritten = false
         enqueue { [self] in
             do {
                 try await save { try $0.assign(target, model: model.id, engine: kind) }
@@ -2521,10 +2544,12 @@ final class PickerState {
                     resumeInChat(replaced, on: model)
                     return
                 }
-                launch(mode, chat: chat, tool: tool, replacing: replaced)
+                // The page's chat is made again for the model, and has the words then.
+                if written { settleDraft() }
+                launch(mode, chat: chat, tool: tool, replacing: replaced, draft: written ? draft : nil)
             } catch {
                 if touched == asked && screen == .models {
-                    requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing
+                    requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing; requestedWritten = written
                 }
                 notice = explain(error, "Could not save this model.")
             }
@@ -2728,8 +2753,9 @@ final class PickerState {
     /// ran in. `topic` is what that chat is called, for its row until the harness names its terminal.
     /// `replacing` names an ended chat in the window that the new one takes the place of. `words` go to the harness
     /// after the launcher's own, for a chat in the window (see `ChatLaunch.moveWordsVariable`).
+    /// `draft`: the chat written on the project's page, which begins with what its composer holds (see ProjectDraft.swift).
     func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", words: [String] = [],
-                replacing: OpenChat? = nil) {
+                replacing: OpenChat? = nil, draft: OpenChat? = nil) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         if LooseChats.is(project.path) {
@@ -2757,6 +2783,7 @@ final class PickerState {
             requestedChat = chat
             requestedTool = tool
             requestedReplacing = replacing?.id
+            requestedWritten = draft != nil
             // When a tier model blocks them all, the model list explains it and there is nothing to choose.
             notice = !catalog.issue.isEmpty ? ""
                 : gone ? "Saved model unavailable. Choose another to launch." : "Choose a model to launch this project."
@@ -2774,12 +2801,9 @@ final class PickerState {
             notice = writer
             return
         }
-        // A new chat of a harness with a Chat view begins where Settings says, or with ⌥ in the other place. One that
-        // takes another's place, or goes back to the terminal from the Chat view, begins in its terminal.
-        // So does one of a harness whose version the Chat view could not follow; ⌥ goes by the person.
-        let held = !optionHeld() && unreadHarnesses.holds(harness.id, installed: installedVersions[harness.id])
-        let surface = kind == .new && replacing == nil && words.isEmpty && !held && ChatSurface.begins(harness.id)
-            ? (optionHeld() ? newChats.other : newChats) : ChatSurface.terminal
+        // A new chat begins where `place(of:)` says. One that takes another's place, or goes back to the terminal from the
+        // Chat view, begins in its terminal.
+        let surface = kind == .new && replacing == nil && words.isEmpty ? place(of: harness.id, option: optionHeld()) : .terminal
         let args = ["--native", mode, project.path, model.id, harness.id] + (chat.map { [$0] } ?? [])
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
         // The project's engine as it is now, which the launch script reads too. The selection may move while this waits.
@@ -2805,7 +2829,7 @@ final class PickerState {
                     if switches.blocked, let problem = model.offlineRefusal { notice = problem; return }
                     if let problem = await startProblem(harness.id, switches, runs, for: replacing) { notice = problem; return }
                     let started = surface == .chat
-                        ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches)
+                        ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches, draft: draft)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
                                    words: words, replacing: replacing, switches: switches, switched: switched)
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
@@ -2819,6 +2843,8 @@ final class PickerState {
                     started.limit = model.limit
                     if !topic.isEmpty { started.name(topic: topic) }
                     startWarnings[started.id] = found.isEmpty ? nil : found
+                    // What was written on the page goes, once the chat is in the window.
+                    if draft != nil, surface == .chat { ChatComposer.send(state: self, chat: started) }
                 } else {
                     // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
                     // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
@@ -2937,12 +2963,15 @@ final class PickerState {
                 }
                 self.starting = false
                 await self.refresh()
-                if failed && self.catalog.state == .offline { self.notice = "Start \(name) in Applications, then retry." }
+                if failed && self.catalog.state == .offline {
+                    self.pendingPath = nil
+                    self.notice = "Start \(name) in Applications, then retry."
+                }
             }
         }
         do { try process.run() }
         catch {
-            if own { starting = false } else { startingElsewhere.remove(id) }
+            if own { starting = false; pendingPath = nil } else { startingElsewhere.remove(id) }
             if own || asked { notice = "Open \(name) in Applications." }
         }
     }
@@ -3007,10 +3036,10 @@ final class PickerState {
         loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked && !model.cloud)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
-    func hint(_ model: Model, load: String = "Load the model now (L)") -> String {
+    func hint(_ model: Model, load: String = "Load the model now") -> String {
         guard model.loaded else { return load }
         return transitions[model.id] == nil && loadingAny ? "\(engine.name) is loading a model. Unload this one when that has finished."
-            : "Free the memory this model uses (L)"
+            : "Free the memory this model uses"
     }
     /// Why an unload that was asked for is not sent after all. The model stays loaded and can be asked again.
     private func hold(_ id: String, _ reason: String) {
@@ -3168,6 +3197,7 @@ final class PickerState {
     func show(_ chat: OpenChat, focus: Bool = false) {
         guard terminals.chats.contains(where: { $0 === chat }) else { return }
         if screen != .projects { show(.projects) }
+        drafts.passing = nil
         terminals.show(chat, focus: focus)
         // The line under the chat is about this one now.
         if chatFacts[chat.id] == nil { Task { await observe() } }
@@ -3663,13 +3693,10 @@ final class PickerState {
     /// Shows the chat or the project of a row of the sidebar.
     private func go(to row: String) {
         if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat) }
-        else { terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
+        else { drafts.passing = row; terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
     }
-    /// The window's bare letters. Each stands for a menu command and is allowed exactly when that command is.
-    private static let letters: [String: Command] = [
-        "m": .changeModel, "l": .load, "e": .editor, "c": .continueChat, "r": .resume, "n": .openFolder, "f": .pin,
-        "o": .showInFinder, ",": .settings]
-    /// The window's own keys. The menu bar handles everything with Command, and returns false here.
+    /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
+    /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
@@ -3720,8 +3747,8 @@ final class PickerState {
             } else if screen == .projects && (inSearch || !search.isEmpty) {
                 searching = false; search = ""
             } else if screen != .projects { show(.projects) }
-            // Escape leaves the launcher. With chats open in the window, the app is more than that.
-            else if terminals.chats.isEmpty { quit() }
+            // Escape leaves the launcher. With chats open in the window, or something written, the app is more than that.
+            else if terminals.chats.isEmpty && !drafted(path) { quit() }
             else { return false }
             return true
         }
@@ -3757,12 +3784,14 @@ final class PickerState {
             } else if screen == .chats {
                 if let chat = chatOptions.first(where: { $0.key == highlightedChat }) { resume(chat) }
             } else if let hit = inside.hit { open(found: hit) }
-            else if !matches.isEmpty || search.isEmpty { launch("new") }
+            else if !matches.isEmpty || search.isEmpty {
+                // Beside words in the page's field an empty chat is not what is meant: the keyboard goes to them.
+                if drafted(path), !opensInTerminal { drafts.focus = path } else { launch("new") }
+            }
             return true
         default: break
         }
-        // With VoiceOver on, a letter is someone typing to find a row, not a command.
-        // Every command is in the menu bar.
+        // With VoiceOver on, a digit is someone typing to find a row, not a command.
         guard !inSearch, !voiceOver, event.modifierFlags.intersection([.option, .control]).isEmpty else { return false }
         if key == "/" {
             if !held { find() }
@@ -3781,9 +3810,6 @@ final class PickerState {
             if !held { toggleLoaded(highlightedModel) }
             return true
         }
-        guard screen == .projects, let key, key == "u" || Self.letters[key] != nil else { return false }
-        if held { return true }
-        if let command = Self.letters[key] { perform(command) } else { undo() }
-        return true
+        return false
     }
 }

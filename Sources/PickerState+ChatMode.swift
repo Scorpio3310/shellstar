@@ -173,10 +173,19 @@ extension PickerState {
     }
 
     /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
-    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone.
-    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil) -> OpenChat {
+    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone. `draft`: the chat
+    /// written on the project's page, which is that new chat unless the project's choices have changed since.
+    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil,
+                    draft: OpenChat? = nil) -> OpenChat {
         notice = ""
-        let chat = OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
+        let held = draft.flatMap { $0.folder == path && $0.model == model && $0.tool == tool && $0.engine?.identity == engine.identity ? $0 : nil }
+        let chat = held ?? OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
+        if let held {
+            leaveDraft(held)
+            // The text size and the colours may have changed since the page made it.
+            held.setFont(terminals.font)
+            held.setTheme(terminals.theme)
+        }
         terminals.add(chat)
         // Its engine is made with the chat's switches, as it begins.
         network.set(chat.id, switches)

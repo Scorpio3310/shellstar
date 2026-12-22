@@ -127,7 +127,7 @@ A new chat opens as a conversation. Its steps fold into rows that say what each 
 
 ### Many chats at once
 
-Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. **Recent Chats** has the earlier conversations of every harness, and **Search Inside Chats**, once you turn it on, finds what was said in them. Chats on one engine take turns, so that each is answered at full speed. **Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project, and **Commit…**, **Merge Back…** and **Remove Worktree…** take its work home.
+Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. A project's page has the earlier conversations of every harness, and **Search Inside Chats**, once you turn it on, finds what was said in them. Chats on one engine take turns, so that each is answered at full speed. **In a New Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project, and **Commit…**, **Merge Back…** and **Remove Worktree…** take its work home.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">

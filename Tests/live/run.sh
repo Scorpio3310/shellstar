@@ -38,7 +38,12 @@ case "$harness" in
   claude|codex|pi|copilot|qwen|vibe|omp|goose|opencode|hermes) ;;
   *) fail "no such harness" ;;
 esac
-rm -rf "$work"
+# Mistral Vibe keeps its plugins in folders nobody may write to, which rm alone leaves there.
+clear_away() {
+  find "$@" -type d ! -perm -200 -exec chmod u+w {} + 2> /dev/null
+  rm -rf "$@"
+}
+clear_away "$work"
 mkdir -p "$work"/{home,project,out/server,tools} || fail "no folder $work"
 
 # The one on the PATH says its version in the home it was installed in: Hermes Agent says none in another.
@@ -98,7 +103,7 @@ finish() {
   for left in $(ps -axo pid=,command= | awk -v folder="$work/" 'index($0, folder) && !/awk/ { print $1 }'); do
     kill $(pgrep -P "$left") "$left" 2> /dev/null
   done
-  [ -n "${SHELLSTAR_LIVE_KEEP:-}" ] || rm -rf "$work/tools" "$work/home"
+  [ -n "${SHELLSTAR_LIVE_KEEP:-}" ] || clear_away "$work/tools" "$work/home"
 }
 trap finish EXIT
 base=http://127.0.0.1:$port

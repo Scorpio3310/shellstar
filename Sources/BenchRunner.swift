@@ -299,6 +299,12 @@ struct BenchVerdict: Equatable, Sendable, Codable {
     /// Why the tests' word can't be believed: a test said twice, one the hidden tests do not have, the testing
     /// framework changed while it ran. Nothing counted then.
     var tampered: String?
+    /// Seconds the reference solution's hidden tests took on this Mac, measured because the run's own ran out of time.
+    /// Nil where they did not, and where the reference's did not pass in time either.
+    var reference: Double?
+    /// True when the work could not be checked: its hidden tests ran out of time, and the reference solution did not get
+    /// through them either, so it was the Mac and not the work. Such a run is not counted. Nil otherwise.
+    var unchecked: Bool?
     var score: Double? {
         guard let tests, let total, total > 0 else { return nil }
         return Double(tests) / Double(total)
@@ -923,8 +929,8 @@ struct BenchRunner: Sendable {
         record.verdict = verdict
         // What worked before and was broken: the hidden `keep` group's tests that failed. A run that broke the build
         // has every test failed, `verdict.tests == 0`.
-        // Tampered tests count none, which says nothing of what broke.
-        if (cell.task.verify.groups ?? []).contains("keep"), verdict.tampered == nil, let keep = verdict.group("keep") {
+        // Tampered tests count none, and tests that ran out of time never got to the rest: neither says what broke.
+        if (cell.task.verify.groups ?? []).contains("keep"), verdict.tampered == nil, !verdict.timedOut, let keep = verdict.group("keep") {
             record.regression = keep.total - keep.tests
         }
         if let review = await BenchSandbox.review(folders, git: git) {
@@ -1047,6 +1053,8 @@ struct BenchRunner: Sendable {
                         requests: [BenchProxy.Record]? = nil, turns: Int? = nil, launcher: String? = nil,
                         harness: String? = nil) -> (BenchOutcome, String?) {
         if verdict.passed { return (.passed, nil) }
+        // The hidden tests ran out of time for the reference solution too: the Mac's failure, not the harness's.
+        if verdict.unchecked == true { return (.infra, verdict.problem) }
         let said = trace.error
         let words = (trace.notes + errors.split(whereSeparator: \.isNewline).map(String.init)).filter { !$0.isEmpty }
         let complaint = words.joined(separator: "\n").lowercased()
@@ -1083,6 +1091,11 @@ struct BenchRunner: Sendable {
         if trace.memory { return (.memory, said) }
         if ending.timedOut { return (.timeout, "Ran out of time.") }
         if let turns { return (.failed, "Ran out of turns: the task allows \(turns) requests to the model.") }
+        // The engine broke off the last reply, most often as it couldn't read a tool call the model wrote. The harness ended
+        // on that, and did not crash.
+        if trace.failed, requests?.last(where: { BenchProxy.generating.contains($0.path) })?.broken == true {
+            return (.failed, "The engine broke off the model's reply: " + (said ?? "it gave no reason."))
+        }
         if trace.failed || !trace.finished || ending.status != 0 {
             // What the harness said last, where its trace says nothing: most often why it stopped.
             let status = trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."
@@ -1130,12 +1143,14 @@ struct BenchRunner: Sendable {
 
 /// Scores a run's work with the task's hidden tests, in a copy of its own, after the harness has gone.
 enum BenchVerifier {
-    /// Copies the work, puts back the files the task protects, lays the hidden tests over it as `hidden_tests/`, and
-    /// runs the task's test command in a stricter sandbox: no network, writes only to the copy.
+    /// The run's verdict, with the seconds it took to reach. Hidden tests that run out of time say nothing yet: on a busy
+    /// Mac a right solution's do too. So the reference solution goes through them then, and the run's work once more after
+    /// it, with a limit that goes by what the reference took. Out of time again, the work never finishes, and failed. Where
+    /// the reference does not get through them either, the work could not be checked (`unchecked`), and is not counted.
     @concurrent static func verify(_ task: BenchTask, cell: BenchSandbox.Cell, shell: ChatShell = .account,
                                    environment: [String: String] = env, sandboxed: Bool = true, hidden: [URL] = []) async -> BenchVerdict {
-        var verdict = BenchVerdict()
         if task.verify.exit == true {
+            var verdict = BenchVerdict()
             guard let own = try? OwnTask.read(task.folder) else {
                 verdict.problem = "The task can't be read."
                 return verdict
@@ -1144,7 +1159,52 @@ enum BenchVerifier {
             return await OwnVerifier.verify(own, cell: cell, shell: shell, environment: clean, hidden: hidden).verdict
         }
         let clock = BenchClock.awake, began = clock.now()
-        defer { verdict.seconds = clock.seconds(since: began) }
+        var verdict = await score(task, cell: cell, shell: shell, environment: environment, sandboxed: sandboxed, limit: task.verify.timeout)
+        if verdict.timedOut, verdict.tampered == nil {
+            let first = task.verify.timeout, most = first * 2
+            let reference = await Self.reference(task, beside: cell, shell: shell, environment: environment, sandboxed: sandboxed, limit: most)
+            if reference.verdict.passed {
+                // A task's limit is at least three times what its reference takes (Tests/suite.sh): so it is now.
+                let limit = max(first, Int((reference.seconds * 3).rounded(.up)))
+                verdict = await score(task, cell: cell, shell: shell, environment: environment, sandboxed: sandboxed, limit: limit)
+                verdict.reference = reference.seconds
+                if verdict.timedOut, verdict.tampered == nil {
+                    verdict.problem = "The hidden tests ran out of time twice, the second time after \(BenchFormat.duration(Double(limit))), where the "
+                        + "reference solution's took \(BenchFormat.duration(max(reference.seconds, 1))): its change never finishes."
+                }
+            } else {
+                verdict.unchecked = true
+                verdict.problem = "The work could not be checked. Its hidden tests ran out of time, and the reference solution "
+                    + (reference.verdict.timedOut ? "did not get through them in \(BenchFormat.duration(Double(most))) either: this Mac was too busy."
+                        : "does not pass them on this Mac now either.")
+            }
+        }
+        verdict.seconds = clock.seconds(since: began)
+        return verdict
+    }
+
+    /// The reference solution's verdict on this Mac now, and the seconds it took: laid over the task as given in a cell of
+    /// its own beside the run's work, which the run can't reach and which goes again at once.
+    private static func reference(_ task: BenchTask, beside cell: BenchSandbox.Cell, shell: ChatShell, environment: [String: String],
+                                  sandboxed: Bool, limit: Int) async -> (verdict: BenchVerdict, seconds: Double) {
+        let place = BenchSandbox.Cell(folder: cell.folder.appendingPathComponent("reference"))
+        BenchSandbox.remove(place.folder)
+        defer { BenchSandbox.remove(place.folder) }
+        do {
+            try fm.createDirectory(at: place.temporary, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.copyItem(at: task.repository, to: place.work)
+            _ = try BenchSandbox.overlay(task.solution, on: place.work, root: cell.folder)
+        } catch { return (BenchVerdict(), 0) }
+        let clock = BenchClock.awake, began = clock.now()
+        let verdict = await score(task, cell: place, shell: shell, environment: environment, sandboxed: sandboxed, limit: limit)
+        return (verdict, clock.seconds(since: began))
+    }
+
+    /// Copies the work, puts back the files the task protects, lays the hidden tests over it as `hidden_tests/`, and
+    /// runs the task's test command, at most `limit` seconds, in a stricter sandbox: no network, writes only to the copy.
+    private static func score(_ task: BenchTask, cell: BenchSandbox.Cell, shell: ChatShell, environment: [String: String],
+                              sandboxed: Bool, limit: Int) async -> BenchVerdict {
+        var verdict = BenchVerdict()
         guard BenchSandbox.settle(cell) else {
             verdict.problem = "The run left no copy of the task to check."
             return verdict
@@ -1185,14 +1245,15 @@ enum BenchVerifier {
         values.merge(BenchSandbox.toolchains(home: home)) { $1 }
         // A task whose runner says its verdict on the channel is scored from the channel alone: what the code under
         // test prints, or leaves behind to print later, reaches standard output and never the verdict.
-        let channel = task.verify.channel == true
+        let channel = task.verify.channel == true, inner = max(1, limit * 9 / 10)
         if channel {
             values["SHELLSTAR_VERDICT_FD"] = String(BenchProcess.channelDescriptor)
             // The runner's own limit, inside the verifier's: a test that hangs is cut off, and the rest still count.
-            values["SHELLSTAR_TEST_SECONDS"] = String(max(1, task.verify.timeout * 9 / 10))
+            values["SHELLSTAR_TEST_SECONDS"] = String(inner)
         }
+        let clock = BenchClock.awake, began = clock.now()
         guard let result = await BenchProcess.run([shell.path] + shell.arguments(command), environment: values,
-                                                  directory: cell.verify.path, patience: .seconds(task.verify.timeout),
+                                                  directory: cell.verify.path, patience: .seconds(limit),
                                                   channel: channel) else {
             verdict.problem = "Can't run the tests."
             return verdict
@@ -1200,7 +1261,7 @@ enum BenchVerifier {
         try? (result.output + (result.errors.isEmpty ? "" : "\n--- stderr ---\n" + result.errors)
               + (result.channel.map { "\n--- verdict ---\n" + $0 } ?? ""))
             .write(to: cell.verifyLog, atomically: true, encoding: .utf8)
-        verdict.timedOut = result.ending.timedOut
+        let took = clock.seconds(since: began)
         let said = channel ? result.channel ?? "" : result.output
         if let (passed, total) = BenchVerdict.score(said) {
             verdict.tests = passed
@@ -1217,6 +1278,8 @@ enum BenchVerifier {
         verdict.passed = result.ending.status == 0 && !result.ending.timedOut
             && BenchVerdict.complete(tests: verdict.tests, total: verdict.total, groups: groups, named: task.verify.groups ?? [])
             && (!channel || verdict.resolution == .full && verdict.tampered == nil)
+        // A runner with the channel ends the tests itself, a little before the limit, and says those left as missing.
+        verdict.timedOut = result.ending.timedOut || (channel && !verdict.passed && took >= Double(inner))
         if !verdict.passed {
             let unsaid = (task.verify.groups ?? []).filter { verdict.group($0) == nil }
             // "5 of 18 tests passed: target 0/8, keep 5/10."

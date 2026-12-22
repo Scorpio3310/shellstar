@@ -11,10 +11,22 @@ struct BenchUsage: Equatable, Sendable, Codable {
     /// Seconds spent reading prompts, and writing replies.
     var prefill = 0.0
     var generation = 0.0
+    /// The part of `completion` that no reply reported: of replies cut off before their end, reckoned from what they had
+    /// streamed. Nil where every reply said its own, and in a result from before it was kept, which left such tokens out.
+    var streamed: Int?
+    /// The part of `prefill` spent on prompts whose length no reply said, as theirs. Nil where there was none.
+    var unread: Double?
+
+    /// What the model worked on: the prompt it read anew, not from its cache, and what it wrote.
+    var worked: Int { max(0, prompt - cached) + completion }
+    /// Seconds spent reading the prompt tokens that are counted.
+    var reading: Double { max(0, prefill - (unread ?? 0)) }
 
     static func - (a: BenchUsage, b: BenchUsage) -> BenchUsage {
         BenchUsage(requests: a.requests - b.requests, prompt: a.prompt - b.prompt, completion: a.completion - b.completion,
-                   cached: a.cached - b.cached, prefill: a.prefill - b.prefill, generation: a.generation - b.generation)
+                   cached: a.cached - b.cached, prefill: a.prefill - b.prefill, generation: a.generation - b.generation,
+                   streamed: a.streamed.map { $0 - (b.streamed ?? 0) }.flatMap { $0 > 0 ? $0 : nil },
+                   unread: a.unread.map { $0 - (b.unread ?? 0) }.flatMap { $0 > 0 ? $0 : nil })
     }
     var isEmpty: Bool { requests == 0 && prompt == 0 && completion == 0 }
 }

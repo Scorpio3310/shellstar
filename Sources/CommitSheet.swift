@@ -24,6 +24,98 @@ struct GitLineView: View {
     }
 }
 
+// MARK: While git is at it
+
+/// What a sheet knows of the commit or the merge that it began: the word to stop it, and the hook it is at.
+@MainActor @Observable final class GitGoing {
+    private(set) var run: GitRun?
+    private(set) var hook: String?
+    var stopping = false
+    @ObservationIgnored private var watch: Task<Void, Never>?
+    /// A hook is named once it takes longer than this.
+    static let soon: Duration = .seconds(3)
+
+    func begin() -> GitRun {
+        let run = GitRun()
+        (self.run, hook, stopping) = (run, nil, false)
+        watch = Task { [weak self] in
+            try? await Task.sleep(for: Self.soon)
+            while !Task.isCancelled {
+                let hook = await run.hook()
+                guard !Task.isCancelled, let self else { return }
+                self.hook = hook
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        return run
+    }
+    func end() {
+        watch?.cancel()
+        (run, hook, stopping) = (nil, nil, false)
+    }
+    func stop() {
+        stopping = true
+        run?.stop()
+    }
+    /// For a picture.
+    func show(hook: String?, stopping: Bool = false) { (self.hook, self.stopping) = (hook, stopping) }
+}
+/// In the foot of a sheet, at its left: that git is at it, and in which hook of the repository's.
+struct GitGoingLine: View {
+    let going: GitGoing
+    let doing: String
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(going.hook.map { "The \($0) hook is running…" } ?? doing).font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+/// In the place of Cancel while git is at it: ends git and what it started.
+struct GitStopButton: View {
+    let going: GitGoing
+    var body: some View {
+        Button(going.stopping ? "Stopping…" : "Stop") { going.stop() }.keyboardShortcut(.cancelAction).disabled(going.stopping)
+            .help("Ends git and the hook it is at. The folder stays as it was.")
+    }
+}
+/// A command for a terminal, to copy.
+struct GitCommandRow: View {
+    let command: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(command).font(.system(.callout, design: .monospaced)).lineLimit(6).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Copy") { GitDesk.copy([command]) }.controlSize(.small)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+    }
+}
+/// On the project's page: a merge from before that is not settled, and what can be done about it.
+struct GitPendingCard: View {
+    let merge: GitPending
+    let again: () -> Void
+    @State private var stopping = false
+    var body: some View {
+        GitBox {
+            GitStateRow(tone: .warning, text: merge.words) {
+                if let run = merge.run {
+                    Button(stopping ? "Stopping…" : "Stop It") {
+                        stopping = true
+                        run.stop()
+                    }
+                    .disabled(stopping).help("Ends git and the hook it is at, and takes the merge back")
+                } else {
+                    Button("Look Again", action: again).help("Takes the merge back, if nothing is in the way any more")
+                }
+            }
+            if let command = merge.command { GitCommandRow(command: command) }
+        }
+        .onChange(of: merge.run) { stopping = false }
+    }
+}
+
 // MARK: What the sheet knows
 
 @MainActor @Observable final class CommitModel: Identifiable {
@@ -53,6 +145,7 @@ struct GitLineView: View {
     let work: GitWork
     /// How the model is asked. The checks put an answer of their own here.
     var ask: @Sendable (ModelNote.Source, String) async -> String? = { await ModelNote.ask($0, $1) }
+    let going = GitGoing()
     private(set) var place: GitPlace?
     private(set) var state: GitState?
     private(set) var own: [Row] = []
@@ -223,7 +316,8 @@ struct GitLineView: View {
         problem = nil
         copied = false
         let text = message
-        let end = await work.commit(ticked, message: text, as: state, in: place)
+        let end = await work.commit(ticked, message: text, as: state, in: place, going: going.begin())
+        going.end()
         switch end {
         case .done(let commit, let note):
             let subject = GitWork.message(text).split(separator: "\n").first.map(String.init) ?? ""
@@ -290,9 +384,9 @@ struct CommitSheet: View {
             case nil: EmptyView()
             }
         } foot: {
+            if model.busy { GitGoingLine(going: model.going, doing: "Committing…") }
             Spacer()
-            if model.busy { ProgressView().controlSize(.small) }
-            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
+            if model.busy { GitStopButton(going: model.going) } else { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
             Button(model.button) { Task { await model.commit() } }
                 .modifier(GitMainButton(on: !hooked)).disabled(!model.ready)
                 // Return makes a new line in the message, so Command-Return commits from there.

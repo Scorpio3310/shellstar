@@ -733,9 +733,9 @@ A list of tasks that run while nobody is there, each as a chat in the Chat view,
 
 **No fence, no start.** A task is ready only in a project set to **Keep to this folder, and don't ask**, asked again when its turn comes. Its harness is started, and its message goes only once `Fence.kept` names the process that is the harness, and where the list blocks the internet, macOS says of that same process that it is kept off the network (`NetworkBlock.fenced`). Both are asked again at every look, and a task that loses one is ended.
 
-**Nothing is answered.** `LaterChat`, all the list knows of a chat, has no way to answer a card. What Don't Ask in This Folder allows it allows as in any chat.
+**Nothing is answered.** `LaterChat`, all the list knows of a chat, has no way to answer a card. What Don't Ask in This Folder allows it allows as in any chat; while something of the chat is not kept it asks, card by card, and then the task waits two minutes, says why (`LaterResult.because`), and the next one begins.
 
-**Every step has an end.** Making the worktree, starting the harness, asking the engine and ending the program each have a limit (`RunLater.bounded`). A harness that starts after its limit is ended and gets nothing. A program that nothing ends stops the list, as it would work on beside the next task.
+**Every step has an end.** Making the worktree, starting the harness, asking the engine and ending the program each have a limit (`RunLater.bounded`). A harness that starts after its limit is ended and gets nothing. A program that nothing ends stops the list, as it would work on beside the next task. What the task detached from itself is found by `ProcessKin` and ended as well (`LaterWindowChat.sweep`), but only what began inside its fence: a program from the person's shell files is outside, and may serve their other shells.
 
 **The worktree** is made by `LaterGround` from the project's last commit with `git worktree add`, on a branch `later/<words>`. It takes along what git leaves out and a check needs (`ProjectNeeds`); of Swift's `.build` only the fetched packages, as what was built names the old folder and does not compile in another. What changed is all that differs from that commit, committed or not, and the files that are new.
 

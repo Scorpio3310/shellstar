@@ -1,0 +1,307 @@
+import AppKit
+import SwiftUI
+
+/// The checks of what one sees of a benchmark's runs: what is kept of each beside its result, why one failed, and the table
+/// of tasks. Everything is made up or in throwaway folders. SHELLSTAR_TEST_ONLY=benchsee runs these alone.
+extension Tests {
+    static func benchSee(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("bench-see")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        benchNoteLimits()
+        benchPlainCommands(root)
+        try benchLastWords()
+        benchCutOff()
+        try benchNoteFiles(root)
+        benchNameless()
+        try benchWhy()
+        try benchOldResults()
+    }
+
+    private static func benchNoteLimits() {
+        let long = (1 ... 9000).map { "+line \($0) č" }.joined(separator: "\n") + "\n"
+        let notes = BenchNotes(change: long, output: long, words: "Done.", thinking: false)
+        check(notes.change!.utf8.count <= BenchNotes.mostChange && notes.change!.utf8.count > BenchNotes.mostChange - 40 && notes.change!.hasSuffix("č\n")
+              && long.hasPrefix(notes.change!) && notes.changeBytes == long.utf8.count,
+              "A long change is kept up to 64 KB, to a line's end, with how long the whole is")
+        check(notes.output!.utf8.count <= BenchNotes.mostOutput && notes.output!.hasPrefix("+line ") && long.hasSuffix(notes.output!),
+              "Of the tests' output the last 8 KB are kept, from a line's start")
+        // One line without an end, of characters of several bytes: cut between two of them.
+        let wide = String(repeating: "č😀", count: 20_000), cut = BenchNotes(change: wide, output: wide)
+        check(wide.hasPrefix(cut.change!) && wide.hasSuffix(cut.output!) && !cut.change!.contains("\u{FFFD}") && !cut.output!.contains("\u{FFFD}")
+              && cut.output!.utf8.count > BenchNotes.mostOutput - 8,
+              "A text without lines is cut between two characters")
+        let short = BenchNotes(change: "", output: "FAIL\n")
+        check(short.change == "" && short.changeBytes == nil && short.output == "FAIL\n" && short.words == nil && short.thinking == nil,
+              "A run that changed nothing says so, and what is short is whole")
+        var verdict = BenchVerdict()
+        let log = "FF.\nAssertionError: 1 != 2\n\n--- verdict ---\nTEST target failed a\n"
+        let whole = BenchNotes.output(log, verdict: verdict)
+        verdict.results = [.init(group: "target", status: .failed, id: "a")]
+        check(whole == log && BenchNotes.output(log, verdict: verdict) == "FF.\nAssertionError: 1 != 2\n",
+              "The verdict at the log's end is left out where the result has it test by test")
+    }
+
+    private static func benchPlainCommands(_ root: URL) {
+        let run = "/Users/tester/Library/Caches/Shellstar/Benchmark/2026-12-17T08-07-02Z-7101/ts-ledger-webhook-delivery/pi-r1", work = run + "/work"
+        func plain(_ command: String) -> String { BenchParser.line(BenchParser.plain(command, in: work), 80) }
+        let forms = [
+            ("cd \(work) && npm test", "npm test"),
+            ("cd \"\(work)\" && python3 -m unittest 2>&1 | tail -5", "python3 -m unittest 2>&1 | tail -5"),
+            ("cd \(work); ls", "ls"),
+            ("cd \(work)\nnpm test", "npm test"),
+            ("cd \(work)/ && cd \(work) && git status", "git status"),
+            ("cd \(work)/src && ls", "cd src && ls"),
+            ("/bin/zsh -lc 'cd \(work) && time npm test'", "time npm test"),
+            ("/bin/zsh -lc \"cd \(work) && grep -n \\\"a b\\\" src\"", "grep -n \"a b\" src"),
+            ("/bin/zsh -lc 'npm test'", "npm test"),
+            ("git -C \(work) diff --stat", "git -C . diff --stat"),
+            ("sed -n 1,20p \(work)/src/webhooks/retry.ts", "sed -n 1,20p src/webhooks/retry.ts"),
+            ("cat > \(run)/tmp/check.ts <<'EOF'", "cat > ../tmp/check.ts <<'EOF'"),
+            ("npm test", "npm test"),
+            ("ls \(work)-old", "ls ../work-old"),
+        ]
+        for (command, wanted) in forms { check(plain(command) == wanted, "A step says the command, not the run's folder: \(wanted)" + (plain(command) == wanted ? "" : " and not " + plain(command))) }
+        // The whole way, as each harness's stream has it, and the visible tests are still known by the whole command.
+        var pi = BenchParser(harness: "pi", tests: ["npm test"], folder: work), codex = BenchParser(harness: "codex", tests: ["npm test"], folder: work)
+        pi.feed(#"{"type":"tool_execution_start","toolCallId":"1","toolName":"bash","args":{"command":"cd \#(work) && npm test"}}"#)
+        codex.feed(#"{"type":"item.started","item":{"id":"1","type":"command_execution","command":"/bin/zsh -lc 'cd \#(work) && npm test'","status":"in_progress"}}"#)
+        check(pi.trace.steps.map(\.text) == ["Ran `npm test`"] && codex.trace.steps.map(\.text) == ["Ran `npm test`"]
+              && pi.trace.testRuns == 1 && codex.trace.testRuns == 1,
+              "Pi's and Codex's steps say the command, and a run of the visible tests still counts as one")
+    }
+
+    private static func benchLastWords() throws {
+        func trace(_ name: String, _ harness: String) throws -> BenchTrace {
+            var parser = BenchParser(harness: harness)
+            parser.feed(try String(contentsOfFile: "Tests/BenchFixtures/\(name).jsonl", encoding: .utf8))
+            return parser.finished()
+        }
+        for (name, harness) in [("claude-ok", "claude"), ("codex-ok", "codex"), ("opencode-ok", "opencode"), ("pi-ok", "pi"), ("omp-ok", "omp"), ("qwen-ok", "qwen"), ("vibe-ok", "vibe"), ("openclaw-ok", "openclaw")] {
+            let found = try trace(name, harness)
+            check(["OK.", "OK"].contains(found.words ?? "") && found.thinking == false, "\(harness): what its model said last is kept" + (found.words.map { ": " + $0 } ?? ", and isn't"))
+        }
+        let goose = try trace("goose-task", "goose"), copilot = try trace("copilot-task", "copilot"), refused = try trace("claude-fail", "claude")
+        check((goose.words?.count ?? 0) > 20 && goose.words?.contains("</think>") == false && copilot.words?.hasPrefix("The vendored `tabletext` library") == true
+              && refused.words == nil,
+              "Goose's reply is put together from its parts, Copilot CLI's is its last message, and an error of the engine's is nobody's words")
+        var long = BenchParser(harness: "pi")
+        let thought = String(repeating: "And then the changelog. ", count: 4000) + "- Webhooks"
+        long.feed(#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"I'll look."},{"type":"thinking","thinking":"\#(thought)"}],"stopReason":"length","usage":{"input":1,"output":32768}}}"#)
+        check(long.trace.words?.count == BenchNotes.mostWords && long.trace.words?.hasPrefix("…") == true && long.trace.words?.hasSuffix("changelog. - Webhooks") == true
+              && long.trace.thinking == true && long.trace.cutOff,
+              "A thinking that was cut off is kept by its last 1,000 characters, and called one")
+        var hidden = BenchParser(harness: "opencode")
+        hidden.feed(#"{"type":"step_start","part":{}}"# + "\n" + #"{"type":"text","part":{"text":"Let me read the code."}}"# + "\n" + #"{"type":"step_finish","part":{"reason":"tool-calls","tokens":{"input":1}}}"#
+                    + "\n" + #"{"type":"step_start","part":{}}"# + "\n" + #"{"type":"step_finish","part":{"reason":"length","tokens":{"input":1,"output":1,"reasoning":31999}}}"#)
+        check(hidden.finished().words == nil, "OpenCode doesn't show the thinking it was cut off in: an earlier step's words don't stand for it")
+    }
+
+    /// The end of a run whose last reply met the limit its harness had asked for, in the shape each harness gives it.
+    private static func benchCutOff() {
+        func record(_ written: Int?, of most: Int?, tools: Int = 4, at second: Double = 0) -> BenchProxy.Record {
+            BenchProxy.Record(started: Date(timeIntervalSince1970: second), method: "POST", path: "/v1/chat/completions", status: 200, completion: written, sampling: BenchSampling(maxTokens: most, tools: tools))
+        }
+        let whole = record(32_768, of: 32_768)
+        check(BenchRunner.cut([record(900, of: 32_768), whole]) == 32_768 && BenchRunner.cut([whole, record(900, of: 32_768)]) == nil
+              && BenchRunner.cut([whole, record(20, of: 20, tools: 0)]) == 32_768 && BenchRunner.cut([record(900, of: 32_768), record(20, of: 20, tools: 0)]) == nil
+              && BenchRunner.cut([record(nil, of: 32_768)]) == nil && BenchRunner.cut([record(9000, of: nil)]) == nil && BenchRunner.cut([]) == nil,
+              "A cut-off reply is the last the agent asked for, and a title's small limit is none")
+        var verdict = BenchVerdict(passed: false, tests: 9, total: 22)
+        verdict.problem = "9 of 22 tests passed."
+        func ended(_ harness: String, _ lines: [String], status: Int32 = 0, _ requests: [BenchProxy.Record]?) -> (BenchOutcome, String?) {
+            var parser = BenchParser(harness: harness)
+            for line in lines { parser.feed(line[...]) }
+            return BenchRunner.outcome(trace: parser.finished(), ending: .init(status: status), verdict: verdict, errors: "", requests: requests, harness: harness)
+        }
+        let said = "Its last reply was cut off at 32,768 tokens."
+        // How each ends then: by its own word for it, as an error, with a status, or as after any other reply.
+        let shapes: [(String, [String], Int32)] = [
+            ("pi", [#"{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"length","usage":{"input":1}}}"#, #"{"type":"agent_end"}"#], 0),
+            ("omp", [#"{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"length","usage":{"input":1}}}"#, #"{"type":"agent_end"}"#], 0),
+            ("opencode", [#"{"type":"step_finish","part":{"reason":"length","tokens":{"input":1}}}"#], 0),
+            ("claude", [#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: the response exceeded the output token maximum"}"#], 1),
+            ("qwen", [#"{"type":"result","subtype":"error_during_execution","is_error":true}"#], 1),
+            ("codex", [#"{"type":"turn.failed","error":{"message":"stream ended: max_output_tokens"}}"#], 1),
+            ("goose", [#"{"type":"complete","input_tokens":1}"#], 0),
+            ("vibe", [#"{"type":"notice","level":"error","message":"The reply was cut off"}"#], 1),
+            ("copilot", [#"{"type":"result","exitCode":1}"#], 1),
+            ("openclaw", [#"{"ok":false,"status":"error","error":{"message":"length"}}"#], 1),
+        ]
+        check(Set(shapes.map(\.0)) == Set(BenchHarness.supported.map(\.id)), "Every harness of the benchmark is among them")
+        for (harness, lines, status) in shapes {
+            let cut = ended(harness, lines, status: status, [whole])
+            check(cut == (.failed, said), "\(harness): a reply cut off at its limit is Failed, with how many tokens it had" + (cut == (.failed, said) ? "" : ", and not \(cut)"))
+        }
+        // Without the proxy's count the stream's own word is enough, and says no number it doesn't know.
+        check(ended("pi", shapes[0].1, nil) == (.failed, "Its last reply was cut off at its limit.") && ended("opencode", shapes[2].1, nil) == (.failed, "Its last reply was cut off at its limit."),
+              "Pi's and OpenCode's own word for it is enough")
+        // What isn't cut off is what it was.
+        let short = [record(900, of: 32_768)]
+        check(ended("claude", shapes[3].1, status: 1, short).0 == .crashed && ended("codex", shapes[5].1, status: 1, short).0 == .crashed
+              && ended("opencode", [#"{"type":"step_finish","part":{"reason":"error","tokens":{"input":1}}}"#], short).0 == .crashed,
+              "A harness that ended by itself after a whole reply is still Crashed")
+        var late = BenchParser(harness: "pi")
+        late.feed(shapes[0].1[0][...])
+        check(BenchRunner.outcome(trace: late.finished(), ending: .init(status: 0, timedOut: true), verdict: verdict, errors: "", requests: [whole], harness: "pi").0 == .timeout,
+              "Out of time comes first")
+        // Results from before: the stream's word, and the limit that the agent's requests asked for.
+        var old = benchRun("t1", "opencode", .crashed)
+        old.stop = "length"
+        old.sampling = [BenchSampling(maxTokens: 512, tools: 0), BenchSampling(maxTokens: 32_000, tools: 10)]
+        let known = BenchStats.cutOff(old)
+        old.sampling = nil
+        let unknown = BenchStats.cutOff(old)
+        old.stop = "tool-calls"
+        check(known == (true, 32_000) && unknown == (true, nil) && BenchStats.cutOff(old) == (false, nil), "An older result knows it too, as far as it does")
+    }
+
+    private static func benchNoteFiles(_ root: URL) throws {
+        let manager = FileManager.default
+        var archive = BenchArchive(folder: root.appendingPathComponent("results"))
+        var result = benchSample()
+        result.runs[0].nonce = "0a1b2c"
+        try archive.save(result)
+        let run = result.runs[0], other = result.runs[1], notes = BenchNotes(change: "--- a/x\n+++ b/x\n", output: "FAIL\n", words: "Done.", thinking: false)
+        archive.keep(notes, of: run, in: result.id)
+        archive.keep(BenchNotes(change: ""), of: other, in: result.id)
+        let folder = archive.notes(result.id), files = try manager.contentsOfDirectory(atPath: folder.path).sorted()
+        func mode(_ path: String) -> Int? { ((try? manager.attributesOfItem(atPath: path))?[.posixPermissions] as? NSNumber)?.intValue }
+        check(archive.notes(of: run, in: result.id) == notes && files.count == 2 && files.contains("t1-pi-1-0a1b2c.json") && mode(folder.path) == 0o700
+              && files.allSatisfy { mode(folder.appendingPathComponent($0).path) == 0o600 } && archive.count == 1 && archive.all().map(\.id) == [result.id],
+              "A run's notes are a private file of their own beside its result, and no result of their own")
+        var again = run
+        again.nonce = "ffffff"
+        var strange = run
+        strange.task = "../../escape"
+        archive.keep(notes, of: strange, in: result.id)
+        archive.keep(notes, of: run, in: "../escape")
+        let left = try manager.contentsOfDirectory(atPath: folder.path).count
+        check(archive.notes(of: again, in: result.id) == nil && archive.notes(of: run, in: "2026-12-10T19-00-00Z-1c2d") == nil
+              && left == 2 && !manager.fileExists(atPath: root.appendingPathComponent("escape").path),
+              "A run made again has its own, one from before there were any has none, and no name leads out of the folder")
+        // To the Trash together; and where there is none, both stay until the person has said so.
+        let bin = root.appendingPathComponent("bin")
+        try manager.createDirectory(at: bin, withIntermediateDirectories: true)
+        archive.recycle = { _ in throw CocoaError(.featureUnsupported) }
+        check(!archive.trash(result.id) && archive.notes(of: run, in: result.id) == notes, "Without a Trash the notes stay with their result")
+        archive.recycle = { try FileManager.default.moveItem(at: $0, to: bin.appendingPathComponent($0.lastPathComponent)) }
+        let gone = archive.trash(result.id), binned = try manager.contentsOfDirectory(atPath: bin.path).sorted()
+        check(gone && !manager.fileExists(atPath: folder.path) && binned == [result.id + ".json", result.id + ".runs"],
+              "The Trash takes a result and its runs' notes")
+        try archive.save(result)
+        archive.keep(notes, of: run, in: result.id)
+        try archive.delete(result.id)
+        check(archive.count == 0 && !manager.fileExists(atPath: folder.path), "Deleted for good, both are gone")
+        // The person's own task takes what its runs changed along.
+        var own = run, kept = run
+        own.task = "own-aabbccddeeff"
+        kept.task = "own-112233445566"
+        for item in [own, kept, run] { archive.keep(notes, of: item, in: result.id) }
+        archive.forget(task: own.task)
+        archive.forget(task: "t1")
+        check(archive.notes(of: own, in: result.id) == nil && archive.notes(of: kept, in: result.id) == notes && archive.notes(of: run, in: result.id) == notes,
+              "A task of the person's own that they delete takes its runs' notes along, and only those")
+    }
+
+    private static func benchNameless() {
+        let home = "/Users/tester"
+        check(BenchExport.nameless("cd /Users/tester/Sites && ls /Users/tester, \"/Users/tester\" /Users/testerino/x /Users/tes… /Users/tester…", home: home)
+              == "cd ~/Sites && ls ~, \"~\" /Users/testerino/x ~… ~…",
+              "A text for others has ~ for the home folder, also where the path was cut short, and leaves another's alone")
+        var result = benchSample()
+        for index in result.runs.indices { result.runs[index].files = BenchFiles(folder: homeURL.path + "/Library/x", events: homeURL.path + "/e", errors: homeURL.path + "/s", verify: homeURL.path + "/v") }
+        result.runs[1].error = "Unknown: FileSystem.writeFile (\(homeURL.path)/.opencode/.gitignore)"
+        result.runs[1].steps = [BenchStep(kind: .ran, text: "Ran `cat \(homeURL.path)/x`", result: "exit 1", failed: true)]
+        for kind in BenchExport.Kind.allCases {
+            let text = BenchExport.text(result, as: kind), files = BenchExport.files(result, as: kind).values.map { String(decoding: $0, as: UTF8.self) }
+            check(!text.isEmpty && !([text] + files).contains { $0.contains(homeURL.path) }, "\(kind.title): no export says where the home folder is")
+        }
+        let read = try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(result, as: .json).utf8))
+        check(read?.runs.allSatisfy { $0.files == BenchFiles(folder: "", events: "", errors: "", verify: "") } == true
+              && read?.runs[1].error == "Unknown: FileSystem.writeFile (~/.opencode/.gitignore)" && read?.runs.count == result.runs.count,
+              "The JSON leaves out where the runs' folders are, and still reads")
+    }
+
+    /// The sentence for every way a run can fail, and none that its result doesn't bear out.
+    static func benchWhy() throws {
+        func run(_ outcome: BenchOutcome = .failed, target: (Int, Int)? = (0, 11), keep: (Int, Int) = (8, 8), files: Int? = 3, calls: Int = 24, _ change: (inout BenchRun) -> Void = { _ in }) -> BenchRun {
+            var run = benchRun("t1", "pi", outcome, wall: 948)
+            run.verdict = BenchVerdict(passed: outcome == .passed, tests: (target?.0 ?? 0) + keep.0, total: (target?.1 ?? 0) + keep.1)
+            if let target { run.verdict.groups = [.init(name: "target", tests: target.0, total: target.1), .init(name: "keep", tests: keep.0, total: keep.1)]; run.regression = keep.1 - keep.0 }
+            run.diff = files.map { BenchDiff(files: $0, added: 5, removed: 2) }
+            run.tools = BenchTools(calls: calls)
+            run.limit = nil
+            change(&run)
+            return run
+        }
+        let cut: (inout BenchRun) -> Void = { $0.stop = "length"; $0.sampling = [BenchSampling(maxTokens: 32_000, tools: 10)] }
+        let cases: [(String, BenchRun, String?, BenchStats.Failure?)] = [
+            ("solved", run(.passed, target: (11, 11)), nil, nil),
+            ("cut off with nothing changed", run(files: 0) { $0.cut = 32_768 }, "Its last reply was cut off at 32,768 tokens, before it changed anything.", .cut),
+            ("cut off after a change", run { $0.cut = 32_768 }, "Its last reply was cut off at 32,768 tokens.", .cut),
+            ("cut off, in an older result", run(.crashed, files: 0, cut), "Its last reply was cut off at 32,000 tokens, before it changed anything.", .cut),
+            ("words alone", run(files: 0, calls: 0), "Answered in words and never used a tool.", .words),
+            ("read and changed nothing", run(files: 0) { $0.steps = [BenchStep(kind: .read, text: "Read a.py"), BenchStep(kind: .read, text: "Read b.py")] }, "Read 2 files and changed nothing.", .gaveUp),
+            ("changed nothing", run(files: 0), "Changed nothing.", .gaveUp),
+            ("part of it", run(target: (7, 11)), "Did part of it: 7 of 11 hidden tests pass.", .wrong),
+            ("none of it", run(), "Changed 3 files, and none of the 11 hidden tests for it pass.", .wrong),
+            ("none of it, its change not known", run(files: nil), "None of the 11 hidden tests for it passes.", .wrong),
+            ("did it and broke two", run(target: (11, 11), keep: (6, 8)), "Did what was asked, but broke 2 tests that passed before.", .broke),
+            ("broke one", run(keep: (7, 8)), "Broke 1 test that passed before.", .broke),
+            ("nothing works any more", run(keep: (0, 8)), "After its change the project no longer works at all: no hidden test passes.", .broke),
+            ("edits", run { $0.tools.editFailed = 6 }, "6 of its edits did not apply.", .tools),
+            ("calls", run { $0.tools.invalid = 4 }, "4 of its tool calls were malformed.", .tools),
+            ("time", run(.timeout), "Ran out of time after 15 min 48 s.", .limit),
+            ("turns", run { $0.limit = "turns" }, "Used up its turns.", .limit),
+            ("memory", run(.memory), "The engine ran out of memory.", .memory),
+            ("not started", run(.unstarted, files: 0, calls: 0), "The harness didn't start.", .crashed),
+            ("ended by itself", run(.crashed), "The harness ended by itself.", .crashed),
+            ("an unreadable call", run(files: 0) { $0.error = "Model output contains an unrecoverable tool call" }, "It wrote a tool call that nobody could read, and the engine broke it off.", .unread),
+            ("tests without groups", run(target: nil, keep: (5, 13)), "Did part of it: 5 of 13 hidden tests pass.", .wrong),
+            ("the person's own check", run { $0.verdict = BenchVerdict(problem: "The check: 2 of 13 tests failed.") ; $0.regression = nil }, "The check: 2 of 13 tests failed.", .wrong),
+            ("tampered", run { $0.verdict.tampered = "a test said twice" }, "Its tests were tampered with, so none of them counted.", .wrong),
+        ]
+        for (name, run, line, reason) in cases {
+            let said = BenchWhy.line(run)
+            check(said == line && BenchStats.failure(run) == reason, "Why it failed, \(name): \(line ?? "nothing")" + (said == line ? "" : ", and not \(said ?? "nothing")"))
+        }
+        check(BenchWhy.outcome(run(.crashed, files: 0, cut)) == "Crashed · its reply was cut off at 32,000 tokens" && BenchWhy.outcome(run(.crashed)) == "Crashed" && BenchWhy.outcome(run { $0.cut = 9 }) == "Failed",
+              "An older result keeps its outcome, with the reason beside it")
+        let green = run { $0.testUse = BenchTestUse(runs: 2, endedGreen: true) }, red = run { $0.testUse = BenchTestUse(runs: 2, endedGreen: false, doneWhileRed: true) }
+        let never = run { $0.testUse = BenchTestUse() }, idle = run(files: 0) { $0.testUse = BenchTestUse(runs: 2, endedGreen: true) }
+        let aims = run { $0.testUse = BenchTestUse(runs: 2, endedGreen: false, doneWhileRed: true, aimsRed: true) }
+        check(BenchWhy.beside(green) == "The project's own tests passed, so it couldn't tell." && BenchWhy.beside(red) == "It said it was done while the project's own tests failed."
+              && BenchWhy.beside(never) == "It never ran the project's own tests." && BenchWhy.beside(idle) == nil && BenchWhy.beside(aims) == nil && BenchWhy.beside(run()) == nil,
+              "What it could have known stands beside it, and only where that is known")
+        let names = [("test_hidden_target_cancel.CancelTest.test_the_lots_it_sent_go_back", "The lots it sent go back"), ("webhooks.target.test.ts > a 429 with Retry-After as an HTTP date is not tried again before that time", "A 429 with Retry-After as an HTTP date is not tried again before that time"),
+                     ("TestSweeperExpiresOldest", "Sweeper expires oldest"), ("ratelimit/TestHTTPHeaders/burst_of_20", "Burst of 20"), ("tests::carets_on_zero", "Carets on zero"), ("test_", "test_")]
+        for (id, words) in names { check(BenchWhy.test(id) == words, "A hidden test in words: \(words)" + (BenchWhy.test(id) == words ? "" : ", and not \(BenchWhy.test(id))")) }
+        let results: [BenchVerdict.Test] = [.init(group: "target", status: .failed, id: "a.B.test_one_thing"), .init(group: "target", status: .passed, id: "a.B.test_two"), .init(group: "keep", status: .skipped, id: "a.B.test_three"), .init(group: "keep", status: .error, id: "a.B.test_four")]
+        let failing = BenchWhy.failing(run { $0.verdict.results = results }), nothing = BenchWhy.failing(run(files: 0) { $0.verdict.results = results })
+        check(failing == (["One thing"], ["Four"]) && nothing == ([], []) && BenchWhy.failing(run()) == ([], []) && BenchWhy.kept(run()) == true && BenchWhy.kept(run(keep: (7, 8))) == false && BenchWhy.kept(run(files: 0)) == nil,
+              "The tests that say what it didn't do and what it broke, and none where it changed nothing")
+        check(BenchWhy.step(BenchStep(kind: .ran, text: "Ran `cd /Users/x/Library/Caches/Shellstar/Benchmark/2026-12-17T08-07-02Z-7101/ts-l…`")) == "Ran a command, of which only its folder was kept"
+              && BenchWhy.step(BenchStep(kind: .ran, text: "Ran `npm test`")) == "Ran `npm test`",
+              "An older step that kept only its folder says so")
+        // Every task that ships has an ability and its ticket in a sentence, and no task's hash knows of it.
+        let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Benchmark/Suites"), words = BenchWords.load(folder), tasks = Set(BenchSuite.available(in: folder).flatMap(\.tasks).map(\.id))
+        check(Set(words.tasks.keys) == tasks && tasks.count == 30 && words.tasks.values.allSatisfy { $0.ticket.hasSuffix(".") && (30 ... 130).contains($0.ticket.count) }
+              && BenchSuite.available(in: folder).map(\.id) == ["core", "hard", "work"] && BenchWords.load(folder.appendingPathComponent("none")) == BenchWords(),
+              "Every shipped task has an ability and its ticket in a sentence, in a file that is no suite")
+    }
+
+    /// Results from before: what they don't have is not guessed at, and their figures are what they were.
+    static func benchOldResults() throws {
+        let first = try BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-schema-1.json")))
+        let failed = first.runs.first { $0.outcome != .passed }!
+        check(BenchWhy.line(failed) == "Did part of it: 3 of 12 hidden tests pass." && BenchWhy.failing(failed) == ([], []) && BenchWhy.kept(failed) == nil && BenchStats.cutOff(failed) == (false, nil) && failed.cut == nil,
+              "The first schema's failed run says the score it has, and no more" + (BenchWhy.line(failed).map { ": " + $0 } ?? ""))
+        // One of a real 4B's, on the Quick tier in a virtual machine: every run failed, and each has its reason.
+        let real = try BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-quick-4b.json")))
+        let said = Dictionary(real.runs.map { ("\($0.task) \($0.harness)", BenchWhy.line($0) ?? "") }, uniquingKeysWith: { $1 })
+        check(real.runs.count == 8 && said["ts-ledger-yen pi"] == "After its change the project no longer works at all: no hidden test passes."
+              && said["py-stockroom-group-by pi"] == "The engine ran out of memory." && said["py-stockroom-transfer-drift opencode"] == "Changed 2 files, and none of the 11 hidden tests for it pass."
+              && said["ts-ledger-yen opencode"]?.hasSuffix("hanged nothing.") == true,
+              "A real 4B's eight failed runs each say why: \(said.sorted { $0.key < $1.key }.map(\.value).joined(separator: " "))")
+    }
+}

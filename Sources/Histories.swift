@@ -288,8 +288,26 @@ enum CodexStore {
 
 /// OpenCode's conversations, which it keeps in one database: `~/.local/share/opencode/opencode.db`.
 /// `XDG_DATA_HOME` moves `~/.local/share`. The same file holds OpenCode's accounts and credentials.
-/// Nothing here asks for those tables.
+/// Nothing here asks for those tables. Version 1 keeps its conversations in `session`, their messages in `message` and
+/// `part`; version 2 (2.6.6), which takes over the same file, in `session_v2`, `session_message` and `session_part`.
 enum OpenCodeStore {
+    /// The tables of conversations the database has, version 2's first: one of version 1's that is in both is version 2's.
+    static func tables(in database: OpaquePointer) -> [String] {
+        ["session_v2", "session"].filter { Histories.columns(of: $0, in: database).isSuperset(of: ["id", "directory", "title", "time_updated"]) }
+    }
+    /// What the tables of conversations say, each asked with `ask`, a conversation once. Nil where there is none, or one
+    /// can't be read.
+    static func gathered<Found>(in database: OpaquePointer, id: (Found) -> String, _ ask: (String, Set<String>) -> [Found]?) -> [Found]? {
+        let tables = tables(in: database)
+        guard !tables.isEmpty else { return nil }
+        var found: [Found] = [], seen: Set<String> = []
+        for table in tables {
+            guard let rows = ask(table, Histories.columns(of: table, in: database)) else { return nil }
+            found += rows.filter { seen.insert(id($0)).inserted }
+        }
+        return found
+    }
+
     static var database: URL {
         let custom = env["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
         let data = custom.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? homeURL.appendingPathComponent(".local/share", isDirectory: true)
@@ -311,25 +329,26 @@ enum OpenCodeStore {
     static func list(for path: String, at url: URL) -> [Chat] {
         let folders = Histories.spellings(path)
         return Usage.consult(url) { database -> [Chat]? in
-            let has = Histories.columns(of: "session", in: database)
-            guard has.isSuperset(of: ["id", "directory", "title", "time_updated"]) else { return nil }
-            var wanted = ["directory IN (\(Histories.marks(folders.count)))"]
-            if has.contains("parent_id") { wanted.append("parent_id IS NULL") }
-            if has.contains("time_archived") { wanted.append("time_archived IS NULL") }
-            let query = """
-                SELECT id, title, time_updated, \(has.contains("model") ? "model" : "NULL") FROM session
-                WHERE \(wanted.joined(separator: " AND ")) ORDER BY time_updated DESC LIMIT \(Sessions.limit)
-                """
-            guard var chats = Histories.rows(database, query, folders, { row -> Chat? in
-                guard let id = Histories.text(row, 0), names(id), let moment = Histories.number(row, 2), moment > 0 else { return nil }
-                var chat = Chat(id: id, title: Sessions.tidy(Histories.text(row, 1)) ?? "Untitled chat",
-                                time: Date(timeIntervalSince1970: Double(moment) / 1000))
-                // The model is a small record of its own: `{"id": …, "providerID": …}`.
-                if let record = Histories.text(row, 3).flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) }) as? [String: Any] {
-                    chat.model = Histories.word(record["id"] ?? record["modelID"], limit: 120)
+            let all = gathered(in: database, id: \Chat.id) { table, has -> [Chat]? in
+                var wanted = ["directory IN (\(Histories.marks(folders.count)))"]
+                if has.contains("parent_id") { wanted.append("parent_id IS NULL") }
+                if has.contains("time_archived") { wanted.append("time_archived IS NULL") }
+                let query = """
+                    SELECT id, title, time_updated, \(has.contains("model") ? "model" : "NULL") FROM \(table)
+                    WHERE \(wanted.joined(separator: " AND ")) ORDER BY time_updated DESC LIMIT \(Sessions.limit)
+                    """
+                return Histories.rows(database, query, folders) { row -> Chat? in
+                    guard let id = Histories.text(row, 0), names(id), let moment = Histories.number(row, 2), moment > 0 else { return nil }
+                    var chat = Chat(id: id, title: Sessions.tidy(Histories.text(row, 1)) ?? "Untitled chat",
+                                    time: Date(timeIntervalSince1970: Double(moment) / 1000))
+                    // The model is a small record of its own: `{"id": …, "providerID": …}`.
+                    if let record = Histories.text(row, 3).flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) }) as? [String: Any] {
+                        chat.model = Histories.word(record["id"] ?? record["modelID"], limit: 120)
+                    }
+                    return chat
                 }
-                return chat
-            }) else { return nil }
+            }
+            guard var chats = all.map({ Array($0.sorted { $0.time > $1.time }.prefix(Sessions.limit)) }) else { return nil }
             for index in chats.indices {
                 guard let facts = facts(of: chats[index].id, in: database) else { continue }
                 chats[index].tokens = facts.tokens
@@ -342,22 +361,33 @@ enum OpenCodeStore {
     /// The newest reply of a conversation: its model, and what the conversation took of the context
     /// window with it. Nil when it has no reply, or the messages are kept another way.
     static func facts(of session: String, in database: OpaquePointer) -> ChatFacts? {
-        guard names(session), Histories.columns(of: "message", in: database).isSuperset(of: ["session_id", "time_created", "data"]) else { return nil }
+        guard names(session) else { return nil }
         // The newest few messages are enough: a reply is at most a prompt away from the end.
-        let query = "SELECT data FROM message WHERE session_id = ?1 ORDER BY time_created DESC LIMIT 12"
+        var query = "SELECT data, 0 FROM message WHERE session_id = ?1 ORDER BY time_created DESC LIMIT 12"
+        if holds(session, in: database) {
+            query = "SELECT data, type = 'assistant' FROM session_message WHERE session_id = ?1 ORDER BY seq DESC LIMIT 12"
+        } else {
+            guard Histories.columns(of: "message", in: database).isSuperset(of: ["session_id", "time_created", "data"]) else { return nil }
+        }
         let replies = Histories.rows(database, query, [session]) { row -> ChatFacts? in
             guard let text = Histories.text(row, 0), text.utf8.count <= 1 << 20,
                   let record = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-                  record["role"] as? String == "assistant", let tokens = record["tokens"] as? [String: Any] else { return nil }
+                  record["role"] as? String == "assistant" || Histories.number(row, 1) == 1, let tokens = record["tokens"] as? [String: Any] else { return nil }
             func count(_ value: Any?) -> Int { max(0, (value as? NSNumber)?.intValue ?? 0) }
             let cache = tokens["cache"] as? [String: Any]
             // What the reply read and wrote. A reply that was cut off before it counted says nothing.
             let whole = count(tokens["input"]) + count(tokens["output"]) + count(tokens["reasoning"]) + count(cache?["read"]) + count(cache?["write"])
             let total = max(count(tokens["total"]), whole)
             guard total > 0 else { return nil }
-            return ChatFacts(model: Histories.word(record["modelID"], limit: 120), tokens: total)
+            return ChatFacts(model: Histories.word(record["modelID"] ?? (record["model"] as? [String: Any])?["id"], limit: 120), tokens: total)
         }
         return replies?.first
+    }
+    /// Whether the conversation is one of version 2's, whose messages are in `session_message`.
+    static func holds(_ session: String, in database: OpaquePointer) -> Bool {
+        guard Histories.columns(of: "session_v2", in: database).contains("id"),
+              Histories.columns(of: "session_message", in: database).isSuperset(of: ["id", "session_id", "type", "seq", "data"]) else { return false }
+        return Histories.rows(database, "SELECT 1 FROM session_v2 WHERE id = ?1", [session]) { _ in true }?.isEmpty == false
     }
     static func facts(of session: String) -> ChatFacts? {
         ([database] + Fence.chats("opencode")).lazy.compactMap { facts(of: session, at: $0) }.first
@@ -369,8 +399,9 @@ enum OpenCodeStore {
     static func has(_ session: String, at url: URL) -> Bool {
         guard names(session) else { return false }
         return Usage.consult(url) { database in
-            guard Histories.columns(of: "session", in: database).contains("id") else { return nil }
-            return Histories.rows(database, "SELECT 1 FROM session WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty }
+            gathered(in: database, id: \String.self) { table, _ in
+                Histories.rows(database, "SELECT id FROM \(table) WHERE id = ?1", [session]) { Histories.text($0, 0) }
+            }.map { !$0.isEmpty }
         } ?? false
     }
     /// The conversation that changed last in a folder since a moment, which is when a chat's shell
@@ -388,13 +419,13 @@ enum OpenCodeStore {
         // Milliseconds here. Two seconds allow for clocks that are read at different moments.
         let earliest = started / 1000 - 2000
         let found: [String]? = Usage.consult(url) { database in
-            let has = Histories.columns(of: "session", in: database)
-            guard has.isSuperset(of: ["id", "directory", "time_updated"]) else { return nil }
-            var wanted = ["directory IN (\(Histories.marks(folders.count)))", "time_updated >= \(earliest)"]
-            if has.contains("parent_id") { wanted.append("parent_id IS NULL") }
-            if has.contains("time_archived") { wanted.append("time_archived IS NULL") }
-            return Histories.rows(database, "SELECT id FROM session WHERE \(wanted.joined(separator: " AND ")) ORDER BY time_updated DESC LIMIT 8", folders) {
-                Histories.text($0, 0).flatMap { names($0) ? $0 : nil }
+            gathered(in: database, id: \String.self) { table, has in
+                var wanted = ["directory IN (\(Histories.marks(folders.count)))", "time_updated >= \(earliest)"]
+                if has.contains("parent_id") { wanted.append("parent_id IS NULL") }
+                if has.contains("time_archived") { wanted.append("time_archived IS NULL") }
+                return Histories.rows(database, "SELECT id FROM \(table) WHERE \(wanted.joined(separator: " AND ")) ORDER BY time_updated DESC LIMIT 8", folders) {
+                    Histories.text($0, 0).flatMap { names($0) ? $0 : nil }
+                }
             }
         }
         return found?.first

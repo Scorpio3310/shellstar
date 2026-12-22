@@ -89,10 +89,13 @@ struct ChatDock: View {
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(ChatColumn.line))
             }
-            // A folder that is gone has nothing to work in: the conversation is there to be read.
-            ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil, high: opens)
-                .disabled(!state.available(chat.folder))
-            if opens { ChatOpening(state: state, chat: chat, conversation: conversation).padding(.top, 12) }
+            if state.available(chat.folder) {
+                ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil, high: opens)
+                if opens { ChatOpening(state: state, chat: chat, conversation: conversation).padding(.top, 12) }
+            } else {
+                // Nothing to work in: the conversation is there to be read.
+                ChatFolderGone(folder: chat.folder) { state.perform(.reload) }
+            }
         }
     }
 

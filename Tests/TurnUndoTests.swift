@@ -626,6 +626,22 @@ extension Tests {
             clock.pass(86_400)
         }
         check(try bench.held().contains("first contents"), "The copies are in the store")
+        // The project's folder is moved away, and comes back: whatever is asked meanwhile, the copies stay.
+        let aside = URL(fileURLWithPath: bench.project + "-moved")
+        try fm.moveItem(at: URL(fileURLWithPath: bench.project), to: aside)
+        if case .failure(let reason) = await bench.store.undo(turns[4].id) { check(reason == .away, "With the project's folder away an undo says so (\(reason))") } else { check(false, "An undo in a folder that is away") }
+        check(await bench.store.warm() == .away, "A look at it says so too")
+        if case .failure(let reason) = await bench.store.end(bench.store.ask("away"), turns[4], chat: "away", hurries: bench.store.hurries) { check(reason == .away, "And a turn that ends there") } else { check(false, "A turn in a folder that is away") }
+        check(try await bench.store.files(of: turns[4].id).get().map(\.shown) == ["a.txt"], "What a turn changed can still be read")
+        await bench.store.tidy()
+        // The app is opened anew while it is away: nothing is known of its disk any more.
+        let later = TurnUndo(folder: bench.store.folder, place: bench.place, limits: limits, tools: bench.tools)
+        check(await later.turns(harness: "h", session: "s").contains { $0.id == turns[4].id }, "A new start still has its turns")
+        if case .failure(let reason) = await later.undo(turns[4].id) { check(reason == .away, "And says the same of an undo (\(reason))") } else { check(false, "An undo after a new start in a folder that is away") }
+        check(!fm.fileExists(atPath: bench.project), "Nothing is made in its place")
+        try fm.moveItem(at: aside, to: URL(fileURLWithPath: bench.project))
+        check(try await bench.store.undo(turns[4].id).get().done == ["a.txt"] && bench.read("a.txt") == "contents 3\n", "Once it is back, the turn can be undone")
+        check(try await bench.store.redo(turns[4].id).get().done == ["a.txt"] && bench.read("a.txt") == "contents 4\n", "And redone")
         await bench.store.tidy()
         check(await bench.store.turns(harness: "h", session: "s").map(\.id) == turns.suffix(3).map(\.id), "A folder keeps its newest turns, as many as it may")
         check(try !bench.held().contains("first contents") && bench.held().contains("contents 1"), "What no turn needs any more is gone from the disk")

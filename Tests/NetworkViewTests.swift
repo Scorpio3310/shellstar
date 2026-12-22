@@ -275,21 +275,12 @@ extension Tests {
         try await settled()
         var found = elements(window)
         let labels = { window.toolbar?.items.map(\.label) ?? [] }
-        func button() -> Element? { found.first { $0.text == "Network" && ["AXButton", "AXCheckBox"].contains($0.role) } }
-        check(labels().contains("Network") && button()?.role == "AXCheckBox" && button()?.value == "0"
-              && button()?.help == "Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
-              "While a chat is shown the toolbar has Network, a switch for the pane, which says how the chat is doing in its tooltip")
-        let order = ["Keep Mac Awake", "Network", "Browser"].compactMap(labels().firstIndex(of:))
-        check(order.count == 3 && order == order.sorted() && !labels().contains("Open Terminal Menu"),
-              "Network is between the cup and the globe, in one group, and Open Terminal Menu is not in the toolbar")
-        func inView() -> Bool {
-            guard let toolbar = window.toolbar, let visible = toolbar.visibleItems else { return false }
-            let tools = toolbar.items.filter { ["Keep Mac Awake", "Network", "Browser"].contains($0.label) }
-            // Chat | Terminal before them, where a Claude Code chat has room for it.
-            let picker = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
-            return tools.count == 3 && picker.count == 1 && (tools + picker).allSatisfy(visible.contains)
-        }
-        check(inView(), "Chat | Terminal and every tool are in view")
+        /// The one button for the pane beside the chat.
+        func button() -> Element? { found.first { $0.text == SidePane.title && ["AXButton", "AXCheckBox"].contains($0.role) } }
+        check(labels().contains(SidePane.title) && button()?.value == "Closed" && button()?.help == "Show the browser (⌥⌘B). Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
+              "While a chat is shown the bar has the side pane's button, which says how the chat is doing with the network in its tooltip")
+        func inView() -> Bool { barInView(window) && surfaceItem(window) != nil }
+        check(inView(), "Chat | Terminal and the side pane's button are in view")
         // At once, as a zoom or a tiled window does: an item can go into the toolbar's menu with the buttons, and comes back.
         window.setContentSize(LauncherLayout.minimum)
         try await settled()
@@ -298,24 +289,30 @@ extension Tests {
         hub.blocked.insert(chat.id)
         try await settled()
         found = elements(window)
-        check(button()?.help.hasPrefix("Block Internet is on") == true, "Blocked, the button says so")
+        check(button()?.help.contains("Block Internet is on") == true && found.contains { $0.text == "Internet Blocked" }, "Blocked, the bar and the button say so")
         hub.blocked.remove(chat.id)
         hub.unwatched.insert(chat.id)
         try await settled()
         found = elements(window)
-        check(button()?.help.hasPrefix("Shellstar does not see this chat's connections") == true,
+        check(button()?.help.contains("Shellstar does not see this chat's connections") == true,
               "A chat that runs without a proxy of its own says it is not watched, whatever the setting")
         hub.unwatched.remove(chat.id)
 
-        // The Network button shows the chat's connections in the pane, in the browser's place.
-        check(button()?.press() == true && hub.tabs == [chat.id] && browsers.shown == [chat.id],
-              "The Network button shows the chat's connections beside the terminal, the browser behind them")
+        // The pane has its two pages in words over them.
+        func tab(_ name: String) -> Element? { found.first { $0.text == name && $0.role == "AXRadioButton" } }
+        check(button()?.press() == true && hub.tabs.isEmpty && browsers.shown == [chat.id], "The button opens the pane at the browser")
         try await settled()
         found = elements(window)
+        check(button()?.value == "Browser" && button()?.help.hasPrefix("Hide the side pane.") == true && tab("Browser") != nil && tab("Network") != nil,
+              "The pane's first row has Browser and Network, and the button says which of them is open")
+        check(tab("Network")?.press() == true && hub.tabs == [chat.id] && browsers.shown == [chat.id],
+              "Network shows the chat's connections beside the terminal, the browser behind them")
+        try await settled()
+        found = elements(window)
+        check(button()?.value == "Network", "The button says so then")
         check(found.contains { $0.text == "Connections" } && found.contains { $0.text.hasPrefix("api.anthropic.com, claude, Harness · telemetry") }
-              && !found.contains { $0.text.hasPrefix("127.0.0.1") }
-              && !found.contains { $0.text == "Pane" || $0.role == "AXRadioButton" && !["Chat", "Terminal"].contains($0.text) },
-              "The tab lists what went online, newest first, with no switch over it (the toolbar's Chat | Terminal aside)")
+              && !found.contains { $0.text.hasPrefix("127.0.0.1") },
+              "The tab lists what went online, newest first")
         check(found.contains { $0.text.hasPrefix("20.250.119.72:443, direct") }, "A connection that went around the proxy is marked direct")
         check(found.contains { $0.text == "Online · 5 hosts" && $0.role == "AXStaticText" }, "The tab's header says how the chat is doing")
 
@@ -351,23 +348,26 @@ extension Tests {
         hub.change(chat.id, blocked: false, quiet: false)
         try await settled()
         found = elements(window)
-        check(button()?.press() == true && hub.tabs.isEmpty && browsers.shown.isEmpty, "Pressed again, the Network button hides the pane")
+        check(button()?.press() == true && hub.tabs.isEmpty && browsers.shown.isEmpty, "Pressed again, the button hides the pane")
+        check(button()?.press() == true && hub.tabs == [chat.id], "And opens it at the connections, where it was")
+        check(SidePane(chat: chat.id, network: hub, browsers: browsers).page == .network, "They are what the pane shows")
+        NetworkTab.show(chat.id, false, network: hub, browsers: browsers)
 
-        // The globe and the Network button share the pane: each brings its own to the front, and hides the pane when its own shows.
+        // View › Show Browser and Show Network share the pane: each brings its own to the front, and hides the pane when its own shows.
         state.browsers.shown.insert(chat.id)
         state.network.tabs.insert(chat.id)
         check(!state.browserShown && state.networkShown && state.browserTitle == "Show Browser" && state.networkTitle == "Hide Network",
-              "Behind the connections, the browser is not shown: the globe is off and Network on")
+              "Behind the connections, the browser is not shown: the menu says Show Browser and Hide Network")
         state.toggleBrowser()
-        check(state.network.tabs.isEmpty && state.browsers.shown == [chat.id] && state.browserShown, "The globe brings the browser to the front, in the connections' place")
+        check(state.network.tabs.isEmpty && state.browsers.shown == [chat.id] && state.browserShown, "Show Browser brings the browser to the front, in the connections' place")
         state.toggleNetwork()
-        check(state.network.tabs == [chat.id] && state.browsers.shown == [chat.id] && !state.browserShown, "Network brings the connections back, the browser behind them")
+        check(state.network.tabs == [chat.id] && state.browsers.shown == [chat.id] && !state.browserShown, "Show Network brings the connections back, the browser behind them")
         state.toggleNetwork()
-        check(state.network.tabs.isEmpty && state.browsers.shown.isEmpty, "Network again hides the pane")
+        check(state.network.tabs.isEmpty && state.browsers.shown.isEmpty, "Hide Network hides the pane")
         state.toggleBrowser()
-        check(state.browserShown && !state.networkShown, "The globe shows the browser")
+        check(state.browserShown && !state.networkShown, "Show Browser shows the browser")
         state.toggleBrowser()
-        check(state.browsers.shown.isEmpty && state.networkEnabled, "And hides it")
+        check(state.browsers.shown.isEmpty && state.networkEnabled, "And Hide Browser hides it")
 
         // With the browser off in Settings, the pane holds the Network tab alone, also at the narrowest.
         browsers.policy.enabled = false
@@ -486,7 +486,7 @@ extension Tests {
         terminals.close(chat)
         state.select(state.projects[0])
         try await settled()
-        check(!labels().contains("Network") && !labels().contains("Browser"), "With no chat shown the toolbar has no Network")
+        check(!labels().contains(SidePane.title), "With no chat shown the toolbar has no button for the pane")
         check(terminals.chats.isEmpty, "The network checks leave no chat behind")
     }
 

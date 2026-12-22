@@ -37,6 +37,7 @@ extension PickerState {
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
     func toggleBrowser() {
         guard let chat = terminals.shown, canToggleBrowser else { return }
+        network.last.remove(chat.id)
         // Behind the chat's connections, the browser comes to the front in their place.
         if network.tabs.contains(chat.id) {
             network.tabs.remove(chat.id)
@@ -53,17 +54,6 @@ extension PickerState {
         } else {
             browsers.shown.insert(chat.id)
         }
-    }
-}
-
-/// The toolbar's Browser button, for the chat that is shown.
-struct BrowserToggle: View {
-    let state: PickerState
-
-    var body: some View {
-        Toggle("Browser", systemImage: "globe", isOn: Binding(get: { state.browserShown }, set: { _ in state.toggleBrowser() }))
-            .disabled(!state.canToggleBrowser)
-            .help(state.browsers.policy.enabled ? "\(state.browserTitle) (⌥⌘B)" : "The browser for agents is off. Settings › Browser for Agents turns it on.")
     }
 }
 

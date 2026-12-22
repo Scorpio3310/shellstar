@@ -193,7 +193,7 @@ final class PickerState {
     private let handoff: @MainActor ([String]) async throws -> Void
     private let chatSource: @Sendable (String) -> [Chat]
     let fetch: @Sendable (any Engine, String) async -> Catalog
-    private let services: Services
+    let services: Services
     /// The engine of each kind, as the settings folder describes it. The checks hand in engines of their own.
     private let engines: @Sendable (EngineKind, Store) -> any Engine
     /// The engine the selected project's chats run on, and whose models the window shows.
@@ -204,6 +204,8 @@ final class PickerState {
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
+    /// The branch and the changes of the folders the chats work in, for the bar over the chat that is shown.
+    let places = ChatPlaces()
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]

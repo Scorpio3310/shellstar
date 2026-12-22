@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// What the person sees of a chat's connections: the toolbar's Network button, which shows them beside the terminal; the
+// What the person sees of a chat's connections: how the chat stands with the network, for the bar and the side pane; the
 // header over them, with Block Internet and Quiet; and the chips that say why a connection was made, which the Network
 // tab and the history share. The tab is in NetworkTab.swift, the history in NetworkHistoryWindow.swift.
 
@@ -30,7 +30,8 @@ enum NetBytes {
     static func spoken(sent: Int64, received: Int64) -> String { "sent \(text(sent)), received \(text(received))" }
 }
 
-/// What the toolbar's Network button says about a chat: its symbol, the number on it, its colour and its words.
+/// How a chat stands with the network: its symbol, a number, its colour and its words. The side pane's button and its
+/// Network page say it.
 struct NetworkStatus: Equatable {
     enum Mode: Equatable {
         /// Block Internet is on: only this Mac and the local model can be reached.
@@ -45,11 +46,10 @@ struct NetworkStatus: Equatable {
     var mode: Mode
     /// "Online · 5 hosts", "Offline · 3 blocked", "Local only", "Not watched".
     var words: String
-    /// The number on the button: the hosts reached while online, the attempts stopped while offline. Nil: none.
+    /// The number in the words: the hosts reached while online, the attempts stopped while offline. Nil: none.
     var count: Int?
     var symbol: String
-    /// Arrows up and down in a circle, for what goes out and comes in: the globe beside it is the browser's. As wide as
-    /// the globe, so that the capsule keeps its room in the narrowest window.
+    /// Arrows up and down in a circle, for what goes out and comes in.
     static let symbol = "arrow.up.arrow.down.circle"
     /// The tooltip, which says the totals.
     var help: String
@@ -106,7 +106,7 @@ struct NetworkStatus: Equatable {
                   problem: unwatched && hub.policy.watch ? hub.reasons[chat] ?? hub.problem : nil)
     }
 
-    /// Green while online, orange while blocked, the toolbar's own colour otherwise.
+    /// Green while online, orange while blocked, no colour of its own otherwise.
     var tint: Color? {
         switch mode {
         case .online: .green
@@ -167,61 +167,6 @@ struct NetCauseChip: View {
         case .mcp(let name): "An MCP server: \(name)"
         case .unknown: "Why is not known"
         }
-    }
-}
-
-/// The Network symbol, arrows up and down, with the number on it, in the status's colour.
-struct NetworkGlyph: View {
-    let status: NetworkStatus
-    /// The symbol in the toolbar's own colour, as on a button that is on: the number keeps the status's colour.
-    var plain = false
-
-    var body: some View {
-        symbol
-            .overlay(alignment: .topTrailing) {
-                if let count = status.count, let tint = status.tint {
-                    Text(count > 99 ? "99+" : "\(count)")
-                        .font(.system(size: 8.5, weight: .bold)).monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 3)
-                        .frame(minWidth: 12, minHeight: 12)
-                        .background(Capsule().fill(tint))
-                        .fixedSize()
-                        .offset(x: 8, y: -6)
-                }
-            }
-            .accessibilityHidden(true)
-    }
-
-    /// Plain, it takes the colour of the toolbar's other symbols.
-    @ViewBuilder private var symbol: some View {
-        if let tint = status.tint, !plain {
-            Image(systemName: status.symbol).foregroundStyle(tint)
-        } else {
-            Image(systemName: status.symbol)
-        }
-    }
-}
-
-// MARK: The toolbar's button
-
-/// The toolbar's Network button for the chat that is shown: green with the hosts reached while it is online, orange
-/// with the attempts stopped while Block Internet is on, plain otherwise. It shows the chat's connections in the pane
-/// beside the terminal, in the place where the globe shows the browser, and hides the pane again.
-struct NetworkButton: View {
-    let state: PickerState
-    let chat: OpenChat
-    @Environment(\.networkHub) private var standIn
-    @Environment(\.browserHub) private var browserStandIn
-
-    var body: some View {
-        let hub = standIn ?? state.network, browsers = browserStandIn ?? state.browsers
-        let status = NetworkStatus(hub, chat: chat.id), shown = NetworkTab.shown(chat.id, network: hub, browsers: browsers)
-        Toggle(isOn: Binding(get: { shown }, set: { NetworkTab.show(chat.id, $0, network: hub, browsers: browsers) })) {
-            Label { Text("Network") } icon: { NetworkGlyph(status: status, plain: shown) }
-        }
-        // A switch has its state as its value: the tooltip, which VoiceOver reads too, says how the chat is doing.
-        .help(status.help)
     }
 }
 

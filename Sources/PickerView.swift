@@ -3,8 +3,12 @@ import AppKit
 
 struct PickerView: View {
     @Bindable var state: PickerState
-    /// The room between the window's title and the chat's tools, for Chat | Terminal. See `ToolbarRoom`.
-    @State private var headerRoom: CGFloat?
+    /// What the bar over a chat has room for: where the detail area is in the window, and what `HeaderRoom` found.
+    @State private var detail = CGRect(x: SidebarRoom.sidebar.ideal, y: 0, width: SidebarRoom.toolbar, height: 0)
+    @State private var found = HeaderRoom.Found()
+    /// The chat whose changes Review shows, asked for in the menu under its name.
+    @State private var reviewed: OpenChat.ID?
+    @Environment(\.appearsActive) private var active
     /// The sidebar was hidden to make room for the chat beside its pane, and comes back by itself. See `SidebarRoom`.
     @State private var sidebarGaveWay = false
     @Environment(\.browserHub) private var browserHub
@@ -40,39 +44,32 @@ struct PickerView: View {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
                 else { ProjectDetail(state: state) }
             }
+                // Both of these stand before the width: after it, macOS lets the sidebar be dragged into the detail area.
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { detail = $0 }
+                // Over a chat the bar draws the name itself: it opens a menu, and its line has a lock. See `HeaderTitle`.
+                .toolbar(removing: state.terminals.shown == nil ? nil : .title)
                 // Room for the chat beside its pane: the sidebar cannot be dragged into it, and gives way in a narrow window.
                 .navigationSplitViewColumnWidth(min: SidebarRoom.detail(paneOpen), ideal: SidebarRoom.detail(paneOpen))
                 .background(SidebarRoom(open: paneOpen, shown: state.columns != .detailOnly, gaveWay: sidebarGaveWay) { step in
                     state.columns = step == .collapse ? .detailOnly : .all
                     sidebarGaveWay = step == .collapse
                 })
-                // The room left of the chat's tools in the toolbar, which the title, the tools and the engine's capsule change.
-                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown) \(engineCapsule)"))
+                .background { if let chat = state.terminals.shown { headerRoom(chat) } }
                 // The window is named after what it shows. The app's name is already in the menu bar.
-                .navigationTitle(state.terminals.shown?.name ?? state.selected?.name ?? "Projects")
-                // Under the chat's name: its harness and where its folder is. The status bar says the engine and the model.
+                .navigationTitle(state.terminals.shown.map(SidebarWords.title) ?? state.selected?.name ?? "Projects")
                 .navigationSubtitle(ChatHeader.subtitle(state))
                 .toolbar {
-                    // In the middle while the engine is not ready: what is wrong, with Start or Reload. See `EngineCapsule`.
-                    if engineCapsule {
+                    if let chat = state.terminals.shown {
+                        let hub = networkHub ?? state.network
+                        HeaderToolbar(state: state, chat: chat,
+                                      room: HeaderRoom.room(detail: detail, found), again: found.again, capsule: engineCapsule, networkOpen: hub.tabs.contains(chat.id), blocked: hub.blocked.contains(chat.id)) { reviewed = chat.id }
+                    } else if engineCapsule {
+                        // Over a project, in the middle while the engine is not ready: what is wrong, with Start or Reload.
                         ToolbarItem(placement: .status) { EngineCapsule(state: state) }
                     }
-                    if let chat = state.terminals.shown {
-                        // Chat | Terminal, for a harness that has a Chat view, in a capsule of its own before the tools, in
-                        // words or symbols as far as the toolbar has room for it. See `ChatSurfacePicker.fit`.
-                        if let fit = ChatSurfacePicker.fit(chat, room: headerRoom) {
-                            ToolbarItem(placement: .primaryAction) { ChatSurfacePicker(state: state, chat: chat, compact: fit == .symbols) }
-                            ToolbarSpacer(.fixed, placement: .primaryAction)
-                        }
-                        // The chat's switches, one group: Keep Mac Awake, what the chat sends and gets (`NetworkButton`),
-                        // and the browser, at the trailing end as the pane it opens is. Open Terminal Menu is in the File menu.
-                        ToolbarItemGroup(placement: .primaryAction) {
-                            KeepAwakeButton(state: state, chat: chat)
-                            NetworkButton(state: state, chat: chat)
-                            BrowserToggle(state: state)
-                        }
-                    }
                 }
+                // The branch and the changes under the chat's name, again when a reply begins or ends and the window comes in use.
+                .task(id: placeKey) { if let chat = state.terminals.shown { await state.places.look(chat.folder, state.services) } }
         }
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
                                placement: .sidebar, prompt: "Search Projects"))
@@ -82,6 +79,9 @@ struct PickerView: View {
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
+        .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewed = nil } })) {
+            if let reviewing { ChatReviewSheet(state: state, conversation: reviewing) }
+        }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
@@ -96,6 +96,19 @@ struct PickerView: View {
     private var paneOpen: Bool {
         guard let chat = state.terminals.shown else { return false }
         return NetworkTab.open(chat.id, network: networkHub ?? state.network, browsers: browserHub ?? state.browsers)
+    }
+
+    /// The conversation that Review shows. Nil once its chat is closed or in the terminal.
+    private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == reviewed }?.conversation }
+    /// What a look at the branch and the changes follows: which chat is shown, its replies, and the window in use.
+    private var placeKey: String {
+        guard let chat = state.terminals.shown else { return "" }
+        return "\(chat.id) \(chat.replying) \(active)"
+    }
+    private func headerRoom(_ chat: OpenChat) -> some View {
+        // The name and what stands beside it change what there is to lay out.
+        HeaderRoom(found: $found,
+                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(engineCapsule) \(state.columns == .detailOnly)")
     }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.

@@ -115,11 +115,12 @@ extension Tests {
         says(NetworkAnswer(NetSummary(blocked: 1), blocked: true), "Nothing leaves this Mac", "1 attempt was stopped.", "Blocked, one attempt")
         says(NetworkAnswer(NetSummary(hosts: 5, blocked: 2), blocked: true), "Nothing leaves this Mac", "2 attempts were stopped. 5 sites were reached before.", "Blocked after it was online")
         says(NetworkAnswer(model, blocked: true, lan: true), "Nothing goes to the internet", "The chat reaches only this Mac, the model on it and your network.", "Blocked, with the local network")
-        says(NetworkAnswer(NetSummary(blocked: 2), blocked: true, allowed: ["mcp.example.com"], whose: "for this chat"), "Only mcp.example.com can be reached", "You allowed it for this chat. 2 attempts were stopped.", "One site let through")
-        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example", "b.example"]), "Only 2 sites can be reached", "You allowed them.", "Two sites let through, one of them for the project")
-        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "in coffee-store", lan: true), "Only a.example and your network can be reached", "You allowed it in coffee-store.", "With the local network it isn't the site alone")
-        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "for this chat", shares: ["a.example"]), "a.example can be reached", "Other sites at its provider may be, too. You allowed it for this chat.", "Nor with a provider that answers for its other sites")
-        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example", "b.example"], shares: ["b.example"]), "2 sites can be reached", "Other sites at the provider of b.example may be, too. You allowed them.", "of which it says whose, among several")
+        says(NetworkAnswer(NetSummary(blocked: 2), blocked: true, allowed: ["mcp.example.com"], whose: "for this chat"), "Only mcp.example.com can be reached", "You allowed it for this chat, until you take it back. 2 attempts were stopped.", "One site let through")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "for this chat", keeps: false), "Only a.example can be reached", "You allowed it for this chat, only until Shellstar quits.", "One that the Keychain did not take")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example", "b.example"]), "Only 2 sites can be reached", "You allowed them, until you take them back.", "Two sites let through, one of them for the project")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "in coffee-store", lan: true), "Only a.example and your network can be reached", "You allowed it in coffee-store, until you take it back.", "With the local network it isn't the site alone")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "for this chat", shares: ["a.example"]), "a.example can be reached", "Other sites at its provider may be, too. You allowed it for this chat, until you take it back.", "Nor with a provider that answers for its other sites")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example", "b.example"], shares: ["b.example"]), "2 sites can be reached", "Other sites at the provider of b.example may be, too. You allowed them, until you take them back.", "of which it says whose, among several")
         says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], looked: false), "The internet is blocked, except for a.example", "Looking for programs that still run from before.", "Nor is all of it called blocked before the first look")
         says(NetworkAnswer(NetSummary(), blocked: false, place: "ollama.com"), "Your prompts leave this Mac", "The model runs at ollama.com. What the chat reads and writes goes there.", looks: true, "A cloud model, before anything was sent")
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats.", looks: true, "Not watched")
@@ -284,7 +285,8 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
     private static func networkViewQuestion() async throws {
         let npm = NetAllowance(host: "registry.npmjs.org", commands: true)!, own = NetAllowance(host: "registry.npmjs.org", commands: false)!
         func says(_ moment: NetQuestion.Moment, _ whom: Set<NetAllowance>) -> String { NetworkWords.question(moment, site: npm.host, whom: whom, harness: "Claude Code") }
-        check(says(.asks, [npm]) == "For commands the agent runs. Anything the chat can read could be sent there." && says(.asks, [own]).hasPrefix("For Claude Code itself and its tools.") && says(.asks, [npm, own]).hasPrefix("For Claude Code and the commands it runs.")
+        check(says(.asks, [npm]) == "For commands the agent runs. Anything the chat can read could be sent there. It counts until you take it back, also after a quit."
+              && NetworkWords.question(.asks, site: npm.host, whom: [npm], keeps: false, harness: "Claude Code").hasSuffix("It counts only until Shellstar quits, as the Keychain can’t be used.") && says(.asks, [own]).hasPrefix("For Claude Code itself and its tools.") && says(.asks, [npm, own]).hasPrefix("For Claude Code and the commands it runs.")
               && says(.shares(.chat), [npm]) == "The provider of registry.npmjs.org answers for its other sites too, so those can be reached through it as well."
               && says(.fails(.chat, "It didn’t answer"), [npm]) == "It didn’t answer. So it isn’t known what else could be reached through registry.npmjs.org."
               && says(.fails(.chat, "It could not be found. Is this Mac online?"), [npm]).hasPrefix("It could not be found. Is this Mac online? So it"), "The question says for whom and what it costs, and what a try found: \(says(.asks, [npm]))")
@@ -651,7 +653,7 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         state.allow(NetAllowance.both("mcp.example.com"), in: chat, always: false, shares: false, on: hub)
         try await settled()
         found = elements(window)
-        check(found.contains { $0.text == "Only mcp.example.com can be reached" } && found.contains { $0.text.hasPrefix("You allowed it for this chat. 5 attempts were stopped.") } && control("mcp.example.com")?.value == "1"
+        check(found.contains { $0.text == "Only mcp.example.com can be reached" } && found.contains { $0.text.hasPrefix("You allowed it for this chat, ") && $0.text.hasSuffix(" 5 attempts were stopped.") } && control("mcp.example.com")?.value == "1"
               && found.contains { $0.text == "mcp.example.com, figma, a tool you added" && $0.value == "Allowed for this chat, stopped 3 times" }, "Allowed, the headline, the list and the row say so")
         check(found.first { $0.text == "Block mcp.example.com Again" }?.press() == true && hub.list(chat.id).passes.isEmpty, "and the same row takes it back")
         try await settled()

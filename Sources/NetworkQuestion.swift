@@ -27,6 +27,8 @@ struct NetQuestion: View {
     var project: String?
     /// Not for one chat: in the project's own sheet.
     var projectOnly = false
+    /// It is stored. Else it counts only until the app quits.
+    var keeps = true
     let tryOut: (String) async -> NetTry
     let allow: (_ scope: Scope, _ shares: Bool) -> Void
     let close: () -> Void
@@ -35,7 +37,7 @@ struct NetQuestion: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Allow \(ChatMarks.shown(site))?").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            Text(NetworkWords.question(moment, site: ChatMarks.shown(site), whom: whom, harness: harness)).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
+            Text(NetworkWords.question(moment, site: ChatMarks.shown(site), whom: whom, keeps: keeps, harness: harness)).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
             switch moment {
             case .asks:
                 VStack(spacing: 6) {
@@ -69,6 +71,7 @@ struct NetQuestion: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(14).frame(width: 268, alignment: .leading)
+        .background(TakesKeys())
         // Ends with the view: closing the question leaves nothing behind.
         .task(id: moment) {
             guard case .tries(let scope) = moment else { return }
@@ -83,7 +86,7 @@ struct NetQuestion: View {
         .onChange(of: moment) { _, now in
             guard now != .asks else { return }
             if case .tries = now { AccessibilityNotification.Announcement("Trying \(site)").post() } else {
-                AccessibilityNotification.Announcement(NetworkWords.question(now, site: site, whom: whom, harness: harness)).post()
+                AccessibilityNotification.Announcement(NetworkWords.question(now, site: site, whom: whom, keeps: keeps, harness: harness)).post()
             }
         }
     }
@@ -97,9 +100,9 @@ struct NetQuestion: View {
 }
 
 extension NetworkWords {
-    static func question(_ moment: NetQuestion.Moment, site: String, whom: Set<NetAllowance>, harness: String) -> String {
+    static func question(_ moment: NetQuestion.Moment, site: String, whom: Set<NetAllowance>, keeps: Bool = true, harness: String) -> String {
         switch moment {
-        case .asks, .tries: "For \(audience(whom, harness)). Anything the chat can read could be sent there."
+        case .asks, .tries: "For \(audience(whom, harness)). Anything the chat can read could be sent there. It counts " + (keeps ? "until you take it back, also after a quit." : "only until \(appName) quits, as the Keychain can’t be used.")
         case .shares: "The provider of \(site) answers for its other sites too, so those can be reached through it as well."
         case .fails(_, let why): why + (why.last.map(".?!".contains) == true ? "" : ".") + " So it isn’t known what else could be reached through \(site)."
         }
@@ -109,6 +112,23 @@ extension NetworkWords {
         case (true, false): "commands the agent runs"
         case (false, true): "\(harness) itself and its tools"
         default: "\(harness) and the commands it runs"
+        }
+    }
+}
+
+/// Gives the keys to the popover it stands in. One without a text field leaves them with the window behind it, so that Return
+/// would go to the message being written there.
+private struct TakesKeys: NSViewRepresentable {
+    func makeNSView(context: Context) -> Taker { Taker() }
+    func updateNSView(_ view: Taker, context: Context) {}
+    final class Taker: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Once it is up. One that can't be seen, as in the checks, takes none.
+            Task { [weak self] in
+                guard let window = self?.window, window.isVisible, window.parent?.isKeyWindow == true else { return }
+                window.makeKey()
+            }
         }
     }
 }

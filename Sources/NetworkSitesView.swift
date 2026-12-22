@@ -196,6 +196,7 @@ struct AddSite: View {
         var harness: String
         /// Those that are let through already.
         var allowed: Set<String> = []
+        var keeps = true
         let tryOut: (String) async -> NetTry
     }
     /// The project that Always is said for. Nil where there is no choice: in the project's own sheet, and in a chat without one.
@@ -252,7 +253,7 @@ struct AddSite: View {
 
     var body: some View {
         if trying, let site, let allows {
-            NetQuestion(site: site, whom: NetAllowance.both(site), harness: allows.harness, project: project, tryOut: allows.tryOut,
+            NetQuestion(site: site, whom: NetAllowance.both(site), harness: allows.harness, project: project, keeps: allows.keeps, tryOut: allows.tryOut,
                         allow: { scope, shares in allow(site, scope == .always, shares) }, close: { dismiss() }, moment: .tries(always ? .always : .chat))
         } else { form }
     }
@@ -279,7 +280,7 @@ struct AddSite: View {
                 }
                 .pickerStyle(.radioGroup).labelsHidden()
             }
-            Text(letting ? "Anything the chat can read could be sent there." : [NetworkWords.limits, costs].compactMap { $0 }.joined(separator: " ")).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary)
+            Text(letting ? "Anything the chat can read could be sent there. It counts " + (allows?.keeps == false ? "only until \(appName) quits." : "until you take it back.") : [NetworkWords.limits, costs].compactMap { $0 }.joined(separator: " ")).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Spacer()
@@ -357,12 +358,12 @@ struct NetworkSheet: View {
             YourSites(stands: stands, blocked: blocked, whose: false, project: name, harness: Harness.named(state.tool).name, off: network.off) { stand, on in
                 book.save(path) { $0.set(stand.name, on: on) }
             } question: { stand, close in
-                NetQuestion(site: stand.name, whom: NetAllowance.both(stand.name), harness: Harness.named(state.tool).name, project: name, projectOnly: true, tryOut: state.tryOut,
+                NetQuestion(site: stand.name, whom: NetAllowance.both(stand.name), harness: Harness.named(state.tool).name, project: name, projectOnly: true, keeps: book.keepingChats != .unkept, tryOut: state.tryOut,
                             allow: { _, shares in state.allow(NetAllowance.both(stand.name), project: path, shares: shares) }, close: close)
             } choices: { stand in
                 [.init(title: "Remove", destructive: true) { state.takeBack(stand.name, project: path) }]
             } sheet: {
-                let allows = AddSite.Allows(harness: Harness.named(state.tool).name, allowed: Set(stands.filter(\.allowed).map(\.name)), tryOut: state.tryOut)
+                let allows = AddSite.Allows(harness: Harness.named(state.tool).name, allowed: Set(stands.filter(\.allowed).map(\.name)), keeps: book.keepingChats != .unkept, tryOut: state.tryOut)
                 return AddSite(costs: Self.costs(state.tool), blocked: network.off, allows: blocked ? allows : nil,
                                allow: { site, _, shares in state.allow(NetAllowance.both(site), project: path, shares: shares) },
                                add: { site, _ in book.save(path) { $0.set(site, on: false) } })

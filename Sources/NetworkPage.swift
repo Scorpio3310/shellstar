@@ -20,13 +20,13 @@ struct NetworkAnswer: Equatable {
 
     /// `place`: where the chat's model runs when that is not on this Mac, also before anything went there. `allowed`: the
     /// sites the person lets through although the rest is blocked. `whose`: for what they did, as "for this chat", where that is
-    /// the same for all of them. `shares`: those whose provider can't be held to them, so that others can be reached as well.
+    /// the same for all of them. `keeps`: all of it is stored, and counts after a quit too. `shares`: those whose provider can't be held to them, so that others can be reached as well.
     /// `over`: the chat's program has ended, as after a block that it could not go on from by itself.
     /// `shut`: how many sites the person blocked while the rest is open. `lan`: the local network is open while the internet is not.
     /// `outside`: what the chat started that runs outside its sandbox, or with nothing blocked, outside its tree. `looked`: somebody
     /// has looked for that since the block. `certain`: the app knows of all of it.
     /// `untraced`: a connection may have been the chat's that nobody could tell the program of.
-    init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], whose: String? = nil, shares: [String] = [], shut: Int = 0, lan: Bool = false, over: Bool = false,
+    init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], whose: String? = nil, keeps: Bool = true, shares: [String] = [], shut: Int = 0, lan: Bool = false, over: Bool = false,
          outside: [NetStray] = [], looked: Bool = true, certain: Bool = true, untraced: Bool = false) {
         let reached = summary.hosts - summary.near
         let stopped = summary.blocked == 0 ? nil : summary.blocked == 1 ? "1 attempt was stopped." : "\(summary.blocked) attempts were stopped."
@@ -66,7 +66,8 @@ struct NetworkAnswer: Equatable {
             // Only what is so: with a provider that answers for its other sites, those can be reached as well.
             title = (shares.isEmpty ? "Only " : "") + sites + (lan ? " and your network" : "") + " can be reached"
             line = said(Self.others(shares, of: allowed),
-                        "You allowed \(one ? "it" : "them")" + (whose.map { " " + $0 } ?? "") + ".", stopped)
+                        "You allowed \(one ? "it" : "them")" + (whose.map { " " + $0 } ?? "")
+                            + (keeps ? ", until you take \(one ? "it" : "them") back." : ", only until \(appName) quits."), stopped)
         } else if blocked {
             title = lan ? "Nothing goes to the internet" : "Nothing leaves this Mac"
             help = "Not covered: a container or a service that the chat started before."
@@ -190,7 +191,7 @@ struct NetworkPage: View {
         let shut = hub.sites[id] ?? [], place = summary.modelHost ?? state.modelElsewhere(chat)
         let outside = hub.outside[id] ?? []
         let answer = NetworkAnswer(summary, blocked: blocked, watched: !unwatched, problem: unwatched && hub.policy.watch ? hub.reasons[id] ?? hub.problem : nil,
-                                   place: place, allowed: passed.map(\.name), whose: whose(passed), shares: passed.filter(\.shares).map(\.name), shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true, over: chat.over,
+                                   place: place, allowed: passed.map(\.name), whose: whose(passed), keeps: passed.allSatisfy { $0.keeping != .unkept }, shares: passed.filter(\.shares).map(\.name), shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true, over: chat.over,
                                    outside: outside, looked: hub.outside[id] != nil || hub.stopOutside == nil, certain: hub.outsideCertain, untraced: hub.untraced.contains(id))
         let rules = NetChoices(passes: blocked ? hub.allowed[id] ?? [] : [], shut: shut)
         let places = NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name)
@@ -304,7 +305,7 @@ struct NetworkPage: View {
             }
             .padding(.horizontal, 4)
         } else {
-            let allows = AddSite.Allows(only: state.sitesRefused(chat, on: hub) != nil, harness: chat.harness.name, allowed: Set(stands.filter(\.allowed).map(\.name)), tryOut: state.tryOut)
+            let allows = AddSite.Allows(only: state.sitesRefused(chat, on: hub) != nil, harness: chat.harness.name, allowed: Set(stands.filter(\.allowed).map(\.name)), keeps: state.networks.keepingChats != .unkept, tryOut: state.tryOut)
             VStack(alignment: .leading, spacing: 7) {
                 if project != nil, state.networks.of(chat.folder).doubted { SitesDoubt { state.networks.settle(chat.folder, trust: $0) } }
                 YourSites(stands: stands, blocked: blocked, project: project, harness: chat.harness.name, off: list.off) { stand, on in
@@ -334,7 +335,7 @@ struct NetworkPage: View {
         }
     }
     private func question(_ site: String, _ whom: Set<NetAllowance>, _ hub: NetworkHub, close: @escaping () -> Void) -> NetQuestion {
-        NetQuestion(site: site, whom: whom, harness: chat.harness.name, project: state.projectName(of: chat), tryOut: state.tryOut,
+        NetQuestion(site: site, whom: whom, harness: chat.harness.name, project: state.projectName(of: chat), keeps: state.networks.keepingChats != .unkept, tryOut: state.tryOut,
                     allow: { scope, shares in state.allow(whom, in: chat, always: scope == .always, shares: shares, on: hub) }, close: close)
     }
     /// What was said for this chat is said for the whole project.

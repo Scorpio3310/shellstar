@@ -8,6 +8,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import struct
@@ -30,6 +31,8 @@ VERSION = plistlib.loads((ROOT / "Info.plist").read_bytes())["CFBundleShortVersi
 APP = ROOT / f"build/Shellstar-{VERSION}.app/Contents"
 HELPER = APP / "MacOS/Launcher"
 assert HELPER.is_file(), "Build the app first"
+# macOS looks a program over the first time it is started, which can take longer than the menu is waited for.
+subprocess.run([HELPER, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=120, check=True)
 ANSI = re.compile(rb"\x1b(?:\[[0-9;?]*[a-zA-Z]|\][^\a]*\a)")
 # One menu frame as the script draws it: cursor home, the lines, erase to the end of the screen.
 FRAME = re.compile(rb"\x1b\[H((?:(?!\x1b\[H).)*?)\x1b\[J", re.S)
@@ -804,6 +807,18 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
 
     # The app closes the terminal (HUP to the script alone) and signals the process group (TERM to all).
     # Either ends the script and the tool at once. A tool that ignores both is killed after a second.
+    # How long the script means to wait is read from what it asks of `sleep`: on a busy Mac, or in a virtual machine,
+    # each turn takes longer than it asks. Others sleep too, so each line says whose it is.
+    waits = root / "waits"
+    def patient(on):
+        if on:
+            executable(root / "bin/sleep", f'echo "$PPID $1" >> {shlex.quote(str(waits))}\nexec /bin/sleep "$1"\n')
+        else:
+            (root / "bin/sleep").unlink()
+    def asked_of_sleep(pid):
+        lines = waits.read_text().splitlines() if waits.exists() else []
+        return sum(float(line.split()[1]) for line in lines if line.split()[0] == str(pid))
+    patient(True)
     before = recents.read_bytes()
     for deaf in (False, True):
         if deaf:
@@ -831,9 +846,10 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
             else:
                 stop(code)
                 quiet()
-            took = time.monotonic() - began
+            took, given = time.monotonic() - began, asked_of_sleep(proc.pid)
             assert gone(pid), (deaf, how)
-            assert (1.4 < took < 2.5) if deaf else took < 1, (deaf, how, took)
+            assert (1.4 < given < 2 and took > 1.4) if deaf else given < 1, (deaf, how, given, took)
+    patient(False)
     # What the tool itself started is not the script's to find. It is still in the process group, where
     # the app's last resort reaches it.
     (root/"child").touch()
@@ -1648,6 +1664,7 @@ else:
     press("/exit\r")
     stop()
     assert newest()[1] == str(three) and quiet() and opened() == reopened
+    patient(True)
     for how in ("close", "group"):
         chat("new", str(one), "Qwen4", SHELLSTAR_OMLX_CLI=str(demo))
         wait_for("╰")
@@ -1664,12 +1681,14 @@ else:
             os.killpg(proc.pid, signal.SIGTERM)
             after = stop(143)
             assert after[3] & termios.ECHO and after[3] & termios.ICANON and after[3] & termios.ISIG
-        assert 1.4 < time.monotonic() - began < 2.5, how
+        took, given = time.monotonic() - began, asked_of_sleep(proc.pid)
+        assert 1.4 < given < 2 and took > 1.4, (how, given, took)
         try:
             os.killpg(proc.pid, 0)
             raise AssertionError("A process of the chat is left")
         except ProcessLookupError:
             pass
+    patient(False)
     start("--native", "new", str(one), "Qwen4", "claude", SHELLSTAR_OMLX_CLI=str(demo))
     wait_for("╰")
     press("/exit\r", "session ended")

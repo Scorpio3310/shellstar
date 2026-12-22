@@ -13,10 +13,11 @@ enum CLI {
     enum Plan: Equatable {
         case help(BrowserCommand?)
         case version
-        case mcp(socket: String?)
+        case mcp(socket: String?, brief: Bool = false)
         /// A page a program in the chat opens as it would open a web browser.
         case browser(String, socket: String?)
-        case request(BrowserCommand, BrowserArguments, socket: String?, json: Bool)
+        /// `said`: how words were taken that are not this command's own, for the reply's first lines.
+        case request(BrowserCommand, BrowserArguments, socket: String?, json: Bool, said: [String] = [])
     }
 
     /// Words whose parameter takes what is left of the command line, spaces and all: `type hello world`.
@@ -24,10 +25,10 @@ enum CLI {
 
     static func parse(_ words: [String]) throws(Usage) -> Plan {
         var socket: String?, browser: String?
-        var json = false, mcp = false, help = false, version = false
+        var json = false, mcp = false, help = false, version = false, brief = false
         var command: String?
         var positional: [String] = []
-        var options: [JSONValue.Member] = []
+        var options: [JSONValue.Member] = [], said: [String] = []
         var literal = false
         var index = 0
         func value(for name: String, inline: String?) throws(Usage) -> String {
@@ -56,6 +57,10 @@ enum CLI {
             case "browser":
                 guard browser == nil else { throw Usage(words: "--browser is given twice.") }
                 browser = try value(for: name, inline: inline)
+            case "tools" where command == nil:
+                let list = try value(for: name, inline: inline)
+                guard ["short", "all"].contains(list) else { throw Usage(words: "--tools is short or all.") }
+                brief = list == "short"
             case "json", "mcp", "help", "version":
                 guard inline == nil else { throw Usage(words: "--\(name) takes no value.") }
                 switch name {
@@ -65,9 +70,13 @@ enum CLI {
                 default: version = true
                 }
             default:
-                guard let tool = command.flatMap(BrowserTool.named) else {
+                guard let tool = command.flatMap(BrowserTool.near) else {
                     if command == nil { throw Usage(words: "--\(name) is not an option of shellstar-browser. Options of a command go after the command.") }
                     continue
+                }
+                if tool.parameter(name) == nil, let meant = tool.meant(name) {
+                    said.append("Took --\(name) as --\(meant.name).")
+                    name = meant.name
                 }
                 guard let parameter = tool.parameter(name) else {
                     let known = tool.parameters.map { "--" + $0.name }.joined(separator: ", ")
@@ -101,7 +110,7 @@ enum CLI {
         }
         if mcp {
             guard command == nil, !json else { throw Usage(words: "--mcp takes no command: the MCP client sends them.") }
-            return .mcp(socket: socket)
+            return .mcp(socket: socket, brief: brief)
         }
         guard let command else {
             if help { return .help(nil) }
@@ -114,9 +123,10 @@ enum CLI {
             }
             return .help(tool.command)
         }
-        guard let tool = BrowserTool.named(command) else {
+        guard let tool = BrowserTool.near(command) else {
             throw Usage(words: "There is no command \"\(command)\".")
         }
+        if BrowserTool.named(command) == nil { said.insert("\(command) is \(tool.command.rawValue) here.", at: 0) }
         if help { return .help(tool.command) }
         // Words fill the positions the options left open, in the table's order.
         let open = positions(tool, positional).filter { name in !options.contains { $0.key == name } }
@@ -133,7 +143,7 @@ enum CLI {
             options.append(.init(key: name, value: .string(word)))
         }
         do {
-            return .request(tool.command, try tool.arguments(options), socket: socket, json: json)
+            return .request(tool.command, try tool.arguments(options), socket: socket, json: json, said: said)
         } catch {
             throw Usage(words: explain(error, tool), tool: tool)
         }
@@ -189,12 +199,12 @@ enum CLI {
         case .browser(let address, let socket):
             let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)
             return Opener.run(address, link: link, environment: environment)
-        case .mcp(let socket):
-            MCPServer(link: BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)).run()
-        case .request(let command, let arguments, let socket, let json):
+        case .mcp(let socket, let brief):
+            MCPServer(link: BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment), brief: brief).run()
+        case .request(let command, let arguments, let socket, let json, let said):
             let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)
             let request = BrowserRequest(id: 1, command: command, arguments: arguments, client: HelperInfo.name)
-            return finish(link.send(request), json: json)
+            return finish(link.send(request).map { $0.saying(said) }, json: json)
         }
     }
 
@@ -249,8 +259,9 @@ enum CLI {
         Usage:
           shellstar-browser <command> [words…] [--option value…] [--json] [--socket <path>]
           shellstar-browser help [<command>]
-          shellstar-browser --mcp [--socket <path>]
+          shellstar-browser --mcp [--socket <path>] [--tools short]
               A stdio MCP server with the same commands as tools named browser_<command>.
+              --tools short lists the ones most tasks need. The others go on working.
           shellstar-browser --browser <url> [--socket <path>]
               Opens a page on this Mac beside the chat, for programs that open a web browser ($BROWSER).
               Any other page goes to $\(Opener.fallbackVariable), else to open.

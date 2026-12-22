@@ -58,6 +58,13 @@ extension Tests {
         for _ in 0 ..< 2 where found.checks.contains(where: { $0.actual == nil }) { found = await test() }
         return found
     }
+    /// What the self-tests find open without the lines for macOS's own services: all of it, but SMB only on a Mac that has
+    /// its device. macOS makes that once a shared folder was connected to, which on a new Mac or in a virtual machine
+    /// may never have been.
+    static var openHelpers: [String] {
+        BenchSandbox.Helpers.checks([:]).map(\.name)
+            .filter { $0 != "connect to an SMB folder" || FileManager.default.fileExists(atPath: "/dev/nsmb0") }.map { "could " + $0 }
+    }
     static func blockSelfTest() async {
         let clock = ContinuousClock(), began = clock.now
         let test = await answered { await NetworkBlock.selfTest() }
@@ -67,7 +74,7 @@ extension Tests {
               + "apps, Apple events and macOS's own services not" + (test.ok ? "" : ": " + test.problem))
         // Without the lines for macOS's own services each of them is found open, so each row tells one from the other.
         let helped = await answered { await NetworkBlock.selfTest(with: []) }
-        check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
+        check(helped.problem == "The sandbox did not hold: " + openHelpers.joined(separator: ", ") + ".",
               "The self-test's rows for downloads, names, proxy scripts, web pages, shortcuts and mounts each notice a sandbox that lets them through: " + helped.problem)
         // Out of time is not refused: what was not seen is not known, and neither self-test takes it for a sandbox that holds.
         let rushed = await NetworkBlock.selfTest(patience: .milliseconds(1))
@@ -352,19 +359,21 @@ extension Tests {
         check(await until { screen(third).contains("RAN:new:claude:-:blocked:quiet") } && hub.blocked.contains(third.id) && hub.quiet.contains(third.id),
               "New chats take Block Internet and Quiet from the settings for new chats")
         hub.policy = NetworkPolicy()
+        // Which conversation it is, as Claude Code says it: with a second chat in the folder nothing is guessed.
+        third.note(session: "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75")
         third.view.send(txt: "\n")
         check(await until { third.over }, "The chat ends")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:blocked:quiet") }, "An ended chat that goes on runs as it ran")
+        check(await until { screen(third).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75:blocked:quiet") }, "An ended chat that goes on runs as it ran: \(screen(third).suffix(300))")
         third.view.send(txt: "\n")
         check(await until { third.over }, "It ends again")
         hub.change(third.id, blocked: false, quiet: false)
-        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains("RAN:continue:claude:-:open:loud"),
+        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains(":open:loud"),
               "Switched while it runs nothing, a chat starts nothing")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:open:loud") }, "and takes the switches when it goes on")
+        check(await until { screen(third).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75:open:loud") }, "and takes the switches when it goes on")
         picker.terminals.endAll()
         _ = await until { !picker.terminals.busy }
     }

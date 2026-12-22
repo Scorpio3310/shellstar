@@ -148,6 +148,10 @@ extension Tests {
             check(row(name, #"{"ref":"@e12"}"#, clicked) == "Clicked | Add Mug to Cart", "\(name) reads as the browser's step: \(row(name, #"{"ref":"@e12"}"#, clicked))")
         }
         let browser = "mcp__shellstar-browser__browser_"
+        // A form in one call: its fields by name, and never what goes into them.
+        let form: [String: Any] = ["fields": ["Password": "orange-42", "Email": "a@b.c"]]
+        check(ChatMCPTool.words(browser + "fill", input: form) == ChatMCPTool.Words(verb: "Filled", title: "Email, Password")
+              && ChatMCPTool.summary(browser + "fill", input: form) == "Fill Email, Password in the browser", "A form that is filled is named by its fields, without their values")
         check(row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#) == "Opened | 127.0.0.1:5173/products"
               && row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#, "", .running) == "Opening | 127.0.0.1:5173/products"
               && row(browser + "click", #"{"ref":"@e12"}"#, "", .running) == "Clicking | e12"
@@ -354,8 +358,12 @@ extension Tests {
         conversation.edit("user-2")
         _ = await waitFor { conversation.editing?.preview != nil }
         check(conversation.attachments.isEmpty, "The composer holds only the message that is written again")
+        // A quit now: the message is in the conversation, what the composer held before is not.
+        let held = KeptComposer(conversation)?.draft
+        check(held?.text == "kept words" && held?.files.map(\.path) == [note.path], "A quit while a message is written again keeps what the composer held before")
         conversation.editing?.files = true
         conversation.draft = "Second, better"
+        check(KeptComposer(conversation)?.draft.text == "kept words\n\nSecond, better", "and the new words after it")
         try await conversation.submit()
         let resent = await waitFor { await engine.asked.last == "send Second, better" }
         let rewound = await engine.asked.contains("rewind user-2 turn-2 files")

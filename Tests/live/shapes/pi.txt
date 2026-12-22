@@ -1,0 +1,444 @@
+agent_end
+agent_end  messages: list
+agent_end  messages[].api: string
+agent_end  messages[].content: list
+agent_end  messages[].content: string
+agent_end  messages[].content[].arguments: object
+agent_end  messages[].content[].id: string
+agent_end  messages[].content[].name: string
+agent_end  messages[].content[].text: string
+agent_end  messages[].content[].type: string
+agent_end  messages[].details: object
+agent_end  messages[].durationMs: number
+agent_end  messages[].errorMessage: string
+agent_end  messages[].isError: bool
+agent_end  messages[].model: string
+agent_end  messages[].provider: string
+agent_end  messages[].rawStopReason: string
+agent_end  messages[].responseId: string
+agent_end  messages[].role: string
+agent_end  messages[].sections: object
+agent_end  messages[].stopReason: string
+agent_end  messages[].thinkingLevel: string
+agent_end  messages[].timestamp: number
+agent_end  messages[].toolCallId: string
+agent_end  messages[].toolName: string
+agent_end  messages[].toolsAdded: list
+agent_end  messages[].usage.cacheRead: number
+agent_end  messages[].usage.cacheWrite: number
+agent_end  messages[].usage.cost.cacheRead: number
+agent_end  messages[].usage.cost.cacheWrite: number
+agent_end  messages[].usage.cost.input: number
+agent_end  messages[].usage.cost.output: number
+agent_end  messages[].usage.cost.total: number
+agent_end  messages[].usage.cost.totalFromProvider: bool
+agent_end  messages[].usage.cost: object
+agent_end  messages[].usage.input: number
+agent_end  messages[].usage.output: number
+agent_end  messages[].usage.reasoning: number
+agent_end  messages[].usage.totalTokens: number
+agent_end  messages[].usage: object
+agent_end  type: string
+agent_end  willRetry: bool
+agent_settled
+agent_settled  aborted: bool
+agent_settled  type: string
+agent_start
+agent_start  type: string
+message_end
+message_end  message.api: string
+message_end  message.content: list
+message_end  message.content: string
+message_end  message.content[].arguments: object
+message_end  message.content[].id: string
+message_end  message.content[].name: string
+message_end  message.content[].text: string
+message_end  message.content[].type: string
+message_end  message.details: object
+message_end  message.durationMs: number
+message_end  message.errorMessage: string
+message_end  message.isError: bool
+message_end  message.model: string
+message_end  message.provider: string
+message_end  message.rawStopReason: string
+message_end  message.responseId: string
+message_end  message.role: string
+message_end  message.sections: object
+message_end  message.stopReason: string
+message_end  message.thinkingLevel: string
+message_end  message.timestamp: number
+message_end  message.toolCallId: string
+message_end  message.toolName: string
+message_end  message.toolsAdded: list
+message_end  message.usage.cacheRead: number
+message_end  message.usage.cacheWrite: number
+message_end  message.usage.cost.cacheRead: number
+message_end  message.usage.cost.cacheWrite: number
+message_end  message.usage.cost.input: number
+message_end  message.usage.cost.output: number
+message_end  message.usage.cost.total: number
+message_end  message.usage.cost.totalFromProvider: bool
+message_end  message.usage.cost: object
+message_end  message.usage.input: number
+message_end  message.usage.output: number
+message_end  message.usage.reasoning: number
+message_end  message.usage.totalTokens: number
+message_end  message.usage: object
+message_end  message: object
+message_end  type: string
+message_start
+message_start  message.api: string
+message_start  message.content: list
+message_start  message.content: string
+message_start  message.content[].text: string
+message_start  message.content[].type: string
+message_start  message.details: object
+message_start  message.durationMs: number
+message_start  message.isError: bool
+message_start  message.model: string
+message_start  message.provider: string
+message_start  message.role: string
+message_start  message.sections: object
+message_start  message.stopReason: string
+message_start  message.timestamp: number
+message_start  message.toolCallId: string
+message_start  message.toolName: string
+message_start  message.toolsAdded: list
+message_start  message.usage.cacheRead: number
+message_start  message.usage.cacheWrite: number
+message_start  message.usage.cost.cacheRead: number
+message_start  message.usage.cost.cacheWrite: number
+message_start  message.usage.cost.input: number
+message_start  message.usage.cost.output: number
+message_start  message.usage.cost.total: number
+message_start  message.usage.cost: object
+message_start  message.usage.input: number
+message_start  message.usage.output: number
+message_start  message.usage.totalTokens: number
+message_start  message.usage: object
+message_start  message: object
+message_start  type: string
+message_update text_delta
+message_update text_delta  assistantMessageEvent.contentIndex: number
+message_update text_delta  assistantMessageEvent.delta: string
+message_update text_delta  assistantMessageEvent.type: string
+message_update text_delta  assistantMessageEvent: object
+message_update text_delta  type: string
+message_update text_delta  usage.cacheRead: number
+message_update text_delta  usage.cacheWrite: number
+message_update text_delta  usage.cost.cacheRead: number
+message_update text_delta  usage.cost.cacheWrite: number
+message_update text_delta  usage.cost.input: number
+message_update text_delta  usage.cost.output: number
+message_update text_delta  usage.cost.total: number
+message_update text_delta  usage.cost: object
+message_update text_delta  usage.input: number
+message_update text_delta  usage.output: number
+message_update text_delta  usage.totalTokens: number
+message_update text_delta  usage: object
+message_update text_end
+message_update text_end  assistantMessageEvent.content: string
+message_update text_end  assistantMessageEvent.contentIndex: number
+message_update text_end  assistantMessageEvent.type: string
+message_update text_end  assistantMessageEvent: object
+message_update text_end  type: string
+message_update text_end  usage.cacheRead: number
+message_update text_end  usage.cacheWrite: number
+message_update text_end  usage.cost.cacheRead: number
+message_update text_end  usage.cost.cacheWrite: number
+message_update text_end  usage.cost.input: number
+message_update text_end  usage.cost.output: number
+message_update text_end  usage.cost.total: number
+message_update text_end  usage.cost.totalFromProvider: bool
+message_update text_end  usage.cost: object
+message_update text_end  usage.input: number
+message_update text_end  usage.output: number
+message_update text_end  usage.reasoning: number
+message_update text_end  usage.totalTokens: number
+message_update text_end  usage: object
+message_update text_start
+message_update text_start  assistantMessageEvent.contentIndex: number
+message_update text_start  assistantMessageEvent.type: string
+message_update text_start  assistantMessageEvent: object
+message_update text_start  type: string
+message_update text_start  usage.cacheRead: number
+message_update text_start  usage.cacheWrite: number
+message_update text_start  usage.cost.cacheRead: number
+message_update text_start  usage.cost.cacheWrite: number
+message_update text_start  usage.cost.input: number
+message_update text_start  usage.cost.output: number
+message_update text_start  usage.cost.total: number
+message_update text_start  usage.cost: object
+message_update text_start  usage.input: number
+message_update text_start  usage.output: number
+message_update text_start  usage.totalTokens: number
+message_update text_start  usage: object
+message_update toolcall_delta
+message_update toolcall_delta  assistantMessageEvent.contentIndex: number
+message_update toolcall_delta  assistantMessageEvent.delta: string
+message_update toolcall_delta  assistantMessageEvent.type: string
+message_update toolcall_delta  assistantMessageEvent: object
+message_update toolcall_delta  type: string
+message_update toolcall_delta  usage.cacheRead: number
+message_update toolcall_delta  usage.cacheWrite: number
+message_update toolcall_delta  usage.cost.cacheRead: number
+message_update toolcall_delta  usage.cost.cacheWrite: number
+message_update toolcall_delta  usage.cost.input: number
+message_update toolcall_delta  usage.cost.output: number
+message_update toolcall_delta  usage.cost.total: number
+message_update toolcall_delta  usage.cost.totalFromProvider: bool
+message_update toolcall_delta  usage.cost: object
+message_update toolcall_delta  usage.input: number
+message_update toolcall_delta  usage.output: number
+message_update toolcall_delta  usage.reasoning: number
+message_update toolcall_delta  usage.totalTokens: number
+message_update toolcall_delta  usage: object
+message_update toolcall_end
+message_update toolcall_end  assistantMessageEvent.contentIndex: number
+message_update toolcall_end  assistantMessageEvent.toolCall.arguments: object
+message_update toolcall_end  assistantMessageEvent.toolCall.id: string
+message_update toolcall_end  assistantMessageEvent.toolCall.name: string
+message_update toolcall_end  assistantMessageEvent.toolCall.type: string
+message_update toolcall_end  assistantMessageEvent.toolCall: object
+message_update toolcall_end  assistantMessageEvent.type: string
+message_update toolcall_end  assistantMessageEvent: object
+message_update toolcall_end  type: string
+message_update toolcall_end  usage.cacheRead: number
+message_update toolcall_end  usage.cacheWrite: number
+message_update toolcall_end  usage.cost.cacheRead: number
+message_update toolcall_end  usage.cost.cacheWrite: number
+message_update toolcall_end  usage.cost.input: number
+message_update toolcall_end  usage.cost.output: number
+message_update toolcall_end  usage.cost.total: number
+message_update toolcall_end  usage.cost.totalFromProvider: bool
+message_update toolcall_end  usage.cost: object
+message_update toolcall_end  usage.input: number
+message_update toolcall_end  usage.output: number
+message_update toolcall_end  usage.reasoning: number
+message_update toolcall_end  usage.totalTokens: number
+message_update toolcall_end  usage: object
+message_update toolcall_start
+message_update toolcall_start  assistantMessageEvent.contentIndex: number
+message_update toolcall_start  assistantMessageEvent.id: string
+message_update toolcall_start  assistantMessageEvent.toolName: string
+message_update toolcall_start  assistantMessageEvent.type: string
+message_update toolcall_start  assistantMessageEvent: object
+message_update toolcall_start  type: string
+message_update toolcall_start  usage.cacheRead: number
+message_update toolcall_start  usage.cacheWrite: number
+message_update toolcall_start  usage.cost.cacheRead: number
+message_update toolcall_start  usage.cost.cacheWrite: number
+message_update toolcall_start  usage.cost.input: number
+message_update toolcall_start  usage.cost.output: number
+message_update toolcall_start  usage.cost.total: number
+message_update toolcall_start  usage.cost.totalFromProvider: bool
+message_update toolcall_start  usage.cost: object
+message_update toolcall_start  usage.input: number
+message_update toolcall_start  usage.output: number
+message_update toolcall_start  usage.reasoning: number
+message_update toolcall_start  usage.totalTokens: number
+message_update toolcall_start  usage: object
+request select
+request select  id: string
+request select  method: string
+request select  options: list
+request select  title: string
+request select  type: string
+response abort
+response abort  command: string
+response abort  id: string
+response abort  success: bool
+response abort  type: string
+response get_available_models
+response get_available_models  command: string
+response get_available_models  data.models: list
+response get_available_models  data: object
+response get_available_models  id: string
+response get_available_models  success: bool
+response get_available_models  type: string
+response get_available_thinking_levels
+response get_available_thinking_levels  command: string
+response get_available_thinking_levels  data.levels: list
+response get_available_thinking_levels  data: object
+response get_available_thinking_levels  id: string
+response get_available_thinking_levels  success: bool
+response get_available_thinking_levels  type: string
+response get_commands
+response get_commands  command: string
+response get_commands  data.commands: list
+response get_commands  data: object
+response get_commands  id: string
+response get_commands  success: bool
+response get_commands  type: string
+response get_messages
+response get_messages  command: string
+response get_messages  data.messages: list
+response get_messages  data.messages[].api: string
+response get_messages  data.messages[].content: list
+response get_messages  data.messages[].content: string
+response get_messages  data.messages[].content[].arguments: object
+response get_messages  data.messages[].content[].id: string
+response get_messages  data.messages[].content[].name: string
+response get_messages  data.messages[].content[].text: string
+response get_messages  data.messages[].content[].type: string
+response get_messages  data.messages[].details: object
+response get_messages  data.messages[].durationMs: number
+response get_messages  data.messages[].errorMessage: string
+response get_messages  data.messages[].isError: bool
+response get_messages  data.messages[].model: string
+response get_messages  data.messages[].provider: string
+response get_messages  data.messages[].rawStopReason: string
+response get_messages  data.messages[].responseId: string
+response get_messages  data.messages[].role: string
+response get_messages  data.messages[].sections: object
+response get_messages  data.messages[].stopReason: string
+response get_messages  data.messages[].thinkingLevel: string
+response get_messages  data.messages[].timestamp: number
+response get_messages  data.messages[].toolCallId: string
+response get_messages  data.messages[].toolName: string
+response get_messages  data.messages[].toolsAdded: list
+response get_messages  data.messages[].usage.cacheRead: number
+response get_messages  data.messages[].usage.cacheWrite: number
+response get_messages  data.messages[].usage.cost.cacheRead: number
+response get_messages  data.messages[].usage.cost.cacheWrite: number
+response get_messages  data.messages[].usage.cost.input: number
+response get_messages  data.messages[].usage.cost.output: number
+response get_messages  data.messages[].usage.cost.total: number
+response get_messages  data.messages[].usage.cost.totalFromProvider: bool
+response get_messages  data.messages[].usage.cost: object
+response get_messages  data.messages[].usage.input: number
+response get_messages  data.messages[].usage.output: number
+response get_messages  data.messages[].usage.reasoning: number
+response get_messages  data.messages[].usage.totalTokens: number
+response get_messages  data.messages[].usage: object
+response get_messages  data: object
+response get_messages  id: string
+response get_messages  success: bool
+response get_messages  type: string
+response get_session_stats
+response get_session_stats  command: string
+response get_session_stats  data.assistantMessages: number
+response get_session_stats  data.contextUsage.contextWindow: number
+response get_session_stats  data.contextUsage.percent: number
+response get_session_stats  data.contextUsage.tokens: number
+response get_session_stats  data.contextUsage: object
+response get_session_stats  data.cost: number
+response get_session_stats  data.sessionFile: string
+response get_session_stats  data.sessionId: string
+response get_session_stats  data.tokens.cacheRead: number
+response get_session_stats  data.tokens.cacheWrite: number
+response get_session_stats  data.tokens.input: number
+response get_session_stats  data.tokens.output: number
+response get_session_stats  data.tokens.total: number
+response get_session_stats  data.tokens: object
+response get_session_stats  data.toolCalls: number
+response get_session_stats  data.toolResults: number
+response get_session_stats  data.totalMessages: number
+response get_session_stats  data.userMessages: number
+response get_session_stats  data: object
+response get_session_stats  id: string
+response get_session_stats  success: bool
+response get_session_stats  type: string
+response get_state
+response get_state  command: string
+response get_state  data.autoCompactionEnabled: bool
+response get_state  data.followUpMode: string
+response get_state  data.isCompacting: bool
+response get_state  data.isStreaming: bool
+response get_state  data.messageCount: number
+response get_state  data.model.api: string
+response get_state  data.model.baseUrl: string
+response get_state  data.model.contextWindow: number
+response get_state  data.model.cost.cacheRead: number
+response get_state  data.model.cost.cacheWrite: number
+response get_state  data.model.cost.input: number
+response get_state  data.model.cost.output: number
+response get_state  data.model.cost: object
+response get_state  data.model.id: string
+response get_state  data.model.input: list
+response get_state  data.model.maxTokens: number
+response get_state  data.model.name: string
+response get_state  data.model.provider: string
+response get_state  data.model.reasoning: bool
+response get_state  data.model: object
+response get_state  data.pendingMessageCount: number
+response get_state  data.sessionFile: string
+response get_state  data.sessionId: string
+response get_state  data.steeringMode: string
+response get_state  data.thinkingLevel: string
+response get_state  data: object
+response get_state  id: string
+response get_state  success: bool
+response get_state  type: string
+response prompt
+response prompt  command: string
+response prompt  data.disposition: string
+response prompt  data: object
+response prompt  id: string
+response prompt  success: bool
+response prompt  type: string
+tool_execution_end
+tool_execution_end  durationMs: number
+tool_execution_end  isError: bool
+tool_execution_end  result: object
+tool_execution_end  toolCallId: string
+tool_execution_end  toolName: string
+tool_execution_end  type: string
+tool_execution_start
+tool_execution_start  args: object
+tool_execution_start  toolCallId: string
+tool_execution_start  toolName: string
+tool_execution_start  type: string
+tool_execution_update
+tool_execution_update  args: object
+tool_execution_update  partialResult: object
+tool_execution_update  toolCallId: string
+tool_execution_update  toolName: string
+tool_execution_update  type: string
+turn_end
+turn_end  message.api: string
+turn_end  message.content: list
+turn_end  message.content[].arguments: object
+turn_end  message.content[].id: string
+turn_end  message.content[].name: string
+turn_end  message.content[].text: string
+turn_end  message.content[].type: string
+turn_end  message.durationMs: number
+turn_end  message.errorMessage: string
+turn_end  message.model: string
+turn_end  message.provider: string
+turn_end  message.rawStopReason: string
+turn_end  message.responseId: string
+turn_end  message.role: string
+turn_end  message.stopReason: string
+turn_end  message.thinkingLevel: string
+turn_end  message.timestamp: number
+turn_end  message.usage.cacheRead: number
+turn_end  message.usage.cacheWrite: number
+turn_end  message.usage.cost.cacheRead: number
+turn_end  message.usage.cost.cacheWrite: number
+turn_end  message.usage.cost.input: number
+turn_end  message.usage.cost.output: number
+turn_end  message.usage.cost.total: number
+turn_end  message.usage.cost.totalFromProvider: bool
+turn_end  message.usage.cost: object
+turn_end  message.usage.input: number
+turn_end  message.usage.output: number
+turn_end  message.usage.reasoning: number
+turn_end  message.usage.totalTokens: number
+turn_end  message.usage: object
+turn_end  message: object
+turn_end  toolResults: list
+turn_end  toolResults[].content: list
+turn_end  toolResults[].content[].text: string
+turn_end  toolResults[].content[].type: string
+turn_end  toolResults[].details: object
+turn_end  toolResults[].durationMs: number
+turn_end  toolResults[].isError: bool
+turn_end  toolResults[].role: string
+turn_end  toolResults[].timestamp: number
+turn_end  toolResults[].toolCallId: string
+turn_end  toolResults[].toolName: string
+turn_end  type: string
+turn_start
+turn_start  type: string

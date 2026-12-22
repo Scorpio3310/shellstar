@@ -39,6 +39,25 @@ struct BrowserViewport: Sendable, Equatable {
         guard let device = devices.first(where: { $0.id == id || key($0.name) == id }) else { return nil }
         return BrowserViewport(size: device.size, device: device.id)
     }
+    /// The device a maker's name or a common word stands for: `iPhone 15`, `mobile`, `iPad`. Nil for anything else.
+    static func near(_ text: String) -> String? {
+        let words = key(text).split(separator: "-").map(String.init)
+        func has(_ names: String...) -> Bool { words.contains { word in names.contains { word == $0 } } }
+        if has("ipad", "tablets") { return has("landscape") ? "tablet-landscape" : "tablet" }
+        if has("iphone", "pixel", "galaxy", "android", "mobile", "smartphone", "phones") {
+            if has("landscape") { return nil }
+            return has("se", "mini", "small") ? "phone-small" : has("max", "plus", "ultra", "xl", "large") ? "phone-large" : "phone"
+        }
+        if has("macbook", "notebook") { return "laptop" }
+        if has("imac", "monitor", "pc") { return "desktop" }
+        return ["reset", "default", "auto"].contains(key(text)) ? "fit" : nil
+    }
+    /// `390x844`, `390 × 844`: a width and a height.
+    static func measures(_ text: String) -> (Int?, Int?)? {
+        guard let match = text.lowercased().wholeMatch(of: /\s*(\d{3,4})(?:px)?\s*[x×*]\s*(\d{3,4})(?:px)?\s*/),
+              let width = Int(match.1), let height = Int(match.2) else { return nil }
+        return (width, height)
+    }
     /// A size of its own, when both sides are within reach. Nil otherwise.
     static func sized(width: Int, height: Int) -> BrowserViewport? {
         let size = CGSize(width: width, height: height)

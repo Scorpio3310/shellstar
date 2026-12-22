@@ -133,8 +133,8 @@ struct ChatModeHost {
     }
     /// Starts the chat again in its terminal, going on with the conversation by this id, with these words for the
     /// harness (see `ChatSurface.terminalWords`). Without an id it begins a new one: the harness had not written the
-    /// conversation down, so there is nothing to go on with.
-    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) -> Void = { _, _, _ in }
+    /// conversation down, so there is nothing to go on with. It returns once the terminal is there, or will not come.
+    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) async -> Void = { _, _, _ in }
     /// The conversation's turns from the harness's own records, read without starting the harness. It runs away from
     /// the main actor. Nil when there are none to read.
     var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {
@@ -148,6 +148,9 @@ struct ChatModeHost {
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.
     var retire: (@MainActor (OpenChat.Retired) async -> Void)?
+    /// Ends the program of a chat that goes from the Chat view to its terminal, and returns once it has. Nil until
+    /// `OpenChats` lists the chat, whose quit then waits for the program as for a closed chat's.
+    var release: (@MainActor (ChatSessionController) async -> Void)?
     /// Why the chat cannot open the conversation by this id: another chat or a program outside the app has it open (see
     /// `OpenChats.writing`). Nil when nobody else writes it, and until `OpenChats` lists the chat.
     var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?

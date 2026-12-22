@@ -3,10 +3,12 @@
 # and has the app's own engine go through what every chat does: start, words, a command allowed once, one denied, an
 # edit, Stop, and going on with the conversation.
 #
-#   Tests/live/run.sh <harness> [newest | installed | <version>]
+#   Tests/live/run.sh <harness> [newest | installed | <version>] [more]
 #
 #   claude codex pi copilot qwen vibe omp goose opencode hermes; "newest" when nothing is said, "installed" takes the one
-#   on the PATH and installs nothing.
+#   on the PATH and installs nothing. "more", for claude and codex, goes through what they alone have instead: Never Ask in
+#   a chat that runs, Send Now then Stop and the project's allow rules; an earlier message written again, an MCP tool's
+#   approval, a subagent's, and a review after the mode changed.
 #
 # The last line says how it ended, and so does the exit status:
 #   0 green    every step went, and the harness speaks as it did when it was recorded
@@ -17,15 +19,16 @@
 # Only in a virtual machine: it runs what it downloads. It needs Node.js and build/SwiftTests (Tests/build-checks.sh), or
 # another one in SHELLSTAR_LIVE_CHECKS. Everything is in ~/shellstar-check/live/<harness> (or in SHELLSTAR_LIVE_DIR): its
 # out folder keeps the wire, the shape, the steps and the server's requests, and the harness and its home go at the end
-# (SHELLSTAR_LIVE_KEEP=1 leaves them). To have later runs compared with a green one,
-# copy its out/shape.txt to Tests/live/shapes/<harness>.txt. The green run's version goes into HarnessChecked.versions.
+# (SHELLSTAR_LIVE_KEEP=1 leaves them). Tests/live/shapes has the shape of each harness's last good run, which this one is
+# compared with: once what is new is looked at, out/shape.txt goes there, and the version into HarnessChecked.versions.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-harness=${1:-} version=${2:-newest}
+harness=${1:-} version=${2:-newest} steps=${3:-}
 fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
+case "$harness $steps" in *" "|"claude more"|"codex more") ;; *) fail "the third word is more, for claude and codex" ;; esac
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
 [ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"
@@ -35,8 +38,17 @@ case "$harness" in
   claude|codex|pi|copilot|qwen|vibe|omp|goose|opencode|hermes) ;;
   *) fail "no such harness" ;;
 esac
-rm -rf "$work"
+# Mistral Vibe keeps its plugins in folders nobody may write to, which rm alone leaves there.
+clear_away() {
+  find "$@" -type d ! -perm -200 -exec chmod u+w {} + 2> /dev/null
+  rm -rf "$@"
+}
+clear_away "$work"
 mkdir -p "$work"/{home,project,out/server,tools} || fail "no folder $work"
+
+# The one on the PATH says its version in the home it was installed in: Hermes Agent says none in another.
+version_of() { "$(command -v "$harness")" --version 2>/dev/null < /dev/null | grep -oE '[0-9]+(\.[0-9]+){1,3}' | head -1; }
+said=; [ "$version" = installed ] && said=$(version_of)
 
 # A home of its own: nothing of the person's is read or written, and none of their keys goes along.
 for name in $(compgen -e); do
@@ -71,7 +83,7 @@ fi
 name=$harness; [ "$harness" = vibe ] && name=vibe-acp
 program=$(command -v "$name") || fail "$name is not on the PATH"
 [ "$version" = installed ] || case "$program" in "$work"/*) ;; *) fail "$program is another one than the one installed" ;; esac
-said=$("$(command -v "$harness")" --version 2>/dev/null < /dev/null | grep -oE '[0-9]+(\.[0-9]+){1,3}' | head -1)
+[ "$version" = installed ] || said=$(version_of)
 echo "LIVE $harness version ${said:-unknown}"
 
 # MARK: The project and the model server
@@ -84,7 +96,16 @@ port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", (
 case "$harness" in claude) server=fake-anthropic ;; codex) server=fake-openai ;; *) server=fake-chat ;; esac
 node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$project" > "$work/out/server/errors.log" 2>&1 &
 serving=$!
-trap 'kill $serving 2> /dev/null; [ -n "${SHELLSTAR_LIVE_KEEP:-}" ] || rm -rf "$work/tools" "$work/home"' EXIT
+# At the end nothing of the run goes on: the model server, and the gateway that Hermes Agent starts beside a chat and leaves.
+# It is known by this run's folder in its command, or by the process that has it there.
+finish() {
+  kill "$serving" 2> /dev/null
+  for left in $(ps -axo pid=,command= | awk -v folder="$work/" 'index($0, folder) && !/awk/ { print $1 }'); do
+    kill $(pgrep -P "$left") "$left" 2> /dev/null
+  done
+  [ -n "${SHELLSTAR_LIVE_KEEP:-}" ] || clear_away "$work/tools" "$work/home"
+}
+trap finish EXIT
 base=http://127.0.0.1:$port
 for _ in $(seq 50); do curl -fs "$base/v1/models" > /dev/null && break; sleep 0.1; done
 curl -fs "$base/v1/models" > /dev/null || fail "the canned server does not answer: $work/out/server/errors.log"
@@ -100,6 +121,8 @@ case "$harness" in
   codex)
     export CODEX_HOME=$HOME/.codex
     mkdir -p "$CODEX_HOME"
+    [ -z "$steps" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n[mcp_servers.canned]\ncommand = "%s"\nargs = ["%s"]\n' \
+      "$project" "$(command -v node)" "$root/Tests/live/mcp.js" > "$CODEX_HOME/config.toml"
     provider=model_providers.shellstar
     set -- "$program" -c 'model_provider="shellstar"' -c "$provider.name=\"Canned\"" -c "$provider.base_url=\"$base/v1\"" \
       -c "$provider.wire_api=\"responses\"" -c "$provider.env_key=\"SHELLSTAR_ENGINE_KEY\"" -c model_context_window=32768 '{words}' ;;
@@ -147,11 +170,11 @@ command=$(node -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@")
 shape=$root/Tests/live/shapes/$harness.txt
 cd "$root" || fail "no $root"
 export SHELLSTAR_TEST_ONLY=live SHELLSTAR_LIVE=$harness SHELLSTAR_LIVE_COMMAND=$command SHELLSTAR_LIVE_ENV=$work/env.json
-export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out
+export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LIVE_STEPS=$steps
 [ -f "$shape" ] && export SHELLSTAR_LIVE_SHAPE=$shape
 "$checks" < /dev/null > "$work/out/steps.log" 2>&1
 status=$?
 grep '^LIVE' "$work/out/steps.log" || tail -5 "$work/out/steps.log"
-case $status in 0|1|4) ;; *) echo "LIVE $harness RESULT red the checks ended with status $status"; status=1 ;; esac
-echo "$harness ${said:-unknown}: $(case $status in 0) echo green ;; 1) echo red ;; 4) echo yellow ;; esac) (all of it in $work/out)"
+case $status in 0) word=green ;; 1) word=red ;; 4) word=yellow ;; *) word="red, the checks ended with status $status"; status=1 ;; esac
+echo "$harness ${said:-unknown}: $word (all of it in $work/out)"
 exit $status

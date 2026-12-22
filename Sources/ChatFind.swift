@@ -13,6 +13,8 @@ struct ChatFind: Equatable, Sendable {
     var current = 0
     /// Goes up each time ⌘F asks for the field, so that the bar takes the keyboard again when it is open already.
     var asked = 0
+    /// Goes up with Edit › Find Next, and down with Find Previous. The bar, which knows the matches, follows it.
+    var steps = 0
 
     /// Opens the bar, with what it looked for last chosen.
     mutating func open() {
@@ -156,6 +158,7 @@ struct ChatFindBar: View {
                     return .handled
                 }
                 .onChange(of: conversation.find.query) { conversation.find.current = 0 }
+                .onChange(of: conversation.find.steps) { before, now in step(now - before) }
             if conversation.find.looking != nil {
                 Text(count == 0 ? "No matches" : "\(current + 1) of \(count)")
                     .font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()

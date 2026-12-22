@@ -181,6 +181,7 @@ extension Tests {
             try await unknownRequests(harness)
         }
         try await unknownChoices()
+        try await agentsOwnNotes()
         try await endlessHeals()
         unreadSetup()
         try liveShapes()
@@ -536,6 +537,24 @@ extension Tests {
         check(other.log.compactMap(AcpJSON.parse).first { $0["method"] == nil && $0["id"]?.int == 9 }?["result"]?["outcome"]?["optionId"]?.string == "no",
               "acp: and Deny is the agent's own refusal")
         await mixed.end()
+    }
+
+    /// What Qwen Code 0.30.3 and OpenCode 1.19.6 really sent beside their turns, as Tests/live/run.sh wrote it down: notes of
+    /// Qwen Code's for its own editor, and requests that are refused by design. None of it is news.
+    @MainActor private static func agentsOwnNotes() async throws {
+        let (chat, program, _) = odd("opencode", .usual)
+        chat.begin()
+        check(await until { chat.running }, "acp: the agent runs")
+        let sent = [#""method":"qwen/notify/session/last-user-prompt","params":{"v":1,"sessionId":"ses_1"}"#, #""method":"qwen/notify/session/recency","params":{"v":1,"sessionId":"ses_1"}"#,
+                    #""method":"qwen/notify/session/mode-update","params":{"v":1,"sessionId":"ses_1","currentModeId":"default"}"#,
+                    #""method":"qwen/notify/session/goal-changed","params":{"v":1,"sessionId":"ses_1"}"#, #""method":"qwen/notify/session/prompt-suggestion","params":{"v":1,"sessionId":"ses_1"}"#,
+                    #""id":501,"method":"craft/drainMidTurnQueue","params":{"sessionId":"ses_1"}"#, #""id":502,"method":"fs/write_text_file","params":{"sessionId":"ses_1"}"#]
+        for body in sent { program.say(#"{"jsonrpc":"2.0",\#(body)}"#) }
+        try await chat.send("Hello")
+        check(await until { chat.turns.last?.stop == .endTurn }, "acp: the turn after them ends")
+        let refused = program.log.compactMap(AcpJSON.parse).filter { [501, 502].contains($0["id"]?.int ?? 0) && $0["error"]?["code"]?.int == -32601 }
+        check(chat.following.unread.isEmpty && refused.count == 2, "acp: they are not counted as unknown, and the requests are refused all the same: \(chat.following.unread.lines)")
+        await chat.end()
     }
 
     /// A model that took long over its next step: the card that came meanwhile goes, and the app hears of nothing.

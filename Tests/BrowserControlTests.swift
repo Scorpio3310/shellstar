@@ -320,6 +320,8 @@ extension Tests {
         }
         check(taken, "Once a connection ends, a new one is served")
         for stream in held { stream.close() }
+        // Every place is taken until the app has seen them go.
+        check(await until { ControlFiles.descriptors(at: path.path).count == 1 }, "All of them are let go when their clients leave")
 
         // Bad lines.
         guard let odd = ControlStream.connect(path.path) else { return check(false, "A client connects") }

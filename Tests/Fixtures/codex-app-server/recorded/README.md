@@ -22,6 +22,8 @@ instructions, are replaced by placeholders that keep the shape ("A model 1.", "A
 - hooks-trust: hooks/list of a thread started with the app's -c hooks in a fresh CODEX_HOME, config/batchWrite of their
   hashes under hooks.state (upsert, reloadUserConfig), and hooks/list again. Only those requests, after session.jsonl's
   handshake; the thread's id is session.jsonl's.
+- mcp, subagent: a tool of an MCP server, and a subagent that asks from a thread of its own, both written down by
+  `Tests/live/run.sh codex installed more`, whose app is the engine itself.
 
 What the recordings settled, for the engine:
 - initialize's result echoes clientInfo in `userAgent` ("shellstar/0.179.0 (…) unknown (shellstar; 1.0)").

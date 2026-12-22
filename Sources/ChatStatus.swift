@@ -390,7 +390,7 @@ struct StatusItem: Identifiable, Equatable {
                                     help: "Prompt tokens read a second (prefill), not counting what the cache held"))
         }
         if let known, let host = known.remote {
-            items.append(StatusItem(kind: .modelMemory, text: "in the cloud",
+            items.append(StatusItem(kind: .modelMemory, text: Model.elsewhere,
                                     help: "\(catalog.engine) sends what this model is asked to \(host). It takes no memory of this Mac"))
         } else if let known, known.loaded {
             let memory = catalog.memory(known)

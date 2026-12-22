@@ -674,10 +674,10 @@ extension Tests {
         }
         func quit(_ state: PickerState) async {
             await state.remember()
-            state.noteSwitches()
+            // As the app does it: what is written after this is not about what was open.
+            state.freeze()
             await state.settled()
             await state.networks.settled()
-            state.terminals.leaving = true
             state.terminals.endAll()
             _ = await until { !state.terminals.busy }
         }

@@ -133,14 +133,15 @@ extension Tests {
             next = await meter.memory(port: port, host: "127.0.0.1")
             if next == nil { try await Task.sleep(for: .milliseconds(100)) }
         }
-        let both = two.resident()
-        check(two.ready && near(next, both - 200 * mb), "The next one at the port has a figure of its own, its child's memory in it and the file both have mapped once: \(said(next)), ps for the two \(said(both))")
+        // ps has the file with each program that holds its pages at this moment. On a busy Mac that can be one of the two alone.
+        let both = two.resident(), once = both > 500 * mb ? both - 200 * mb : both
+        check(two.ready && near(next, once), "The next one at the port has a figure of its own, its child's memory in it and the file both have mapped once: \(said(next)), ps for the two \(said(both))")
 
         // A second server beside it.
         let second = try freePort(), three = try ModelServer("\(second) ::1 - 170")
         defer { three.stop() }
         let beside = await ServerMeter().memory(port: second, host: "::1"), still = await meter.memory(port: port, host: "127.0.0.1")
-        check(near(beside, three.resident()) && near(still, both - 200 * mb), "Two servers have a figure each: \(said(beside)) and \(said(still))")
+        check(near(beside, three.resident()) && near(still, once), "Two servers have a figure each: \(said(beside)) and \(said(still))")
         check(await ServerMeter().memory(port: second, host: "127.0.0.1") == nil, "One that listens on IPv6 alone isn't the one at 127.0.0.1")
 
         // launchd belongs to the system.

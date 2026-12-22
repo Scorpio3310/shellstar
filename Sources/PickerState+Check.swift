@@ -114,24 +114,25 @@ extension PickerState {
         guard now.enclosed || next.enclosed || sealed else { return Self.fence(folder ?? chat.folder, kept: kept, .open) }
         // What waits for the end of a reply, the chat's proxy does not know yet.
         let settled = now.blocked == next.blocked && now.rules == next.rules
-        return Self.fence(folder ?? chat.folder, kept: kept, chat.network.flatMap { settled && !$0.stopped ? .proxy($0) : nil } ?? .shut)
+        return Self.fence(folder ?? chat.folder, kept: kept, chat.network.flatMap { settled && !$0.stopped ? .proxy($0) : nil } ?? .shut, blocked: now.blocked || next.blocked)
     }
     /// The same for Try Now, which has no chat: what a new one would have there. Nor has it a chat's proxy to ask, so where
     /// anything is blocked it reaches this Mac alone.
     private func fenceOfTry(in folder: String) async -> CheckFence {
         await networks.ready()
-        return Self.fence(folder, kept: Self.also(store.fence(for: folder)), newSwitches(in: folder).enclosed ? .shut : .open)
+        let switches = newSwitches(in: folder)
+        return Self.fence(folder, kept: Self.also(store.fence(for: folder)), switches.enclosed ? .shut : .open, blocked: switches.blocked)
     }
     private static func also(_ setting: Fence.Setting) -> [String]? { setting.on ? setting.also : nil }
     /// `kept`: the folders beside this one where it may write, when it is kept to its folder.
-    private static func fence(_ folder: String, kept: [String]?, _ net: CheckNet) -> CheckFence {
+    private static func fence(_ folder: String, kept: [String]?, _ net: CheckNet, blocked: Bool = false) -> CheckFence {
         do {
             if let kept {
                 let held = try fenceForProgram(in: folder, also: kept, offline: net != .open)
                 return .inside(held.command, environment: held.environment, net: net)
             }
             guard net != .open else { return .open }
-            let held = try NetworkBlock.program(in: folder)
+            let held = try NetworkBlock.program(in: folder, blocked: blocked)
             return .inside(held.command, environment: held.environment, net: net, loose: true)
         } catch { return .unproved(error.localizedDescription) }
     }

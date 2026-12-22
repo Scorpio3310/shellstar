@@ -149,8 +149,9 @@ enum NetworkBlock {
     }
 
     /// The command and the variables for a program that the app runs for such a chat, such as its project's check.
-    static func program(in folder: String, home: String = homeURL.path, temporary: String? = nil) throws -> (command: [String], environment: [String: String]) {
-        let made = try environment(tool: "", switches: NetSwitches(blocked: true), sockets: [], folder: folder, home: home, temporary: temporary)
+    /// `blocked`: the chat has Block Internet, and not only some sites or the local network shut.
+    static func program(in folder: String, blocked: Bool = true, home: String = homeURL.path, temporary: String? = nil) throws -> (command: [String], environment: [String: String]) {
+        let made = try environment(tool: "", switches: blocked ? NetSwitches(blocked: true) : NetSwitches(rules: NetRules(lan: false)), sockets: [], folder: folder, home: home, temporary: temporary)
         let sets = (made[setsVariable] ?? "").split(separator: "\n").map { $0.split(separator: "=", maxSplits: 1).map(String.init) }.filter { $0.count == 2 }
         return ([sandbox, "-p", made[profileVariable] ?? ""], Dictionary(sets.map { ($0[0], $0[1]) }) { $1 })
     }

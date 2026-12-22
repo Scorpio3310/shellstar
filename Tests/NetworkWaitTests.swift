@@ -207,17 +207,18 @@ extension Tests {
         // Stop and Block, then: at once.
         hub.change(late.id, blocked: false, quiet: false)
         state.switchNow(late.id)
-        _ = await until { !hub.blocked.contains(late.id) && talk.phase == .running }
+        // The new program, and not the one before it, which runs for a moment more once the switch is said.
+        _ = await networkWaitUntil(.seconds(60)) { runs.last?.switches.blocked == false && !hub.blocked.contains(late.id) && talk.phase == .running }
         send(talk, "Three")
-        _ = await until { talk.busy }
         let runsBefore = runs.count
+        // Until the program has it: a message that is still on its way goes to the next one, which is then at work.
+        _ = await networkWaitUntil(.seconds(60)) { await asked(runsBefore - 1).contains("send Three") && talk.busy }
         block(late.id, now: true)
         let stopped = await until { runs.count == runsBefore + 1 && hub.blocked.contains(late.id) && talk.phase == .running }, ended = await asked(runsBefore - 1)
         check(stopped && ended.last == "stop" && runs.last?.switches.blocked == true && hub.waiting.isEmpty, "Stop and Block ends the reply and starts the chat blocked at once: \(ended)")
         hub.change(late.id, blocked: false, quiet: false)
-        // On a busy Mac the start alone can take longer than ten seconds.
-        let begun = await networkWaitUntil(.seconds(60)) { !hub.blocked.contains(late.id) && talk.phase == .running }
-        check(begun && state.blockRequest == nil && hub.waiting.isEmpty, "Without a reply under way nothing asks, and nothing waits")
+        let begun = await networkWaitUntil(.seconds(60)) { runs.last?.switches.blocked == false && !hub.blocked.contains(late.id) && talk.phase == .running }
+        check(begun && state.blockRequest == nil && hub.waiting.isEmpty, "Without a reply under way nothing asks, and nothing waits: \(begun), asks \(state.blockRequest != nil), waits \(hub.waiting[late.id] as Any), blocked \(hub.blocked.contains(late.id)), \(talk.phase), busy \(talk.busy), replying \(late.replying), runs \(runs.count) after \(runsBefore), restarts \(state.networkRestarts), notice \(state.notice)")
         send(talk, "Four")
         // Closed while it waits.
         _ = await until { talk.busy }

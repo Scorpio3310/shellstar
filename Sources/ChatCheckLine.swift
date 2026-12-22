@@ -15,6 +15,7 @@ struct ChatCheckActions {
 struct ChatCheckLine: View {
     let run: CheckRun
     var open = false
+    @Environment(\.chatScroll) private var scroll
     /// It is the newest run and nothing is at work: only then there is something to do about it.
     var acts = true
     var actions = ChatCheckActions()
@@ -23,7 +24,7 @@ struct ChatCheckLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if opens {
-                Button { withAnimation(ChatMotion.snappy) { actions.flip() } } label: { line.contentShape(Rectangle()) }
+                Button { scroll.fold(opens: !open) { actions.flip() } } label: { line.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .accessibilityValue(open ? "Open" : "Closed")
                     .accessibilityHint(open ? "Hides what the check printed" : "Shows what the check printed")

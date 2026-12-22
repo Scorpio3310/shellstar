@@ -252,6 +252,9 @@ extension Tests {
         picker.answerBell()
         check(picker.screen == .later && picker.later.list.news == nil && picker.callers == 0, "A click opens the list, and the bell goes")
         picker.show(.projects)
+        // The project is in the window's list, as the task was written on its page.
+        picker.choose(shop.path)
+        await picker.settled()
         check(picker.opening(Project(path: work.folder)) == shop.path && picker.opening(Project(path: shop.path)) == shop.path && picker.opening(nil) == "", "After a restart the window opens on the project, not in the task's worktree: \(picker.opening(Project(path: work.folder)))")
         picker.laterActions().show(picker.later.list.tasks[0])
         check(terminals.shown === chat, "and Open shows it")

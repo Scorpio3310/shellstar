@@ -496,7 +496,7 @@ extension Tests {
     private static func laterQuits() async {
         // At every step of the way: before the start, while its worktree is made, while the harness starts, at work, while it asks.
         for (after, what, first, second) in [(-1.0, "before it starts", "waits", "waits"), (30, "at work", "Interrupted", "Not started: \(appName) was closed"), (90, "while it asks", "Interrupted", "Not started: \(appName) was closed"),
-                                             (400, "in the second task", "Waits for your answer", "Interrupted")] {
+                                             (400, "in the second task", "Stopped with a question nobody answered", "Interrupted")] {
             let stage = LaterStage(), later = await stage.list([laterTask("One"), laterTask("Two"), laterTask("Three")])
             stage.scripts["One"] = .init([(.working, 60), (.asking, 1e9)], .init(turn: "t"), changed: 1)
             stage.scripts["Two"] = .init([(.working, 1e9)], .init(turn: "t"), changed: 1)

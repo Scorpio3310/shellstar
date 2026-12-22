@@ -134,6 +134,9 @@ extension Tests {
         says(unsure, "Nothing is known to have left this Mac", "Only the model on it was reached.", "Open, with none left that anybody saw: no line about programs, and no more promised than is known")
         says(many, "5 sites were reached", "↑ 332 KB ↓ 11.5 MB. The model runs on this Mac.", "and the same online")
         check([unsure, many].allSatisfy { $0.help == "A program that was left running may not be counted: macOS doesn’t say which ones are this chat’s." }, "The doubt is in the tooltip: \(unsure.help)")
+        let lost = NetworkAnswer(model, blocked: false, untraced: true)
+        says(lost, "Nothing is known to have left this Mac", "Only the model on it was reached.", "Open, and a connection was seen that could have been anybody's")
+        check(lost.help.hasPrefix("A program that ran for only a moment reached another computer") && NetworkAnswer(model, blocked: true, untraced: true).title == "Nothing leaves this Mac", "The tooltip says why, and a blocked chat is not doubted for it")
         says(NetworkAnswer(model, blocked: false, outside: left("npm run dev", counted: true), certain: false), "Nothing is known to have left this Mac", "Other programs that were left running may not be counted.", "Open, where the chat did leave one running")
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: .now)!
         let server = NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: noon.addingTimeInterval(-600), reached: ["example.com:443", "1.1.1.1:22"])

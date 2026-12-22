@@ -23,8 +23,9 @@ struct NetworkAnswer: Equatable {
     /// `shut`: how many sites the person blocked while the rest is open. `lan`: the local network is open while the internet is not.
     /// `outside`: what the chat started that runs outside its sandbox, or with nothing blocked, outside its tree. `looked`: somebody
     /// has looked for that since the block. `certain`: the app knows of all of it.
+    /// `untraced`: a connection may have been the chat's that nobody could tell the program of.
     init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], shut: Int = 0, lan: Bool = false, over: Bool = false,
-         outside: [NetStray] = [], looked: Bool = true, certain: Bool = true) {
+         outside: [NetStray] = [], looked: Bool = true, certain: Bool = true, untraced: Bool = false) {
         let reached = summary.hosts - summary.near
         let stopped = summary.blocked == 0 ? nil : summary.blocked == 1 ? "1 attempt was stopped." : "\(summary.blocked) attempts were stopped."
         let bytes = NetBytes.both(sent: summary.sent, received: summary.received)
@@ -37,7 +38,8 @@ struct NetworkAnswer: Equatable {
         let left = apart.count == 1 ? "\(apart[0].name) was left running and isn’t counted." : apart.count > 1 ? "\(apart.count) programs were left running and aren’t counted."
             : !certain && !outside.isEmpty ? "Other programs that were left running may not be counted." : nil
         // With none known, the doubt stands in the tooltip and in what the title promises, not as a line about programs that nobody saw.
-        let doubt = certain || left != nil ? "" : "A program that was left running may not be counted: macOS doesn’t say which ones are this chat’s."
+        let doubt = untraced ? "A program that ran for only a moment reached another computer, and nobody saw whether it was this chat’s."
+            : certain || left != nil ? "" : "A program that was left running may not be counted: macOS doesn’t say which ones are this chat’s."
         if let place = summary.modelHost ?? place {
             title = "Your prompts leave this Mac"
             line = "The model runs at \(place). What the chat reads and writes goes there"
@@ -81,7 +83,7 @@ struct NetworkAnswer: Equatable {
             help = doubt
             line = said(summary.near == 1 ? "1 device," : "\(summary.near) devices,", bytes + ".", held)
         } else {
-            title = left == nil && certain ? "Nothing has left this Mac" : "Nothing is known to have left this Mac"
+            title = left == nil && certain && !untraced ? "Nothing has left this Mac" : "Nothing is known to have left this Mac"
             help = doubt
             line = left ?? held ?? (summary.modelSent + summary.modelReceived > 0 ? "Only the model on it was reached." : "Nothing has been reached yet.")
         }
@@ -192,15 +194,20 @@ struct NetPlace: Identifiable, Equatable {
         }
     }
 
+    /// macOS kept the newest attempt from the device, and nothing has got there.
+    var held: Bool { latest.first?.stopped == .macos && stopped + unanswered == count }
+    /// Its line is there whole, however narrow the column: it says what to do, or why a service is shut.
+    var whole: Bool { held || latest.first?.service != nil }
     /// At the row's end: how much went each way, or that nothing did.
     var amount: String {
-        if stopped == count { return "Stopped" }
+        if stopped == count || held { return "Stopped" }
         if stopped + unanswered == count { return "No answer" }
         return NetBytes.both(sent: sent, received: received)
     }
     /// Under the name: why, and how often.
     var line: String {
         var parts = [why]
+        if held { parts.append(LocalNetworkAsk.words) }
         if who != .model, count > 1 { parts.append("\(count) times") }
         if stopped > 0, stopped < count { parts.append("\(stopped) stopped") }
         return parts.joined(separator: " · ")
@@ -288,7 +295,7 @@ struct NetworkPage: View {
         let outside = hub.outside[id] ?? []
         let answer = NetworkAnswer(summary, blocked: blocked, watched: !unwatched, problem: unwatched && hub.policy.watch ? hub.reasons[id] ?? hub.problem : nil,
                                    place: place, allowed: blocked ? allowed : [], shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true, over: chat.over,
-                                   outside: outside, looked: hub.outside[id] != nil || hub.stopOutside == nil, certain: hub.outsideCertain)
+                                   outside: outside, looked: hub.outside[id] != nil || hub.stopOutside == nil, certain: hub.outsideCertain, untraced: hub.untraced.contains(id))
         let rules = NetChoices(passes: blocked ? passes : [], shut: blocked ? [] : shut)
         let places = Dictionary(grouping: rules.first(NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name)), by: \.who)
         ScrollView {
@@ -576,9 +583,8 @@ struct NetPlaceRow: View {
                         Text(amount).font(.system(size: 12)).monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
                     }
                     if place.name != "On this Mac" {
-                        // Why a service is shut is the point of its row, so it is there whole.
                         Text(ChatMarks.shown(line)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary)
-                            .lineLimit(place.latest.first?.service == nil ? 1 : nil).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(place.whole ? nil : 1).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.horizontal, 8).padding(.vertical, 5)

@@ -13,7 +13,41 @@ extension Tests {
         try await networkRulesBlocked(root)
         try await networkRulesOpen(root)
         try await networkRulesLAN(root)
+        try await networkRulesHeld()
         try await networkRulesSandbox(root)
+    }
+
+    /// macOS asks the person at the app's first try to reach the local network, and refuses that try at once. The checks have a
+    /// stand-in for its answer: asked for real, macOS would put the question to the person.
+    private static func networkRulesHeld() async throws {
+        let reports = NetReports(), asked = Mutex<[String]>([]), lets = Mutex(false), chat = UUID()
+        var setup = netSetup(reports)
+        setup.resolve = { ["nas.local": ["192.168.1.20"], "shop.example": ["93.184.215.14"]][$0] ?? [] }
+        setup.connect = { _, _ in nil }
+        setup.held = { address, port in asked.withLock { $0.append("\(address):\(port)") }; return !lets.withLock { $0 } }
+        let network = try ChatNetwork(setup)
+        func run(_ address: String) async throws -> (said: String, flow: NetFlow?) {
+            let last = reports.latest.last?.id ?? 0
+            let (_, said) = try await netChat("/usr/bin/curl -s -i -m 20 http://\(address)/", environment: network.harnessEnvironment()) { network.begin(chat: chat, leader: $0) }
+            return (said, await reports.ended { $0.id > last })
+        }
+        let held = try await run("192.168.1.20:8099"), named = try await run("nas.local")
+        check([held, named].allSatisfy { $0.said.contains("HTTP/1.1 502 Local network not allowed in macOS yet") && $0.said.contains("macOS doesn't let Shellstar reach the local network yet") && !$0.said.contains("X-Proxy-Error")
+                  && $0.flow?.stopped == .macos } && asked.withLock { $0 } == ["192.168.1.20:8099", "192.168.1.20:80"], "A device that macOS keeps the app from is not blamed for it: \(held.said)")
+        let far = try await run("shop.example")
+        check(far.said.contains("shop.example refused the connection, or did not answer.") && far.flow?.outcome == .refused && asked.withLock { $0.count } == 2, "macOS is not asked about a site that does not answer")
+        lets.withLock { $0 = true }
+        let off = try await run("192.168.1.20:8099")
+        check(off.said.contains("192.168.1.20 refused the connection, or did not answer.") && off.flow?.outcome == .refused && off.flow?.stopped == nil, "With macOS's yes, a device that is off is said to be off")
+
+        let hub = NetworkHub()
+        if let flow = held.flow { hub.record(flow) }
+        let row = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code").first
+        check(row?.amount == "Stopped" && row?.whole == true && row?.line.hasSuffix(LocalNetworkAsk.words) == true && hub.summary(chat).hosts == 0 && hub.summary(chat).blocked == 0,
+              "Its row says what to do, and no device counts as reached: \(row.map { [$0.name, $0.amount, $0.line] } ?? [])")
+        if let flow = off.flow { hub.record(flow) }
+        let later = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code").first
+        check(later?.amount == "No answer" && later?.line.contains("macOS") == false, "and no longer once macOS lets the app through: \(later?.line ?? "no row")")
     }
 
     /// A TLS hello as a program sends it, with other fields around the name.

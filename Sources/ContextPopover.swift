@@ -271,16 +271,12 @@ enum ContextFiles {
 
 extension OpenChat {
     /// Compact, from the context popover or the strip over the Chat view's composer, while the chat is not at work. In
-    /// the Chat view the harness compacts at once, and what goes wrong is said over the composer. In the terminal its
+    /// the Chat view the harness compacts at once, and what goes wrong is said under the chat. In the terminal its
     /// own command is typed there, for the person to send with Return.
     func compactContext() -> Bool {
         if let conversation {
             guard conversation.compacts, !conversation.busy, !ContextPanel.busy(activity) else { return false }
-            Task { @MainActor in
-                do { try await conversation.compact() } catch {
-                    conversation.note((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                }
-            }
+            Task { @MainActor in await conversation.asked { try await conversation.compact() } }
             return true
         }
         guard running, !harness.compact.isEmpty, !ContextPanel.busy(activity) else { return false }
@@ -402,12 +398,16 @@ struct ContextPopover: View {
     let panel: ContextPanel
     var actions = ContextActions()
     var close: () -> Void = {}
+    /// Over the Chat view's composer it is no wider than that, which beside the browser is less than its own width.
+    var yields = false
     @State private var open: Set<String>
 
     static let width: CGFloat = 392
 
-    init(panel: ContextPanel, actions: ContextActions = ContextActions(), open: Set<String> = [], close: @escaping () -> Void = {}) {
+    init(panel: ContextPanel, actions: ContextActions = ContextActions(), open: Set<String> = [], yields: Bool = false,
+         close: @escaping () -> Void = {}) {
         self.panel = panel
+        self.yields = yields
         self.actions = actions
         self.close = close
         _open = State(initialValue: open)
@@ -442,7 +442,7 @@ struct ContextPopover: View {
             }
         }
         .padding(14)
-        .frame(width: Self.width, alignment: .leading)
+        .frame(minWidth: yields ? 0 : Self.width, idealWidth: Self.width, maxWidth: Self.width, alignment: .leading)
         .background(BrowserPopoverEscape(close: close))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Context")
@@ -493,7 +493,15 @@ struct ContextPopover: View {
     }
 
     private var buttons: some View {
-        HStack(spacing: 8) {
+        // One under the other where they don't fit beside each other.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { choices }
+            VStack(alignment: .leading, spacing: 8) { choices }
+        }
+        .controlSize(.regular)
+    }
+    private var choices: some View {
+        Group {
             Button(panel.compact.title) { actions.compact(); close() }
                 .disabled(!panel.compact.enabled).help(panel.compact.help)
             Button(panel.mcp.title) { actions.mcp(); close() }
@@ -501,7 +509,6 @@ struct ContextPopover: View {
             Button(panel.memory.title) { actions.memory(); close() }
                 .disabled(!panel.memory.enabled).help(panel.memory.help)
         }
-        .controlSize(.regular)
         .fixedSize()
     }
 }

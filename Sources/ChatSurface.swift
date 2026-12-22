@@ -145,6 +145,9 @@ struct ChatModeHost {
     var recorded: @Sendable (_ harness: String, _ folder: String, _ session: String) -> Bool = {
         ChatSurface.recorded(harness: $0, folder: $1, session: $2)
     }
+    /// Nothing was ever said in the conversation of a chat from last time, and its harness does not have it: the chat was
+    /// kept for what its composer held. There is nothing to go on with, and the next message begins a conversation.
+    var unsaid: (@MainActor (_ chat: OpenChat, _ session: String) async -> Bool)?
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.
     var retire: (@MainActor (OpenChat.Retired) async -> Void)?
@@ -157,6 +160,8 @@ struct ChatModeHost {
     /// Why the chat can't start its program as it is to, in words for the person: Block Internet does not hold on this Mac,
     /// its model could not be reached, or its harness's gateway runs otherwise. Nil when it can. Asked at each start.
     var refusal: (@MainActor (_ chat: OpenChat) async -> String?)?
+    /// The lines of the engines, where a chat's messages wait for the others (see `ChatTurns`). `OpenChats` sets it.
+    var turns: ChatTurns?
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
     /// Nil asks nothing: the app sets it.
     var trust: ChatFolderGate?

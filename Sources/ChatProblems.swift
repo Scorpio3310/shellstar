@@ -440,9 +440,7 @@ struct ChatProblemCard: View {
     private func act(_ work: @escaping @MainActor () async throws -> Void) {
         busy = true
         Task {
-            do { try await work() } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            await conversation.asked(work)
             busy = false
         }
     }

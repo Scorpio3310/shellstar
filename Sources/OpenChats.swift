@@ -91,6 +91,10 @@ final class OpenChats {
     @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
     /// What a chat in Chat mode needs of the app: each chat gets it as it is listed.
     @ObservationIgnored var chatMode = ChatModeHost()
+    /// The chats on one engine take turns.
+    @ObservationIgnored let turns = ChatTurns()
+    /// The engine a chat's model runs on. Nil for one that needs none here: an update, or a model on another computer.
+    @ObservationIgnored var engine: @MainActor (OpenChat) -> (any Engine)? = { $0.mode == .update ? nil : $0.engine }
     /// Processes of closed chats that are still being ended. Quitting waits for them.
     @ObservationIgnored private var ending: [Task<Void, Never>] = []
     /// How Claude Code's newest turn in a chat ended, from its transcript: given the chat's shell, its folder and the
@@ -105,6 +109,28 @@ final class OpenChats {
     /// of the Mac's (SHELLSTAR_OTHER_WRITERS=none), and hand in their own.
     @ObservationIgnored var outside: (_ harness: String, _ session: String, _ own: Set<pid_t>) -> pid_t? = {
         env["SHELLSTAR_OTHER_WRITERS"] == "none" ? nil : ChatWriters.outside($0, session: $1, own: $2)
+    }
+
+    init() {
+        turns.facts = { [weak self] in self?.facts() ?? [] }
+        turns.shown = { [weak self] in self?.shownID }
+    }
+    /// How the chats are at this moment, for the engines' lines. A turn whose end the app may have missed holds nobody.
+    private func facts() -> [ChatTurns.Fact] {
+        chats.map { chat in
+            var fact = ChatTurns.Fact(id: chat.id, name: chat.name, folder: chat.folder, engine: engine(chat))
+            if chat.running, chat.conversation?.unfollowed == nil {
+                switch chat.activity {
+                case .working: fact.state = .working
+                case .waiting: fact.state = .asking
+                default: break
+                }
+            }
+            fact.terminal = chat.conversation == nil
+            fact.sign = chat.conversation.map { Date() - ($0.heardAt.duration(to: .now) / .seconds(1)) } ?? chat.spoke
+            fact.title = { SidebarWords.own(chat) }
+            return fact
+        }
     }
 
     var shown: OpenChat? { chats.first { $0.id == shownID } }
@@ -141,6 +167,7 @@ final class OpenChats {
         if host.writing == nil {
             host.writing = { [weak self] chat, id in self?.writing(id, tool: chat.tool, harness: chat.harness.name, for: chat) }
         }
+        if host.turns == nil { host.turns = turns }
         chat.chatMode = host
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }

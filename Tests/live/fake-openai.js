@@ -12,6 +12,7 @@
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   anything else    one line of text; a title request gets a title
 // Every request's body goes to bodies/ in its folder, one line each to requests.log.
+// FAKE_EYES=1 lists two models more, one that sees and one that is said not to; the first says nothing of it.
 const http = require('http'), fs = require('fs'), path = require('path');
 const PORT = +process.argv[2], DIR = process.argv[3], LOG = path.join(DIR, 'requests.log'), BODIES = path.join(DIR, 'bodies');
 fs.mkdirSync(BODIES, { recursive: true });
@@ -157,7 +158,7 @@ http.createServer((req, res) => {
     try { fs.writeFileSync(path.join(BODIES, String(k).padStart(4, '0') + url.replace(/[^a-zA-Z0-9]+/g, '_') + '.json'), JSON.stringify({ url: req.url, body }, null, 1)); } catch {}
     try {
       if (req.method === 'POST' && (url === '/v1/responses' || url === '/responses')) await responses(body, res, k);
-      else if (req.method === 'GET' && (url === '/v1/models' || url === '/models')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'demo-model', object: 'model', owned_by: 'fake' }] })); }
+      else if (req.method === 'GET' && (url === '/v1/models' || url === '/models')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'demo-model', object: 'model', owned_by: 'fake' }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, object: 'model', owned_by: 'fake', created: 1, capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))] })); }
       else { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'fake-openai: no route for ' + req.method + ' ' + url } })); }
     } catch (e) { log('#' + k + ' failed ' + e.message); try { res.end(); } catch {} }
   });

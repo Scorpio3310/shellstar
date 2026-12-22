@@ -541,6 +541,9 @@ enum CodexHistory {
         /// The calls that Codex described as finished items, as the app-server does: what went back to the model of
         /// them says no more.
         var described: Set<String> = []
+        /// The commands that the person stopped. Codex says that such a one failed, and why only in what went back to the
+        /// model, before that or after it.
+        var aborted: Set<String> = []
         /// The project's folder, for the names of the files a change makes.
         var folder = ""
         var times = ChatRecordTimes()
@@ -679,8 +682,10 @@ enum CodexHistory {
                 guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
                 let (output, failed) = Self.output(payload["output"])
                 if !described.contains(id) { events.append(.toolFinished(id: id, output: output, failed: failed)) }
-                // A command that the person stopped: Codex says that it failed, and only here why.
-                if output?.hasSuffix("\naborted by user") == true { events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
+                if output?.hasSuffix("\naborted by user") == true {
+                    aborted.insert(id)
+                    events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+                }
             case "web_search_call":
                 let id = payload["id"]?.string ?? next("search")
                 let query = payload["action"]?["query"]?.string ?? ""
@@ -717,6 +722,7 @@ enum CodexHistory {
             if status == "declined" { denied(id, kind: .execute, summary: command.isEmpty ? "Run a command" : "Run \(command)") }
             let output = item["aggregated_output"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             events.append(.toolFinished(id: id, output: output, failed: status != "completed" || (item["exit_code"]?.int ?? 0) != 0))
+            if aborted.contains(id) { events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
         }
 
         /// A change to files as Codex finished it: each file's diff, as the app-server's item has them live, and whether

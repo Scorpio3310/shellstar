@@ -15,8 +15,9 @@
 #   tools look for a word and for a file in such chats, each in a home where the harness never ran before. "history", for each,
 #   has one turn in an open and in a kept chat, in both views, in a folder called "my_app v1.0 š", and then another process
 #   find each of them by the app's own readers: in the list, with its turns and title, and by the search inside the chats.
-#   SHELLSTAR_LIVE_NAME gives the folder another name.
-#   All three need the app, in SHELLSTAR_LIVE_APP.
+#   SHELLSTAR_LIVE_NAME gives the folder another name. "files", for each, has files and pictures attached in the Chat view,
+#   in an open and in a kept chat, and looks for their words, their paths and the pictures in what reaches the model.
+#   All four need the app, in SHELLSTAR_LIVE_APP.
 #
 # The last line says how it ended, and so does the exit status:
 #   0 green    every step went, and the harness speaks as it did when it was recorded
@@ -37,7 +38,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history") ;; *) fail "the third word is more, for claude and codex, shared, search or history" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files") ;; *) fail "the third word is more, for claude and codex, shared, search, history or files" ;; esac
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
 [ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"
@@ -118,6 +119,7 @@ git -C "$project" -c user.name=check -c user.email=check@example.invalid add -A
 git -C "$project" -c user.name=check -c user.email=check@example.invalid commit -qm start
 port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
 case "$harness" in claude) server=fake-anthropic ;; codex) server=fake-openai ;; *) server=fake-chat ;; esac
+[ "$steps" = files ] && export FAKE_EYES=1
 node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$project" > "$work/out/server/errors.log" 2>&1 &
 serving=$!
 # At the end nothing of the run goes on: the model server, and the gateway that Hermes Agent starts beside a chat and leaves.
@@ -203,7 +205,7 @@ JS
     set -- "$program" '{words}' ;;
 esac
 
-if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ]; then
+if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
   node - "$given" "$project" "$harness" "$base" "$HOME" <<'JS'

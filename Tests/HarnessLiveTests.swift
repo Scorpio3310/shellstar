@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Synchronization
 
 // The live check: a real harness, the canned model servers of Tests/live, and the app's own engine through the
@@ -165,13 +165,13 @@ private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
 
 /// A chat as the app's launcher starts it, in either view: open, with Block Internet, or with Keep to This Folder.
 private final class LiveLaunch: Sendable {
-    let harness: String, kind: String, app: String, environment: [String: String]
+    let harness: String, kind: String, app: String, environment: [String: String], model: String
     /// Codex is kept to its folder with Block Internet as well (`PickerState.alwaysKept`).
     let fence: FenceRun?
     let leader = Mutex<pid_t?>(nil)
 
-    init(_ kind: String, harness: String, project: String, app: String, environment: [String: String]) {
-        (self.harness, self.kind, self.app, self.environment) = (harness, kind, app, environment)
+    init(_ kind: String, harness: String, project: String, app: String, environment: [String: String], model: String = "demo-model") {
+        (self.harness, self.kind, self.app, self.environment, self.model) = (harness, kind, app, environment, model)
         fence = kind == "kept" || kind == "blocked" && harness == "codex" ? FenceRun(project: project, harness: harness) : nil
     }
     func launch(folder: String, terminal: Bool) throws -> ChatLaunch {
@@ -190,7 +190,7 @@ private final class LiveLaunch: Sendable {
         setup.kept = { _ in false }
         // Claude Code's terminal begins in its auto mode, whose own check wants an answer that a canned model has not.
         let words = terminal && harness == "claude" ? ["--permission-mode", "default"] : []
-        return try ChatLaunch.make(mode: .new, path: folder, model: "demo-model", tool: harness, switches: NetSwitches(blocked: kind == "blocked"), words: words,
+        return try ChatLaunch.make(mode: .new, path: folder, model: model, tool: harness, switches: NetSwitches(blocked: kind == "blocked"), words: words,
                                    fence: fence.map { .kept($0.ask()) } ?? .off, terminal: terminal, setup: setup)
     }
 }
@@ -255,7 +255,7 @@ private final class LiveLaunch: Sendable {
             return pipe
         }
         let files = (launched?.environment["HOME"] ?? home) + "/.config/shellstar/hooks", servers = servers
-        let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: "demo-model", permission: permission, session: session, copies: copies) { _ in
+        let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: launched?.model ?? "demo-model", permission: permission, session: session, copies: copies) { _ in
             switch harness {
             case "claude": return ClaudeStreamEngine { begun, words in
                 // The conversation to go on with is the launcher script's to pass, after the words for the pipes.
@@ -327,11 +327,11 @@ private final class LiveLaunch: Sendable {
         return true
     }
     /// Sends a prompt and answers what it asks with `option`, until its turn has ended. Returns how many it asked.
-    func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once) async -> (asked: Int, ended: Bool) {
+    func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once, with attachments: [ChatAttachment] = []) async -> (asked: Int, ended: Bool) {
         // A harness that says the turns so far again as it goes on has them all ended: they are heard out first.
         _ = try? await chat.ready()
         let before = chat.turns.count { $0.stop != nil }
-        do { try await chat.send(prompt) } catch { return (0, false) }
+        do { try await chat.send(prompt, attachments: attachments) } catch { if !attachments.isEmpty { print("LIVE \(harness) could not send: \(error)") }; return (0, false) }
         return await answer(chat, option, after: before)
     }
     /// Answers what a turn asks until one more than `before` have ended.
@@ -439,6 +439,10 @@ extension Tests {
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "search" {
             await liveSearch(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "files" {
+            try await liveFiles(run, given)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "history" {
@@ -819,6 +823,78 @@ extension Tests {
         }
         print("LIVE \(harness) read again: \(listed.count) in the list, \(failed) of \(made.count) not whole")
         exit(failed == 0 && !made.isEmpty ? 0 : 1)
+    }
+
+    // MARK: What is attached
+
+    /// Files and pictures attached in the Chat view, in an open chat and in one kept to the project: does the model get what
+    /// is in them? By what its requests hold, as a harness that leaves one out says nothing. A file is right when its word is
+    /// in a request, or its path is and the harness can read it there; a picture when it goes, or its path.
+    @MainActor private static func liveFiles(_ run: LiveRun, _ given: [String: String]) async throws {
+        let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        let values = surroundings(given, home: home), command = harness == "claude" ? "bash" : "cmd"
+        let door = URL(fileURLWithPath: project).deletingLastPathComponent().path + "/next-door"
+        try fm.createDirectory(atPath: project + "/ignored", withIntermediateDirectories: true)
+        try "ignored/\n".write(toFile: project + "/.gitignore", atomically: true, encoding: .utf8)
+        /// Noise, so that a picture is known by a piece of it wherever it turns up.
+        func picture(_ path: String) throws -> String {
+            guard let bits = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 120, bitsPerPixel: 24), let raw = bits.bitmapData else { return "" }
+            for index in 0 ..< 4800 { raw[index] = .random(in: 0 ... 255) }
+            guard let data = bits.representation(using: .png, properties: [:]) else { return "" }
+            try data.write(to: URL(fileURLWithPath: path))
+            let text = Array(data.base64EncodedString())
+            return String(text[(text.count / 2) ..< (text.count / 2 + 48)])
+        }
+        /// What a request may call a file: by its name as it is, or as a link writes it.
+        func named(_ path: String) -> Bool {
+            let name = (path as NSString).lastPathComponent
+            return run.told(name) || name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed).map(run.told) == true
+        }
+        for kind in ["open", "kept"] {
+            let own = NetworkGateway.harnesses.contains(harness)
+            guard kind == "open" || !own && Fence.availability(harness, home: home).ok else { print("LIVE \(harness) files, kept: not offered"); continue }
+            func chat(_ model: String = "demo-model", _ vision: ChatVision = .unknown) -> ChatSessionController {
+                let made = own ? run.chat() : run.chat(trusted: true, launched: LiveLaunch(kind, harness: harness, project: project, app: app, environment: values, model: model))
+                made.vision = vision
+                if kind == "kept" {
+                    // As the app has it: a file from elsewhere goes as a copy, into a folder that the chat may read.
+                    let id = UUID(), copies = ChatCopies(root: URL(fileURLWithPath: home + "/.config/shellstar/" + ChatCopies.name))
+                    made.keptTo = { [weak made] in
+                        let into = copies.folder(project, harness: harness, session: made?.session, chat: id).path
+                        return KeptFiles(readable: [project, into], into: into, tells: false, aside: true)
+                    }
+                }
+                return made
+            }
+            let one = chat()
+            one.begin()
+            _ = await run.until { one.running || !one.active }
+            let filler = String(repeating: "This line only fills the page.\n", count: 1300)
+            for (what, path, large) in [("outside", door + "/note-\(kind).txt", false), ("inside", project + "/plain-\(kind).txt", false), ("inside, a space and a č", project + "/my notes č \(kind).txt", false),
+                                        ("inside, ignored by git", project + "/ignored/hidden-\(kind).txt", false), ("outside, over 32 KB", door + "/long-\(kind).txt", true)] {
+                let word = "damson" + String((0 ..< 8).map { _ in "bcdfghjklm".randomElement()! })
+                try ((large ? filler : "") + "The word is \(word).\n").write(toFile: path, atomically: true, encoding: .utf8)
+                let went = await run.turn(one, "What is the word in this file?", with: [ChatAttachment(path: path, kind: .file)])
+                let inside = run.told(word), copy = one.copies[path]?.path ?? path, pathed = named(copy)
+                var read = false
+                if !inside, pathed {
+                    // The model would read it by its path.
+                    _ = await run.turn(one, "[\(command) cat '\(copy)'] Read it")
+                    read = run.told(word)
+                }
+                run.say("files, \(kind), \(what)", went.ended && (inside || pathed && read), "the word reached the model \(inside), the path \(pathed)" + (!inside && pathed ? ", read there \(read)" : "") + (inside || pathed ? "" : " \(run.last(one))"))
+            }
+            await run.end(one)
+            for (model, vision) in [("demo-eyes", ChatVision.sees), ("demo-blind", .blind), ("demo-model", .unknown)] where !own || model == "demo-model" {
+                let path = door + "/picture-\(kind)-\(model).png", piece = try picture(path), two = chat(model, vision)
+                let went = await run.turn(two, "What is in this picture?", with: [ChatAttachment(path: path, kind: .image)])
+                let shown = run.told(piece), copy = two.copies[path]?.path ?? path, pathed = named(copy)
+                run.say("files, \(kind), a picture, the model \(vision == .sees ? "sees" : vision == .blind ? "doesn't see" : "isn't said to see")", went.ended && (shown || pathed),
+                        "the picture reached the model \(shown), its path \(pathed)" + (run.told("[image: image/png]") ? ", \"[image: image/png]\" was said once" : "") + (shown || pathed ? "" : " \(run.last(two))"))
+                await run.end(two)
+            }
+        }
     }
 
     // MARK: A harness's own search

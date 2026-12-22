@@ -535,8 +535,10 @@ extension Tests {
                   #"{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_fake0022","name":"bash","arguments":{"command":"sleep 8"}}],"stopReason":"toolUse"}}"#,
                   #"{"type":"message","id":"c","message":{"role":"toolResult","toolCallId":"call_fake0022","toolName":"bash","content":[{"type":"text","text":"Command aborted"}],"details":{},"isError":true}}"#,
                   #"{"type":"message","id":"d","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"This operation was aborted"}}"#].map { Substring($0) }
-        for (name, events) in [("codex", CodexHistory.events(rollout)), ("pi", PiHistory.events(pi, folder: "/p").events)] {
-            let turns = ChatHistory.of(events, harness: name, folder: "/p").turns
+        // Codex writes the failed command and what went back to the model in either order.
+        let turned = rollout.count == 6 ? Array(rollout[..<3]) + [rollout[4], rollout[3], rollout[5]] : []
+        for (name, events) in [("codex", CodexHistory.events(rollout)), ("codex, the other way round", CodexHistory.events(turned)), ("pi", PiHistory.events(pi, folder: "/p").events)] {
+            let turns = ChatHistory.of(events, harness: name == "pi" ? "pi" : "codex", folder: "/p").turns
             let calls = turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
             check(turns.map(\.stop) == [.cancelled] && calls.map(\.status) == [.cancelled] && calls.allSatisfy { !$0.denied }, "\(name): a stopped command reads Stopped from the records too: \(calls.map(\.status)) \(turns.map(\.stop))")
         }

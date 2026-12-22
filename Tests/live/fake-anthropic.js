@@ -15,6 +15,7 @@
 //   [late]           one line of text after 10 seconds of nothing, as a local model reading a long prompt
 //   anything else    one line of text
 // Every request's body goes to bodies/ in its folder, one line each to requests.log.
+// FAKE_EYES=1 lists two models more, one that sees and one that is said not to; the first says nothing of it.
 const http = require('http'), fs = require('fs'), path = require('path');
 const PORT = +process.argv[2], DIR = process.argv[3], LOG = path.join(DIR, 'requests.log'), BODIES = path.join(DIR, 'bodies');
 fs.mkdirSync(BODIES, { recursive: true });
@@ -176,7 +177,7 @@ http.createServer((req, res) => {
         res.end(JSON.stringify({ input_tokens: Math.max(1, Math.round(raw.length / 4)) }));
       } else if (req.method === 'GET' && url.startsWith('/v1/models')) {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ data: [{ type: 'model', id: 'demo-model', display_name: 'Demo model', created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: 'demo-model', last_id: 'demo-model' }));
+        res.end(JSON.stringify({ data: [{ type: 'model', id: 'demo-model', display_name: 'Demo model', created_at: '2026-01-01T00:00:00Z' }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, type: 'model', display_name: id, created_at: '2026-01-01T00:00:00Z', capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))], has_more: false, first_id: 'demo-model', last_id: 'demo-model' }));
       } else { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: { type: 'not_found_error', message: 'fake-anthropic: no route for ' + req.method + ' ' + url } })); }
     } catch (e) { log('#' + k + ' failed: ' + e.message); try { res.end(); } catch {} }
   });

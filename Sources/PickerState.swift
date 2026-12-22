@@ -341,6 +341,8 @@ final class PickerState {
             // With Local Network on it reaches the devices there, as the chat's commands do.
             browsers.near = Set($0.filter { $0.value.lan == true }.keys)
         }
+        // What the person lets through beside Block Internet opens there as well.
+        network.doors = { [browsers] in browsers.passes = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         network.serves = { [weak self] chat, run, began in
             guard let self else { return }
@@ -2393,6 +2395,7 @@ final class PickerState {
                      composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
+                     ultracode: $0.conversation.map(\.ultracodeChosen) ?? $0.leftChatView?.ultracode,
                      turns: Self.lasting($0),
                      blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan,
                      older: network.older.contains($0.id) ? true : nil).mended

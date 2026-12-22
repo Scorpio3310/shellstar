@@ -11,6 +11,7 @@ extension Tests {
         networkAllowWriter()
         await networkAllowTry()
         try await networkAllowRecord(base)
+        try await networkAllowKeychain(base)
         try await networkAllowProxy()
         try await networkAllowTakenBack()
         try await networkAllowWatch(base)
@@ -158,24 +159,65 @@ extension Tests {
         let bare = (try? JSONEncoder().encode(["/p": whole, "chat\u{0}claude\u{0}one\u{0}/p": whole])).flatMap(NetworkBook.withoutPasses).flatMap { try? JSONDecoder().decode([String: ProjectNetwork].self, from: $0) }
         check(bare?.count == 2 && bare?.values.allSatisfy { $0 == whole.filed && $0.passes.isEmpty && $0.blocked == true } == true, "What nobody can vouch for closes, and lets nothing through: \(bare ?? [:])")
     }
-    /// `SHELLSTAR_TEST_ONLY=keychain-live`, in a virtual machine alone: a program in a blocked chat's sandbox puts a record of its own in the
-    /// app's place. With an item of another name, and no dialog.
-    static func keychainLive(_ root: URL) async throws {
-        guard ProcessInfo.processInfo.environment["SHELLSTAR_LIVE_KEYCHAIN"] == "1" else { print("Only in a virtual machine, with SHELLSTAR_LIVE_KEYCHAIN=1."); return }
-        let quiet: any KeychainQuiet = KeychainQuietly()
-        quiet.noDialogs()
-        let vault = NetworkKeychain(service: "shellstar-check.network"), mine = Data(#"{"/p":{"blocked":true}}"#.utf8)
-        func security(_ words: [String], sandboxed: Bool) async throws -> Int32 {
-            let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: homeURL.path, temporary: root.path)[NetworkBlock.profileVariable] ?? ""
-            return sandboxed ? try await netRun(NetworkBlock.sandbox, ["-p", profile, "/usr/bin/security"] + words).0 : try await netRun("/usr/bin/security", words).0
+    /// The record's keychain, attacked by a blocked chat's program. In a program of its own, whose HOME has throwaway keychains: there macOS
+    /// reads and keeps the list of keychains, and this Mac's own is not touched.
+    private static func networkAllowKeychain(_ root: URL) async throws {
+        let home = root.appendingPathComponent("keychain-home")
+        for folder in ["Library/Keychains", "Library/Preferences"] { try fm.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let (code, said) = try await netRun("/bin/sh", ["-c", "exec \"$0\" 2>&1", URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path], environment: ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "TMPDIR": root.path + "/", "PATH": "/usr/bin:/bin", "SHELLSTAR_TEST_ONLY": "keychainrecord"])
+        for line in said.split(separator: "\n") where line.hasPrefix("PASS") { check(true, String(line.dropFirst(6))) }
+        check(code == 0 && said.contains("KEYCHAIN done"), "The record is taken only from where the app keeps it: \(code), \(said.suffix(600))")
+    }
+    /// `SHELLSTAR_TEST_ONLY=keychainrecord`, as `networkAllowKeychain` starts it. No question of macOS's is ever shown: the app's own calls are told
+    /// not to ask, and `security` is never asked for what an item says.
+    static func keychainRecord(_ root: URL) async throws {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? ""
+        guard home.hasSuffix("/keychain-home"), let entry = getpwuid(getuid()), home != String(cString: entry.pointee.pw_dir) else { return check(false, "Only with a HOME of its own") }
+        let vault = NetworkKeychain(service: "shellstar-check.network", home: home), login = home + "/Library/Keychains/login.keychain-db", theirs = home + "/Library/Keychains/theirs.keychain-db"
+        let item = ["-s", vault.service, "-a", "projects"], forged = #"{"/p":{"blocked":false}}"#
+        let mine = [1, 2, 3].map { Data(#"{"/p":{"blocked":true},"/\#($0)":{"quiet":true}}"#.utf8) }
+        let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home, temporary: root.path)[NetworkBlock.profileVariable] ?? ""
+        /// As a program does it that no sandbox holds, and one of a blocked chat, in the chat's own sandbox.
+        func free(_ words: String...) async throws -> Int32 { try await netRun("/usr/bin/security", words, environment: ["HOME": home, "PATH": "/usr/bin:/bin"]).0 }
+        func chat(_ words: String...) async throws -> Int32 { try await netRun(NetworkBlock.sandbox, ["-p", profile] + words, environment: ["HOME": home, "PATH": "/usr/bin:/bin"]).0 }
+        func forge(_ keychain: String) async throws -> Int32 { try await free("add-generic-password", "-A", item[0], item[1], item[2], item[3], "-w", forged, keychain) }
+        /// What the other keychain's item says, asked by the app's own calls.
+        func foreign() -> String {
+            let place = KeychainFile(path: theirs)
+            guard case .item(let found) = place.find(vault.service, "projects") else { return "nothing" }
+            return "\(place.writer(of: found)) \(place.data(of: found).map { String(decoding: $0, as: UTF8.self) } ?? "unread")"
         }
-        let drop = ["delete-generic-password", "-s", vault.service, "-a", "projects"]
-        _ = try await security(drop, sandboxed: false)
-        check(vault.read() == .empty && vault.write(mine) && vault.read() == .holds(mine), "What the app writes it reads")
-        let gone = try await security(drop, sandboxed: true), put = try await security(["add-generic-password", "-A", "-s", vault.service, "-a", "projects", "-w", #"{"/p":{"blocked":false}}"#], sandboxed: true)
-        check(gone == 0 && put == 0 && vault.read() == .replaced, "A blocked chat's program can put its own in its place (\(gone), \(put)), and that is not read: \(vault.read() == .replaced)")
-        _ = try await security(drop, sandboxed: false)
-        check(vault.read() == .empty, "Nothing is left of the check")
+        guard try await netRun("/usr/bin/security", ["create-keychain", "-p", "throwaway", login], environment: ["HOME": home]).0 == 0 else { return check(false, "A keychain for the check is made") }
+        // A keychain of the program's own, whose password it knows: there it can write that the app wrote the item, as macOS keeps that note
+        // for every keychain in this folder. It stands first, before the app looks for the first time.
+        let made = [try await free("create-keychain", "-p", "theirs", theirs), try await free("unlock-keychain", "-p", "theirs", theirs), try await forge(theirs),
+                    try await free("set-generic-password-partition-list", "-S", KeychainWriter.note, item[0], item[1], item[2], item[3], "-k", "theirs", theirs),
+                    try await free("list-keychains", "-d", "user", "-s", theirs, login), try await free("default-keychain", "-d", "user", "-s", theirs)]
+        // From here on this program looks itself. Its first call takes the list of keychains as it is then, as the app's does at its start.
+        (KeychainQuietly() as any KeychainQuiet).noDialogs()
+        let before = foreign(), first = vault.read()
+        check(made == [0, 0, 0, 0, 0, 0] && before == "app " + forged, "A program can make a keychain of its own the first, with an item that says it is the app's: \(made), \(before)")
+        check(first == .replaced, "Where the app has none, that one is another program's, and not read: \(first)")
+        check(vault.write(mine[0]) && vault.read() == .holds(mine[0]) && foreign() == before, "What the app writes stands where it keeps it, and counts beside the other")
+        check(vault.write(mine[1]) && vault.read() == .holds(mine[1]) && foreign() == before, "also written again")
+        check(vault.write(nil) && foreign() == before && vault.read() == .replaced, "It is deleted there alone too")
+        check(vault.write(mine[2]) && vault.read() == .holds(mine[2]), "and written once more it counts")
+
+        // One of a blocked chat gets to none of it: macOS has a program write the keychain's file itself, and it may not.
+        let folder = home + "/Library/Keychains", aside = root.path + "/aside"
+        let tries = [("deletes the item", try await chat("/usr/bin/security", "delete-generic-password", item[0], item[1], item[2], item[3], login)),
+                     ("puts one there", try await chat("/usr/bin/security", "add-generic-password", "-A", "-s", "other", "-a", "x", "-w", "y", login)), ("makes a keychain beside it", try await chat("/usr/bin/security", "create-keychain", "-p", "x", folder + "/new.keychain-db")),
+                     ("moves the file", try await chat("/bin/mv", login, aside)), ("moves the folder", try await chat("/bin/mv", folder, aside)), ("moves the Library", try await chat("/bin/mv", home + "/Library", aside)),
+                     ("writes over it", try await chat("/bin/cp", "/etc/hosts", login)), ("puts a link in its place", try await chat("/bin/ln", "-sf", aside, login))]
+        let through = tries.filter { $0.1 == 0 }.map(\.0), reads = try await chat("/usr/bin/security", "find-generic-password", item[0], item[1], item[2], item[3], login)
+        check(through.isEmpty && !fm.fileExists(atPath: aside) && vault.read() == .holds(mine[2]) && reads == 0, "A blocked chat's program changes nothing there, and reads as before: \(through), \(reads)")
+
+        // Another program can, in the login keychain, whose password it does not know.
+        let taken = [try await free("delete-generic-password", item[0], item[1], item[2], item[3], login), try await forge(login)]
+        check(vault.read() == .replaced && !vault.write(mine[0]) && vault.read() == .replaced, "One that another program puts in its place is not read, nor written over: \(taken)")
+        try fm.moveItem(atPath: login, toPath: login + ".away")
+        check(vault.read() == .refused && !vault.write(mine[0]) && foreign() == before, "Without a login keychain nothing is read, and nothing written elsewhere")
+        print("KEYCHAIN done")
     }
 
     private static func networkAllowTry() async {

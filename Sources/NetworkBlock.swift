@@ -125,11 +125,27 @@ enum NetworkBlock {
             let project = folder.flatMap { Fence.holdsHome($0, home: home) || Fence.holdsKeys($0, home: home) ? nil : $0 }
             let gateway = tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current, environment: env.merging(["TMPDIR": temporary]) { $1 }) : []
             result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 },
-                                                  shut: LocalServices.lines(tool: tool, home: home, tag: tag)
+                                                  shut: (switches.blocked ? try keychains([home, NetworkKeychain.account]) : []) + LocalServices.lines(tool: tool, home: home, tag: tag)
                                                       + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: own, closed: true), tag: tag))
             result[setsVariable] = (["TMPDIR=" + temporary + "/", LocalServices.runtime(in: temporary)] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
         }
         return result
+    }
+
+    /// The app's record of what is blocked, and of what the person lets through, is in the login keychain (`NetworkKeychain`), and a program
+    /// writes that file itself: it could put another in its place. So a blocked chat's programs don't write in its folder, nor move it. They
+    /// read there as before. What a harness would keep there is its sign-in, which it can't get without the internet; and it isn't shut for
+    /// a chat that has only some sites blocked, where it can.
+    static func keychains(_ homes: [String]) throws -> [String] {
+        func quoted(_ folder: String, _ kind: String) throws -> [String] {
+            try Set([folder, BenchSandbox.real(folder)]).sorted().map {
+                guard let quoted = try? BenchSandbox.quoted($0) else { throw Fault.unsafe($0) }
+                return "(\(kind) \(quoted))"
+            }
+        }
+        let homes = Set(homes).sorted()
+        return ["(deny file-write* " + (try homes.flatMap { try quoted($0 + "/Library/Keychains", "subpath") }.joined(separator: " ")) + ")",
+                "(deny file-write-unlink " + (try homes.flatMap { try quoted($0 + "/Library", "literal") }.joined(separator: " ")) + ")"]
     }
 
     /// The command and the variables for a program that the app runs for such a chat, such as its project's check.

@@ -177,7 +177,7 @@ extension Tests {
         for (address, words) in [("http://example.org/", "example.org did not open. Sites on the internet open only over a secure connection here. Try https://example.org/ instead."),
                                  ("http://example.org:80/a?b=1", "Try https://example.org/a?b=1 instead."), ("http://me:secret@example.org/a", "Try https://example.org/a instead."),
                                  ("http://example.org/" + String(repeating: "long/", count: 30), "Try https://example.org/ instead."), ("http://example.org:8080/", "only over a secure connection here."),
-                                 ("http://shop.test/cart", "It opens only over a secure connection here. Try https://shop.test/cart instead.")] {
+                                 ("http://shop.test/cart", "This Mac doesn’t answer for that name itself, so it opens only over a secure connection here. Try https://shop.test/cart instead.")] {
             hub.tabProblems[id] = nil
             tab.webView(tab.webView, didFailProvisionalNavigation: nil,
                         withError: NSError(domain: NSURLErrorDomain, code: NSURLErrorAppTransportSecurityRequiresSecureConnection,

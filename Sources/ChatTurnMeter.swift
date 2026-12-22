@@ -91,10 +91,12 @@ enum ChatTurnPhase: Equatable, Sendable {
     /// asked with no word of its answer yet. The engine's word counts while the model is asked and nothing streams (not
     /// while a tool runs): it is loaded, queued or reads; without it, a model asked 2 seconds ago that has not answered
     /// reads its prompt.
-    static func of(doing: String, engine: EngineTurnActivity?, waiting: TimeInterval?) -> ChatTurnPhase {
+    /// `crew`: the agents that alone work for the turn. The engine's word is about them then, one or another.
+    static func of(doing: String, engine: EngineTurnActivity?, waiting: TimeInterval?, crew: ChatCrew? = nil) -> ChatTurnPhase {
         switch doing {
         case "Thinking": return .thinking
         case "Writing": return .writing
+        case "Working" where crew != nil: return .other(crew!.words)
         case "Working", "Starting": break
         default: return .other(doing)
         }
@@ -287,7 +289,8 @@ final class ChatTurnMeter {
             answered(at: now)
         case .messageStopped:
             if own { pace.rest() }
-        case .toolFinished, .approvalResolved, .questionResolved:
+        // It is told what its agents came back with, and reads that.
+        case .toolFinished, .approvalResolved, .questionResolved, .crew(nil):
             close(at: now)
             if own { pace.rest() }
             if turn != nil { asked = now }
@@ -469,7 +472,8 @@ struct ChatPhaseLine: View {
             } label: {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let meter = conversation.meter, turn = conversation.transcript.openTurn
-                    let phase = ChatTurnPhase.of(doing: ChatProgress.doing(turn), engine: meter.engine, waiting: meter.waiting(at: context.date))
+                    let phase = ChatTurnPhase.of(doing: ChatProgress.doing(turn), engine: meter.engine, waiting: meter.waiting(at: context.date),
+                                                  crew: conversation.transcript.crew)
                     ChatStepLine(symbol: "sparkle", open: open, opens: thought != nil, holds: thought != nil, live: true) {
                         Text(Self.words(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
                                         elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }))

@@ -132,6 +132,8 @@ extension Tests {
             let left = await reached(all, in: both)
             check(left.isEmpty, "and with Block Internet beside it: \(left.prefix(8))")
         }
+        let mark = "Library/Keychains"
+        check(chat.contains(mark) && program.contains(mark) && !sites.contains(mark), "Only a chat with Block Internet can't write where the keychains are: with some sites blocked its harness can renew its sign-in")
         let others = await reached([80, 443, 3000, 5173, 5432, 8000, 8080], in: chat)
         check(others.count == 28, "Every other port of this Mac is open to it: \(others.count) of 28")
 

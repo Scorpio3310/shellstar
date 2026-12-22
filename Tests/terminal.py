@@ -698,6 +698,10 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     stop()
     given, limit = json.loads((root/"probed").read_text())["args"], reply_limit()
     assert not (root/"engine-run").exists() and given == ["launch", "claude", "--model", "Qwen3.8"] and limit == "10000", (given, limit)
+    # And how many of a workflow's agents work at once, by the Mac's memory, as the helper has it (EngineRun.agents).
+    memory = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) >> 30
+    agents = json.loads((root/"probed").read_text())["environment"].get("CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS")
+    assert agents == ("1" if memory <= 32 else "2" if memory <= 64 else "4"), agents
     start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"), CLAUDE_CODE_MAX_OUTPUT_TOKENS="2000")
     wait_for("session ended")
     press("\r")

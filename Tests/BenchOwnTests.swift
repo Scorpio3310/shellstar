@@ -93,7 +93,7 @@ extension Tests {
     private static func ownNeeds(_ root: URL) async throws {
         let project = try files(root.appendingPathComponent("needs/shop"), [
             ".gitignore": "node_modules/\n.build/\n.venv/\nother/\n", "vendor/own.txt": "tracked", "node_modules/x/ok": "dep", "node_modules/x/.npmrc": "//r/:_authToken=planted",
-            "node_modules/y/server.PEM": "planted", "node_modules/y/credentials/k": "planted", "node_modules/y/.env.example": "KEY=", "node_modules/y/.git/config": "url = https://planted@x",
+            "node_modules/y/server.PEM": "planted", "node_modules/y/credentials/k": "planted", "node_modules/y/credentials/index.js": "code", "node_modules/y/call-credentials.js": "code", "node_modules/y/credentials.json": "planted", "node_modules/y/.env.example": "KEY=", "node_modules/y/.git/config": "url = https://planted@x",
             ".build/checkouts/z/.git/config": "x", ".venv/bin/python": "x", "other/x": "x", "src/a": "a"])
         try fm.createSymbolicLink(atPath: project.path + "/node_modules/link", withDestinationPath: "x/ok")
         try fm.createSymbolicLink(atPath: project.path + "/Pods", withDestinationPath: "node_modules")
@@ -107,10 +107,10 @@ extension Tests {
 
         let copy = try files(root.appendingPathComponent("needs/copy"))
         let left = try ProjectNeeds.take("node_modules", from: project.path, to: copy.path)
-        check(Set(left) == ["node_modules/x/.npmrc", "node_modules/y/server.PEM", "node_modules/y/credentials", "node_modules/y/.git"], "Secrets and repositories stay behind, and it says which: \(left)")
-        check(all(copy) == ["node_modules/link", "node_modules/x/ok", "node_modules/y/.env.example"] && (try? fm.destinationOfSymbolicLink(atPath: copy.path + "/node_modules/link")) == "x/ok",
-              "The rest is there, links as links: \(all(copy))")
-        check(all(project).count { $0.hasPrefix("node_modules") } == 7, "And the project has all of its own still")
+        check(Set(left) == ["node_modules/x/.npmrc", "node_modules/y/server.PEM", "node_modules/y/credentials/k", "node_modules/y/credentials.json", "node_modules/y/.git"], "Secrets and repositories stay behind, and it says which: \(left)")
+        check(all(copy) == ["node_modules/link", "node_modules/x/ok", "node_modules/y/.env.example", "node_modules/y/call-credentials.js", "node_modules/y/credentials/index.js"] && (try? fm.destinationOfSymbolicLink(atPath: copy.path + "/node_modules/link")) == "x/ok",
+              "The rest is there, code that only sounds like a secret too, and links as links: \(all(copy))")
+        check(all(project).count { $0.hasPrefix("node_modules") } == 10, "And the project has all of its own still")
         check(try ProjectNeeds.take(".build", from: project.path, to: copy.path).isEmpty && fm.fileExists(atPath: copy.path + "/.build/checkouts/z/.git/config"), "Swift's build folder keeps its repositories")
         for name in ["node_modules", "Pods", "src", "../shop", ".venv"] {
             check((try? ProjectNeeds.take(name, from: project.path, to: copy.path)) == nil, "Not taken: \(name)")

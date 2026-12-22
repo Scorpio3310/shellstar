@@ -1394,18 +1394,36 @@ actor TurnUndo {
 
     // MARK: What is never copied
 
-    /// Whether a name on the path, from the project's folder on, says that it holds a secret. The project's own rules
-    /// can't change this.
+    /// Whether a name on a file's path, from the project's folder on, says that it holds a secret. The project's own rules
+    /// can't change this. It is the app's one list: what never goes into a picture never goes into a benchmark task either.
+    ///
+    /// Two of the names are loose, and packages have code under them, such as gRPC's `call-credentials.js`: below a
+    /// package folder a file of code is none for such a name. An `.env`, a key or a certificate is one anywhere.
     static func secret(_ path: UndoPath, below prefix: UndoPath? = nil) -> Bool {
         let own = prefix.map { path.below($0) ? UndoPath(path.bytes.dropFirst($0.bytes.count + 1)) : path } ?? path
-        return own.parts.contains { part in
+        let parts = own.parts
+        return parts.indices.contains { index in
             // Nothing in the list is without one of these letters.
-            guard part.contains(where: { $0 == 0x2E || $0 == 0x5F || $0 | 0x20 == 0x63 }) else { return false }
-            let name = String(decoding: part, as: UTF8.self).lowercased()
-            if name == ".env" || name.hasPrefix(".env.") && name != ".env.example" { return true }
-            return name.hasSuffix(".pem") || name.hasSuffix(".key") || name.hasSuffix(".p12") || name.hasPrefix("id_")
-                || name == ".npmrc" || name == ".netrc" || name.contains("credentials")
+            guard parts[index].contains(where: { $0 == 0x2E || $0 == 0x5F || $0 | 0x20 == 0x63 }) else { return false }
+            let name = String(decoding: parts[index], as: UTF8.self).lowercased()
+            if named(name) { return true }
+            guard loose(name) else { return false }
+            return !(parts[..<index].contains { packages.contains(String(decoding: $0, as: UTF8.self)) } && code(parts[parts.count - 1]))
         }
+    }
+    /// The names that are a secret wherever they stand, and the ones that only sound like it. In small letters.
+    static func named(_ name: String) -> Bool {
+        name == ".env" || name.hasPrefix(".env.") && name != ".env.example" || name == ".npmrc" || name == ".netrc"
+            || name.hasSuffix(".pem") || name.hasSuffix(".key") || name.hasSuffix(".p12")
+    }
+    static func loose(_ name: String) -> Bool { name.hasPrefix("id_") || name.contains("credentials") }
+    /// The folders that a package manager fills with other people's code.
+    static let packages: Set<String> = ["node_modules", "bower_components", "site-packages", "vendor", "Pods", "Carthage", ".build", "deps"]
+    private static let codes: Set<String> = ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py", "pyi", "rb", "php", "go", "rs", "swift", "java", "kt",
+                                             "c", "h", "cc", "cpp", "hpp", "m", "mm", "cs", "ex", "exs"]
+    private static func code(_ name: ArraySlice<UInt8>) -> Bool {
+        guard let dot = name.lastIndex(of: 0x2E) else { return false }
+        return codes.contains(String(decoding: name[(dot + 1)...], as: UTF8.self).lowercased())
     }
     /// Folders that tools fill: left out of a folder without git, where nothing says what to ignore, and never looked
     /// through for names.

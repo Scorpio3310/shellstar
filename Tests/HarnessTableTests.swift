@@ -402,6 +402,12 @@ extension Tests {
             return homes[id].flatMap { values[$0] }?.hasPrefix(cell.home.path) == true
         }
 
+        // A task of the person's own has its answer in the chat it was kept from: no run may read any harness's records.
+        walk.table("Records out of a run's reach", "Sources/BenchOwn.swift", names: OwnPlaces.records.keys,
+                   missing: "has no place in `OwnPlaces.records`, so a run could read its chats, where the answer to a task of the person's own is") {
+            OwnPlaces.records[$0]?.isEmpty == false
+        }
+
         // Started on every engine, and named to it as its launch names it.
         let endpoint = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:9911", wires: ["messages", "responses", "chat"]), key: "",
                                       helper: "/opt/Shellstar", live: EndpointLive())

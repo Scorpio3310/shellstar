@@ -35,9 +35,17 @@ extension Tests {
     static func undoPaths() {
         let good = ["a", "a/b", "...", "..a", ".gitignore", "git", ".git2", "č/ž", "-r", "a b"], bad = ["", "/a", "a/", "a//b", ".", "..", "a/../b", "a/.", ".git", "a/.GIT/b", ".g\u{200C}it", "a\u{0}b"]
         check(good.allSatisfy { UndoPath($0).sound } && bad.allSatisfy { !UndoPath($0).sound }, "A path that leads out of the project, or into its repository, is no path to put a file at")
-        let secret = [".env", ".env.local", "a/.ENV", "server.pem", "x/tls.KEY", "a.p12", "id_rsa", "id_ed25519.pub", ".npmrc", ".netrc", "aws-credentials.json", "Credentials/x"]
-        let plain = [".env.example", "env", "keyboard.ts", "pem.txt", "grid_x", "environment.swift", "src/monkey.swift"]
+        let secret = [".env", ".env.local", "a/.ENV", "server.pem", "x/tls.KEY", "a.p12", "id_rsa", "id_ed25519.pub", ".npmrc", ".netrc", "aws-credentials.json", "Credentials/x",
+                      // Below a package folder too: what is no code, what is a secret wherever it is, and what a folder above the packages says.
+                      "node_modules/x/credentials.json", "node_modules/x/credentials", "vendor/id_rsa", "node_modules/x/.env", "node_modules/x/tls.key", "node_modules/x/.npmrc",
+                      "node_modules/x/key.pem/index.js", "credentials/node_modules/a.js", "src/credentials.js", "Node_Modules/x/credentials.js"]
+        let plain = [".env.example", "env", "keyboard.ts", "pem.txt", "grid_x", "environment.swift", "src/monkey.swift",
+                     "node_modules/@grpc/grpc-js/build/src/call-credentials.js", "lib/python3.13/site-packages/botocore/credentials.py", "node_modules/x/Credentials/index.D.TS",
+                     "vendor/aws/src/Credentials/CredentialProvider.php", ".build/checkouts/soto/id_token.swift"]
         check(secret.allSatisfy { TurnUndo.secret(UndoPath($0)) } && plain.allSatisfy { !TurnUndo.secret(UndoPath($0)) }, "Which names say that a file holds a secret")
+        // Packages count only from the project's folder on: one that lies in a folder of that name is no package.
+        check(TurnUndo.secret(UndoPath("vendor/shop/src/credentials.js"), below: UndoPath("vendor/shop")) && !TurnUndo.secret(UndoPath("vendor/shop/node_modules/x/credentials.js"), below: UndoPath("vendor/shop")),
+              "And where the project itself lies says nothing")
         let one = UndoPath("\u{010D}"), two = UndoPath("c\u{030C}")
         check(one != two && one.folded == two.folded && UndoPath("ΣΑΣ").folded == UndoPath("σας").folded && UndoPath("Src/A").folded == UndoPath("sRC/a").folded,
               "Names are told apart by their bytes, and compared as the volume does it only where that is asked")

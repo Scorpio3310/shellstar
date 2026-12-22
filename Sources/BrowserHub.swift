@@ -704,8 +704,9 @@ struct BrowserDoing: Sendable, Equatable {
     func refuse(_ record: Record, _ url: URL, _ reason: Refusal.Reason) -> Refusal {
         serial += 1
         let chat = record.chat
-        let refusal = Refusal(serial: serial, url: url, site: Self.web(url) ? Self.site(url) : Self.display(url), reason: reason,
+        var refusal = Refusal(serial: serial, url: url, site: Self.web(url) ? Self.site(url) : Self.display(url), reason: reason,
                               project: record.tab.project, patience: patience, tab: record.name)
+        if reason == .site, case .site(let shut) = bar(chat, url) { refusal.shut = shut }
         // A closed chat keeps nothing.
         guard reason != .closed else { return refusal }
         var list = refusals[chat] ?? []
@@ -2637,6 +2638,8 @@ extension BrowserHub {
         let patience: Duration
         /// The tab it happened in.
         var tab = ""
+        /// The site that the person blocked, which this one is or is under. Nil of `site`: it goes by a number.
+        var shut: String? = nil
 
         /// For the agent: `own` when it asked for the page itself, else the page went there on its own.
         func words(_ say: Speech, own: Bool) -> String {
@@ -2665,8 +2668,12 @@ extension BrowserHub {
                 return own ? "Block Internet is on for this chat, so its browser opens only this Mac (localhost, 127.0.0.1). \(site) was not opened, and the person was not asked. Go on without it, or say in the chat that you need it."
                            : "The page tried to open \(site). Block Internet is on for this chat, so its browser opens only this Mac. It stayed where it was."
             case .site:
-                return own ? "\(site) did not open: it is blocked for this chat, or goes by a number while other sites are. The person was not asked. Go on without it, or say in the chat that you need it."
-                           : "The page tried to open \(site), which is blocked for this chat, or goes by a number while other sites are. It stayed where it was."
+                guard let shut else {
+                    return own ? "\(site) did not open: while sites are blocked for this chat, its browser opens the others by name, not by number."
+                               : "The page tried to open \(site), which goes by a number, while sites are blocked for this chat. It stayed where it was."
+                }
+                return own ? "The person blocked \(shut) for this chat, on its Network page in \(appName), so \(site) was not opened, and they were not asked again. Don't try another way. Go on without it, or say in the chat that you need it."
+                           : "The page tried to open \(site), and the person blocked \(shut) for this chat, on its Network page in \(appName). It stayed where it was."
             case .off: return "The browser was switched off in Shellstar's Settings before \(site) could open. Go on without the browser."
             case .closed: return "The chat's browser closed before \(site) could open."
             }

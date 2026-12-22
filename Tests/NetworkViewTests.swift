@@ -130,7 +130,7 @@ extension Tests {
         says(NetworkAnswer(model, blocked: false, outside: left("npm run dev", counted: true)), "Nothing has left this Mac", "Only the model on it was reached.", "Open: the chat's own programs count wherever they run")
         says(NetworkAnswer(model, blocked: false, outside: left("tmux")), "Nothing is known to have left this Mac", "tmux was left running and isn’t counted.", "Open, with one that isn't counted")
         says(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000), blocked: false, outside: left("tmux", "omp")), "1 site was reached", "↑ 1 KB ↓ 0 B. 2 programs were left running and aren’t counted. The model runs on this Mac.", "Online, with some")
-        says(NetworkAnswer(model, blocked: false, certain: false), "Nothing is known to have left this Mac", "Programs that were left running may not be counted.", "Open, and nobody can tell")
+        says(NetworkAnswer(model, blocked: false, certain: false), "Nothing has left this Mac", "Only the model on it was reached.", "Open, with none known: nothing is said of programs that nobody has seen")
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: .now)!
         let server = NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: noon.addingTimeInterval(-600), reached: ["example.com:443", "1.1.1.1:22"])
         check(NetStrays.line(server, now: noon) == "Server on port 8000 · Since 11:50 · Reached example.com and 1 more" && NetStrays.line(server, .asked) == "Asked to end…" && NetStrays.line(server, .stayed).hasPrefix("It did not end when asked."),

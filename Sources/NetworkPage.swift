@@ -34,8 +34,7 @@ struct NetworkAnswer: Equatable {
         func said(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " ") }
         // The chat's own programs count wherever they run. One that others use too, or that may be another chat's, does not.
         let apart = outside.filter { !$0.counted }
-        let left = apart.count == 1 ? "\(apart[0].name) was left running and isn’t counted." : apart.count > 1 ? "\(apart.count) programs were left running and aren’t counted."
-            : certain ? nil : "Programs that were left running may not be counted."
+        let left = apart.count == 1 ? "\(apart[0].name) was left running and isn’t counted." : apart.count > 1 ? "\(apart.count) programs were left running and aren’t counted." : nil
         if let place = summary.modelHost ?? place {
             title = "Your prompts leave this Mac"
             line = "The model runs at \(place). What the chat reads and writes goes there"

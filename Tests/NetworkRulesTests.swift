@@ -169,6 +169,10 @@ extension Tests {
         }
         let (bare, _) = try await run(plain("http://video.example/"))
         check(bare.contains("403") && server.requests == 0, "and without a tunnel (\(bare))")
+        // Whoever asked is told who blocked it: in the words of the answer, and beside the number where only that is shown.
+        let (_, told) = try await netChat("/usr/bin/curl -s -i -m 20 http://www.video.example/; /usr/bin/curl -sv -m 20 https://www.video.example/ 2>&1 | grep '< HTTP'", environment: network.harnessEnvironment()) { network.begin(chat: chat, leader: $0) }
+        check(told.contains("The person blocked video.example for this chat, on its Network page in \(appName). Don't try another way.")
+              && told.components(separatedBy: "HTTP/1.1 403 Site blocked for this chat in \(appName)").count == 3, "A refused program hears that the person blocked it: \(told)")
         let (fine, passed) = try await run(tunnel("shop.example:443", Self.said("shop.example")))
         check(fine.hasSuffix("200/200") && passed?.outcome == .closed && passed?.stopped == nil && server.requests == 1 && log.reached == ["93.184.215.14:443"], "Every other site is reached (\(fine))")
 

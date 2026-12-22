@@ -96,6 +96,16 @@ extension Tests {
         check(codes.count == 4 && near(codes.first?.began, 1_797_820_796_785) && near(codes.first?.ended, 1_797_820_797_182)
               && near(codes.last?.began, 1_797_820_800_625) && near(codes.last?.ended, 1_797_820_801_019),
               "acp history: OpenCode's turns have the times of their messages: \(codes.map { ($0.began, $0.ended) })")
+        // A reply that stopped at its limit: OpenCode's agent says only that its turn ended, and its records say why.
+        let session = "ses_d6987b209ffeDUZzDde9y4uy3r", short = temp.appendingPathComponent("cut.db")
+        try fm.copyItem(at: places.opencode, to: short)
+        check(OpenCodeStore.cut(session, at: short) == false && OpenCodeStore.cut("ses_none1", at: short) == nil, "acp history: a reply that ended by itself was not cut")
+        sqlite3_close(database(short, ["UPDATE message SET data = json_set(data, '$.finish', 'length') WHERE id IN (SELECT id FROM message ORDER BY time_created DESC, id DESC LIMIT 1)"]))
+        var shortPlaces = places
+        shortPlaces.opencode = short
+        let shortened = AcpHistory.read(harness: "opencode", session: session, folder: historyFolder, places: shortPlaces)?.turns.map(\.stop)
+        check(OpenCodeStore.cut(session, at: short) == true && shortened == [.endTurn, .endTurn, .cancelled, .maxTokens],
+              "acp history: OpenCode's reply that stopped at its limit is known: \(shortened ?? [])")
         // Version 2 of OpenCode keeps its conversations in tables of its own, in the same file, also beside version 1's: what
         // was said, what was refused, a program with what it is, a thought; the list, a chat's figures and its conversation.
         let second = made("opencode2"), recorded = "ses_d63c72791ffeJNR4I34tnKIIi8"
@@ -133,6 +143,7 @@ extension Tests {
             check(presence(recorded) == .there && presence("ses_gone1") == .gone, "acp history: and one that is not there any more is told, \(what)")
         }
         looks(second, "alone")
+        check(OpenCodeStore.cut(recorded, at: second) == false, "acp history: and OpenCode 2's last reply was not cut")
         // As a file that version 2 took over from version 1 may have both: a conversation in both is listed once, as version 2 has it.
         let brought = temp.appendingPathComponent("brought.db")
         try fm.copyItem(at: second, to: brought)

@@ -82,6 +82,8 @@ QUIET_WORDS=()
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
+# The port for the harness's own server, from the app. Also only for a chat on pipes.
+HARNESS_PORT=""
 # With one of these set, as a shell file for work may do, Claude Code goes to that cloud provider with the chat, whatever
 # address it is given. They go for the harness, which is started on the engine's models (engine_only). The app's own list,
 # ClaudeSettings.providers, which the helper uses on the other engines and the app's warning names.
@@ -843,6 +845,18 @@ pipe_words() {  # → PIPE_WORDS
     done <<< "$SHELLSTAR_PIPE_WORDS"
   fi
   unset SHELLSTAR_PIPE_WORDS
+}
+
+# The port for a server that the harness opens for itself, from the app (HarnessPort there), which every chat that is held has
+# shut from its start. Nobody after this is told.
+harness_port() {  # → HARNESS_PORT
+  HARNESS_PORT=""
+  if ((PIPED)) && [[ ${SHELLSTAR_HARNESS_PORT:-} =~ ^[1-9][0-9]{3,4}$ ]]; then HARNESS_PORT=$SHELLSTAR_HARNESS_PORT; fi
+  unset SHELLSTAR_HARNESS_PORT
+}
+# OpenCode 1's agent takes a port. Version 2 has no word for it, stops at one, and finds a port itself.
+opencode_port() {  # DIR
+  (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" opencode acp --help) 2>&1 </dev/null | grep -q -- '--port'
 }
 
 # Tells the app that this script holds the pipes, with the launch's own word. Until then the person's shell files had
@@ -1905,7 +1919,11 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     SHARES_UNSAID=0
     if [ "$TOOL" = opencode ] && ((!PIPED)); then
       opencode_shares "$dir"
-      case $? in 0) words+=(--standalone) ;; 2) ((NET_BLOCKED || ${#STAND_WRAP[@]})) && SHARES_UNSAID=1 ;; esac
+      # Version 2's screen has no --agent either: a chat that moves there goes on with the conversation's own.
+      case $? in 0) words+=(--standalone); MOVE_WORDS=() ;; 2) ((NET_BLOCKED || ${#STAND_WRAP[@]})) && SHARES_UNSAID=1 ;; esac
+    fi
+    if [ "$TOOL" = opencode ] && [ "${PIPE_WORDS[0]:-}" = acp ] && [ -n "$HARNESS_PORT" ] && opencode_port "$dir"; then
+      words+=(--port "$HARNESS_PORT")
     fi
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
@@ -2419,6 +2437,7 @@ main() {
   quiet_words
   instruction_words
   move_words
+  harness_port
   first_words "${2:-}"
   pipe_words
   browser_opener

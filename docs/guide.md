@@ -180,7 +180,7 @@ A bar over the chat's terminal, or a notice over the composer in the Chat view, 
 - **Interrupt and Ask Why**, which then waits until the harness takes input again and sends the model a fixed message: "You ran `npm run test:contrast` 5 times and it failed the same way each time. Stop, tell me what blocks you, and propose another approach before you go on." It is offered for Claude Code, Codex, OpenCode, Pi, Oh My Pi and Qwen Code, which say when the stopped turn is over, and not for a long reply, which has no step to ask about, nor in the Chat view, where you can ask yourself;
 - **Resume with Another Model…**, as for a chat that stopped.
 
-The chat's row gets orange arrows in a circle and a line such as "Same failing command 5×". While you look elsewhere it is told as a waiting chat is: the Dock's number and a notification, "Claude Code may be stuck". What it says goes when the turn ends, when you type in the chat, when the failing call or edit works after all, or with its close button, which hides that finding for the rest of the turn. A chat that waits for you or stopped shows that instead.
+The chat's row gets orange arrows in a circle and a line such as "Same error 5×". While you look elsewhere it is told as a waiting chat is: the Dock's number and a notification, "Claude Code may be stuck". What it says goes when the turn ends, when you type in the chat, when the failing call or edit works after all, or with its close button, which hides that finding for the rest of the turn. A chat that waits for you or stopped shows that instead.
 
 Only fingerprints of the tool calls are compared, never what they say ([The harnesses' hooks](how-it-works.md#the-harnesses-hooks)). Codex does not say whether a call failed, so its chats are told only of a call repeated 5 times and of long replies; Hermes Agent, Mistral Vibe and Goose have no hooks for tool calls and are told only of long replies, and OpenClaw, which does not say when it works, of nothing. Long replies are known only on oMLX. **Settings › Chats › Notice Stuck Chats** turns it off.
 
@@ -270,6 +270,7 @@ What it does not promise:
 
 - **The internet stays open**, unless Block Internet is on, and so do servers on this Mac, such as a database. What a chat can read in the project it can also send away.
 - **With the internet shut, by Block Internet or in Codex,** `curl` and macOS's Python don't trust a server on this Mac whose certificate only your keychain knows: they say "unable to get local issuer certificate". The macOS service that would tell them also fetches an address that a certificate names, so it stays shut there.
+- **A chat with OpenCode 2 that you open later** has a server on this Mac, and a program in the kept chat that looks for it could use it to work outside. The same goes for a chat with Block Internet.
 - **What the chat leaves in the folder runs with your rights when you run it.** A changed `package.json`, `Makefile` or script does what it says once you start it yourself, or your editor does.
 - **Files outside your home folder can be read**, as on any Mac: programs, `/Library`, `/opt`. Other disks and `/Users/Shared` are closed.
 - **Repositories inside the project** are guarded, their hooks and settings, as far as they are there when the chat starts, four folders deep and up to 50. One that the chat makes later, or more of them, is not: look at its hooks before you use Git there.
@@ -698,7 +699,9 @@ With fewer than six tasks the result shows how each did, and names no best. A ta
 
 ### While it runs
 
-- Each harness first answers one short prompt on each model, its cold start.
+- Each model on this Mac is first asked for one tool call, as a harness can't work without them. A model that makes none, asked twice, is left out. An answer that is cut off or never comes, or an engine that refuses the question, leaves nobody out.
+- Each harness then answers one short prompt on each model, its cold start. One that the model's reply never reaches is left out on that model, after one more try unless it ran out of time.
+- The result says who was left out and why, and counts it neither for nor against them. When nothing could be run at all, the benchmark pauses and says so. **Resume** tries what was left out again.
 - Then every run works in a fresh copy of its task with every permission, inside a macOS sandbox. The sandbox lets it:
   - write only in that copy and in settings folders of its own, not yours;
   - open no other app;

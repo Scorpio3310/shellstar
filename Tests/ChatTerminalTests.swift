@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftTerm
+import SwiftUI
 import Synchronization
 
 /// An engine whose program ends when a check says so, or never.
@@ -65,6 +66,109 @@ extension Tests {
         try await suspends(bench)
         try await finds(bench)
         await bench.terminals.closeAll()
+        try await newChatKeys(root.appendingPathComponent("new-chat"))
+        try await namesAndList(root.appendingPathComponent("names"))
+    }
+
+    // MARK: What the project's list knows
+
+    private static func namesAndList(_ root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try TerminalBench(root), picker = bench.picker, terminals = bench.terminals
+        func earlier(_ id: String, _ title: String, _ age: TimeInterval) -> Chat { Chat(id: id, title: title, time: Date(timeIntervalSinceNow: -age)) }
+        bench.records.all.withLock { $0 = ["pi": [earlier("pi-one-1", "Tidy the cart", 10)], "opencode": [earlier("ses_two", "Fix the sum", 20), earlier("ses_three", "Older", 30)]] }
+        let folder = try bench.project("shop", "")
+        // A row that has no name of its own, and whose conversation is known.
+        let plain = bench.still(folder, "pi", session: "pi-one-1"), named = bench.still(folder, "opencode", session: "ses_two", title: "OC | Mine")
+        check(SidebarWords.own(plain) == nil && SidebarWords.title(plain) == "New chat", "Pi's row has no name of its own")
+        picker.choose(folder.path)
+        picker.loadChats()
+        check(await until { SidebarWords.title(plain) == "Tidy the cart" } && SidebarWords.title(named) == "Mine", "It takes the title the project's list has, and one that has a name keeps it: \(SidebarWords.title(plain))")
+
+        // Resume Chat.
+        await picker.settled()
+        picker.show(.chats)
+        let listed = picker.chatOptions
+        check(listed.map(\.id) == ["pi-one-1", "ses_two", "ses_three"] && listed.map { picker.runs($0) != nil } == [true, true, false], "The list knows which conversations run in a chat here")
+        check(picker.highlightedChat == listed[2].key, "and does not open with one of those chosen")
+        picker.chatSearch = "fix"
+        check(picker.highlightedChat == listed[1].key, "unless there is no other")
+        func escape() -> Bool {
+            picker.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
+        }
+        picker.chatSearching = true
+        check(escape() && picker.screen == .chats && picker.chatSearch.isEmpty, "Escape gives up a search")
+        picker.chatSearching = true
+        check(escape() && picker.screen == .projects, "and with nothing in the field closes the sheet at once")
+
+        // The conversation a harness names as it quits.
+        let said = "\u{1B}[2J\n  Session   Fix the sum\n  Continue  opencode -s ses_three\n\n"
+        check(ChatFarewell.session(said, harness: "opencode") == "ses_three" && ChatFarewell.session("To go on: pi --session 0197-aaaa-bbbb\n", harness: "pi") == "0197-aaaa-bbbb"
+              && ChatFarewell.session(said, harness: "claude") == nil && ChatFarewell.session("opencode -s ses_three\n" + String(repeating: "x\n", count: 40), harness: "opencode") == nil,
+              "A harness's last words name its conversation, and words further up do not")
+        for (id, taken) in [("ses_three", true), ("ses_unknown", false)] {
+            let last = try await bench.chat("quits-\(id)", "echo READY; read line; echo 'Continue  opencode -s \(id)'; exit 0", tool: "opencode").chat
+            check(last.session == nil, "Which conversation it is, is not known while it runs")
+            last.view.send(txt: "\n")
+            _ = await until { last.over }
+            let learned = await until(taken ? .seconds(5) : .milliseconds(500)) { last.session == id }
+            check(learned == taken, "The one it names is taken where the harness has it, and only there: \(last.session ?? "-") for \(id)")
+        }
+        await terminals.closeAll()
+    }
+
+    // MARK: Who has the keyboard
+
+    /// The window as it is, in one that is never shown: a chat that comes in the place of another one has the keyboard,
+    /// however it came.
+    private static func newChatKeys(_ root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try TerminalBench(root), picker = bench.picker, terminals = bench.terminals
+        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: PickerView(state: picker))
+        defer { window.contentView = nil; window.close() }
+        let folder = try bench.project("shop", "echo READY; exec cat")
+        picker.choose(folder.path)
+        picker.pickModel(large)
+        await picker.settled()
+        /// The shown chat's terminal is in the window and runs, and has the keyboard, for as long as things settle.
+        func keys(_ what: String) async {
+            let there = await until { terminals.shown?.view.window === window && terminals.shown.map { screen($0).contains("READY") } == true }
+            for _ in 0 ..< 20 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            let chat = terminals.shown
+            check(there && window.firstResponder === chat?.view && chat?.view.hasFocus == true, "\(what) has the keyboard: \(window.trace)")
+            window.trace = []
+        }
+        picker.launch("new")
+        await picker.settled()
+        await keys("A new chat from the project's page")
+        let first = terminals.shown
+        picker.perform(.newChat)
+        await picker.settled()
+        check(terminals.chats.count == 2 && terminals.shown !== first, "New Chat from a running chat opens another")
+        await keys("New Chat (⌘N) from a running chat")
+        picker.perform(.newChat)
+        await picker.settled()
+        await keys("and once more")
+        picker.perform(.previousChat)
+        await keys("The chat before it")
+        picker.perform(.nextChat)
+        await keys("and the one after it")
+        await terminals.closeAll()
+    }
+    /// A window that says it is the one in use, and notes who gets the keyboard.
+    final class KeyWindow: NSWindow {
+        var trace: [String] = []
+        override var isKeyWindow: Bool { true }
+        override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+            let done = super.makeFirstResponder(responder)
+            trace.append("\(responder.map { String(describing: type(of: $0)) } ?? "nil") \(done) -> \(firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
+            return done
+        }
     }
 
     /// The window's state with a stand-in for the launcher script, and chats in a window that is never shown.
@@ -80,6 +184,11 @@ extension Tests {
             }
         }
         let places = Places()
+        /// The files a click would have opened, by name and line. Nothing is opened.
+        var opened: [String] = []
+        /// The conversations each harness has, in every folder.
+        final class Records: Sendable { let all = Mutex<[String: [Chat]]>([:]) }
+        let records = Records()
         var terminals: OpenChats { picker.terminals }
         private var windows: [NSWindow] = []
 
@@ -106,6 +215,7 @@ extension Tests {
                 return nil
             }
             services.editor = { _ in nil }
+            services.history = { [records] tool, _ in records.all.withLock { $0[tool] ?? [] } }
             picker = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: services, setup: setup)
             picker.terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in }, prepare: {}, notify: { _ in },
                                                    withdraw: { _ in }, awake: { $0 })
@@ -114,6 +224,7 @@ extension Tests {
             picker.terminals.chatMode.recorded = { _, _, _ in true }
             picker.terminals.chatMode.writing = { _, _ in nil }
             picker.catalog = result
+            picker.opensFile = { [weak self] url, line, _ in self?.opened.append("\(url.lastPathComponent) \(line.map(String.init) ?? "-")") }
         }
         func project(_ name: String, _ plan: String) throws -> URL {
             let url = root.appendingPathComponent(name)
@@ -572,6 +683,15 @@ extension Tests {
               && SidebarWords.unmarked("[ . ] Action Required", harness: "codex").isEmpty
               && SidebarWords.unmarked("[ ! ] Action Required | Create file", harness: "claude") == "[ ! ] Action Required | Create file",
               "Codex's words for a chat that waits are not its name")
+        let shop = bench.root.appendingPathComponent("shop")
+        for (title, name) in [("say hi | shop", "say hi"), ("[ ! ] Action Required | say hi | shop", "say hi"), ("say hi | other", "say hi | other"), ("shop", nil)] as [(String, String?)] {
+            let codex = bench.still(shop, "codex", title: title)
+            check(SidebarWords.own(codex) == name, "Codex's row does not say the project's name again: \(SidebarWords.own(codex) ?? "-") for \(title)")
+            terminals.close(codex)
+        }
+        let open = bench.still(shop, "opencode", session: "ses_one", title: "OC | Say READ.")
+        check(ChatWriters.here(open).contains("“Say READ”. Close"), "A refusal names the other chat as its row does: \(ChatWriters.here(open))")
+        terminals.close(open)
 
         for theme in [TerminalTheme.light, .dark] {
             let view = OpenChat.still(folder: "/p", model: "m", phase: .running).view
@@ -703,16 +823,19 @@ extension Tests {
 
     /// ⌘-click on a path as a harness prints it, from the project's folder.
     private static func links(_ bench: TerminalBench) async throws {
-        let terminals = bench.terminals, wired = terminals.opensFile
+        bench.opened = []
         let lines = ["src/cart.ts:12", "src/run.command", "src/gone.ts:3", "./Makefile:3:1", "src/cart.ts:9."]
         let url = try bench.project("links", "")
         try fm.createDirectory(at: url.appendingPathComponent("src"), withIntermediateDirectories: true)
         for name in ["src/cart.ts", "src/run.command", "Makefile"] { try "a\n".write(to: url.appendingPathComponent(name), atomically: true, encoding: .utf8) }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.appendingPathComponent("src/run.command").path)
         let (chat, _) = try await bench.chat("links", "clear; " + lines.map { "echo '  see \($0) there'; " }.joined() + "echo READY; cd /; exec cat")
-        var opened: [String] = []
-        terminals.opensFile = { _, url, line, refused in
-            opened.append("\(url.lastPathComponent) \(line.map(String.init) ?? "-")\(refused ? " refused" : "")")
+        // Every click ends here, whatever the app says to it: one it left to SwiftTerm would open the file, or an alert,
+        // on the Mac that runs the checks.
+        let terminals = bench.terminals, wired = terminals.opensFile
+        var taken: [Bool] = []
+        terminals.opensFile = { chat, url, line in
+            taken.append(wired(chat, url, line))
             return true
         }
         let view = chat.view, cell = view.bounds.height / CGFloat(view.terminalContentSnapshot(region: .viewport)?.rows.count ?? 1)
@@ -726,8 +849,10 @@ extension Tests {
             }
         }
         for row in [0, 1, 3, 4] { click(row) }
-        check(opened == ["cart.ts 12", "run.command - refused", "Makefile 3 refused", "cart.ts 9"],
-              "A path from the project's folder opens at its line, wherever the program is: \(opened)")
+        // The window has no editor here. What SwiftTerm refuses, as it could run code, opens as the Chat view opens it.
+        check(bench.opened == ["cart.ts 12", "run.command -", "Makefile 3", "cart.ts 9"] && taken == [true, true, true, true],
+              "A path from the project's folder opens at its line, wherever the program is, and a script too: \(bench.opened)")
+        check(["run.command", "cart.js", "Makefile"].allSatisfy { ChatFiles.opening(url.appendingPathComponent("src/" + $0)) == .text }, "A script opens as text, and never runs")
         let terminal = view as? ChatTerminal
         check(terminal?.resolveLocalLink("src/cart.ts:12", shellDirectory: nil) == .file(url.appendingPathComponent("src/cart.ts").standardizedFileURL)
               && terminal?.resolveLocalLink("src/gone.ts:3", shellDirectory: nil) == .useDefault
@@ -740,8 +865,6 @@ extension Tests {
               "A full stop after a path, and another path after it, are not part of it")
         check(ChatTerminal.file("https://example.com/src/cart.ts", folder: url.path) == nil && ChatTerminal.file("tel:5551234", folder: url.path) == nil,
               "A web address and a number to call are no files")
-        // The app's own answer, with no editor: what SwiftTerm refuses, as it could run code, is not opened.
-        check(!wired(chat, url.appendingPathComponent("src/run.command"), nil, true), "Without an editor, what could run code stays refused")
         terminals.opensFile = wired
         terminals.close(chat)
     }
@@ -803,6 +926,17 @@ extension Tests {
         }
         board.clearContents()
         board.setString("needle", forType: .string)
+        // Typed as a person does, letter by letter, with the time the field takes to say each.
+        picker.perform(.find)
+        func field(_ view: NSView) -> NSSearchField? { view as? NSSearchField ?? view.subviews.lazy.compactMap(field).first }
+        let bar = field(chat.view)
+        if let bar { chat.view.window?.makeFirstResponder(bar) }
+        for letter in ["n", "e", "e", "d", "l", "e"] {
+            bar?.currentEditor()?.insertText(letter)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        check(bar?.stringValue == "needle" && chat.view.getSelection() == "needle", "A word that is typed in the find bar chooses its first match: \(bar?.stringValue ?? "-"), \(chat.view.getSelection() ?? "-")")
         // The match that is chosen, by the line it is on.
         func row() -> String? { chat.view.getSelection() }
         picker.perform(.findNext)
@@ -910,4 +1044,9 @@ extension Tests {
               && (OpenChat.still(folder: "/p", model: "m", phase: .running).view.glyphFallbackProvider as? TerminalGlyphs) === glyphs,
               "Only that sign is taken from another font, in every chat's terminal")
     }
+}
+
+extension OpenChats {
+    /// The window's question for the chat it shows.
+    func takeFocusRequest() -> Bool { shown.map { takeFocusRequest(for: $0) } ?? false }
 }

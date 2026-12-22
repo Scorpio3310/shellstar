@@ -154,7 +154,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
     /// A file whose path the person clicked in the terminal (see `OpenChats.opensFile`).
-    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?) -> Bool = { _, _, _ in false }
     /// The person pressed Return in the chat's terminal, which sends what they wrote to the program. Only the key
     /// counts: SwiftTerm hands what is typed and pasted to the program directly, past `TerminalGate`, which sees only
     /// the terminal's own replies and mouse reports.
@@ -231,11 +231,16 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard !over, KeptChat.named(id), session != id else { return }
         session = id
     }
+    /// Which conversation it was, told only as its program quit.
+    func learned(session id: String) {
+        guard over, session == nil, KeptChat.named(id) else { return }
+        session = id
+    }
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
                       attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil,
-                      engine: (any Engine)? = nil) -> OpenChat {
+                      engine: (any Engine)? = nil, session: String? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, engine: engine,
                             font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
@@ -244,6 +249,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.call = call
         chat.activity = activity
         chat.trouble = trouble
+        chat.session = session
         return chat
     }
 
@@ -361,9 +367,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard let self else { return false }
             return self.devServer(self, url, .link)
         }
-        gate?.opensFile = { [weak self] link, runs in
+        gate?.opensFile = { [weak self] link in
             guard let self, let found = ChatTerminal.file(link, folder: self.folder) else { return false }
-            return self.opensFile(self, found.url, found.line, runs)
+            return self.opensFile(self, found.url, found.line)
         }
         gate?.printed = { [weak self] view, start, end in
             guard let self, view === self.view else { return }

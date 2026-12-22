@@ -505,6 +505,7 @@ extension PickerState {
     /// The Keychain has answered. The chats it was waited for have what they had; one that has started meanwhile runs on, blocked,
     /// and its page says so. What the files close is in the Keychain from now on.
     func keychainAnswered() {
+        takeUpNewChats()
         guard networks.reading == .read else { return }
         for chat in terminals.chats {
             guard let was = network.untold[chat.id], network.revived.contains(chat.id) else { continue }
@@ -517,12 +518,31 @@ extension PickerState {
         })
         noteSwitches()
     }
+    /// How new chats begin (Block Internet in New Chats). The settings folder's file is no proof that they begin open: any program
+    /// of a chat can write there. On in the file or in the Keychain is on, and off only where the Keychain can be asked.
+    func takeUpNewChats() {
+        switch networks.newChats {
+        case true?:
+            network.newChatsUntold = false
+            // The file said otherwise by another program's hand.
+            if !network.policy.blockNewChats {
+                network.policy.blockNewChats = true
+                try? network.policy.save(to: store)
+            }
+        case false?:
+            network.newChatsUntold = false
+            if network.policy.blockNewChats { networks.holdNewChats(true) }
+        case nil: network.newChatsUntold = !network.policy.blockNewChats
+        }
+    }
     /// Gives a chat that is listed again what counts of what the files say of it (`filed`).
     func takeUp(_ chat: OpenChat, _ filed: OwnSwitches, session: String?, older: Bool) {
         let word = session.map { networks.word(chat.tool, $0) } ?? .nothing, own = Self.held(filed, word)
         network.heldAs[chat.id] = session
         network.revive(chat.id, own, usual: usualSwitches(in: chat.folder))
-        if word == .unknown { network.untold[chat.id] = (filed, older) } else if own.blocked == nil, older { network.older.insert(chat.id) }
+        if word == .unknown || own.blocked == nil && newChatsUntold(in: chat.folder) {
+            network.untold[chat.id] = .init(own: filed, older: older, new: word != .unknown)
+        } else if own.blocked == nil, older { network.older.insert(chat.id) }
         network.listed[chat.id] = own.listed
     }
     /// What of a chat's switches the Keychain is to have. What the person has just switched stands as it is now. Else what the

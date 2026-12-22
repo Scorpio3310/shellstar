@@ -159,7 +159,7 @@ struct ChatModeHost {
     var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?
     /// Why the chat can't start its program as it is to, in words for the person: Block Internet does not hold on this Mac,
     /// its model could not be reached, or its harness's gateway runs otherwise. Nil when it can. Asked at each start.
-    var refusal: (@MainActor (_ chat: OpenChat) async -> String?)?
+    var startRefusal: (@MainActor (_ chat: OpenChat) async -> String?)?
     /// The lines of the engines, where a chat's messages wait for the others (see `ChatTurns`). `OpenChats` sets it.
     var turns: ChatTurns?
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).

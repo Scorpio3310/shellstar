@@ -35,7 +35,7 @@ extension PickerState {
         }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
-        host.refusal = { [weak self] chat in
+        host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
             return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
         }

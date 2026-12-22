@@ -171,8 +171,8 @@ final class ChatSessionController {
     /// Says whether to ask about the folder before the harness starts, and keeps a yes: the app's (`ChatFolderGate`).
     /// Nil asks nothing, as for the checks' chats.
     @ObservationIgnored var gate: ChatFolderGate?
-    /// Why the program can't start as the chat is to run, asked before each start (`ChatModeHost.refusal`).
-    @ObservationIgnored var refusal: (@MainActor () async -> String?)?
+    /// Why the program can't start as the chat is to run, asked before each start (`ChatModeHost.startRefusal`).
+    @ObservationIgnored var startRefusal: (@MainActor () async -> String?)?
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
     /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
@@ -594,7 +594,7 @@ final class ChatSessionController {
         starting = Task { [weak self] in
             await hold?.value
             do {
-                if let refusal = self?.refusal, let words = await refusal() { throw ChatEngineError.refused(words) }
+                if let ask = self?.startRefusal, let words = await ask() { throw ChatEngineError.refused(words) }
                 try await made.start(start)
                 // The program runs and takes messages, also where it says so only later, as Claude Code does: its
                 // first turn may be under way before then, and is stopped and told of as any other.

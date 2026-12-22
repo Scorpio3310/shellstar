@@ -265,6 +265,20 @@ final class ChatUndo {
         guard let turn = turns[id] else { return .failure(.gone) }
         return await store.files(of: turn.id)
     }
+    /// Every file of the project that the chat's turns changed and nobody has put back, by its path in the project: also
+    /// what a command changed, of which the harness says nothing. Not of a turn while another chat worked in the folder:
+    /// that could be the other one's.
+    func changed() async -> Set<String> {
+        var found: Set<String> = []
+        for turn in kept where turn.others.isEmpty {
+            var files = turn.files
+            // A turn keeps the names of the first few hundred by itself.
+            if turn.count > files.count, case .success(let all) = await store.files(of: turn.id) { files = all }
+            let back = Set(turn.undone?.files ?? [])
+            for file in files where !back.contains(file.path) && turn.prefix.map(file.path.below) != false { found.insert(turn.shown(file.path)) }
+        }
+        return found
+    }
     /// One more picture for a turn that has ended, once what ran after it is done: what that wrote belongs to the turn.
     /// Ask before the chat's next message goes.
     func extend(_ id: String) async -> Answer {
@@ -568,7 +582,7 @@ struct ChatTurnChanges: Equatable {
         var hidden = max(0, turn.count - turn.files.count)
         // A turn that changed nothing but what is never copied has a card too, without Undo.
         if rows.isEmpty { rows = turn.aside.map { Row(path: $0.shown) } }
-        foot = [files.isEmpty ? "By commands it ran." : nil, Self.aside(turn.aside)].compactMap { $0 }.joined(separator: " ")
+        foot = [files.isEmpty ? turn.others.isEmpty ? "By a command it ran, or by you meanwhile." : "By a command it ran, or by others meanwhile." : nil, Self.aside(turn.aside)].compactMap { $0 }.joined(separator: " ")
         if foot == "" { foot = nil }
 
         if let undone = turn.undone {
@@ -599,7 +613,7 @@ struct ChatTurnChanges: Equatable {
     static func aside(_ aside: [UndoAside]) -> String? {
         func some(_ names: [String]) -> String { ChatRevert.list(names.prefix(3) + (names.count > 3 ? ["\(names.count - 3) more"] : [])) }
         let files = aside.filter { $0.why != .repository }.map(\.shown), inside = aside.filter { $0.why == .repository }.map(\.shown)
-        let said = [files.isEmpty ? nil : "Never copied, so not undone: " + some(files) + (inside.isEmpty ? "" : "."),
+        let said = [files.isEmpty ? nil : "Never copied, so not undone: " + some(files) + ".",
                     inside.isEmpty ? nil : "Changes in " + some(inside) + (inside.count == 1 ? ", a repository of its own, are not undone." : ", repositories of their own, are not undone.")]
         return said.contains { $0 != nil } ? said.compactMap { $0 }.joined(separator: " ") : nil
     }

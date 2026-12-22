@@ -217,10 +217,12 @@ enum ViewChatPresence: Sendable, Equatable {
         func file(_ there: Bool, root: URL) -> ViewChatPresence {
             there ? .there : fm.fileExists(atPath: root.path) ? .gone : .unknown
         }
-        func row(_ database: URL, _ table: String) -> ViewChatPresence {
+        func row(_ database: URL, _ tables: String...) -> ViewChatPresence {
             let found: Bool? = Usage.consult(database) { database in
-                guard Histories.columns(of: table, in: database).contains("id") else { return nil }
-                return Histories.rows(database, "SELECT 1 FROM \(table) WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty }
+                let there = tables.filter { Histories.columns(of: $0, in: database).contains("id") }
+                    .map { Histories.rows(database, "SELECT 1 FROM \($0) WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty } }
+                if there.contains(true) { return true }
+                return there.isEmpty || there.contains(nil) ? nil : false
             }
             return found.map { $0 ? .there : .gone } ?? .unknown
         }
@@ -246,7 +248,7 @@ enum ViewChatPresence: Sendable, Equatable {
             let name = session + ".jsonl"
             let folders = (try? fm.contentsOfDirectory(atPath: projects.path)) ?? []
             return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects)
-        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session")
+        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session_v2", "session")
         case "hermes": return row(places.acp.hermes, "sessions")
         case "goose": return row(places.acp.goose, "sessions")
         default: return .unknown

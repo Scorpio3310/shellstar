@@ -233,26 +233,12 @@ enum BenchSandbox {
     }
 
     /// What a harness fetches when it first needs it, put where a run's harness looks for it: a run's folders are new, and
-    /// it has no network, so it would do without what it has in a chat. OpenCode takes ripgrep, which its searches need,
-    /// from the `PATH`, else from its cache, else from the internet. The copy in the person's own cache is taken along, by
-    /// either name its versions give it. Whether there was one to take; nothing is ever fetched for a run.
-    @discardableResult static func bring(_ tool: String, to cell: Cell, caches: URL = caches) -> Bool {
+    /// it has no network, so it would do without what it has in a chat. For OpenCode that is ripgrep, the person's own from
+    /// its cache; one on the `PATH` a run finds by itself (see `OpenCodeSearch`). Whether there was one to take.
+    @discardableResult static func bring(_ tool: String, to cell: Cell, caches: URL = OpenCodeSearch.caches) -> Bool {
         guard tool == "opencode" else { return true }
-        let bin = caches.appendingPathComponent("opencode/bin"), deeper = bin.appendingPathComponent("ripgrep")
-        let versions = ((try? fm.contentsOfDirectory(atPath: deeper.path)) ?? []).sorted { $0.compare($1, options: .numeric) == .orderedDescending }
-        let places = [bin.appendingPathComponent("rg")] + versions.map { deeper.appendingPathComponent($0).appendingPathComponent("rg") }
-        guard let found = places.first(where: { ProjectNeeds.kind($0.path) == .file && fm.isExecutableFile(atPath: $0.path) }) else { return false }
-        let target = cell.home.appendingPathComponent("cache/opencode/bin/rg")
-        do {
-            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try? fm.removeItem(at: target)
-            try fm.copyItem(at: found, to: target)
-            return true
-        } catch { return false }
-    }
-    /// The person's own caches, as harnesses find them.
-    static var caches: URL {
-        env["XDG_CACHE_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil } ?? homeURL.appendingPathComponent(".cache")
+        guard let program = OpenCodeSearch.own(caches: caches) else { return false }
+        return OpenCodeSearch.put(program, in: cell.home.appendingPathComponent("cache/opencode/bin"))
     }
 
     /// After a run, before the app does anything with its folders: a run writes to its own folders, and could have put a

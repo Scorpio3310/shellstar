@@ -657,7 +657,7 @@ struct CheckRunner: Sendable {
         run.began = Date()
         let started: BenchProcess.Started
         do {
-            started = try BenchProcess.spawn(held + [shell.path] + Self.arguments(check.command, mark: mark, shell: shell),
+            started = try BenchProcess.spawn(FileMask.handing(held + [shell.path] + Self.arguments(check.command, mark: mark, shell: shell)),
                                              environment: variables, directory: path, output: output.descriptor, errors: output.descriptor)
         } catch {
             return CheckRun(check, state: .unstarted(.broken((error as? LocalizedError)?.errorDescription ?? "The shell could not start.")))

@@ -1634,6 +1634,23 @@ extension Tests {
         check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(written.utf8))) == BenchExport.placeless(matrix) && matrix.model(of: matrix.runs[0]) == "Qwen3-8B"
               && matrix.model(of: matrix.runs[1]) == "Qwen3-Coder-30B" && written.contains("\"testUse\"") && written.contains("\"solvedAt\" : 41.5"),
               "A result of schema 2 with its models, and a run with every new figure, reads back the same")
+        // The rules a run was made by: a result from before them reads with each nil, and they come back as they were written.
+        check(old?.settings.patienceBy == nil && old?.settings.slowness == nil && old?.setup.effort == nil && old?.setup.toolCheck == nil
+              && old?.runs.allSatisfy { $0.effort == nil } == true && old?.harnesses.allSatisfy { $0.coldStart?.leftOut == nil } == true
+              && !json.contains("patienceBy") && !json.contains("leftOut") && !json.contains("effort"),
+              "A result from before Patience went by speed reads as it did, and nothing new is written where nothing is known")
+        matrix.settings.patienceBy = "speed"
+        matrix.settings.slowness = 2.7
+        matrix.setup.effort = "on"
+        matrix.setup.toolCheck = "called"
+        matrix.setup.models?[1].effort = "off"
+        matrix.setup.models?[1].toolCheck = "none"
+        matrix.setup.models?[1].patience = 4
+        matrix.setup.models?[1].slowness = 2.7
+        matrix.runs[0].effort = "high"
+        matrix.harnesses[0].coldStart?.leftOut = true
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == matrix,
+              "How Patience was chosen, each model's effort, tool check and time, a run's effort and a harness left out read back the same")
 
         let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])
         let texts = advice.map(\.text)

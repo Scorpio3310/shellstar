@@ -21,7 +21,7 @@ struct SidebarList: View {
     var body: some View {
         ScrollViewReader { proxy in
             let groups = state.sidebar, rows = PickerState.rows(of: groups)
-            let chosen = state.sidebarSelection, lit = watch.keys.lead && active == .key
+            let chosen = state.listSelection, lit = watch.keys.lead && active == .key
             List(selection: selection) {
                 ForEach(rows) { row in
                     switch row {
@@ -55,7 +55,7 @@ struct SidebarList: View {
                         Text("No results").foregroundStyle(.secondary).selectionDisabled()
                     }
                 }
-                ChatSearchRows(search: state.inside, project: projectName, available: state.available, open: state.open(found:)) {
+                ChatSearchRows(search: state.inside, project: projectName, available: state.available, lit: lit, open: state.open(found:)) {
                     Task { await state.inside.showAll() }
                 }
             }

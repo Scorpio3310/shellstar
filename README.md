@@ -31,7 +31,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with its steps folded into rows, the new colours in a code block, the two files it changed with Review, and the composer with the model; the sidebar with four projects, one chat at work with a cup, two done and one waiting with a bell; and the status bar with the engine, the model, the context and the Mac's load" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with a quiet line for each step, the new colours in a code block, the two files it changed with Undo and Review, and the composer with the model; the sidebar with four projects, one chat at work, one finished and one that asks, with the bell over them; and the status bar with the engine, the model, the context and the Mac's load" width="840">
 </picture></p>
 
 ## Why Shellstar
@@ -43,7 +43,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the model, Qwen3.8-27B-oQ4e-mtp, and its 256K, and the status bar: oMLX, 19K of 256K, 61 tok/s, the CPU and the memory" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the model, Qwen3.8-27B-oQ4e-mtp, and its 256K, and the status bar: oMLX, Context 19K of 256K, Writes 61 tok/s, the CPU and the memory" width="400">
 </picture><br><b>Runs on your Mac</b><br>Claude Code, Codex and nine more harnesses work on a model of your own, through oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
@@ -111,7 +111,7 @@ It needs:
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/welcome-dark.png">
-  <img src="docs/images/welcome-light.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, Compare Harnesses, notifications and the update check, and Check Setup and Open Folder" width="840">
+  <img src="docs/images/welcome-light.png" alt="The welcome screen: the Engine, oMLX, Harness and Models rows, Compare Harnesses, notifications and the update check, and Check Setup, Just Chat and Open Folder" width="840">
 </picture></p>
 
 ## Features
@@ -133,7 +133,7 @@ A chat in a worktree (⌥⌘N) works on a branch of its own, beside the others. 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
-  <img src="docs/images/plan-light.png" alt="A Claude Code chat in Plan mode whose plan waits on an orange card, with Keep Planning, Accept Edits and Start; in the sidebar its row has a bell and says Start on the plan, and a chat in another project waits to run npm test -- auth" width="840">
+  <img src="docs/images/plan-light.png" alt="A Claude Code chat in Plan mode whose plan waits on an orange card, with Keep Planning, Accept Edits and Start; in the sidebar its row has a bell and asks Start on this plan?, and a chat in another project asks Run npm test -- auth?" width="840">
 </picture></p>
 
 ### Just a question
@@ -179,7 +179,7 @@ The Network page says whether anything leaves your Mac, which sites a chat has r
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network page: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Skip Statistics and Updates on top and the local model apart" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network page: 3 sites were reached, the two switches Block Internet and Skip Statistics and Updates, and who went where, a command it ran or a web page it read, with how much went each way" width="840">
 </picture></p>
 
 ### Harness Benchmark

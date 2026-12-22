@@ -65,16 +65,20 @@ Pinned projects come first, then the others by when you last started a chat in t
 - **Close Finished Chats**, in a project's right-click menu, closes its chats that have ended and those from the last run that you did not start again. A chat that runs stays.
 - When a chat that waits or stopped is scrolled out of view, a capsule above **Open Folder…** says how many, such as "1 waiting · 1 stopped", with an arrow up or down to where they are. A click on it shows the nearest one. The rows do not move for it.
 
-- **A project's page** has two cards: what its chats run on (engine, harness and model), and what each of them is given ([instructions](#instructions) and [launch options](#launch-options)). Its recent chats are under them.
-- **New Chat** (Return) starts an empty conversation; it sits under the recent chats, with **Continue**, or at the window's foot when the window is too short for the page. **Continue** (C) reopens the folder's most recent one of the project's harness, with its full history. **Recent Chats** lists the earlier ones of every harness, newest first, and R shows them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
+- **A project's page** begins with the field for your next task. Write it and press Return: the chat opens with it. The field takes files, pictures, `@` for the project's files and `/` for commands, as in [the Chat view](#the-chat-view), and it keeps what you wrote while you look at another project or quit.
+- **Harness, model and engine** stand in the field, such as `Claude Code · Qwen4-35B · oMLX`. Click there to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. Beside it are the harness's mode, and the branch: work there, or in a new worktree.
+- **The line under the field** says how the chat would begin: that the model is loaded, that it loads first and for how long, that it runs in the cloud, or what is in the way, with the button that helps. A message sent while the engine is stopped starts it, and goes once it answers.
+- **Project Settings…** has what every chat of the project is given: [instructions](#instructions), [Keep to This Folder](#keep-to-this-folder) and [launch options](#launch-options).
+- **The project's chats** are under that: the open ones first, those that need you at the top, then the earlier ones of every harness, newest first. **Show All** (⇧⌘O) lists them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
+- **New Chat** (⌘N, or Return with nothing written) starts an empty chat, which looks like the page. **Continue Last Chat** (⇧⌘N) reopens the folder's most recent one of the project's harness, with its full history.
 - The chats that were open when you quit are listed again at the next start, each one click away from going on.
-- **Worktree…** (⌥⌘N) starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
+- **In a New Worktree…**, in the branch's menu (⌥⌘N), starts a chat on a new branch in a git worktree of its own, so that two chats can change one project without getting in each other's way ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
 - **The toolbar** names the chat's folder, with its harness and its path under it, such as `Claude Code · ~/Sites/shop`. At its end are **Chat | Terminal**, for every harness but OpenClaw (which stays in its terminal), and the chat's switches in one group: **Keep Mac Awake** (the cup, filled and blue while it is on), **Network** and the browser's globe. While the engine is stopped, not installed or not answering, a capsule in the middle of the toolbar says so with an orange dot, and offers **Start** or **Reload**, which says **Checking…** while the engine is asked again; while it runs the toolbar has no capsule. In a narrow window Chat | Terminal shows symbols, and gives way altogether while the capsule needs the room; **View › Show in Chat View** (⌘J) moves the chat at any width. **Open Terminal Menu** is in the File menu.
 - Terminal.app is still there if you prefer it, and so is a keyboard-driven Terminal menu with the same launcher.
 
 ### New Chat, Continue and Resume
 
-Every harness but OpenClaw keeps its conversations on your Mac and says which folder each was started in. **New Chat** starts an empty conversation (earlier ones stay where they are). **Continue** reopens the folder's most recent conversation of the project's harness. **Resume** is any earlier one: the six newest chats appear under **Recent Chats** in a project's details, and **Show All** or R lists them all, with a search that also finds a harness by its name.
+Every harness but OpenClaw keeps its conversations on your Mac and says which folder each was started in. **New Chat** starts an empty conversation (earlier ones stay where they are). **Continue** reopens the folder's most recent conversation of the project's harness. **Resume** is any earlier one: the newest appear under **Chats** on a project's page, and **Show All** (⇧⌘O) lists them all, with a search that also finds a harness by its name.
 
 - The list holds the chats of every harness whose records the launcher reads, whichever harness the project uses now, so a folder you worked in with Claude Code, Pi and Hermes shows all three. A tag beside each chat names its harness, and a click goes on with it in that harness, by the chat's own id. The project keeps its harness.
 - Each row shows the chat's name, or its first prompt when it has no name. A warning marks a chat that is larger than the selected model's context window, because the harness has to compact it before it can go on.
@@ -222,18 +226,18 @@ What it does not promise:
 | Action | Window | Terminal menu |
 | --- | --- | --- |
 | New chat | Return or ⌘N | Return |
-| New chat in a git worktree | ⌥⌘N, or **Worktree…** | |
-| Continue the last chat | C or ⇧⌘N | C |
-| Resume an earlier chat | R or ⇧⌘O, or click a chat | R |
-| Change the model for the folder | M or ⌘K | M |
-| Change the harness for the folder | **Harness** in the project's details | T |
-| Extra arguments for the folder | **Launch Options** in the project's details | |
-| What every agent should know about the folder | **Instructions** in the project's details | |
-| Load or unload the model | L or ⌘L | |
-| Choose a folder | N or ⌘O | N |
-| Pin or unpin | F or ⌘D | F |
-| Show in Finder | O | O |
-| Open in your editor | E | E |
+| New chat in a git worktree | ⌥⌘N, or the branch's menu in the field | |
+| Continue the last chat | ⇧⌘N | C |
+| Resume an earlier chat | ⇧⌘O, or click a chat | R |
+| Change the model for the folder | ⌘K, or click the names in the field | M |
+| Change the harness or the engine for the folder | Click the names in the field | T |
+| Extra arguments for the folder | **Project Settings…** on the project's page | |
+| What every agent should know about the folder | **Project Settings…** on the project's page | |
+| Load or unload the model | ⌘L, and L in the model list | |
+| Choose a folder | ⌘O | N |
+| Pin or unpin | ⌘D | F |
+| Show in Finder | **Project › Show in Finder** | O |
+| Open in your editor | **Project › Open in Editor** | E |
 | Close the chat that is shown | ⌘W | |
 | Close the browser's tab, while the keyboard is in the browser and it has two tabs or more | ⌘W | |
 | Show the next or previous open chat | ⌥⌘↓ or ⌥⌘↑ | |
@@ -250,13 +254,14 @@ What it does not promise:
 | Load the browser's page again, or find in it, while the keyboard is in it | ⌘R or ⌘F | |
 | Show the next or previous tab | ⌥⌘→ or ⌥⌘← | |
 | Filter, or find in the chat that is shown | ⌘F or / | B, then type |
-| Undo a removal | U or ⌘Z | U |
+| Undo a removal | ⌘Z | U |
+| From the page's field to the list of projects | Esc | |
 | Settings | ⌘, | , |
 | Check Setup | ⇧⌘K | |
 | Switch to the other interface once | File › Open Terminal Menu | G |
 | More commands | The menu bar, or right-click a project | ? |
 
-The single-letter keys work while neither a text field nor a chat has the keyboard. Every command is also in the menu bar. The Chat view's own keys are in [The Chat view](#the-chat-view).
+In the window a letter is never a command, because you write on a project's page. Every command is in the menu bar. The Chat view's own keys are in [The Chat view](#the-chat-view).
 
 ## The status bar
 
@@ -273,7 +278,7 @@ The status bar under a running chat says what the chat is running on and how bus
 
 ## Models and memory
 
-Under **Model** in a project's details, one line says whether the model is loaded, how large a context window the harness gets, the memory the model takes and how fast it answers, with **Load** or **Unload** beside it:
+The line under a project's field says whether the model is loaded, or how long it takes to load, with **Load Now**. The panel of harness, model and engine has the memory it takes, with **Load** or **Unload**; how large a context window each model has stands beside its name:
 
 - **Loaded**, with the memory it uses out of the limit set in oMLX. **Unload** frees that memory.
 - **On disk**, with the memory it needs. **Load** asks the engine to load it now, so that the first reply does not wait for it, and shows roughly how many seconds are left.
@@ -287,7 +292,7 @@ A harness sends its own instructions and its tools before your first word: about
 
 ## Engines
 
-oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. **Engine** is the first row of every project's details, above the harness, and chooses the engine of that project alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
+oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. **Engine** is at the top of the panel that opens from the field on every project's page, and chooses the engine of that project alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/engine-dark.png">
@@ -317,7 +322,7 @@ On every engine Claude Code gets a reply limit of a quarter of the context windo
 
 ## Harnesses
 
-Claude Code is what a folder starts until you choose otherwise. **Harness** in a project's details lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
+Claude Code is what a folder starts until you choose otherwise. The panel that opens from the names in a project's field lists the others: Codex, OpenCode, OpenClaw, Hermes, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose. The choice is saved for that folder alone, so one project can run Codex while the next stays with Claude Code.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">
@@ -347,7 +352,7 @@ Claude Code is what a folder starts until you choose otherwise. **Harness** in a
 
 oMLX starts a harness with the harness's own updater switched off. Claude Code, for one, neither updates itself nor says that it could when it is started that way, so a harness you only ever start from here stays at the version you installed. The app fills that gap:
 
-- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, the line under **Harness** says so, "2.1.354 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
+- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, a line under the field says so, "Claude Code 2.1.354 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
 - **Update…** on that line runs the harness's own update command in the window, after asking: `claude update`, `codex update`, `opencode upgrade`, and so on. You see what it prints and can answer when it asks. **Update *Harness*…** in the Harness menu and in the Project menu does the same at any time, and the Harness menu also shows the installed version.
 - The update is for your whole account, not for one project. Chats that are running keep the version they started with. When it has finished, **New Chat** under it starts one with the new version.
 - Hermes, Mistral Vibe and Goose are not on npm, so the app cannot say when they have something newer. Their update command is offered all the same: `hermes update`, `vibe update`, `goose update`. Qwen Code and Oh My Pi are asked for at npm (`@qwen-code/qwen-code`, `@oh-my-pi/pi-coding-agent`) and updated with `qwen update` and `omp update`.
@@ -356,12 +361,12 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 A harness that changes can change how it speaks, too:
 
 - The Chat view was checked with Claude Code 2.1.353, Codex 0.179.0, Pi 1.10.0, Copilot CLI 1.0.129, Qwen Code 0.30.3, Mistral Vibe 3.2.4, Oh My Pi 19.7, Goose 1.63.0, OpenCode 1.19.6 and Hermes Agent 1.0.4, and the terminal with OpenClaw 2026.12.12. A newer version usually works. The Harness row's tooltip and **Check Setup** say when yours is newer.
-- When the Chat view can't follow a version, the chat says so on a card, with **Open in Terminal**, where the conversation goes on. That harness's new chats then begin in the terminal, and the line under **Harness** says so, until the harness or Shellstar is updated or you press **Try Chat Again** there.
+- When the Chat view can't follow a version, the chat says so on a card, with **Open in Terminal**, where the conversation goes on. That harness's new chats then begin in the terminal, and the line under the project's field says so, until the harness or Shellstar is updated or you press **Try Chat Again** there.
 - **Copy Details** on that card copies the versions and the names of the messages that were not understood, never anything of the conversation, for a report.
 
 ### Launch options
 
-**Launch Options** in a project's details (**Project › Launch Options…**) takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
+**Launch Options**, under **Project Settings…** on a project's page (**Project › Launch Options…**), takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
 
 - Every word goes to the harness as it is. For Claude Code that could be `--permission-mode plan` or `--add-dir ~/Sites/shared`.
 - A few options are oMLX's own, and those go to oMLX instead: with Claude Code `--cross-session`, `--opus <model>`, `--sonnet <model>` and `--haiku <model>`, and with OpenClaw `--tools-profile <minimal|coding|messaging|full>`. To hand one of these words to the harness itself, write `--` first: everything after it is the harness's.
@@ -374,7 +379,7 @@ A harness that changes can change how it speaks, too:
 
 ### Instructions
 
-**Instructions**, on a project's page, is what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. The row says which file the project has and how long it is, `AGENTS.md · 15 lines`, and **Edit…** (or **Add…**, for a project without one) opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
+**Instructions**, under **Project Settings…** on a project's page, is what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. The row says which file the project has and how long it is, `AGENTS.md · 15 lines`, and a click on it opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/instructions-dark.png">
@@ -399,13 +404,13 @@ oMLX starts Claude Code with its own address, key and model in the environment. 
 - the project's `.claude/settings.json` and `.claude/settings.local.json`,
 - managed settings in `/Library/Application Support/ClaudeCode/managed-settings.json`.
 
-When one of them sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, an `ANTHROPIC_DEFAULT_…_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or a similar variable, the project's details list the file and the names it sets, with **Show in Finder** and **Open**. For a base URL they say whether it points at this Mac. So does the welcome screen for the files that apply to every project, and a bar over a Claude Code chat that starts while such a file is there. The chat starts either way; what to change is yours to decide. The files are read when the app starts or comes to the front and when you choose another project, and again only if they have changed.
+When one of them sets `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, an `ANTHROPIC_DEFAULT_…_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or a similar variable, the line under the project's field names the file and what it sets, with **Show in Finder**. For a base URL it says whether that points at this Mac. So does the welcome screen for the files that apply to every project, and a bar over a Claude Code chat that starts while such a file is there. The chat starts either way; what to change is yours to decide. The files are read when the app starts or comes to the front and when you choose another project, and again only if they have changed.
 
 ## Git, worktrees and your editor
 
 After the folder's path, the project's header shows the current branch and the number of uncommitted changes. A new folder counts as one change, whatever it holds. The count needs git from the Command Line Tools or Xcode. The window shows the branch alone without git. It does the same where a true count would mean running the repository's own filters (Git LFS, CRLF conversion and the like), and for a repository that belongs to another user.
 
-**Worktree…**, beside New Chat (⌥⌘N), starts a chat on a branch of its own. It asks for the name of a new branch and shows where the worktree will go. Then git makes the branch from the commit you are on and checks it out in a folder beside the repository:
+**In a New Worktree…**, in the branch's menu on a project's page (⌥⌘N), starts a chat on a branch of its own. What you wrote in the field goes with it. It asks for the name of a new branch and shows where the worktree will go. Then git makes the branch from the commit you are on and checks it out in a folder beside the repository:
 
 ```
 ~/Sites/shop                          the project
@@ -506,14 +511,12 @@ Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi, Goose, Mistral Vibe, Copi
 
 ### Asking from a project
 
-A project's rows can open the window already set up for a question. Each opens it with the **Quick** tier and one repeat:
+**Compare**, at the foot of a project's panel of harness, model and engine, opens the window already set up for a question, with the **Quick** tier and one repeat:
 
-- **Harness** row:
-  - **Compare Harnesses on *model*…** runs every harness that can on the project's model.
-  - **Compare Models for *harness*…** runs the project's harness on its model and on up to two more that it can use, your favourites first, then those nearest in size. It is there when the project's harness is one the benchmark runs.
-- **Model** row: **Which Harness Suits *model*?…** asks the same as Compare Harnesses.
+- **Harnesses on *model*…** runs every harness that can on the project's model.
+- **Models for *harness*…** runs the project's harness on its model and on up to two more that it can use, your favourites first, then those nearest in size. It is there when the project's harness is one the benchmark runs.
 
-When a result names a best harness, as Likely or Clear, **Use *harness* for *project*** beside that sentence makes it the project's harness, as the Harness row does.
+When a result names a best harness, as Likely or Clear, **Use *harness* for *project*** beside that sentence makes it the project's harness, as choosing it on the project's page does.
 
 ### Choosing what runs
 

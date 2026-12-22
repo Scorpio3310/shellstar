@@ -161,8 +161,9 @@ enum BenchSandbox {
         else { return nil }
         var review = BenchReview(diff: BenchDiff.parse(text), paths: BenchDiff.paths(text))
         // The lines it added, for code it left out. Binary files say only that they differ.
-        if let patch = await BenchProcess.output(self.git(git, cell, ["diff"] + plain + ["-U0", "HEAD"]), environment: environment,
+        if let patch = await BenchProcess.output(self.git(git, cell, ["diff"] + plain + ["-U3", "HEAD"]), environment: environment,
                                                  directory: cell.folder.path) {
+            review.patch = patch
             review.added = patch.split(separator: "\n", omittingEmptySubsequences: false).lazy
                 .filter { $0.hasPrefix("+") && !$0.hasPrefix("+++ ") }.prefix(BenchReview.lines).map { String($0.dropFirst()) }
         }
@@ -659,6 +660,8 @@ struct BenchReview: Equatable, Sendable {
     var paths: [String] = []
     /// The lines it added, without their "+". At most `lines` of them.
     var added: [String] = []
+    /// The change itself, as git says it. Nil where git did not.
+    var patch: String?
 
     static let lines = 50_000
 

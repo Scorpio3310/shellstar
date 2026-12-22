@@ -402,8 +402,8 @@ enum AcpHarness {
         }
         guard harness == "opencode" else { return [:] }
         let variable = BrowserWiring.opencodeVariable
-        guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing))
-        else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
+        guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing),
+                                                environment: existing) else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
         return [variable: config, OpenCodeRules.ownVariable: config]
     }
 
@@ -443,7 +443,7 @@ enum AcpHarness {
             ChatModeOption(id: "auto", name: ChatPermissionMode.neverAsk, description: "Goose’s Auto: never asks before it acts", nearest: .bypass),
         ],
         "opencode": [
-            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files or runs commands", nearest: .ask),
+            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files, runs commands or uses added tools", nearest: .ask),
             ChatModeOption(id: "plan", name: "Plan", description: "Reads and plans, and changes nothing", nearest: .plan),
         ],
         "hermes": [

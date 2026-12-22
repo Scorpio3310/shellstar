@@ -803,11 +803,13 @@ extension Tests {
               && names("qwen", skills: true).contains("skills") && !names("qwen").contains("mcp"),
               "Another harness has the panels it can use: \(names("pi")) \(names("goose"))")
         let qwen = ChatSessionController(harness: "qwen", folder: "/Users/person/project", model: "m", permission: ChatPermission(rawValue: "auto-edit")) { _ in FakeChatEngine(harness: "qwen") }
-        check(qwen.permissionModes.map(\.permission.rawValue) == AcpHarness.modes("qwen").map(\.id) && !qwen.permissionModes.isEmpty
+        // Beside them the app's own mode for a chat that is kept to its folder (see FenceWiringTests.swift).
+        func own(_ chat: ChatSessionController) -> [ChatPermissionMode] { chat.permissionModes.filter { $0.permission != .inFolder } }
+        check(own(qwen).map(\.permission.rawValue) == AcpHarness.modes("qwen").map(\.id) && !own(qwen).isEmpty
               && qwen.permissionMode.permission.rawValue == "auto-edit",
               "An ACP agent's composer menu has its own modes: \(qwen.permissionModes.map(\.title))")
         let claude = ChatSessionController(harness: "claude", folder: "/Users/person/project", model: "m") { _ in FakeChatEngine() }
-        check(claude.permissionModes == ChatPermissionMode.modes("claude"), "Claude Code's menu has the app's words for its modes")
+        check(own(claude) == ChatPermissionMode.modes("claude"), "Claude Code's menu has the app's words for its modes")
     }
 }
 

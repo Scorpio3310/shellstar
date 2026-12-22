@@ -225,13 +225,11 @@ extension PickerState {
         }
         // A chat kept off the internet goes on so, whatever new chats start with.
         var switches = network.newChat
-        let own = network.switches(of: chat.id)
+        let own = network.next(chat.id)
         switches.blocked = switches.blocked || own.blocked
         switches.quiet = switches.quiet || own.quiet
-        if switches.blocked {
-            if let refusal = model.offlineRefusal { return back(refusal) }
-            if let problem = await NetworkBlock.ready() { return back(problem) }
-        }
+        if switches.blocked, let refusal = model.offlineRefusal { return back(refusal) }
+        if let problem = await startProblem(runs.id, switches, engine, [model.id]) { return back(problem) }
         let names = files.map(\.name), from = chat.folder
         let copied: LooseCopy.Outcome
         do { copied = try await Task.detached { try LooseCopy.copy(names, from: from, to: project) }.value }

@@ -88,7 +88,9 @@ struct ChatDock: View {
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(ChatColumn.line))
             }
+            // A folder that is gone has nothing to work in: the conversation is there to be read.
             ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil)
+                .disabled(!state.available(chat.folder))
         }
     }
 

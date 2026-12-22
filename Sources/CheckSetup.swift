@@ -576,6 +576,15 @@ enum Checks {
         }
     }
 
+    /// Keep to This Folder's fence, tried for this check.
+    static func fence(_ trial: Fence.Trial?) -> CheckRow? {
+        switch trial {
+        case nil: nil
+        case .held: CheckRow(id: "fence", verdict: .passed, title: "Keep to This Folder holds",
+                             detail: "It was tried: a chat could write in its folder and nowhere else.")
+        case .failed(let problem): CheckRow(id: "fence", verdict: .attention, title: "Keep to This Folder does not hold", detail: problem)
+        }
+    }
     /// Block Internet's sandbox, as it did when a chat last tried it in this run of the app. Nil when none has.
     static func block(_ trial: NetworkBlock.Trial?) -> CheckRow? {
         switch trial {
@@ -609,6 +618,8 @@ struct CheckProbes: Sendable {
     var claudeSettings: @Sendable (String?) -> [ClaudeOverride] = { ClaudeSettings.scan(project: $0) }
     var files: @Sendable (String?) -> [HarnessFile] = { HarnessConfigs.scan(project: $0) }
     var trial: @Sendable () -> NetworkBlock.Trial? = { NetworkBlock.trial }
+    /// Keep to This Folder's fence, tried in throwaway folders.
+    var fence: @Sendable () async -> Fence.Trial? = { await Fence.selfTest() }
 }
 
 // MARK: The window's model
@@ -724,6 +735,9 @@ struct CheckProbes: Sendable {
         let route = ToolProbe.route(for: tool, kind: engine.kind, wires: engine.target?.wires ?? .all)
         let startable = engine.kind == .omlx && harness.integrated || EngineRun.refusal(tool, on: engine) == nil
 
+        let fenced = await probes.fence()
+        guard !Task.isCancelled, round == self.round else { return }
+
         // Why what needs the engine was not checked.
         let unasked = health == .offline || health == .timeout ? "\(engine.name) did not answer."
             : health == .auth ? "\(engine.name) refused the key." : "\(engine.name) can't be used."
@@ -756,7 +770,7 @@ struct CheckProbes: Sendable {
             modelRows.append(CheckRow(id: "tools", verdict: .unchecked, title: "Tool calls, the window and memory were not checked", detail: why))
         }
 
-        let macRows = [Checks.pressure(memory.pressure, used: memory.used, total: memory.total)] + [Checks.block(probes.trial())].compactMap { $0 }
+        let macRows = [Checks.pressure(memory.pressure, used: memory.used, total: memory.total)] + [Checks.block(probes.trial()), Checks.fence(fenced)].compactMap { $0 }
         func sections(_ harnessRows: [CheckRow]) -> [CheckSection] {
             [CheckSection(title: "Engine", rows: engineRows), CheckSection(title: "Model", rows: modelRows),
              CheckSection(title: "Harnesses", rows: harnessRows), CheckSection(title: "This Mac", rows: macRows)]

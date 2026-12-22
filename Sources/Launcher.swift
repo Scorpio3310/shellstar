@@ -134,6 +134,18 @@ struct Launcher {
         let store = Store()
         do {
             switch first {
+            // Whether an earlier chat is to be kept off the internet, which no chat in Terminal can be: the harness, the
+            // conversation or an empty word for the newest, and the folder.
+            case "--offline" where args.count == 4:
+                if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline") }
+            // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
+            // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
+            case "--fence" where args.count == 2:
+                let words = try Fence.answer(env, terminal: args[1])
+                FileHandle.standardOutput.write(Data((words.joined(separator: "\0") + "\0").utf8))
+            // Also an earlier chat's own, with the harness and the conversation as for --offline.
+            case "--kept" where args.count == 2 || args.count == 4:
+                if store.fence(for: args[1]).on || args.count == 4 && store.keptInFolder(args[2], args[3], folder: args[1]) { print("kept") }
             // The harness, and the engine whose models are asked for: without one, that of new projects.
             case "--snapshot" where args.count == 2 || args.count == 3:
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }
@@ -822,5 +834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         BenchProcess.endAll()
         hooks?.stop()
         networkWatch?.stop()
+        // The conversation being read is finished or left out, and the next start goes on after it.
+        state.inside.quit()
     }
 }

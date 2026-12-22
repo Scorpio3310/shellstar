@@ -36,10 +36,11 @@ enum AcpHistory {
         case "copilot": copilot(session, in: places.copilot)
         case "qwen": qwen(session, folder: folder, in: places.qwen)
         case "vibe": vibe(session, in: places.vibe)
-        case "omp": omp(session, folder: folder, in: places.omp)
+        // The conversations of kept chats are apart (`Fence.chats`).
+        case "omp": omp(session, folder: folder, in: places.omp) ?? Fence.chats("omp").lazy.compactMap { omp(session, folder: folder, in: $0) }.first
         case "hermes": hermes(session, at: places.hermes)
         case "goose": goose(session, at: places.goose)
-        case "opencode": opencode(session, at: places.opencode)
+        case "opencode": opencode(session, at: places.opencode) ?? Fence.chats("opencode").lazy.compactMap { opencode(session, at: $0) }.first
         default: nil
         }
         guard let events, events.contains(where: { if case .user = $0 { true } else { false } }) else { return nil }

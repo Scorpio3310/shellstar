@@ -1,0 +1,203 @@
+import Foundation
+import Synchronization
+
+// Keep to This Folder for one chat (see Fence.swift): what a run was started with, whether macOS says that it holds, and
+// what it was kept out of.
+
+/// What one run of a kept chat is started with. An engine that starts its program again in the same run, as an ACP agent
+/// does on another model, asks again: each start has a nonce of its own, and only the newest one's counts.
+final class FenceRun: Sendable {
+    let project: String, also: [String], harness: String
+    /// The run's own name, which each of its refusals in macOS's log carries.
+    let name = UUID().uuidString.lowercased()
+    private let newest = Mutex<Fence.Ask?>(nil)
+    private let began = Mutex<(@Sendable () -> Void)?>(nil)
+
+    init(project: String, also: [String] = [], harness: String) {
+        self.project = project
+        self.also = also
+        self.harness = harness
+    }
+
+    /// The word to the launcher for the next start.
+    func ask() -> Fence.Ask {
+        let ask = Fence.Ask(project: project, also: also, chat: name, nonce: UUID().uuidString.lowercased(), harness: harness)
+        newest.withLock { $0 = ask }
+        began.withLock { $0 }?()
+        return ask
+    }
+    /// What the newest start was asked with.
+    var asked: Fence.Ask? { newest.withLock { $0 } }
+    /// Hears of each start, wherever the engine makes it.
+    func onStart(_ hear: @escaping @Sendable () -> Void) { began.withLock { $0 = hear } }
+}
+
+/// A chat's run as the window knows it: whether it is kept to its folder, and whether that is proved.
+@MainActor @Observable final class ChatFence {
+    /// Nil for a run that is not kept.
+    let run: FenceRun?
+    /// Both proofs hold for the process that is the harness (`Fence.keeps`), as of the last look. The lock shows for this
+    /// alone. An answer that is not asked looks again (`proves`).
+    private(set) var held = false
+    /// The chat's launcher, which the harness has to be below.
+    @ObservationIgnored private let leader: @MainActor () -> pid_t?
+    @ObservationIgnored private let keeps: @MainActor (Fence.Ask, pid_t) -> Bool
+    @ObservationIgnored private let pause: Duration
+    @ObservationIgnored private var looking: Task<Void, Never>?
+    @ObservationIgnored private(set) var over = false
+    /// The run is over, for what listens for its refusals.
+    @ObservationIgnored var ended: () -> Void = {}
+
+    init(_ run: FenceRun?, pause: Duration = .milliseconds(250), leader: @escaping @MainActor () -> pid_t?,
+         keeps: @escaping @MainActor (Fence.Ask, pid_t) -> Bool = { Fence.keeps($0, leader: $1) }) {
+        self.run = run
+        self.leader = leader
+        self.keeps = keeps
+        self.pause = pause
+        run?.onStart { [weak self] in Task { @MainActor in self?.watch() } }
+        if run?.asked != nil { watch() }
+    }
+
+    var on: Bool { run != nil }
+
+    /// Asks macOS now. Before each answer that is not asked, and when a turn begins and ends.
+    @discardableResult func proves() -> Bool {
+        let proved = if !over, let ask = run?.asked, let leader = leader() { keeps(ask, leader) } else { false }
+        if held != proved { held = proved }
+        return proved
+    }
+    /// Looks until the harness is there and kept. Its shell's startup files and omlx-cli come first, and take what they
+    /// take; an update or a first start can take minutes.
+    private func watch() {
+        looking?.cancel()
+        held = false
+        looking = Task { [weak self, pause] in
+            while !Task.isCancelled {
+                guard let self, !self.over, !self.proves() else { return }
+                try? await Task.sleep(for: pause)
+            }
+        }
+    }
+    /// The run is over: nothing is kept any more.
+    func end() {
+        guard !over else { return }
+        over = true
+        defer { ended() }
+        looking?.cancel()
+        looking = nil
+        if held { held = false }
+    }
+}
+
+/// What a chat's conversation asks of its fence. The app fills it in (`PickerState.keeping`); without it nothing is kept.
+struct ChatKeeping {
+    /// Whether the chat is kept to its folder: the run that goes on, else the next one.
+    var on: @MainActor () -> Bool = { false }
+    /// The last look at the run that goes on, for the lock.
+    var held: @MainActor () -> Bool = { false }
+    /// A look now, before an answer that is not asked.
+    var look: @MainActor () -> Bool = { false }
+    @discardableResult @MainActor func proves() -> Bool { look() }
+    /// What the run was kept out of since this was last asked, for the line at a turn's end.
+    var refused: @MainActor () -> [Fence.Refusal] = { [] }
+    /// Why the fence kept a run from starting, once it has ended. Nil when it was not the fence.
+    var stopped: @MainActor () -> ChatSetupProblem? = { nil }
+}
+
+/// macOS's log of what the fences refused, read by one program for the whole app, and only while a kept chat runs in the
+/// Chat view, which has the line that says it. An account that may not read the log gets no line, and nothing else changes.
+@MainActor final class FenceLog {
+    /// Starts the program, hands each of its lines on, and returns what ends it. The checks hand in their own.
+    typealias Reader = @MainActor (_ line: @escaping @Sendable (Data) -> Void) -> (@Sendable () -> Void)?
+    private let read: Reader
+    private var stop: (@Sendable () -> Void)?
+    /// The runs that are listened for, by their names, with what each was refused and nobody has asked for yet.
+    private var runs: [String: (harness: String, found: [Fence.Refusal])] = [:]
+
+    init(read: @escaping Reader = FenceLog.stream) { self.read = read }
+
+    func listen(for run: FenceRun) {
+        runs[run.name] = (run.harness, [])
+        guard stop == nil else { return }
+        stop = read { [weak self] line in Task { @MainActor in self?.take(line) } }
+    }
+    func leave(_ run: FenceRun) {
+        runs[run.name] = nil
+        guard runs.isEmpty else { return }
+        stop?()
+        stop = nil
+    }
+    /// What a run was refused since the last time, each place once.
+    func refused(_ run: FenceRun) -> [Fence.Refusal] {
+        defer { runs[run.name]?.found = [] }
+        return runs[run.name]?.found ?? []
+    }
+    /// The most places kept for one turn: a search through the home folder is refused thousands of times.
+    static let most = 50
+
+    func take(_ line: Data) {
+        guard let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let message = entry["eventMessage"] as? String else { return }
+        for (name, run) in runs where message.contains(name) {
+            guard run.found.count < Self.most, let refusal = Fence.refusal(from: message, tag: Fence.tag(name), harness: run.harness),
+                  !run.found.contains(refusal) else { return }
+            runs[name]?.found.append(refusal)
+            return
+        }
+    }
+
+    /// `Fence.watch`, in a process of its own.
+    static func stream(_ line: @escaping @Sendable (Data) -> Void) -> (@Sendable () -> Void)? {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: Fence.watch[0])
+        process.arguments = Array(Fence.watch.dropFirst())
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        let pid = process.processIdentifier
+        Thread {
+            var lines = ChatLines(limit: 1 << 20)
+            while true {
+                let data = output.fileHandleForReading.availableData
+                if data.isEmpty { break }
+                for case .line(let one) in lines.feed(data) { line(one) }
+            }
+            process.waitUntilExit()
+        }.start()
+        return { if process.isRunning { kill(pid, SIGTERM) } }
+    }
+}
+
+/// The harness's own words in a chat that is kept, for its terminal (`ChatLaunch.moveWordsVariable`). Claude Code's sandbox is
+/// turned off in the settings the app gives it with its hooks (`HookWiring.claude`).
+enum FenceWiring {
+    /// `words`: the harness's words so far, its mode and effort from the Chat view. `hooked`: it gets the app's hooks.
+    static func words(_ tool: String, _ words: [String], folder: String, hooked: Bool) -> [String] {
+        switch tool {
+        // Without the hooks nobody else gives it settings.
+        case "claude" where !hooked: return words + [#"--settings={"sandbox":{"enabled":false},"useAutoModeDuringPlan":false,"# + ProjectInstructions.claudeBridgeJSON + "}"]
+        case "codex": return codex(words, folder: folder)
+        default: return words
+        }
+    }
+
+    /// Codex's own sandbox is off, as one can't run in another: as a setting, so that a sandbox in the folder's own words
+    /// for Codex stands beside it rather than twice. That one wins then, and Codex can run no command, which is safe.
+    ///
+    /// Its question whether to trust the folder can't be answered in the fence, as the answer goes into Codex's own
+    /// settings, which are shut: it would stay at the question. So the app says what is known: trusted, when the person
+    /// said so in the Chat view; else that it is not, and Codex loads nothing of the project's `.codex`. Where Codex's
+    /// settings know the folder it does not ask.
+    static func codex(_ words: [String], folder: String, record: ChatFolderTrust.Record = .init(),
+                      home: URL = CodexStore.root) -> [String] {
+        var words = words
+        if let index = words.firstIndex(of: "-s"), index + 1 < words.count { words.removeSubrange(index ... index + 1) }
+        words += ["-c", #"sandbox_mode="danger-full-access""#]
+        let places = ChatFolderTrust.spellings(folder), tops = Git.place(for: folder).map { ChatFolderTrust.spellings($0.top.path) } ?? []
+        guard ChatFolderTrust.codexLevel(places + tops, file: home.appendingPathComponent("config.toml")) == nil, let place = places.last else { return words }
+        let trusted = record.covers("codex", folder)
+        // A folder it does not trust it asks about everything in, with a policy its terminal refuses to start in.
+        if !trusted, !words.contains("-a") { words += ["-c", #"approval_policy="on-request""#] }
+        return words + ["-c", "projects={\(Recipe.toml(place))={trust_level=\"\(trusted ? "trusted" : "untrusted")\"}}"]
+    }
+}

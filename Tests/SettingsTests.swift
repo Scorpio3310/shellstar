@@ -38,7 +38,7 @@ extension Tests {
               "Status Bar has a row for each of the bar's facts, in the bar's order, named as the bar's own menu names them, the Mac's memory as Mac Memory")
         check(SettingsCatalog.resetPanes == "General, Engine, Chats, Terminal, Harnesses, Status Bar and Browser for Agents"
               && ResetControl.message.contains(SettingsCatalog.resetPanes) && ResetControl.message.contains("allowed sites and open chats stay")
-              && ResetControl.message.contains("and so does Update Channel"),
+              && ResetControl.message.contains("and so does Update Channel") && ResetControl.message.contains("Search Inside Chats, whose index is deleted"),
               "Reset to Defaults names the panes it puts back and what stays")
         let key = SettingsCatalog.row("endpoint-key").help
         check(!key.contains("OpenCode, Copilot CLI") && key.contains("Copilot CLI, which takes a key only from its own file, is not offered"),
@@ -158,8 +158,9 @@ extension Tests {
                   && SettingsCatalog.sections(in: pane).filter { !$0.footer.isEmpty }.allSatisfy { section in found.contains { $0.text == section.footer } }
                   && SettingsCatalog.hints[pane].map { hint in found.contains { $0.text == hint } } ?? true,
                   "\(pane.title) has each section's heading and footer, and its hint")
-            // The status bar's nine facts make the one pane that is longer than the window. It scrolls.
-            if pane != .statusBar {
+            // The status bar's nine facts and the four sections of Chats make the two panes that are longer than the window.
+            // They scroll.
+            if pane != .statusBar, pane != .chats {
                 let scrolls = views.compactMap { $0 as? NSScrollView }.filter { !($0.documentView is NSOutlineView) }
                 let fits = scrolls.allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.contentView.bounds.height + 1 }
                 check(!scrolls.isEmpty && fits, "\(pane.title) shows all of its rows without scrolling at the size Settings opens at")

@@ -29,6 +29,7 @@ extension Tests {
         try fenceStore(root)                    // project-fence.json, and the fail-safe reading of a file it can't read
         try await fenceAnswer(root)             // what the launcher gets, and the trial's receipt
         try await fenceProofs(root)             // the two proofs: the trial, and the check on the running process
+        try await fenceWiring(root)             // the launcher, the window and the conversation (FenceWiringTests.swift)
     }
 
     // MARK: The store
@@ -374,6 +375,17 @@ extension Tests {
             ("vibe", [".vibe/logs/session/a", ".vibe/plugin-data/a"], [".vibe/config.toml"], [".vibe/config.toml", ".vibe/logs/session/plugins/packages/x"], [".vibe/.env", ".vibe/vibehistory"]),
         ]
         check(Set(table.map(\.harness)) == Set(Fence.harnesses.keys), "Each harness's places are tried")
+        // A harness's own program that was started without the fence, such as Codex's shared server, would do what a chat
+        // asks of it outside. No harness has a word for its socket.
+        for harness in Fence.harnesses.keys.sorted() {
+            var world = try await fenceWorld(root.appendingPathComponent("sockets-" + harness))
+            world.plan.harness = harness
+            world.plan.sockets = ["/private/tmp/hooks.sock"]
+            let open = try Fence.profile(world.plan).components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } }
+            let known = [world.project.path, world.cache.path, "/private/tmp/hooks.sock", "/private/var/run/mDNSResponder"]
+            check(open.filter { !$0.hasPrefix(")") }.allSatisfy { rule in known.contains { rule.contains("\"" + $0 + "\"") } || rule.isEmpty },
+                  "\(harness): only the project's sockets, the chat's own, the app's and the resolver's are open: \(open)")
+        }
         for row in table {
             // The harness's folder is a link to another one in the home folder, as dotfiles often are, for two of them.
             var world = try await fenceWorld(root.appendingPathComponent("harness-" + row.harness))
@@ -606,8 +618,8 @@ extension Tests {
 
     /// A throwaway world: a home folder with keys, harness settings, programs and other projects; a git project in it, with
     /// repositories and dotfiles in it; an added folder; a cache; and a temporary folder that programs outside use too.
-    private struct FenceWorld { var base: URL; var home: URL; var project: URL; var cache: URL; var outside: URL; var also: URL; var temporary: URL; var chats: URL; var plan: FencePlan }
-    private static func fenceWorld(_ base: URL) async throws -> FenceWorld {
+    struct FenceWorld { var base: URL; var home: URL; var project: URL; var cache: URL; var outside: URL; var also: URL; var temporary: URL; var chats: URL; var plan: FencePlan }
+    static func fenceWorld(_ base: URL) async throws -> FenceWorld {
         let home = base.appendingPathComponent("home"), sites = home.appendingPathComponent("Sites"), project = sites.appendingPathComponent("proj")
         let cache = base.appendingPathComponent("cache"), outside = sites.appendingPathComponent("other"), also = sites.appendingPathComponent("also")
         let temporary = base.appendingPathComponent("T")

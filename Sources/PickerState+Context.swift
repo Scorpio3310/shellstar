@@ -65,10 +65,10 @@ extension PickerState {
         guard let conversation = chat.conversation else { return }
         let text = ChatSummary.text(turns: conversation.turns, plan: conversation.plan, files: conversation.chatDiff.map(\.path),
                                     title: chat.title, harness: chat.harness.name)
-        let switches = network.switches(of: chat.id)
+        let switches = network.next(chat.id)
         let model = conversation.model.isEmpty ? chat.model : conversation.model
         let begin = { [self] in
-            let next = openInChat(in: chat.folder, model: model, tool: chat.tool, engine: chat.engine ?? engine, switches: switches)
+            let next = openInChat(in: chat.folder, model: model, tool: chat.tool, engine: chat.engine ?? engine, switches: switches, fence: chat.fenceChoice)
             next.limit = chat.limit
             next.conversation?.draft = text
             started(in: chat.folder)

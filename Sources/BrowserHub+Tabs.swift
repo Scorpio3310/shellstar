@@ -686,13 +686,16 @@ extension BrowserHub {
                 throw Stop(.failed, "The browser has \(Self.mostTabs) tabs, the most it can have. Close one first with \(say.tool(.tabs)) close.")
             }
             let fresh = records(id).isEmpty
+            // A page's name alone is the project's, by the page that is open now, and one that is nowhere makes no tab.
+            var named: URL?
+            if let raw = Self.word(arguments.url) { named = try await projectPage(raw, chat, on: groups[id]?.agentRecord?.page.url) }
             let record = make(id, project: chat.folder, by: .agent)
             if fresh { shown.insert(id) }
             guard let raw = Self.word(arguments.url) else {
                 return Outcome("Opened \(record.name), an empty tab. It is your tab now: open a page in it with \(say.tool(.open)).",
                                step: "Opened a new tab", record: record)
             }
-            guard let url = Self.address(raw) else {
+            guard let url = named ?? Self.address(raw) else {
                 throw Stop(.badRequest, "\(Self.quoted(raw)) is not an address the browser can open. \(record.name) is open, empty, and it is your tab now.")
             }
             let text = try await load(url, in: record, arguments, say,

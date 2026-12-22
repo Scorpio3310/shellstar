@@ -43,6 +43,7 @@ extension Tests {
         try await answersWidth(temp)
         try await answersParts(temp)
         try await answersMeant(temp)
+        try await answersProject(temp)
         try await answersNames(temp)
         try await answersForm(temp)
         try await answersLong(temp)
@@ -262,6 +263,55 @@ extension Tests {
         check(reply.ok && reply.text.contains("Took action \"switch\" as select.") && reply.text.contains("Your tab is t1 now."), "And switch is select: \(reply.text)")
         reply = await bench.send(.tabs, BrowserArguments(tab: "t2", action: "explode"))
         check(!reply.ok && reply.text.contains("action is list, new, select or close"), "Any other action is refused as ever: \(reply.text)")
+    }
+
+    /// A page's name alone is the project's: a path of its server or a file in its folder, and never a site's.
+    static func answersProject(_ temp: URL) async throws {
+        let project = temp.appendingPathComponent("answers-pages"), docs = project.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        for (file, title) in [(project.appendingPathComponent("index.html"), "Front"), (docs.appendingPathComponent("guide.html"), "Guide"),
+                              (temp.appendingPathComponent("beside.html"), "Beside")] {
+            try Data("<!doctype html><title>\(title)</title><h1>\(title)</h1>".utf8).write(to: file)
+        }
+        let bench = try AnswersBench(project)
+        defer { bench.end() }
+        func open(_ url: String) async -> BrowserReply { await bench.send(.open, BrowserArguments(url: url)) }
+        var reply = await open("nowhere.html")
+        check(reply.error == .badRequest && reply.text.contains("There is no file \"nowhere.html\" in the project's folder")
+              && (bench.hub.questions[bench.chat.id] ?? []).isEmpty, "A page's name that is nowhere is said so, and the person is asked about no site: \(reply.text)")
+        reply = await open("../beside.html")
+        check(reply.error == .badRequest, "Nor does a way out of the project's folder open anything: \(reply.text)")
+        reply = await open("index.html")
+        check(reply.ok && reply.text.hasPrefix("Took \"index.html\" as ") && reply.text.contains("Page: Front — file://"), "The project's file opens by its name: \(reply.text)")
+        reply = await open("./docs/guide.html#top")
+        check(reply.ok && reply.text.contains("Page: Guide — file://") && reply.text.contains("guide.html#top"), "And by its way from the folder: \(reply.text)")
+
+        bench.server.put("/", title: "Home", "<h1>Home</h1>")
+        bench.server.put("/about.html", title: "About", "<h1>About</h1>")
+        await bench.open("/")
+        reply = await open("about.html")
+        check(reply.ok && reply.text.contains("Page: About — http://"), "With the server's page open, a page's name is one of the server's: \(reply.text)")
+        reply = await open("index.html")
+        check(reply.ok && reply.text.contains("Page: Front — file://"), "A page the server doesn't have is the project's file: \(reply.text)")
+        bench.server.put("/index.html", title: "Served", "<h1>Served</h1>")
+        await bench.open("/")
+        reply = await open("index.html")
+        check(reply.ok && reply.text.contains("Page: Served — http://"), "One that both have is the server's: \(reply.text)")
+        let tabs = bench.hub.records(bench.chat.id).count
+        await bench.open("/")
+        _ = await open("docs/guide.html")
+        reply = await bench.send(.tabs, BrowserArguments(url: "nowhere.html", action: "new"))
+        check(reply.error == .badRequest && bench.hub.records(bench.chat.id).count == tabs, "A tab for a page that is nowhere isn't made: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(url: "index.html", action: "new"))
+        check(reply.ok && reply.text.contains("Page: Front — file://"), "A new tab takes a page's name too: \(reply.text)")
+
+        let here = URL(string: "http://localhost:5173/a/b"), away = URL(string: "https://example.com/a")
+        func page(_ text: String, _ current: URL?) -> BrowserHub.ProjectPage? { BrowserHub.projectPage(text, project: project.path, on: current) }
+        let addresses = ["example.com/index.html", "localhost/a.html", "localhost:3000/a.html", "http://example.com/index.html", "/tmp/a.html", "~/a.html",
+                         "example.com", "docs.example.com", "README.md", "localhost", ""]
+        check(addresses.allSatisfy { page($0, nil) == nil && page($0, here) == nil }, "What starts with a host, a scheme or a slash stays an address")
+        check(page("devbox/a.html", nil) == nil && page("a b.html?x=1#y", here)?.server?.absoluteString == "http://localhost:5173/a%20b.html?x=1#y"
+              && page("a.html", away) == BrowserHub.ProjectPage(), "A folder that isn't there may be a computer; another site's page has no page of the project's")
     }
 
     /// An element by its name on the page, and never another one than was named.

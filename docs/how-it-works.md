@@ -280,7 +280,7 @@ The MCP server and the command are made from one table in `Sources/BrowserProtoc
 | Tool | Command | What it does |
 | --- | --- | --- |
 | `browser_status` | `status` | Which page the agent's tab shows, or the list of tabs when there are two or more, and whether the agent or the person has the browser |
-| `browser_open` | `open <url>` | Opens a URL, and the reply lists the page. `localhost:5173` without a scheme gets `http://` |
+| `browser_open` | `open <url>` | Opens a URL, and the reply lists the page. `localhost:5173` without a scheme gets `http://`. A page's name alone, `index.html` or `docs/a.html`, is the project's and never a site's: a page of the server on this Mac whose page is open, else, or where that server has none, the file in the project's folder. The reply says which it took |
 | `browser_back`, `browser_forward`, `browser_reload` | `back`, `forward`, `reload` | Moves through the tab's history, loads the page again |
 | `browser_snapshot` | `snapshot [scope] [--all] [--amount n]` | The page's interactive elements, each with a ref. `amount` is the command's alone: MCP's schema leaves it out |
 | `browser_find` | `find [role] [name] [--text words]` | Elements by role and name, or by visible text, label or placeholder. One in a table's row, a list's item or a card comes with the other controls there |

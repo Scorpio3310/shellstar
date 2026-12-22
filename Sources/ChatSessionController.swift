@@ -993,6 +993,15 @@ final class ChatSessionController {
         turnBegan = nil
         hookTrust = nil
         phase = .ended(error: error)
+        // A message sent with Send Now, whose turn was still being stopped, comes back with the queue. It went with a
+        // later turn otherwise, by itself.
+        if let message = jumping { queued.insert(message, at: 0) }
+        jumping = nil
+        // So does the one the harness had not answered, before the rest, where the composer holds nothing.
+        if error != nil, !queued.isEmpty, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty, let message = unanswered {
+            queued.insert(ChatQueuedMessage(text: message.text, attachments: message.attachments), at: 0)
+            unanswered = nil
+        }
         unqueue()
         // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
         if error != nil || unfollowed != nil || !stopping { giveBack() } else { unanswered = nil }

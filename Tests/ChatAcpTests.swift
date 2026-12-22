@@ -367,6 +367,7 @@ extension Tests {
         acpOptions()
         acpTools()
         try acpPrompts()
+        try await acpFiles()                    // ChatFileWordsTests.swift
         try await acpCopilot()
         try await acpQwen()
         try await acpVibe()
@@ -544,7 +545,7 @@ extension Tests {
         let message = ChatUserMessage(text: "Look", attachments: [ChatAttachment(path: picture.path, kind: .image),
                                                                     ChatAttachment(path: "/p/notes.md", kind: .file)])
         let blocks = try AcpEngine.prompt(message, agent: agent)
-        check(blocks.count == 3 && blocks[0]["text"]?.string == "Look" && blocks[1]["type"]?.string == "image"
+        check(blocks.count == 3 && blocks[0]["text"]?.string == "Look\n\n[File: /p/notes.md]" && blocks[1]["type"]?.string == "image"
               && blocks[1]["mimeType"]?.string == "image/png" && blocks[1]["data"]?.string == "iVBORw=="
               && blocks[2]["type"]?.string == "resource_link" && blocks[2]["uri"]?.string == "file:///p/notes.md",
               "acp: a picture and a file")

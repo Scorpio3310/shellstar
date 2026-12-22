@@ -24,7 +24,7 @@ enum ChatInputPart: Equatable, Sendable {
     case text(String)
     /// A picture for the model to see.
     case image(path: String)
-    /// A file for the harness to read itself.
+    /// A file for the harness to read itself. One whose text goes along (`ChatAttachment.words`) is in the words instead.
     case file(path: String)
 }
 
@@ -45,10 +45,12 @@ extension ChatUserMessage {
             case .element: continue
             case .image where attachment.blind: words.append("[Image: \(attachment.path)]")
             case .image: rest.append(.image(path: attachment.path))
+            case .file where attachment.words != nil: continue
             case .file: rest.append(.file(path: attachment.path))
             }
         }
-        let said = words.joined(separator: "\n")
+        let files = attachments.filter { $0.kind == .file && $0.words != nil }.map { ChatFileWords.section($0.path, $0.words) }
+        let said = [words.joined(separator: "\n"), files.joined(separator: "\n")].filter { !$0.isEmpty }.joined(separator: "\n\n")
         return (said.isEmpty ? [] : [.text(said)]) + rest
     }
 }
@@ -93,6 +95,7 @@ extension ChatUserMessage {
     /// there is one for each of them.
     static func restored(_ text: String, pictures: [String] = [], files: [String] = []) -> ChatUserMessage {
         var lines = text.components(separatedBy: "\n"), mentioned: [String] = [], unseen: [String] = []
+        let handed = ChatFileWords.taken(from: &lines)
         if let last = lines.last, let paths = mentions(last) {
             mentioned = paths
             lines.removeLast()
@@ -114,13 +117,15 @@ extension ChatUserMessage {
             return ChatAttachment(path: pictured ? pictures.removeFirst() : "", kind: .element, element: read.element)
         }
         var count = 0
-        func named(_ path: String) -> String? {
+        func title(_ path: String) -> String? {
             count += 1
             return ChatAttachments.anonymous(path) ? "Image \(count)" : nil
         }
-        attachments += pictures.map { ChatAttachment(path: $0, kind: .image, name: named($0)) }
-        attachments += unseen.map { ChatAttachment(path: $0, kind: .image, name: named($0), blind: true) }
-        attachments += (mentioned + files).map { ChatAttachment(path: $0, kind: .file) }
+        attachments += pictures.map { ChatAttachment(path: $0, kind: .image, name: title($0)) }
+        attachments += unseen.map { ChatAttachment(path: $0, kind: .image, name: title($0), blind: true) }
+        // A file may have gone as a link as well.
+        var named: Set<String> = []
+        attachments += (mentioned + handed + files).filter { named.insert($0).inserted }.map { ChatAttachment(path: $0, kind: .file) }
         return ChatUserMessage(text: lines.joined(separator: "\n"), attachments: attachments)
     }
 
@@ -443,10 +448,11 @@ extension ChatSessionController {
 
     /// Whether the pictures go as pictures: the harness takes them (`ChatCapabilities.images`) and the model sees.
     var sight: ChatVision { capabilities.images && !withheld ? vision : .blind }
-    /// Mistral Vibe gives a model pictures only where its settings say the model sees them, which the app says only of a
-    /// model known to (see `EngineRecipes.vibe`): to another it sends "[Image]", and the picture is lost. They go as
-    /// their paths then, and the composer says so.
-    private var withheld: Bool { harness == "vibe" && vision != .sees }
+    /// These give a model pictures only where they are told that it sees them, which the app says only of a model known to
+    /// (`Recipe.plan`): to another Mistral Vibe sends "[Image]", Qwen Code "[image: image/png]", and the picture is lost.
+    /// They go as their paths then, and the composer says so.
+    static let seesWhenTold: Set<String> = ["codex", "copilot", "pi", "opencode", "omp", "qwen", "vibe"]
+    private var withheld: Bool { vision != .sees && Self.seesWhenTold.contains(harness) }
 
     /// What the composer says of pictures that go as their paths, nil while they go as pictures.
     var blindness: String? {

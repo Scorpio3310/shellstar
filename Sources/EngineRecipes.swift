@@ -497,9 +497,9 @@ enum Recipe {
         }
         if readable {
             if let context { settings = setting(settings, ["model", "generationConfig", "contextWindowSize"], context) }
-            // Qwen Code guesses from the model's name whether it sees pictures, as the app's families do. What the engine
-            // says wins.
-            if let vision = profile?.vision, vision.source == .engine, let sees = vision.value {
+            // Qwen Code guesses from the model's name whether it sees pictures, and swaps them for a word where it thinks not.
+            // The composer goes by what the engine says, and then by the app's families: so does this run.
+            if let sees = profile?.vision.value {
                 settings = setting(settings, ["model", "generationConfig", "modalities", "image"], sees)
             }
             // The app says when a newer one is out and updates it when asked, not in the middle of a chat.

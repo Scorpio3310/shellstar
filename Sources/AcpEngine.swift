@@ -322,8 +322,8 @@ actor AcpEngine: ChatEngine {
         let asked = AcpHarness.modeName(wanted.map(ChatPermission.init(rawValue:)) ?? chosen, in: modes, harness: harness)
         let running = mode.map(ChatPermission.init(rawValue:))
         // A mode the app can't place is taken as the least far: only one that goes no further than a plan is in its place.
-        let most = AcpHarness.reach(chosen, in: modes) ?? 0
-        if let running, let reach = AcpHarness.reach(running, in: modes), reach <= most {
+        let most = AcpHarness.reach(chosen, in: modes, harness: harness) ?? 0
+        if let running, let reach = AcpHarness.reach(running, in: modes, harness: harness), reach <= most {
             let stays = AcpHarness.modeName(running, in: modes, harness: harness)
             let text = why.map { "\(name) couldn’t be put in \(asked) (\($0.trimmingCharacters(in: CharacterSet(charactersIn: "."))))" }
                 ?? "\(name) has no mode like \(asked)"
@@ -331,6 +331,12 @@ actor AcpEngine: ChatEngine {
         }
         // In Never Ask whatever mode the agent is in asks as much.
         if most == AcpHarness.reaches.count - 1 { return nil }
+        // An agent whose modes have other names now goes to the strictest that fits of those the app knows.
+        let strange = modes.filter { AcpHarness.reach($0.permission, in: modes, harness: harness) == nil }.map(\.name)
+        if wanted == nil, !strange.isEmpty, let kept = AcpHarness.fallback(chosen, in: modes, harness: harness),
+           (try? await setMode(kept.id, saying: false)) != nil {
+            return ChatNote(level: .warning, text: AcpHarness.modeUnknown(harness, strange, stays: kept.name))
+        }
         throw ChatEngineError.setup(AcpHarness.modeRefused(harness, chosen: asked, running: running.map {
             AcpHarness.modeName($0, in: modes, harness: harness)
         }, why: why))
@@ -548,7 +554,8 @@ actor AcpEngine: ChatEngine {
     /// The model the agent says it runs, by the engine's id for it: nil for one of another engine's, and where it says none.
     private var running: String? {
         guard onEngine, let said else { return nil }
-        return AcpHarness.engineModel(said.value, name: said.name, harness: harness, current: said.value).map { aliases[$0] ?? $0 }
+        let listed = (offer.models.isEmpty ? offer.option("model")?.choices ?? [] : offer.models).map(\.value)
+        return AcpHarness.engineModel(said.value, name: said.name, harness: harness, current: said.value, listed: listed).map { aliases[$0] ?? $0 }
     }
     private func runs(_ model: String) -> Bool { running.map { same($0, model) } ?? false }
     /// The model the agent says it runs, for the person: another engine's with its provider.
@@ -578,9 +585,9 @@ actor AcpEngine: ChatEngine {
         effort = effortOption?.current ?? effort
         let harness = harness, agent = agent
         let modes = modeChoices.map { AcpHarness.mode($0.value, name: $0.name, description: $0.description, harness: harness) }
-        let current = model
+        let current = model, listed = modelChoices.map(\.value)
         let models = modelChoices.compactMap { choice -> ChatModelOption? in
-            guard let local = AcpHarness.engineModel(choice.value, name: choice.name, harness: harness, current: current) else { return nil }
+            guard let local = AcpHarness.engineModel(choice.value, name: choice.name, harness: harness, current: current, listed: listed) else { return nil }
             return ChatModelOption(id: choice.value, name: choice.name, description: choice.description, engineModel: local)
         }
         let efforts = (effortOption?.choices.map(\.value) ?? []).count > 1 ? effortOption?.choices.map(\.value) ?? [] : []
@@ -831,6 +838,10 @@ actor AcpEngine: ChatEngine {
             guard let id = update["currentModeId"]?.string ?? update["modeId"]?.string, id != mode else { return }
             mode = id
             emit(.session(id: nil, model: nil, permission: ChatPermission(rawValue: id)))
+            if introduced, !loading, AcpHarness.reach(ChatPermission(rawValue: id), in: modes, harness: harness) == nil {
+                let name = AcpHarness.modeName(ChatPermission(rawValue: id), in: modes, harness: harness)
+                emit(.notice(id: nil, ChatNote(level: .warning, text: AcpHarness.modeStrayed(harness, name))))
+            }
         case "config_option_update":
             let before = (mode, model, effort)
             take(offer: Acp.Offer(update), merge: true)

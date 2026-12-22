@@ -67,6 +67,13 @@ extension Tests {
         let waiting = later([ahead[0], task("Move the prices to integer cents, and run the tests.")])
         try draw("task-that-waits", width: 460, page(LaterTaskCard(later: waiting, id: waiting.list.tasks[1].id)))
 
+        // The Send button with the list in its menu looks as the one without: the first is in a chat that has begun.
+        try draw("send-button", width: 300, page(HStack(spacing: 24) {
+            ChatSendButton(sending: .send, name: "Claude Code") {}
+            ChatSendButton(sending: .send, name: "Claude Code", later: {}) {}
+            ChatSendButton(sending: nil, name: "Claude Code", later: {}) {}
+        }))
+
         // Those that no picture was approved for.
         var running = after.prefix(2) + [ahead[2], ahead[3]]
         running[2].state = .running(since: evening)

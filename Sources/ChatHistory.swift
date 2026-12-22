@@ -382,7 +382,17 @@ enum ClaudeHistory {
                 }
                 return
             case "AskUserQuestion":
-                events.append(.questionResolved(id: id, result.isError ? .cancelled : .answered(Self.answers(call.input, made))))
+                let answers = Self.answers(call.input, made)
+                guard !result.isError, let reply = made?["response"]?.string, !reply.isEmpty else {
+                    events.append(.questionResolved(id: id, result.isError ? .cancelled : .answered(answers)))
+                    return
+                }
+                // A reply of the person's own, without what the app wrote before it of the choices they had ticked. One with
+                // files is a message, which has its own record.
+                let asked = (call.input["questions"]?.array ?? []).map { $0["question"]?.string ?? "" }
+                let words = ChatAnswers.own(reply, with: ChatAnswers.chosen(asked, answers))
+                events.append(.questionResolved(id: id, .said(with: answers)))
+                if words != ClaudeStreamPermission.beside { events.append(.user(id: "answer:" + id, ChatUserMessage(text: words, answer: true))) }
                 return
             default:
                 break

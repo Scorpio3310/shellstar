@@ -99,6 +99,19 @@ extension ClaudeStreamPermission {
         if !notes.isEmpty { input["annotations"] = .object(notes) }
         return .allow(input: .object(input), remember: [])
     }
+
+    /// Answers AskUserQuestion with a reply of the person's own in place of its choices: `response`, which the model reads
+    /// as "The user responded: …". It reads nothing of `answers` then (2.1.354), so what they had ticked is written before
+    /// their words, and stands in `answers` for Claude Code's records.
+    func reply(_ words: String, with ticked: [[String]]) -> ClaudeStreamPermissionAnswer {
+        var input = input.object ?? [:]
+        let chosen = ChatAnswers.chosen(questions.map(\.question), ticked)
+        input["answers"] = .object(Dictionary(chosen.map { ($0.question, .string($0.answer)) }, uniquingKeysWith: { first, _ in first }))
+        input["response"] = .string(ChatAnswers.said(words, with: chosen))
+        return .allow(input: .object(input), remember: [])
+    }
+    /// The reply of a message with files, which goes into the turn beside the answer.
+    static let beside = "My answer is in the message that comes with this."
 }
 
 /// One line the app writes to Claude Code.

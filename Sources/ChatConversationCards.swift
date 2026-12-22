@@ -653,7 +653,7 @@ struct ChatApprovalCard: View {
         // Only the first card that waits takes the keys, and Esc is find's while its bar is up. What the composer holds
         // is the note that Deny sends.
         let keys = conversation.transcript.pendingApproval?.id == id
-        let note = conversation.answering?.id == id ? conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let note = conversation.answering?.id == id ? conversation.note : ""
         return ChatAskingCard(symbol: "bell.fill", title: ChatApprovalWords.headline(approval), byline: conversation.asker(of: id),
                               since: conversation.meter.clock.asked[id]) {
             if let change {
@@ -1014,7 +1014,7 @@ struct ChatPlanCard: View {
 
     private var card: some View {
         // What the composer holds is what to change, while this is the card it answers.
-        let words = conversation.answering?.id == id ? conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let words = conversation.answering?.id == id ? conversation.note : ""
         // Only the first card that waits takes the keys, and Esc is find's while its bar is up.
         let keys = conversation.transcript.pendingApproval?.id == id
         // The mode Start goes on in, until the person picks another.
@@ -1185,6 +1185,7 @@ struct ChatQuestionCard: View {
     var body: some View {
         if question.pending { card } else {
             ChatStepLine(symbol: "questionmark.bubble", opens: false) { Text(ChatAnswers.resolved(question)).lineLimit(2) }
+                .help(question.parts.map(\.text).joined(separator: "\n"))
                 .accessibilityElement(children: .combine)
         }
     }

@@ -535,7 +535,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
 
         /// What the buttons take, the gaps with them: Add Files and what stands between; Stop, the longest word and Send.
         /// The longest, whatever stands there now: the mode does not lose its name with the first key that is typed.
-        static let adding: CGFloat = 38, ending: CGFloat = 152
+        static let adding: CGFloat = 38, ending: CGFloat = 153
         /// The least the model's name is cut to before something else gives way.
         static let name: CGFloat = 150, cut: CGFloat = 110
 
@@ -567,7 +567,8 @@ struct ChatComposerFoot: View, @MainActor Equatable {
                 // the turn they are for.
                 if running { ChatStopButton(quiet: sending != nil) { chat.interrupt() } }
                 if sending != nil || !running {
-                    ChatSendButton(sending: sending, name: chat.harness.name, short: room == .least, later: later ? runLater : nil, action: send)
+                    ChatSendButton(sending: sending, name: chat.harness.name, short: room == .least, later: later ? runLater : nil,
+                                   queue: sending?.answers == true ? { conversation.queue() } : nil, action: send)
                 }
             }
             .layoutPriority(1)
@@ -616,12 +617,19 @@ struct ChatSendButton: View {
     var short = false
     /// Puts the message on the list Run Later. Nil where that is not offered: in a chat that has begun.
     var later: (() -> Void)?
+    /// Keeps the message for the turn's end, where a click would answer a card with it. Nil elsewhere.
+    var queue: (() -> Void)?
     let action: () -> Void
     @State private var over = false
 
     var body: some View {
         Group {
-            if let later, sending != nil {
+            if let queue, let word = sending?.word {
+                // A click answers. Held, or with the other button, it can wait for the turn's end instead.
+                Menu { Self.choices(word, answer: action, queue: queue) } label: { face } primaryAction: { action() }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .contextMenu { Self.choices(word, answer: action, queue: queue) }
+            } else if let later, sending != nil {
                 // A click sends. Held, or with the other button, it has the list too.
                 Menu { Self.choices(send: action, later: later) } label: { face } primaryAction: { action() }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
@@ -632,9 +640,15 @@ struct ChatSendButton: View {
         }
         .onHover { over = $0 }
         .disabled(sending == nil)
-        .help((sending ?? .send).help(name) + (later == nil || sending == nil ? "" : ". Hold it for Run Later (⌥⌘Return)"))
+        .help((sending ?? .send).help(name) + (queue != nil ? ". Hold it to queue the message instead" : later == nil || sending == nil ? "" : ". Hold it for Run Later (⌥⌘Return)"))
         .accessibilityLabel(sending?.word ?? "Send")
-        .accessibilityActions { if let later, sending != nil { Button("Run Later", action: later) } }
+        .accessibilityActions {
+            if let queue { Button("Queue", action: queue) } else if let later, sending != nil { Button("Run Later", action: later) }
+        }
+    }
+    @ViewBuilder static func choices(_ word: String, answer: @escaping () -> Void, queue: @escaping () -> Void) -> some View {
+        Button(word, action: answer)
+        MenuButton(title: "Queue", note: "Goes once the turn has ended", action: queue)
     }
     @ViewBuilder static func choices(send: @escaping () -> Void, later: @escaping () -> Void) -> some View {
         Button("Send", action: send)

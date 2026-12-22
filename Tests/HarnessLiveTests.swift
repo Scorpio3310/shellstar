@@ -488,6 +488,10 @@ extension Tests {
             await liveQuit(run)
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "words" {
+            try await liveWords(run)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "speed" {
             await liveSpeed(run)
             try run.finish(shape: nil, compared: false)
@@ -695,6 +699,80 @@ extension Tests {
             if served { run.say("beside a server \(round)", serves() && calls().first?.status == .runsOn, "its line: \(words(calls().first))") }
             await run.end(chat)
         }
+    }
+
+    /// A question of the harness's answered with a message from the composer: with Return and a choice ticked, with a queued
+    /// message's Send Now, and with a picture. The model has it in the request right after the question, in the same turn, and
+    /// it is there when the chat is read again. Then the same of an approval.
+    @MainActor private static func liveWords(_ run: LiveRun) async throws {
+        let chat = run.chat(), harness = run.harness, two = harness == "qwen" ? "[ask]" : "[ask two]"
+        let picture = run.project + "/shot.png"
+        try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")?.write(to: URL(fileURLWithPath: picture))
+        func lines(_ turn: ChatTurn?) -> [String] {
+            (turn?.items ?? []).compactMap { item in
+                switch item.content {
+                case .question(let question): ChatAnswers.resolved(question)
+                case .user(let message): message.text
+                default: nil
+                }
+            }
+        }
+        /// Sends a prompt that has the harness ask, answers it, and says how many requests came after and what of `words` was in the first.
+        func ask(_ name: String, _ words: [String], _ answer: () async throws -> Void) async {
+            let turns = chat.turns.count
+            let sending = Task { try? await chat.send(two + " " + name) }
+            guard await run.until(.seconds(60), { chat.pendingQuestion != nil }) else { return run.say(name, false, "no question, " + run.last(chat)) }
+            _ = await sending.value
+            let before = run.asked
+            var failed: String?
+            do { try await answer() } catch { failed = "\(error)" }
+            func over() -> Bool { chat.turns.last?.stop != nil && !chat.busy && chat.pendingQuestion == nil && chat.turns.count > turns }
+            // Where the question is taken back, the message goes as a turn of its own.
+            let ended = await run.until(.seconds(60)) { over() && words.allSatisfy(run.asked(after: before).contains) && over() }
+            let told = run.asked(after: before), missing = words.filter { !told.contains($0) }
+            // Codex's first turn has another before it, of what it warns of as it starts.
+            let begun = chat.turns.dropFirst(turns).count { $0.items.contains { if case .user = $0.content { true } else { false } } }, kept = begun == (harness == "qwen" && name == "picture" ? 2 : 1)
+            run.say(name, failed == nil && ended && missing.isEmpty && kept && chat.queued.isEmpty && chat.draft.isEmpty && chat.attachments.isEmpty,
+                    "turns \(begun), \(run.asked - before) requests, missing \(missing), \(failed ?? "no error"), shows \(lines(chat.turns.last))")
+        }
+        await ask("return", ["Make it pale", "Violet"]) {
+            var form = ChatAnswers(chat.pendingQuestion!.question)
+            form.choose(0, "Violet")
+            chat.forms[chat.pendingQuestion!.id] = form
+            chat.draft = "Make it pale, and no more for now."
+            try await chat.enter()
+        }
+        await ask("send now", ["Neither of these"]) {
+            chat.draft = "Neither of these, green."
+            chat.queue()
+            try await chat.sendNow(chat.queued[0].id)
+        }
+        await ask("picture", ["As in this picture"] + (harness == "qwen" ? [] : ["image"])) {
+            chat.draft = "As in this picture."
+            chat.attachments = [ChatAttachment(path: picture, kind: .image)]
+            try await chat.enter()
+        }
+        // An approval, with a queued message.
+        let before = run.asked, waits = Task { try? await chat.send("[\(harness == "claude" ? "bash" : "cmd") echo no > no.txt] Do it") }
+        if await run.until(.seconds(60), { chat.pendingApproval != nil }) {
+            _ = await waits.value
+            chat.draft = "Write it into yes.txt instead."
+            chat.queue()
+            try await chat.sendNow(chat.queued[0].id)
+            // A harness that hears no words with a refusal has them once its turn has ended.
+            let told = await run.until(.seconds(60)) { chat.queued.isEmpty && run.asked(after: before).contains("Write it into yes.txt instead.") }
+            _ = await run.until(.seconds(60)) { chat.turns.last?.stop != nil && !chat.busy }
+            run.say("deny with a queued message", told && run.file("no.txt") == nil, run.last(chat))
+        } else { run.say("deny with a queued message", false, "nothing was asked, " + run.last(chat)) }
+        let session = chat.session, live = chat.turns.flatMap { lines($0) }
+        await run.end(chat)
+        guard harness == "claude" || harness == "codex" else { return }
+        let read = session.flatMap { ChatHistory.read(harness: harness, folder: run.project, session: $0, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root,
+                                                      codex: run.codexHome ?? CodexStore.root, pictures: nil) }
+        let again = (read?.turns ?? []).flatMap { lines($0) }
+        // Codex's records have the messages, and nothing of its questions.
+        let words = live.filter { harness == "claude" || !$0.hasPrefix("Answered") }
+        run.say("read again", !words.isEmpty && words.allSatisfy { word in again.contains { $0.hasPrefix(word) } }, "live \(live), read \(again)")
     }
 
     /// The app quits while a chat asks whether a command may run. Read from the harness's records, as after the next start, the

@@ -453,6 +453,26 @@ actor AcpEngine: ChatEngine {
         emit(.questionResolved(id: question, said.isEmpty ? .cancelled : .answered(answers)))
     }
 
+    /// Qwen Code takes words only as the answer of one of its questions, by its number, and leaves out any other: the
+    /// person's go with the first that has no answer. Files have no place there.
+    func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool {
+        guard let asked = questions[question] else { throw ChatEngineError.unknown(question) }
+        guard message.attachments.isEmpty, asked.parts > 0 else { return false }
+        var said: [String: AcpJSON] = [:]
+        let place = (0 ..< asked.parts).first { !ticked.indices.contains($0) || ticked[$0].isEmpty } ?? asked.parts - 1
+        for index in 0 ..< asked.parts {
+            let words = (ticked.indices.contains(index) ? ticked[index] : []) + (index == place ? [message.text] : [])
+            if !words.isEmpty { said[String(index)] = .string(words.joined(separator: ", ")) }
+        }
+        let answer = AcpJSON.object(["outcome": .object(["outcome": .string("selected"), "optionId": .string("proceed_once")]), "answers": .object(said)])
+        guard write(Acp.result(asked.request, answer)) else { throw ChatEngineError.notRunning }
+        questions[question] = nil
+        heardAt = .now
+        emit(.questionResolved(id: question, .said(with: ticked)))
+        emit(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true)))
+        return true
+    }
+
     /// One of the agent's models on the chat's engine, by the engine's id for it. A model the agent does not offer,
     /// as one its recipe was not started with, starts the program again on it, going on with the same session.
     func setModel(_ next: String) async throws {

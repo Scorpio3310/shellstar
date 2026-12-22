@@ -706,11 +706,15 @@ struct ChatModelMenu: View {
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
             Section((chat.engine ?? state.engine).name) {
+                // Until the chat's engine has said what it has, the chat's own model alone, which stays as it is.
+                if let words = Self.unlisted(state, chat, models) {
+                    if !current.isEmpty { Toggle(current, isOn: .constant(true)) }
+                    Text(words).foregroundStyle(.secondary)
+                }
                 ForEach(models) { model in
                     item(model, chosen: model.id == current)
                 }
             }
-            if models.isEmpty { Text(Self.none(state, chat)).foregroundStyle(.secondary) }
             // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
             // that one click chooses.
             if conversation.capabilities.effort, !conversation.efforts.isEmpty { efforts }
@@ -723,6 +727,7 @@ struct ChatModelMenu: View {
         .help(fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
         .accessibilityLabel("Model")
         .accessibilityValue(said)
+        .task(id: state.listing(chat)) { await state.keepList(for: chat) }
     }
 
     /// The badges beside the name, only what tells: a model that can't see pictures. Its window too where the status bar
@@ -742,7 +747,7 @@ struct ChatModelMenu: View {
     /// A model in the menu. A menu item draws symbols in its title, not under it: the badges go after the name, the
     /// window with the rest of what is said of the model.
     private func item(_ model: Model, chosen: Bool) -> some View {
-        let badges: [ModelProfile.Badge] = ModelProfile.of(model.id, in: state.catalog).badges
+        let badges: [ModelProfile.Badge] = ModelProfile.of(model.id, in: state.catalog(of: chat)).badges
         let title: Text = ChatModelBadges.title(model.id, badges)
         let note: String = Self.note(model, conversation)
         return Toggle(isOn: Binding(get: { chosen }, set: { if $0 { choose(model.id) } })) {
@@ -751,20 +756,21 @@ struct ChatModelMenu: View {
         }
     }
 
-    /// The engine's models the chat can have. With Block Internet on, only this Mac's: the engine, which no block of the
-    /// chat's holds back, would send a cloud model's prompts out, and a change here needs no new start that could refuse it.
-    /// None while the window lists another engine's than the chat runs on.
-    static func models(_ state: PickerState, _ chat: OpenChat) -> [Model] {
-        guard listed(state, chat) else { return [] }
-        let fenced = state.network.switches(of: chat.id).blocked
-        return state.catalog.models.filter { !$0.blocked && !($0.cloud && fenced) }
+    /// What stands for the models where there are none to choose from: that the chat's engine is being asked for them, what
+    /// is wrong with it, in the status bar's words, or that it lists none. Nil with models.
+    static func unlisted(_ state: PickerState, _ chat: OpenChat, _ models: [Model]) -> String? {
+        guard models.isEmpty else { return nil }
+        let name = (chat.engine ?? state.engine).name, facts = ChatHeader.Facts(state, of: chat)
+        if [.ready, .empty].contains(state.catalog(of: chat).state) { return "\(name) lists no models" }
+        return facts.engine == .trouble ? facts.words : "Asking \(name) for its models…"
     }
 
-    private static func listed(_ state: PickerState, _ chat: OpenChat) -> Bool { (chat.engine ?? state.engine).identity == state.engine.identity }
-    /// What stands for the models when there are none.
-    static func none(_ state: PickerState, _ chat: OpenChat) -> String {
-        let name = (chat.engine ?? state.engine).name
-        return listed(state, chat) ? "\(name) lists no models" : "Choose \(name) as the project’s engine to see its models"
+    /// The models of the chat's engine that it can have, and never another engine's, also not while the chat's has not
+    /// answered yet (`PickerState.catalog(of:)`). With Block Internet on, only this Mac's: the engine, which no block of the
+    /// chat's holds back, would send a cloud model's prompts out, and a change here needs no new start that could refuse it.
+    static func models(_ state: PickerState, _ chat: OpenChat) -> [Model] {
+        let fenced = state.network.switches(of: chat.id).blocked
+        return state.catalog(of: chat).models.filter { !$0.blocked && !($0.cloud && fenced) }
     }
 
     /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where

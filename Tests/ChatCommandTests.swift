@@ -623,7 +623,7 @@ extension Tests {
         let elsewhere = OpenChat.still(folder: folder, model: large, tool: "goose", mode: .new, phase: .running, activity: .idle,
                                        engine: FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .offline) }))
         check(ready.models.map(\.engineModel) == [large] && choices == [large, "minimax-m3:cloud"] && ChatModelMenu.models(state, elsewhere).isEmpty
-              && ChatModelMenu.none(state, elsewhere).hasPrefix("Choose ") && ChatModelMenu.none(state, goose).hasSuffix("lists no models"),
+              && ChatModelMenu.unlisted(state, elsewhere, [])?.hasPrefix("Asking ") == true && ChatModelMenu.unlisted(state, goose, [])?.hasSuffix("lists no models") == true,
               "The model menu has the engine's models, not only the one the harness was started with, and none of another engine's: \(choices)")
         state.catalog = Catalog(state: .timeout)
 

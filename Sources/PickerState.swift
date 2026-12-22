@@ -394,8 +394,9 @@ final class PickerState {
     var openBenchmarkPreset: (BenchPreset) -> Void = { _ in }
     /// Opens the Network History window, for one chat or for every chat. The app sets it.
     var openNetworkHistory: (NetworkHistoryChat?) -> Void = { _ in }
-    /// Opens Check Setup for a project and harness, or for the selected project. The app sets it.
-    var openCheckSetup: (_ path: String?, _ tool: String?) -> Void = { _, _ in }
+    /// Opens Check Setup for a project and harness, or for the selected project, and for a chat that runs on another engine
+    /// than its project's with that one. The app sets it.
+    var openCheckSetup: (_ path: String?, _ tool: String?, _ chat: CheckedChat?) -> Void = { _, _, _ in }
     /// The last finished benchmark in one line, for Settings. Empty before the first.
     private(set) var benchmarkVerdict = ""
     /// What the benchmark's run folders take on the disk, once measured.
@@ -705,12 +706,57 @@ final class PickerState {
     func otherEngine(of chat: OpenChat) -> (any Engine)? { chat.engine.flatMap { $0.identity == engine.identity ? nil : $0 } }
     /// Whether an engine's own program is on this Mac.
     func present(_ target: any Engine) -> Bool { services.present(target) }
+    /// Whether the engine a chat runs on is being started.
+    func starting(for chat: OpenChat) -> Bool { otherEngine(of: chat).map { startingElsewhere.contains($0.identity) } ?? starting }
     /// Asks an engine other than the window's how it is, now rather than with the watch's next round.
     private func ask(_ target: any Engine) async -> Catalog.State {
         let state = await services.health(target)
-        // One that no running chat is on any more is not followed.
-        if watchedEngines.contains(where: { $0.identity == target.identity }) { watch.find(state, of: target.identity) }
+        watch.find(state, of: target.identity)
         return state
+    }
+    /// What engines other than the window's last answered when they were asked for their models, for the chats that run on
+    /// them, by the engine's identity.
+    private(set) var lists: [String: Catalog] = [:]
+    /// The models of the engine a chat runs on, as the chat's harness sees them. The window's list is its own engine's and
+    /// says nothing of another's: until that one has answered, this lists nothing and is still `.checking`.
+    func catalog(of chat: OpenChat) -> Catalog {
+        guard let other = otherEngine(of: chat) else { return catalog }
+        return lists[other.identity]?.adapted(to: chat.tool) ?? Catalog(state: .checking, engine: other.name)
+    }
+    /// Asks the engine of a chat on another one than the window's for its models.
+    func list(for chat: OpenChat) async {
+        guard let other = otherEngine(of: chat) else { return }
+        let id = other.identity, answer = await fetch(other, chat.tool)
+        let found = enginesFound[id], says = answer.state == .empty ? .ready : answer.state
+        // A server busy with a long prompt answers late: what it listed before still stands, as in the window.
+        if answer.state != .timeout || lists[id]?.models.isEmpty ?? true { lists[id] = answer }
+        noteHosts(answer, of: id)
+        // How the engine is, the watch says between two answers: a list says it where that is not known, or has changed.
+        if found == nil || says == .offline || Catalog.answered(says) && !Catalog.answered(found ?? says) { watch.find(says, of: id) }
+    }
+    /// What the list of a chat's engine is asked again for: another engine, and one that answers again, or no more. Nil for
+    /// a chat on the window's, whose list the window keeps.
+    func listing(_ chat: OpenChat) -> String? {
+        otherEngine(of: chat).map { $0.identity + " " + (enginesFound[$0.identity].map { Catalog.answered($0) ? "answers" : "silent" } ?? "") }
+    }
+    /// Keeps the list of a chat's engine while its composer shows, as often as the watch asks after the engine.
+    func keepList(for chat: OpenChat) async {
+        while !Task.isCancelled, otherEngine(of: chat) != nil {
+            if attended { await list(for: chat) }
+            try? await Task.sleep(for: .seconds(ChatWatch.every))
+        }
+    }
+    /// Reload under a chat: the engine the chat runs on.
+    func reload(of chat: OpenChat) {
+        if otherEngine(of: chat) == nil { perform(.reload) } else { Task { await list(for: chat) } }
+    }
+    /// Check Setup under a chat: its project and harness, with the engine and the model the chat runs on where its project
+    /// is set to another engine.
+    func checkSetup(of chat: OpenChat) { openCheckSetup(chat.folder, chat.tool, checked(chat)) }
+    func checked(_ chat: OpenChat) -> CheckedChat? {
+        guard let runs = chat.engine, runs.identity != engine(for: chat.folder).identity else { return nil }
+        let model = chat.conversation?.model ?? ""
+        return CheckedChat(engine: runs, model: model.isEmpty ? chat.model : model)
     }
     /// A chat's turn stopped because its engine did not answer: the engine is asked at once, and not only with the next
     /// round. One that has stopped is offered for starting in the chat's own notification, which has said it already.
@@ -1248,6 +1294,10 @@ final class PickerState {
         await retrieval?.task.value
         await refresh()
     }
+    /// Which of an engine's models run elsewhere, and where, for the network's rules.
+    private func noteHosts(_ list: Catalog, of engine: String) {
+        if list.state == .ready { modelHosts[engine] = Dictionary(list.models.map { ($0.id, $0.remote ?? "") }) { first, _ in first } }
+    }
     func apply(_ result: Catalog) {
         // A timeout says the server is there and busy, so what it last reported still stands.
         if result.state == .timeout && [.ready, .loading].contains(catalog.state) {
@@ -1264,7 +1314,7 @@ final class PickerState {
         }
         // The answer may be for the harness of a project that was selected when it was asked for.
         catalog = result.adapted(to: tool)
-        if result.state == .ready { modelHosts[engine.identity] = Dictionary(result.models.map { ($0.id, $0.remote ?? "") }) { first, _ in first } }
+        noteHosts(result, of: engine.identity)
         for model in result.models where model.loading {
             loadStarts[model.id] = model.since ?? loadStarts[model.id] ?? Date()
         }
@@ -3103,8 +3153,9 @@ final class PickerState {
         return names.reduce(into: [String]()) { if !$1.isEmpty && !$0.contains($1) { $0.append($1) } }
     }
     /// The loaded models a chat does not run on, in oMLX's order: what Unload Other Models offers to unload.
+    /// None for a chat on another engine: the window unloads its own engine's, which gives that one no memory back.
     func others(of chat: OpenChat) -> [String] {
-        guard loadable else { return [] }
+        guard loadable, otherEngine(of: chat) == nil else { return [] }
         let own = Set(own(chat))
         return catalog.models.filter { $0.loaded && !own.contains($0.id) }.map(\.id)
     }

@@ -14,6 +14,17 @@ final class Shared<Value: Sendable>: Sendable {
     func update(_ change: (inout Value) -> Void) { value.withLock { change(&$0) } }
 }
 
+/// A record of settings that is in memory alone, for a check that hands one in: `LooseDefaults(suiteName: nil)`. A suite of
+/// a name of its own leaves an empty file in ~/Library/Preferences at every run, also once its domain is removed.
+final class LooseDefaults: UserDefaults, @unchecked Sendable {
+    private var values: [String: Any] = [:]
+    override func object(forKey name: String) -> Any? { values[name] }
+    override func dictionary(forKey name: String) -> [String: Any]? { values[name] as? [String: Any] }
+    override func string(forKey name: String) -> String? { values[name] as? String }
+    override func set(_ value: Any?, forKey name: String) { values[name] = value }
+    override func removeObject(forKey name: String) { values[name] = nil }
+}
+
 /// A stand-in for oMLX on a loopback port of its own. It records what it is asked and answers from a script.
 final class StubServer: Sendable {
     let asked = Mutex<[String]>([])
@@ -6740,7 +6751,7 @@ extension Tests {
         check(await until(.seconds(20)) { acted.over } && acted.phase == .ended(129) && deaf.count >= 2 && !deaf.contains(where: ProcessTree.alive),
               "A hang-up ends the script, and the script ends the tool that hangs")
         let secondsGiven = ((try? String(contentsOf: waits, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Double($0) }.reduce(0, +)
-        check(secondsGiven > 1.4 && secondsGiven < 2 && ContinuousClock().now - hangup > .seconds(0.9) && !fm.fileExists(atPath: openings.path),
+        check(secondsGiven > 1.4 && secondsGiven < 2 && ContinuousClock().now - hangup > .seconds(1.4) && !fm.fileExists(atPath: openings.path),
               "The script gives the tool its second and a half, for both of the app's signals, and then kills it, sooner than the app would have. Nothing was opened")
         _ = try pretend(.new, in: acted)
         check(await until { screen(acted).contains("╰") }, "The chat starts after that as well")

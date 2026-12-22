@@ -43,9 +43,7 @@ extension Tests {
         try "{}".write(to: person.appendingPathComponent("opencode.json"), atomically: true, encoding: .utf8)
         let none = base.appendingPathComponent("nobody")
         let homes = ChatFolderTrust.Homes(claude: none.appendingPathComponent("c"), codex: none, copilot: none, qwen: none, person: person.path)
-        let suite = "shellstar-checks-security-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "A record of the check's own") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return check(false, "A record of the check's own") }
         let record = ChatFolderTrust.Record(defaults: defaults)
         func needed(_ folder: URL, _ harness: String = "opencode") -> ChatFolderTrust? {
             ChatFolderTrust.needed(harness: harness, folder: folder.path, homes: homes, record: record)

@@ -346,7 +346,7 @@ final class ChatUndo {
 
     /// What the turn changed in one of its files, for a file whose change the harness did not say.
     func difference(_ path: UndoPath, in id: String) async -> DiffModel? {
-        guard let turn = turns[id], case .success(let text) = await store.difference(turn.id, path) else { return nil }
+        guard let turn = turns[id] ?? without[id], case .success(let text) = await store.difference(turn.id, path) else { return nil }
         return DiffModel.parse(text, path: turn.shown(path)).first
     }
 

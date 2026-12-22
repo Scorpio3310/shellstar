@@ -157,6 +157,26 @@ extension Tests {
         check(!undo.carded.contains(third), "A turn that only read has nothing to say")
         full.withLock { $0 = false }
 
+        // The message goes before the picture is there, and the harness is quicker still.
+        var short = UndoLimits()
+        short.message = .milliseconds(200)
+        let quick = UndoKeeper(base.appendingPathComponent("Quick"), limits: short, tools: tools), hasty = FakeChatEngine()
+        let other = ChatSessionController(harness: "claude", folder: project, model: "m", session: nil, copies: quick) { _ in hasty }
+        await quick.store(project).warm()
+        slow.withLock { $0 = true }
+        try await other.send("Four")
+        _ = await until { other.busy }
+        await hasty.say(.toolStarted(id: "4", name: "Bash", kind: .execute, title: "make"), .toolFinished(id: "4", output: "", failed: false))
+        try write("4\n")
+        slow.withLock { $0 = false }
+        await hasty.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { !other.busy }
+        let fourth = other.turns.last?.id ?? "", late = await other.undo.result(of: fourth), shown = other.undo.card(fourth, files: [], busy: false)
+        check(late == .failure(.late) && shown.heading == "1 file changed" && shown.undo == .none && shown.foot == "Can’t be undone: its files changed before they could be copied. By a command it ran, or by you meanwhile.",
+              "A turn that was quicker than its picture says so: \(shown.heading), \(shown.foot ?? "nothing")")
+        let opened = await other.undo.difference(UndoPath("a.txt"), in: fourth)
+        check(opened?.added == 1 && opened?.removed == 1, "And its card opens to what changed")
+
         let again = ChatSessionController(harness: "claude", folder: project, model: "m", session: chat.session, copies: UndoKeeper(keeper.base, limits: limits, tools: UndoFuzz.tools(base))) { _ in FakeChatEngine() }
         again.load(ChatHistory(turns: chat.turns))
         check(await until { again.undo.carded == [first, second] } && again.undo.without[second]?.missing == .space, "The next start says the same")

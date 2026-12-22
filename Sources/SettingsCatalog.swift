@@ -197,7 +197,7 @@ enum SettingsCatalog {
                     keywords: ["typeface", "monospaced", "fixed-width", "Menlo"]),
         SettingText(id: "font-size", pane: .terminal, section: "Text", title: "Text Size",
                     detail: "Every chat's text size. ⌘+ and ⌘− change it too.",
-                    help: "The size of the text in every chat's terminal, from \(TerminalFont.sizes.lowerBound) to \(TerminalFont.sizes.upperBound) points. View › Bigger, Smaller and Default Text Size change it too.",
+                    help: "The size of the text in every chat, in its terminal and in the Chat view. The terminal's goes from \(TerminalFont.sizes.lowerBound) to \(TerminalFont.sizes.upperBound) points. View › Bigger, Smaller and Default Text Size change it too.",
                     keywords: ["bigger", "smaller", "zoom", "points", "font size"]),
 
         SettingText(id: "harness", pane: .harnesses, section: "New Projects", title: "Default Harness",

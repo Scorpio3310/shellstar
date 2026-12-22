@@ -94,7 +94,7 @@ struct ChatComposer: View {
                 // As large as the bubble it becomes.
                 .font(.system(size: type.words))
                 // The lines as far apart as the conversation's.
-                .lineSpacing(ChatProse.lineSpacing)
+                .lineSpacing(ChatProse.line(.systemFont(ofSize: type.words)).spacing)
                 .lineLimit(1 ... 10)
                 // In steps, so that a column that is dragged wider does not make the composer again for each point.
                 .onGeometryChange(for: CGFloat.self) { ($0.size.width / 8).rounded(.down) * 8 } action: { fieldWidth = $0 }

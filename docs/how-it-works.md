@@ -1017,7 +1017,7 @@ The benchmark answers one question: on this Mac, with this model, which harness 
 
 - **The tasks** ship in the app, in `BenchmarkSuites`, which the build copies from `Benchmark/Suites`. Each is a repository with an instruction, tests the agent may run, hidden tests that score it, and a reference solution that the app's own checks pass. There are three suites:
   - **Work** (`work`, version 2), the default: 20 tasks in three tiers ([The tasks](#the-tasks)).
-  - **Hard** (`hard`, version 1): six tasks that a local model often fails, to tell harnesses apart by what they solve.
+  - **Hard** (`hard`, version 1): six tasks meant to be harder, not yet measured on a model, to tell harnesses apart by what they solve.
   - **Classic** (`core`, version 1): the eight small tasks of before, in Python, JavaScript and shell, unchanged, kept one release so that older results still compare.
 
   A task names the programs it needs, with the oldest version that will do where one matters: `python3>=3.9`, `node>=22.18`, `go>=1.22`, `cargo`. A task whose program this Mac lacks is left out, and the window says so before the start. The app asks each program it finds for its version, in the account's login shell as a harness would find it (`go version`, the others' `--version`), and leaves out a task whose program is older than it needs, with the reason: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". A program that does not say its version will do.
@@ -1106,7 +1106,7 @@ Minutes are an expert's estimate for one harness at the reference speed (above),
 | **Standard** | 1–11 | and `sh` | 90 | about 4 h 45; three repeats, about 14 h, tell a gap in success of about 35 points from chance |
 | **Full** | 1–20 | and Go 1.22 or later, Rust (`cargo`) | 195 | about 10 h, for a night |
 
-**Hard** is a second suite, marked Preview and without tiers: six tasks a local model is meant to fail about half the time, so that harnesses can be told apart by what they solve and not only by how fast. Each has a likely wrong fix that passes the project's own tests, and the hidden tests catch it. They need Python 3.9 and Node.js 22.18, as Quick does.
+**Hard** is a second suite, marked Preview and without tiers: six tasks meant to be harder, so that harnesses can be told apart by what they solve and not only by how fast. They have not been measured on a model yet. Each has a likely wrong fix that passes the project's own tests, and the hidden tests catch it. They need Python 3.9 and Node.js 22.18, as Quick does.
 
 | # | Task | Kind | Language | What makes it hard | Minutes | Limit |
 | --- | --- | --- | --- | --- | --- | --- |

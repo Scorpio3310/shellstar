@@ -3186,6 +3186,19 @@ final class PickerState {
         path = chat.folder
         return selected != nil
     }
+    /// A chat that started again while the person was elsewhere had its project chosen for it: theirs is chosen again, one
+    /// that nothing was started in yet too.
+    func goBack(to place: String) {
+        guard path != place else { return }
+        if let shown = terminals.shown, shown.folder == place { _ = adopt(shown); return }
+        if !projects.contains(where: { $0.path == place }) {
+            guard folder(place) else { return }
+            staged = [Project(path: place)]
+            reload()
+        }
+        touched &+= 1
+        path = place
+    }
     /// The buttons under an ended chat. What they start takes that chat's place.
     /// Resume goes on with the conversation that ran in the row, when that is known, and otherwise with the folder's
     /// newest, or where that may be another chat's, with the one the person chooses from the list. Always in the harness

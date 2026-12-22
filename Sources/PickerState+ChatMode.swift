@@ -71,13 +71,6 @@ extension PickerState {
         return host
     }
 
-    /// A chat that started again while the person was elsewhere had its project chosen for it: theirs is chosen again.
-    func goBack(to place: String) {
-        guard path != place else { return }
-        if let shown = terminals.shown, shown.folder == place { _ = adopt(shown) }
-        else if projects.contains(where: { $0.path == place }) { path = place }
-    }
-
     /// Whether nothing was ever said in a chat's conversation: the app's record, which takes in every conversation with a
     /// message, does not have it, and its harness does not either. Mistral Vibe keeps none before the first message, and
     /// makes the folder it keeps them in only with the first of all (Mistral Vibe 3.2, checked in the VM).

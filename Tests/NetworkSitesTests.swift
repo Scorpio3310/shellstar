@@ -82,8 +82,7 @@ extension Tests {
 
         let off = OwnSite(name: "youtube.com"), on = OwnSite(name: "api.github.com", on: true)
         check(NetworkWords.site(off, blocked: false, from: "coffee-store") == "Blocked, with everything under it · coffee-store" && NetworkWords.site(on, blocked: false, from: "this chat") == "Not blocked now · this chat"
-              && NetworkWords.site(on, above: "github.com", blocked: false) == "Blocked with github.com" && NetworkWords.site(off, blocked: true) == "Blocked, as everything else is"
-              && NetworkWords.site(on, blocked: true) == "Counts when the internet is open", "Each row says what it does now")
+              && NetworkWords.site(on, above: "github.com", blocked: false) == "Blocked with github.com" && NetworkWords.site(off, blocked: true) == "Blocked, as everything else is", "Each row says what it does now")
         let one = ChatSites(off: ["youtube.com"])
         func held(_ list: ChatSites, enclosed: Bool, holds: Bool, wait: Bool = false, blocked: Bool = false, over: Bool = false) -> String? {
             NetworkWords.held(list, enclosed: enclosed, holds: holds, wait: wait ? NetworkWait(switches: NetSwitches()) : nil, blocked: blocked, over: over)
@@ -95,6 +94,7 @@ extension Tests {
         let words = [NetworkWords.costs("Claude Code"), NetworkWords.block("youtube.com", harness: "Claude Code").text, NetworkWords.lan(on: true, blocked: true), NetworkWords.doubt.text, NetworkWords.lanHelp,
                      NetworkSheet.costs("claude"), NetworkSheet.costs("codex"), NetworkSheet.costs("hermes")]
         check(words.allSatisfy { !$0.lowercased().contains("proxy") && !$0.contains("allow") }, "In words for people who don't know what a proxy is, and nothing of allowing")
+        check(words[1].contains("youtube.com is blocked for every program of this chat") && words[1].contains("Only Block Internet stops everything.") && !words[1].contains("Nothing"), "and no more is promised than holds: \(words[1])")
         check(NetworkSheet.costs("codex").hasPrefix("New Codex chats don’t start here while one is blocked. Codex keeps its commands off") && PickerState.sitesRefused("claude") == nil && PickerState.sitesRefused("openclaw")?.contains("Block Internet works") == true,
               "Where it can't hold it says so")
         let row = { ProjectSetting.network($0, doubted: $1, blocked: $2, terminal: $3) }, two = ProjectNetwork(sites: [off, OwnSite(name: "a.example"), on])

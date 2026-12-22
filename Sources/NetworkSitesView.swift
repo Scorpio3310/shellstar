@@ -3,9 +3,10 @@ import SwiftUI
 // Your Sites on a chat's Network page and in its project's sheet: one list, one switch a site, and Add Site….
 
 extension NetworkWords {
-    /// What a site's switch does now, and whose word it is. `above`: the site that is off and has this one under it.
+    /// What a site's switch does now, and whose word it is. `above`: the site that is off and has this one under it. With the
+    /// internet blocked a site that is on isn't listed: it would read as one that can be reached.
     static func site(_ site: OwnSite, above: String? = nil, blocked: Bool, from: String? = nil) -> String {
-        let now = if blocked { site.on ? "Counts when the internet is open" : "Blocked, as everything else is" }
+        let now = if blocked { "Blocked, as everything else is" }
             else if !site.on { "Blocked, with everything under it" }
             else if let above { "Blocked with \(above)" }
             else { "Not blocked now" }
@@ -16,7 +17,9 @@ extension NetworkWords {
     static func costs(_ harness: String) -> String {
         "\(harness) starts again for it, once it isn’t replying. From then on, ssh and a few other programs have no internet in this chat."
     }
-    static let mirrors = "Another site can still show what is on it."
+    /// What blocking a site does not do, said wherever one is blocked: some providers answer for one site in a connection to
+    /// another, and what is in it nobody here sees.
+    static let limits = "A program that sets out to can find a way round. Only Block Internet stops everything."
     /// Under the list: what doesn't hold yet, or what no longer works. Nil when there is nothing to say.
     static func held(_ chat: ChatSites, enclosed: Bool, holds: Bool, wait: NetworkWait?, blocked: Bool, over: Bool) -> String? {
         if over || blocked { return nil }
@@ -161,7 +164,7 @@ struct AddSite: View {
                 }
                 .pickerStyle(.radioGroup).labelsHidden()
             }
-            Text([NetworkWords.mirrors, costs].compactMap { $0 }.joined(separator: " ")).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary)
+            Text([NetworkWords.limits, costs].compactMap { $0 }.joined(separator: " ")).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Spacer()
@@ -234,7 +237,7 @@ struct NetworkSheet: View {
                 }
             }
             .networkGroup().disabled(known.doubted)
-            YourSites(rows: network.list.map { site in
+            YourSites(rows: network.list.filter { !blocked || !$0.on }.map { site in
                 let above = network.off.first { site.name.hasSuffix("." + $0) }
                 return .init(site: site, line: NetworkWords.site(site, above: above, blocked: blocked))
             }, rest: blocked || known.doubted) { site, on in

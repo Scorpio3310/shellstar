@@ -188,7 +188,7 @@ struct NetPlace: Identifiable, Equatable {
     static let lanHelp = "Other computers, phones, printers and storage on your network, by number or by their .local names."
     /// The question before the first site is blocked, which starts the chat again.
     static func block(_ site: String, harness: String) -> (title: String, text: String) {
-        ("Block \(site) for this chat?", "Nothing in this chat gets to \(site) or a name under it. " + mirrors + " " + costs(harness))
+        ("Block \(site) for this chat?", "\(site) is blocked for every program of this chat, with every name under it. " + limits + " " + costs(harness))
     }
     /// Under Block Internet: what being on or off means, or why it can't help.
     static func block(on: Bool, wait: NetworkWait?, place: String?, allowed: Int, harness: String) -> String {
@@ -350,7 +350,7 @@ struct NetworkPage: View {
         } else {
             VStack(alignment: .leading, spacing: 7) {
                 if project != nil, state.networks.of(chat.folder).doubted { SitesDoubt { state.networks.settle(chat.folder, trust: $0) } }
-                YourSites(rows: list.all.map { site in
+                YourSites(rows: list.all.filter { !blocked || !$0.on }.map { site in
                     .init(site: site, line: NetworkWords.site(site, above: list.above(site.name), blocked: blocked, from: list.given.contains(site.name) ? project ?? "this chat" : "this chat"))
                 }, rest: blocked) { site, on in
                     if on { state.say(site.name, on: true, in: chat, always: false, on: hub) } else { block(site.name, hub) }
@@ -504,7 +504,7 @@ struct NetPlaceRow: View {
         case nil:
             if let offer { return ([("Allow for This Chat…", .allow(offer))], "Anything the chat can read could be sent there.") }
             guard let blockable else { return ([], nil) }
-            return ([(asks ? "Block…" : "Block", .block(blockable))], NetworkWords.mirrors)
+            return ([(asks ? "Block…" : "Block", .block(blockable))], NetworkWords.limits)
         }
     }
     private var amount: String {

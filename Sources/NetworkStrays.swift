@@ -61,17 +61,18 @@ struct NetStray: Identifiable, Equatable, Sendable {
     static let most = 20
     static func id(_ entry: ProcessEntry) -> String { "\(entry.pid)-\(entry.started)" }
 
-    /// Which of the chats' programs no sandbox keeps off the network, by chat. `fenced`: what macOS says of a process.
-    @concurrent static func outside(_ chats: [UUID], kin: ProcessKin = .shared,
+    /// Which of the chats' programs no sandbox keeps off the network, by chat. `fenced`: what macOS says of a process. `folder`:
+    /// it is asked for Keep to This Folder, whose fence is around the harness alone (`ProcessKin.loose`).
+    @concurrent static func outside(_ chats: [UUID], kin: ProcessKin = .shared, folder: Bool = false,
                                     fenced: @escaping @Sendable (pid_t) -> Bool = { NetworkBlock.fenced($0) }) async -> [UUID: [NetStray]] {
-        look(chats, kin: kin, fenced: fenced)
+        look(chats, kin: kin, folder: folder, fenced: fenced)
     }
     /// The same at once, for an answer that depends on it.
-    static func look(_ chats: [UUID], kin: ProcessKin = .shared, fenced: (pid_t) -> Bool) -> [UUID: [NetStray]] {
+    static func look(_ chats: [UUID], kin: ProcessKin = .shared, folder: Bool = false, fenced: (pid_t) -> Bool) -> [UUID: [NetStray]] {
         let table = ProcessTree.table()
         var found: [UUID: [NetStray]] = [:]
         for chat in chats {
-            let strays = kin.strays(of: chat, in: table).filter { !fenced($0.entry.pid) }, numbers = Set(strays.map(\.entry.pid))
+            let strays = (folder ? kin.loose(of: chat, in: table) : kin.strays(of: chat, in: table)).filter { !fenced($0.entry.pid) }, numbers = Set(strays.map(\.entry.pid))
             // A server's workers and a loop's commands go with it: only the topmost is named.
             found[chat] = strays.filter { !numbers.contains($0.entry.parent) }.map { NetStray($0, in: table) }
         }
@@ -96,7 +97,7 @@ extension PickerState {
             return
         }
         async let outside = ones.isEmpty ? [:] : NetStray.outside(ones)
-        async let unkept = others.isEmpty ? [:] : NetStray.outside(others, fenced: { NetworkBlock.sandboxed($0) })
+        async let unkept = others.isEmpty ? [:] : NetStray.outside(others, folder: true, fenced: { NetworkBlock.sandboxed($0) })
         let found = await (outside, unkept), certain = ProcessKin.shared.certain
         // A chat may have been closed or switched meanwhile.
         let still = (Set(blocked()), Set(kept())), now = found.0.filter { still.0.contains($0.key) }, loose = found.1.filter { still.1.contains($0.key) }

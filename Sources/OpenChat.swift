@@ -427,7 +427,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         began = Date()
         if let leader {
             shellNetwork?.begin(chat: id, leader: leader)
-            ProcessKin.shared.follow(leader, chat: id, folder: folder, mark: shellNetwork?.mark)
+            ProcessKin.shared.follow(leader, chat: id, folder: folder, mark: shellNetwork?.mark, kept: launch.kept)
         }
         phase = .running
     }

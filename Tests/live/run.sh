@@ -18,7 +18,9 @@
 #   SHELLSTAR_LIVE_NAME gives the folder another name, and SHELLSTAR_LIVE_TWIN has the same done in a second one.
 #   SHELLSTAR_LIVE_KILLED=1 kills the harness once it has answered; SHELLSTAR_LIVE_TERMINALS=<times> begins only terminals. "files", for each, has files and pictures attached in the Chat view,
 #   in an open and in a kept chat, and looks for their words, their paths and the pictures in what reaches the model.
-#   All four need the app, in SHELLSTAR_LIVE_APP. "stops", for each, stops a running command five times, and with
+#   "shell", for each, has files of the person's shell start an SSH agent and a prompt's helper, and asks whether a kept chat is
+#   still one that keeps to its folder, whether a command in it gets at either, and whether what a command left still counts.
+#   All five need the app, in SHELLSTAR_LIVE_APP. "stops", for each, stops a running command five times, and with
 #   Codex a server from an earlier turn has to survive it. "speed", for each, asks a real model on a real server, whose
 #   address is in SHELLSTAR_LIVE_SERVER and which calls the model demo-model, and holds the speed that the app counts
 #   while a reply comes against what the server sent in the same seconds.
@@ -42,7 +44,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" speed") ;; *) fail "the third word is more, for claude and codex, shared, search, history, files, stops or speed" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" speed"|*" shell") ;; *) fail "the third word is more, for claude and codex, shared, search, history, files, stops, speed or shell" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
@@ -215,7 +217,7 @@ JS
     set -- "$program" '{words}' ;;
 esac
 
-if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ]; then
+if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
   node - "$given" "$project" "$harness" "$base" "$HOME" "${twin:-$project}" <<'JS'

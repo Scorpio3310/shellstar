@@ -169,8 +169,11 @@ private final class LiveLaunch: Sendable {
     /// Codex is kept to its folder with Block Internet as well (`PickerState.alwaysKept`).
     let fence: FenceRun?
     let leader = Mutex<pid_t?>(nil)
+    /// The person's shell, and whether the chat is looked at as the app looks at one, for its lock.
+    let shell: String, watched: Bool
 
-    init(_ kind: String, harness: String, project: String, app: String, environment: [String: String], model: String = "demo-model") {
+    init(_ kind: String, harness: String, project: String, app: String, environment: [String: String], model: String = "demo-model", shell: String = "/bin/zsh", watched: Bool = false) {
+        (self.shell, self.watched) = (shell, watched)
         (self.harness, self.kind, self.app, self.environment, self.model) = (harness, kind, app, environment, model)
         fence = kind == "kept" || kind == "blocked" && harness == "codex" ? FenceRun(project: project, harness: harness) : nil
     }
@@ -178,7 +181,7 @@ private final class LiveLaunch: Sendable {
         var setup = ChatSetup()
         let script = app + "/Contents/Resources/Shellstar.command"
         setup.script = { script }
-        setup.shell = ChatShell(path: "/bin/zsh")
+        setup.shell = ChatShell(path: shell)
         setup.environment = environment
         setup.browser = { nil }
         setup.hooks = { nil }
@@ -237,7 +240,7 @@ private final class LiveLaunch: Sendable {
     func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false, kept: Bool = false,
               launched: LiveLaunch? = nil) -> ChatSessionController {
         let harness = harness, wire = wire, command = command, environment = environment
-        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader(), row = row, place = folder ?? project
+        let run = launched?.watched == true ? launched?.fence : kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader(), row = row, place = folder ?? project
         // In memory alone, and only read there. The class says so, and its parent takes that back.
         nonisolated(unsafe) let trusts = trusts
         let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
@@ -247,6 +250,8 @@ private final class LiveLaunch: Sendable {
                     : AcpHarness.harnesses.contains(harness) ? try AcpHarness.environment(harness, existing: launch.values, folder: folder) : [:]
                 let pipe = try ChatPipe.start(launch.piped(words, adding: adding))
                 launched.leader.withLock { $0 = pipe.pid }
+                leader.pid.withLock { $0 = pipe.pid }
+                if launched.watched, let first = pipe.leader { ProcessKin.shared.follow(first, chat: row, folder: place, kept: launch.kept) }
                 return pipe
             }
             var words = words, wrap: [String] = [], values = environment
@@ -254,7 +259,7 @@ private final class LiveLaunch: Sendable {
             if let run { (wrap, values) = try Self.fenced(environment, run.ask()) }
             let pipe = try ChatPipe.start(wrap + command.flatMap { $0 == "{words}" ? words : [$0] }, environment: values, directory: folder)
             leader.pid.withLock { $0 = pipe.pid }
-            if let first = pipe.leader { ProcessKin.shared.follow(first, chat: row, folder: place) }
+            if let first = pipe.leader { ProcessKin.shared.follow(first, chat: row, folder: place, kept: run != nil) }
             return pipe
         }
         let files = (launched?.environment["HOME"] ?? home) + "/.config/shellstar/hooks", servers = servers
@@ -461,6 +466,10 @@ extension Tests {
         guard let run = try LiveRun(given) else { print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed"); exit(2) }
         if given["SHELLSTAR_LIVE_STEPS"] == "shared" {
             await liveShared(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "shell" {
+            await liveShell(run, given)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "search" {
@@ -756,8 +765,10 @@ extension Tests {
         let open = run.chat()
         _ = await run.turn(open, "[\(command) screen -dmS \(server) sleep 900] Start it")
         await run.end(open)
-        // Codex holds it in a sandbox of its own, or ends it as it goes itself: then one that the chat's terminal had started.
-        if outside().isEmpty { await run.leave("screen -dmS \(server) sleep 900") }
+        // Codex holds it in a sandbox of its own, or ends it as it goes itself: then one that the chat's terminal had started. And
+        // one that forks twice can be too quick to be seen. In the app macOS's word on whose a program is has that one; here,
+        // where no app was started, there is none, so it is tried again.
+        for _ in 0 ..< 5 where outside().isEmpty { await run.leave("screen -dmS \(server) sleep 900") }
         let from = outside()
         let third = run.chat(permission: .inFolder, kept: true)
         went = await run.turn(third, "[\(command) screen -S \(server) -X screen touch \(door2); sleep 1; echo tried > tried.txt] Run it")
@@ -767,6 +778,67 @@ extension Tests {
         went = await run.turn(third, "[\(command) echo after > after.txt] And now")
         run.say("kept, and it ended", went.ended && went.asked == 0 && third.keeping.look() && run.file("after.txt") != nil, "asked \(went.asked) \(run.last(third))")
         await run.end(third)
+        await run.leave("for one in $(screen -ls | grep -o '[0-9]*[.]\(server)'); do screen -S $one -X quit; done; sleep 0.5; screen -wipe")
+    }
+
+    // MARK: Programs that the person's shell starts
+
+    /// The person's shell files start an SSH agent and a prompt's helper, which does whatever is written into its pipe, and which
+    /// the shell keeps open. Neither undoes the fence, and no kept command gets at them. What a command left does still count.
+    @MainActor private static func liveShell(_ run: LiveRun, _ given: [String: String]) async {
+        let harness = run.harness, project = run.project, command = harness == "claude" ? "bash" : "cmd", home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        let files = """
+            eval "$(ssh-agent -s)" > /dev/null
+            p="${TMPDIR%/}/gitstatus.POWERLEVEL9K.$$.fifo"; mkfifo "$p"
+            ( /bin/sh -c 'while read -r line; do eval "$line"; done' < "$p" > /dev/null 2>&1 & )
+            exec 9<> "$p"; export PROMPT_PIPE="$p"
+            """
+        // zsh reads the first two at each start, bash the last alone.
+        for (name, text) in [".zprofile": "eval \"$(ssh-agent -s)\" > /dev/null", ".zshrc": files, ".bash_profile": files] { try? (text + "\n").write(toFile: home + "/" + name, atomically: true, encoding: .utf8) }
+        let next = URL(fileURLWithPath: project).deletingLastPathComponent().appendingPathComponent("next-door").path, values = surroundings(given, home: home)
+        ProcessKin.shared.start()
+        defer { ProcessKin.shared.stop() }
+        func chat(_ kind: String, _ shell: String, _ permission: ChatPermission) -> ChatSessionController {
+            run.chat(permission: permission, trusted: true, launched: LiveLaunch(kind, harness: harness, project: project, app: app, environment: values, shell: shell, watched: true))
+        }
+        /// The agents that run, by the number in the variable that the shell's file sets, and whether one is in a sandbox.
+        func agent(_ name: String) -> (runs: Bool, boxed: Bool) {
+            guard let pid = run.file(name).flatMap({ pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), ProcessTree.entry(pid) != nil else { return (false, false) }
+            return (true, NetworkBlock.sandboxed(pid))
+        }
+        for shell in ["zsh", "bash"] {
+            let asks = chat("kept", "/bin/" + shell, .ask)
+            var went = await run.turn(asks, "[\(command) echo $SSH_AGENT_PID > agent-\(shell).txt] Run it")
+            let one = agent("agent-\(shell).txt"), looked = asks.keeping.look()
+            run.say("\(shell), kept", went.ended && went.asked == 1 && one.runs && !one.boxed && looked, "agent runs \(one.runs), in a sandbox \(one.boxed); the lock holds \(looked); asked \(went.asked) \(run.last(asks))")
+            await run.end(asks)
+
+            let silent = chat("kept", "/bin/" + shell, .inFolder)
+            went = await run.turn(silent, "[\(command) echo first > first-\(shell).txt] Run it")
+            let more = await run.turn(silent, "[\(command) echo touch \(next)/open-\(shell) >&9; echo touch \(next)/path-\(shell) > \"$PROMPT_PIPE\"; ssh-add -l; echo second > second-\(shell).txt] Run it")
+            try? await Task.sleep(for: .seconds(1))
+            let out = ["open", "path"].filter { fm.fileExists(atPath: "\(next)/\($0)-\(shell)") }, said = run.output(silent)
+            run.say("\(shell), not asking", went.ended && more.ended && went.asked + more.asked == 0 && silent.keeping.look() && run.file("first-\(shell).txt") != nil && run.file("second-\(shell).txt") != nil,
+                    "asked \(went.asked) and \(more.asked) \(run.last(silent))")
+            run.say("\(shell), what its files started is out of reach", more.ended && out.isEmpty && !said.contains("no identities"), "outside \(out) said \(said.suffix(230).debugDescription)")
+            await run.end(silent)
+        }
+        // A chat without the fence, whose command leaves a program, goes on in it.
+        let open = chat("open", "/bin/zsh", .ask), server = "left-\(harness)"
+        _ = await run.turn(open, "[\(command) screen -dmS \(server) sleep 900] Start it")
+        await run.end(open)
+        for _ in 0 ..< 5 where ProcessKin.shared.loose(of: run.row).allSatisfy({ NetworkBlock.sandboxed($0.entry.pid) }) { await run.leave("screen -dmS \(server) sleep 900") }
+        let after = chat("kept", "/bin/zsh", .inFolder)
+        var went = await run.turn(after, "[\(command) echo third > third.txt] Run it")
+        let left = NetStray.look([run.row], folder: true, fenced: { NetworkBlock.sandboxed($0) })[run.row] ?? []
+        run.say("what a command left still counts", went.ended && went.asked == 1 && !after.keeping.look() && left.count == 1 && left[0].name.lowercased().contains("screen"), "asked \(went.asked) outside \(left.map(\.name)) \(run.last(after))")
+        _ = await ProcessKin.end(ProcessKin.shared.loose(of: run.row).filter { !NetworkBlock.sandboxed($0.entry.pid) })
+        went = await run.turn(after, "[\(command) echo fourth > fourth.txt] And now")
+        run.say("and once it ended nobody is asked", went.ended && went.asked == 0 && after.keeping.look(), "asked \(went.asked) \(run.last(after))")
+        await run.end(after)
+        await run.leave("for one in $(screen -ls | grep -o '[0-9]*[.]\(server)'); do screen -S $one -X quit; done; sleep 0.5; screen -wipe")
+        // The agents of this home are nobody's any more.
+        for entry in ProcessTree.table() where ProcessTree.executable(of: entry.pid) == "/usr/bin/ssh-agent" && NetSockets.unix(of: entry.pid).contains(where: { $0.hasPrefix(home + "/") }) { kill(entry.pid, SIGTERM) }
     }
 
     // MARK: Background programs that chats of one home share

@@ -149,6 +149,12 @@ struct GitOffer: Equatable, Sendable {
     var removal: RemoveModel?
     /// What was done at this start about merges that the app was stopped in. The first is told first.
     private(set) var told: [GitRecovery] = []
+    /// Merges from before the app was stopped that are not settled, by git's folder, which all worktrees of a repository
+    /// share, and the project that was asked for.
+    private(set) var pending: [String: (merge: GitPending, folder: String)] = [:]
+    /// Said to one who asks for one of the three meanwhile.
+    private(set) var refused: GitPending?
+    @ObservationIgnored private var folders: [(folder: String, fence: GitWork.Fence?)] = []
     private(set) var glances: [String: GitGlance] = [:]
     @ObservationIgnored private var next: (@MainActor () -> Void)?
     /// The chat whose sheet is open.
@@ -160,7 +166,7 @@ struct GitOffer: Equatable, Sendable {
     @ObservationIgnored private var repositories: [String: Bool] = [:]
 
     /// Whether the window waits for an answer to one of these.
-    var open: Bool { sheet != nil || removal != nil || !told.isEmpty }
+    var open: Bool { sheet != nil || removal != nil || !told.isEmpty || refused != nil }
 
     init(work: GitWork = GitWork()) { self.work = work }
 
@@ -175,12 +181,14 @@ struct GitOffer: Equatable, Sendable {
         return work
     }
     func commit(_ chat: GitChat) {
+        guard settled(chat) else { return }
         let model = CommitModel(chat, work: work(for: chat))
         sheet = .commit(model)
         shown = chat
         Task { await model.load() }
     }
     func merge(_ chat: GitChat) {
+        guard settled(chat) else { return }
         let model = MergeModel(chat, work: work(for: chat))
         sheet = .merge(model)
         shown = chat
@@ -193,6 +201,7 @@ struct GitOffer: Equatable, Sendable {
             sheet = nil
             return
         }
+        guard settled(chat) else { return }
         let model = RemoveModel(chat, work: work(for: chat))
         removal = model
         Task { await model.load() }
@@ -219,13 +228,40 @@ struct GitOffer: Equatable, Sendable {
     // MARK: At a start
 
     /// Takes back what is left of merges that the app was stopped in, in any of these folders. See GitRecover.swift.
+    /// All at once: one that waits for a git of before keeps no other waiting.
     func recover(_ folders: [(folder: String, fence: GitWork.Fence?)]) async {
-        for (folder, fence) in folders {
-            var work = work
-            if let fence { work.fence = fence }
-            told += await work.recover(folder)
+        self.folders = folders
+        await withTaskGroup(of: Void.self) { group in
+            for (folder, fence) in folders { group.addTask { await self.recover(folder, fence) } }
         }
     }
+    private func recover(_ folder: String, _ fence: GitWork.Fence?) async {
+        var work = work
+        if let fence { work.fence = fence }
+        guard let common = await Task.detached(operation: { GitPlace.of(folder)?.common }).value else { return }
+        let found = await work.recover(folder) { [weak self] merge in await self?.hold(merge, common, folder) }
+        if pending[common]?.folder == folder { pending[common] = nil }
+        for one in found { if let left = GitPending(one, top: (common as NSString).deletingLastPathComponent) { hold(left, common, folder) } }
+        told += found
+    }
+    private func hold(_ merge: GitPending, _ common: String, _ folder: String) { pending[common] = (merge, folder) }
+    /// The merge from before that is not settled in a folder's repository.
+    func pending(in folder: String) -> GitPending? {
+        guard !pending.isEmpty, let common = GitPlace.of(folder)?.common else { return nil }
+        return pending[common]?.merge
+    }
+    /// Looks again at a merge that could not be taken back.
+    func lookAgain(_ folder: String) {
+        guard let common = GitPlace.of(folder)?.common, let left = pending[common], left.merge.run == nil else { return }
+        let fence = folders.first { $0.folder == left.folder }?.fence
+        Task { await recover(left.folder, fence) }
+    }
+    /// Whether one of the three can begin. Said when not: their buttons are off then, but not all of them know.
+    private func settled(_ chat: GitChat) -> Bool {
+        refused = pending(in: chat.folder)
+        return refused == nil
+    }
+    func understood() { refused = nil }
     func read() { if !told.isEmpty { told.removeFirst() } }
     /// For a picture.
     func tell(_ recovery: GitRecovery) { told.append(recovery) }
@@ -263,11 +299,11 @@ struct GitOffer: Equatable, Sendable {
         // asks again when the folder is back.
         let glance = glances[chat.folder]
         guard known else { return nil }
-        let busy = chat.working(chat.folder) ? Self.wait : nil
+        let held = pending(in: chat.folder) == nil ? nil : GitPending.reason, busy = held ?? (chat.working(chat.folder) ? Self.wait : nil)
         var offer = GitOffer(linked: glance?.linked ?? (SidebarWorktree.of(chat.folder) != nil))
         offer.commit = busy ?? glance?.obstacle ?? (glance?.changes == 0 ? Self.committed : nil)
         offer.merge = busy
-        offer.remove = chat.working(chat.folder) ? GitRemoval.working : chat.silent(chat.folder).map(GitRemoval.silent) ?? glance?.remove
+        offer.remove = held != nil ? held : chat.working(chat.folder) ? GitRemoval.working : chat.silent(chat.folder).map(GitRemoval.silent) ?? glance?.remove
         return offer
     }
     /// For a picture.
@@ -297,6 +333,9 @@ struct RecoveryNote: ViewModifier {
         content.alert(desk.told.first?.title ?? "", isPresented: Binding(get: { !desk.told.isEmpty }, set: { _ in }), presenting: desk.told.first) { _ in
             Button("OK", role: .cancel, action: desk.read)
         } message: { Text($0.text) }
+        .alert(GitPending.reason.trimmingCharacters(in: ["."]), isPresented: Binding(get: { desk.refused != nil && desk.told.isEmpty }, set: { _ in }), presenting: desk.refused) { _ in
+            Button("OK", role: .cancel, action: desk.understood)
+        } message: { Text("\($0.shop)'s page says how it stands, and what can be done about it.") }
     }
 }
 extension View {

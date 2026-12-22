@@ -300,6 +300,32 @@ extension Tests {
         gate.open.withLock { $0.append("Seventh") }
         try await Task.sleep(for: .milliseconds(50))
         check(model.done != nil && model.message == "Mine" && lab.git("log", "-1", "--format=%B", in: path) == "Mine\n", "A commit stops the draft")
+
+        // A hook that hangs: the sheet names it, and Stop ends it.
+        lab.write("hangs\n", path + "/a.txt"); lab.hook("pre-commit", "while :; do sleep 0.05; done", in: path)
+        var brief = work
+        brief.patience = .seconds(180)
+        let held = CommitModel(talk.chat(path, nil), work: brief)
+        await held.load()
+        for row in held.own + held.others where row.change?.path == GitPath("a.txt") { held.tick(row, true) }
+        held.message = "Held"
+        try await stopped(held.going, "pre-commit") { await held.commit() }
+        check(held.problem == .words("Stopped. Nothing was committed.") && !held.busy && held.message == "Held" && held.done == nil, "A commit that is stopped in the sheet: \(String(describing: held.problem))")
+        try fm.removeItem(atPath: path + "/.git/hooks/pre-commit")
+    }
+    /// Begins a step whose hook hangs, waits for the sheet to name the hook, and presses Stop.
+    @MainActor private static func stopped(_ going: GitGoing, _ hook: String, _ step: @escaping @MainActor () async -> Void) async throws {
+        let ending = Task { await step() }
+        let clock = ContinuousClock(), end = clock.now + .seconds(90)
+        while going.hook == nil, clock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        check(going.hook == hook && going.run != nil && !going.stopping, "The sheet says which hook is running: \(going.hook ?? "none")")
+        going.stop()
+        check(going.stopping, "And that it is being stopped")
+        let soon = clock.now + .seconds(60)
+        while going.run != nil, clock.now < soon { try await Task.sleep(for: .milliseconds(20)) }
+        check(going.run == nil, "Which does not wait for the end of its time")
+        await ending.value
+        check(going.run == nil && going.hook == nil && !going.stopping, "Until it is")
     }
 
     // MARK: Merge Back… and Remove Worktree…
@@ -337,6 +363,15 @@ extension Tests {
         await model.merge()
         check(model.problem == .hook("pre-merge-commit", ["no"]) && lab.git("rev-parse", "HEAD", in: shop) == head && model.ready, "A hook that refuses: \(String(describing: model.problem))")
         try fm.removeItem(atPath: shop + "/.git/hooks/pre-merge-commit")
+        // A hook that hangs: the sheet names it, and Stop ends it.
+        lab.hook("commit-msg", "while :; do sleep 0.05; done", in: shop)
+        var brief = work
+        brief.patience = .seconds(180)
+        let held = MergeModel(chat, work: brief)
+        await held.load()
+        try await stopped(held.going, "commit-msg") { await held.merge() }
+        check(held.problem == .words("Stopped. Nothing was merged.") && held.ready && lab.git("status", "--porcelain", in: shop).isEmpty, "A merge that is stopped in the sheet can be begun again: \(String(describing: held.problem))")
+        try fm.removeItem(atPath: shop + "/.git/hooks/commit-msg")
         await model.merge()
         let short = lab.git("rev-parse", "--short=7", head, in: shop)
         check({ if case .done(_, short) = model.phase { true } else { false } }() && talk.lines == [.merged("main")] && lab.read(shop + "/a.txt") == "one and two\n" && model.says == nil, "Merged: \(model.phase)")
@@ -710,6 +745,7 @@ extension Tests {
         try commit("CommitMoved", chat) { $0.show(place: tree, state: state, own: own, others: others, ticks: ticks, message: words, problem: .words(CommitModel.moved)) }
         try commit("CommitNameless", chat) { $0.show(place: tree, state: state, own: own, others: others, ticks: ticks, message: words, problem: .words(GitWork.nameless)) }
         try commit("CommitBusy", chat) { $0.show(place: tree, state: state, own: own, others: others, ticks: ticks, message: words, busy: true) }
+        try commit("CommitHangs", chat) { $0.going.show(hook: "pre-commit"); $0.show(place: tree, state: state, own: own, others: others, ticks: ticks, message: words, busy: true) }
         let every = own + [row(file("src/lib/old-codes.ts", 0, 41, kind: .deleted), badge: "Deleted"), row(file("src/lib/prices.ts", 4, 4, partly: true), badge: "Partly staged"),
                            row(GitChange(path: GitPath("docs/Codes.md"), from: GitPath("docs/coupons.md"), kind: .changed, added: 1, removed: 1), note: "Was docs/coupons.md"),
                            row(file("vendor/theme", nil, nil, kind: .nested), badge: "Another repository"), CommitModel.Row(shown: "~/notes/codes.md", badge: ChatFileBadge.outsideWords)]
@@ -747,6 +783,19 @@ extension Tests {
         try merge("MergeHalf", .stuck("git stopped half way, and coffee-store could not be put back as it was: look at src/lib/cart.ts. main has not moved: it is at 81c0d2e. The merge is still open there. This ends it, once what you changed there is out of the way:"),
                   problem: .half("git -C /Users/mara/Sites/coffee-store merge --abort"))
         try merge("Merged", .done(tried(.clean(tree: "")), before: "81c0d2e"))
+        for (name, hook, stopping) in [("MergeBusy", String?.none, false), ("MergeHangs", "pre-merge-commit", false), ("MergeStopping", "pre-merge-commit", true)] {
+            let model = MergeModel(chat, work: work)
+            model.show(.merging(tried(.clean(tree: ""))))
+            model.going.show(hook: hook, stopping: stopping)
+            try draw(name, sheeted(MergeSheet(model: model)))
+        }
+        let until = Calendar.current.date(bySettingHour: 13, minute: 45, second: 0, of: Date())!
+        var late = GitRecovery(shop: "coffee-store", branch: "fix-login", target: "main")
+        late.lock = shop.top + "/.git/index.lock"
+        try draw("Pending", VStack(spacing: 16) {
+            GitPendingCard(merge: GitPending(shop: "coffee-store", branch: "fix-login", target: "main", hook: "pre-merge-commit", until: until, run: GitRun())) {}
+            GitPendingCard(merge: GitPending(late, top: shop.top)!) {}
+        }.frame(width: 604))
 
         try draw("Lines", column(VStack(alignment: .leading, spacing: 10) {
             GitLineView(line: .committed("3f2a91c", subject: "Refuse codes that have ended", linked: true)) {}

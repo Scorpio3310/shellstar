@@ -985,20 +985,21 @@ extension Tests {
         }
         reply = await bench.send(.click, BrowserArguments(ref: "e11"))
         let size = reply.text.count
-        check(reply.ok && size < BrowserHub.sightBudget + 300 && reply.text.contains("more lines: take a snapshot, or use find, to see them"),
+        check(reply.ok && size < BrowserHub.sightBudget + 300 && reply.text.hasSuffix("more lines are not listed: take a browser_snapshot, or look for one thing with browser_find."),
               "A whole page past the budget is cut, and says how to see the rest: \(size) characters")
         let snapshot = PageSnapshot(url: "http://s/", title: "S", elements: [PageElement(ref: "e1", role: "button", name: "Go")],
                                     context: ["# Heading", String(repeating: "word ", count: 30)], anchors: [0, 1])
-        let left = "… text left out: browser_text reads it, with find the part you need"
-        check(BrowserHub.drawn(snapshot) == snapshot.render().components(separatedBy: "\n")
-              && BrowserHub.drawn(snapshot, budget: 170) == ["Page: S — http://s/", "# Heading", #"- button "Go" [e1]"#, left]
-              && BrowserHub.drawn(PageSnapshot(url: "http://s/", title: "S", elements: snapshot.elements), budget: 120) == ["Page: S — http://s/", #"- button "Go" [e1]"#],
-              "The whole page has its headings and text while they fit, else its headings, and says that text is left out")
+        let whole = BrowserHub.drawn(snapshot), headed = BrowserHub.drawn(snapshot, budget: 170)
+        let bare = BrowserHub.drawn(PageSnapshot(url: "http://s/", title: "S", elements: snapshot.elements), budget: 120)
+        check(whole.lines == snapshot.render().components(separatedBy: "\n") && whole.left.isEmpty
+              && headed.lines == ["Page: S — http://s/", "# Heading", #"- button "Go" [e1]"#] && headed.left == [.text]
+              && bare.lines == ["Page: S — http://s/", #"- button "Go" [e1]"#] && bare.left.isEmpty,
+              "The whole page has its headings and text while they fit, else its headings, and it is known that text is left out")
         var long = snapshot
         long.elements = (1 ... 50).map { PageElement(ref: "e\($0)", role: "button", name: "Go \($0)") }
         long.anchors = [0, 50]
         let cut = BrowserHub.drawn(long, budget: 400)
-        check(cut.joined(separator: "\n").count <= 400 && cut.suffix(3).first?.hasPrefix("… ") == true && cut.suffix(2) == ["Headings: Heading", left],
+        check(cut.lines.joined(separator: "\n").count <= 400 && cut.lines.last == "Headings: Heading" && cut.left.count == 2 && cut.left.last == .text,
               "Too many controls are cut, and the headings are one line then: \(cut)")
         page.onClick = nil
         page.elements = links

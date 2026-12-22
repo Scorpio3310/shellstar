@@ -93,7 +93,7 @@ extension PageScripts {
       }
       const round = v => Math.round(v * 10) / 10;
       // A line of page text that would read as one of the snapshot's own lines.
-      const guard = s => /^(- |#|…|Page:)/.test(s) ? '\\' + s : s;
+      const guard = s => /^(- |#{1,6} |…|Page:)/.test(s) ? '\\' + s : s;
 
       function frameDoc(frame) {
         try { const doc = frame.contentDocument; return doc && doc.documentElement ? doc : null; } catch (e) { return null; }
@@ -509,10 +509,14 @@ extension PageScripts {
         return at > 30 ? cut('…' + s.slice(at - 20), NAME) : cut(s, NAME);
       }
 
-      // The rows of a long table of data that a list of the page leaves out: a table with a header and more than a dozen
-      // rows shows its first five. Rows the model has been told of stay, so that what it does there is seen, and with them
-      // what came between them. A table without a header is as often a page's layout: it is never folded.
+      // A long table of data, with a header and more than a dozen rows: a list of the page has its first five rows as text
+      // alone, without their buttons, and says how many more there are. A small model takes the first Delete it sees for
+      // the one it looks for: no button is listed that nobody asked for. A row the model looked for or acted in is listed
+      // with all that is in it, so that what it does there is seen. A table without a header is as often a page's
+      // layout: it is listed as it is.
       const ROWS = 12, SHOWN = 5;
+      // Rows that were listed as text.
+      const listed = new WeakSet();
       function folded(table, tag) {
         const role = roleAttr(table);
         let rows;
@@ -526,18 +530,27 @@ extension PageScripts {
         } else return null;
         rows = rows.filter(r => { const s = styleOf(r); return s && s.display !== 'none'; });
         if (rows.length <= ROWS) return null;
-        const place = new Map(rows.map((r, i) => [r, i])), mine = new Set();
+        const all = new Set(rows), mine = new Set();
         for (let i = told.length - 1; i >= 0 && mine.size < 30; i--) {
           const row = told[i].deref();
-          if (row && place.has(row)) mine.add(place.get(row));
+          if (row && all.has(row)) mine.add(row);
         }
-        // Of the first five, one the model does not know is news when it stands before one it knows, or when none of
-        // them is known, as after sorting. After them it only took the place of a row that went.
-        const top = [...mine].filter(i => i < SHOWN), last = top.length ? Math.max(...top) : SHOWN;
-        const out = new Set(rows.filter((r, i) => !mine.has(i) && !(i < SHOWN && i < last)));
-        rows.forEach(r => out.has(r) ? past.add(r) : tell(r));
-        return out.size ? out : null;
+        // Of the first five, one that a list left out before only took the place of a row that went: no news. When none of
+        // them was listed before, as after sorting, they are.
+        const top = rows.slice(0, SHOWN), met = top.some(r => listed.has(r) || mine.has(r));
+        const text = new Set(top.filter(r => !mine.has(r) && !(met && past.has(r) && !listed.has(r))));
+        const out = new Set(rows.filter(r => !mine.has(r) && !text.has(r)));
+        out.forEach(r => past.add(r));
+        text.forEach(r => listed.add(r));
+        // What can be done in every row, by the names that two of them share.
+        const acts = r => { const els = []; return scan(r, { all: false, limit: 20, dx: 0, dy: 0, els }).out.map(i => i.role + (i.name ? ' "' + i.name + '"' : '')); };
+        const second = new Set(acts(rows[1]));
+        return { out, text, acts: [...new Set(acts(rows[0]).filter(a => second.has(a)))].slice(0, 8) };
       }
+      const rowText = row => {
+        const cells = row.cells ? Array.from(row.cells) : Array.from(row.querySelectorAll('[role=cell],[role=gridcell],[role=rowheader]'));
+        return cut(cells.map(sayings).filter(Boolean).join(' | ') || sayings(row), LINE);
+      };
       // The refs of elements that are on the page, though a list leaves them out: in the rows of a long table.
       function heldIn(rows) {
         const refs = [];
@@ -549,7 +562,7 @@ extension PageScripts {
       // short text between them.
       function scan(root, o) {
         const out = [], context = [], anchors = [], folds = [], beyond = [];
-        let hidden = null;
+        let hidden = null, plain = null;
         // With `els` the elements themselves are wanted, and only those the caller keeps get a ref.
         const keep = (item, el) => { if (o.els) o.els.push(el); else item.ref = refFor(el); out.push(item); };
         let total = 0, run = '', chars = 0, left = false;
@@ -597,12 +610,13 @@ extension PageScripts {
           const style = styleOf(el);
           if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return;
           if (hidden && hidden.has(el)) return;
+          if (plain && plain.has(el)) { flush(); line(guard(rowText(el))); return; }
           if (tag !== 'body' && tag !== 'html' && shut(el, style)) return;
           const block = isBlock(style), box = isBox(style);
           if (block || tag === 'br') flush();
           if (tag === 'iframe' || tag === 'frame') { frame(el, style, c); return; }
           const long = o.page && !hidden ? folded(el, tag) : null;
-          if (long) { hidden = long; beyond.push(...heldIn(long)); }
+          if (long) { hidden = long.out; plain = long.text; beyond.push(...heldIn(long.out), ...heldIn(long.text)); }
           const next = { dx: c.dx, dy: c.dy, mute: c.mute, control: c.control, invisible: style.visibility !== 'visible', style };
           const kind = classify(el, tag, style, c);
           if (kind === 'group') next.style = null;
@@ -631,7 +645,7 @@ extension PageScripts {
           if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, next);
           if (box && o.all) run += ' ';
           if (block) flush();
-          if (long) { flush(); folds.push({ at: out.length, text: context.length, rows: long.size }); hidden = null; }
+          if (long) { flush(); folds.push({ at: out.length, text: context.length, rows: long.out.size, acts: long.acts }); hidden = plain = null; }
         };
         visit(root, { dx: o.dx, dy: o.dy, mute: false, control: false, invisible: false, style: null });
         flush();
@@ -678,7 +692,7 @@ extension PageScripts {
         const els = [], [dx, dy] = offsetOf(row), s = scan(row, { all: true, limit: 40, dx, dy, els });
         const others = s.out.map((item, i) => ({ item, el: els[i] })).filter(c => c.el !== el);
         if (!others.length) return null;
-        return { text: cut(sayings(row), 120), lines: s.context, controls: others.map(c => { c.item.ref = refFor(c.el); return c.item; }) };
+        return { text: cut(sayings(row), 120), listed: guard(rowText(row)), lines: s.context, controls: others.map(c => { c.item.ref = refFor(c.el); return c.item; }) };
       }
 
       function roleSet(role) {
@@ -822,13 +836,14 @@ extension PageScripts {
         const all = found.out.map((item, i) => ({ item, el: els[i] })).filter(c => !CONTAINERS.has(c.item.role) && c.item.role !== 'iframe' &&
           c.item.name && (!a.field || FIELDS.has(c.item.role)));
         // Each with what stands beside it and not beside the others of its name, listed here or not.
-        const give = list => list.map(c => {
+        const placed = c => {
           const twins = all.filter(t => t.item.role === c.item.role && t.item.name === c.item.name);
           if (twins.length > 1) c.item.near = cut(beside(parts(twins.map(t => t.el))[twins.indexOf(c)], c.item), 60) || null;
           c.item.ref = refFor(c.el);
           return c.item;
-        });
-        const one = c => { c.item.ref = refFor(c.el); c.item.row = rowOf(c.el); return { found: c.item, count: 1, some: [] }; };
+        };
+        const give = list => list.map(placed);
+        const one = c => { placed(c); c.item.row = rowOf(c.el); return { found: c.item, count: 1, some: [] }; };
         // Two links to one address are the same to a click.
         const same = list => list.length > 1 && list.every(c => c.el.localName === 'a' && c.el.href && c.el.href === list[0].el.href && !c.el.target) ? [list[0]] : list;
         const settle = list => { list = same(list); return list.length === 1 ? one(list[0]) : { found: null, count: list.length, some: give(list.slice(0, 6)) }; };
@@ -938,7 +953,7 @@ extension PageScripts {
         }
         const role = roleOf(control);
         // A row of a long table that no list has shown yet, before anything is done in it.
-        const line = rowAt(el), row = line && past.has(line) && !known.has(line) ? rowOf(el) : null;
+        const line = rowAt(el), row = line && (past.has(line) || listed.has(line)) && !known.has(line) ? rowOf(el) : null;
         // The box and its rounding, for the outline the agent's pointer draws round what it acts on.
         const w = rect ? rect.width : 0, h = rect ? rect.height : 0;
         let radius = null;

@@ -816,10 +816,14 @@ extension Tests {
         let text = try await bench.store.difference(odd.id, UndoPath("a.txt")).get(), strange = try await bench.store.difference(odd.id, UndoPath(":(glob)*")).get()
         check(text.contains("+four") && !text.contains("+x") && strange.contains("+x") && !strange.contains("+four"), "What the turn changed in one file")
 
-        // A turn that no message began goes on from the last picture.
+        // A turn that no message began goes on from the last picture there was as it began.
+        let own = bench.store.mark("chat")
+        try bench.write("early.txt", "by itself\n")
+        let theirs = bench.store.ask("another")
+        await bench.store.wait(for: theirs)
         try bench.write("a.txt", "by itself\n")
-        let alone = await bench.store.end(nil, UndoTurn(harness: "h", session: "s", turn: "x", began: Date(), ended: Date()), chat: "chat", hurries: bench.store.hurries)
-        check(try alone.get()?.files.map(\.shown) == ["a.txt"], "A turn that no message began has an undo too")
+        let alone = await bench.store.end(own, UndoTurn(harness: "h", session: "s", turn: "x", began: Date(), ended: Date()), chat: "chat", hurries: bench.store.hurries)
+        check(try alone.get()?.files.map(\.shown) == ["a.txt", "early.txt"], "A turn that no message began has an undo too, also of what it did before another chat took a picture")
 
         // Kept over a start of the app, and by conversation.
         let again = TurnUndo(folder: bench.store.folder, place: bench.place, tools: bench.tools)
@@ -827,7 +831,7 @@ extension Tests {
         let others = await again.turns(harness: "h", session: "t") + again.turns(harness: "other", session: "s")
         check(all.map(\.id) == there.map(\.id) && !all.isEmpty && others.isEmpty,
               "The turns are there at the next start, each for its own conversation")
-        check(try await again.undo(try alone.get()!.id).get().done == ["a.txt"] && bench.read("a.txt") == "3\nfour\n", "And can be undone")
+        check(try await again.undo(try alone.get()!.id).get().done == ["a.txt", "early.txt"] && bench.read("a.txt") == "3\nfour\n", "And can be undone")
     }
 }
 

@@ -223,8 +223,11 @@ extension Tests {
         command.over([undoSaid("c", "build")])
         check(last != nil && command.before() != nil && command.kept.count == 1, "Did it go before the message began a turn, the turn before is none of it")
         command.cleared("new")
-        check(command.kept.isEmpty && command.turns.isEmpty && command.session == "new" && command.before() != nil, "A new conversation begins without the turns of the old one")
+        check(command.kept.isEmpty && command.turns.isEmpty && command.session == "new", "A new conversation begins without the turns of the old one")
+        let dropped = command.before()
+        await command.wait(dropped)
         command.cleared(nil)
+        check(dropped != nil, "And takes pictures as the old one did")
         // One that began by itself.
         command.began()
         check(command.before() == nil, "A message into that one has no picture of its own either")

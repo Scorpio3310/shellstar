@@ -432,6 +432,18 @@ actor TurnUndo {
         }
         return ticket
     }
+    /// A turn of `chat` began that no message began. It goes on from the last picture there is by now: one that is taken
+    /// from here on, as before another chat's message, may have some of what this turn does in it.
+    nonisolated func mark(_ chat: String) -> UndoTicket {
+        let ticket = UndoTicket(chat: chat)
+        schedule { store in
+            store.begun[ticket.chat, default: 0] += 1
+            guard let book = try? store.opened(), let last = book.last else { ticket.settle(.refused(.late)); return }
+            store.waiting[ticket.id] = last
+            ticket.settle(.taken(picture: last, head: book.head))
+        }
+        return ticket
+    }
     /// Waits for the picture, and no longer than a message may. False when the message goes without one.
     @discardableResult nonisolated func wait(for ticket: UndoTicket) async -> Bool {
         await ticket.wait(limits.message)
@@ -458,20 +470,18 @@ actor TurnUndo {
     func drop(_ ticket: UndoTicket) { waiting[ticket.id] = nil }
     nonisolated var hurries: Int { hurried.withLock { $0 } }
 
-    /// The picture at a turn's end, and what the turn changed. `ticket` is that of the message that began it, nil for a
-    /// turn no message began, which starts where the last one ended; `hurries` is their count as it ended. Nil when it
-    /// changed nothing. A failure when there is no saying what.
-    func end(_ ticket: UndoTicket?, _ turn: UndoTurn, chat: String, hurries: Int) -> Result<UndoTurn?, UndoReason> {
-        defer { if let ticket { waiting[ticket.id] = nil } }
+    /// The picture at a turn's end, and what the turn changed. `ticket` is that of the message that began it (`ask`), or of
+    /// the turn no message began (`mark`); `hurries` is their count as it ended. Nil when it changed nothing. A failure when
+    /// there is no saying what.
+    func end(_ ticket: UndoTicket, _ turn: UndoTurn, chat: String, hurries: Int) -> Result<UndoTurn?, UndoReason> {
+        defer { waiting[ticket.id] = nil }
         var began: (picture: String, head: UndoHead?)?, reason = UndoReason.late
-        switch ticket?.state {
+        switch ticket.state {
         case .taken(let picture, let head): began = (picture, head)
         case .refused(let why):
             if why.lasts || why == .off { return .failure(why) }
             reason = why
         case .waiting, .late: break
-        case nil:
-            if let book = try? opened(), let last = book.last { began = (last, book.head) }
         }
         var turn = turn
         do throws(UndoReason) {

@@ -44,7 +44,7 @@ final class ChatUndo {
     /// harness answers by itself.
     @ObservationIgnored private let patience: TimeInterval
     /// A turn that no message began.
-    @ObservationIgnored private var unasked: (id: UUID, at: Date)?
+    @ObservationIgnored private var unasked: (ticket: UndoTicket, at: Date)?
     /// The answers for the turns that ended while the chat is open, and who waits for the ones to come.
     @ObservationIgnored private var answers: [String: Answer] = [:]
     @ObservationIgnored private var waiters: [String: [CheckedContinuation<Answer, Never>]] = [:]
@@ -135,9 +135,9 @@ final class ChatUndo {
     func began() {
         if going != nil { going?.began = true; return onward() }
         guard keeper.keeps, off == nil, !folder.isEmpty, unasked == nil else { return }
-        let id = UUID()
-        unasked = (id, Date())
-        keeper.company.began(id, folder: store.folder, chat: chat, name: name())
+        let ticket = store.mark(chat)
+        unasked = (ticket, Date())
+        keeper.company.began(ticket.id, folder: store.folder, chat: chat, name: name())
     }
     /// A turn has ended. The picture after it is asked for at once, before a message that waited for the end can go.
     func ended(_ turn: ChatTurn) {
@@ -145,13 +145,13 @@ final class ChatUndo {
         going = nil
         unasked = nil
         onward()
-        guard began != nil || alone != nil else { return }
-        let own = began?.ticket.id ?? alone!.id, id = turn.id, chat = chat, company = keeper.company
-        guard keeper.keeps, off == nil else { _ = company.ended(own); return }
-        let record = UndoTurn(harness: harness, session: session, turn: id, prompt: Self.prompt(turn), began: began?.at ?? alone!.at, ended: Date())
+        guard let ticket = began?.ticket ?? alone?.ticket else { return }
+        let own = ticket.id, id = turn.id, chat = chat, company = keeper.company
+        guard keeper.keeps, off == nil else { return drop(ticket) }
+        let record = UndoTurn(harness: harness, session: session, turn: id, prompt: Self.prompt(turn), began: began?.at ?? alone?.at ?? Date(), ended: Date())
         ending.insert(id)
         answers[id] = nil
-        let ticket = began?.ticket, hurries = store.hurries
+        let hurries = store.hurries
         store.schedule { [weak self] store in
             var record = record
             record.others = company.ended(own)
@@ -179,8 +179,9 @@ final class ChatUndo {
     /// The chat began a new conversation in the same program: the turns so far are the old one's.
     func cleared(_ session: String?) {
         drop(going?.ticket)
-        if let unasked { _ = keeper.company.ended(unasked.id) }
+        let alone = unasked?.ticket
         unasked = nil
+        drop(alone)
         kept = []
         turns = [:]
         answers = [:]

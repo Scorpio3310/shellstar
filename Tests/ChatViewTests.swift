@@ -135,7 +135,7 @@ extension Tests {
         try await chatReadingLong()
         try await chatReadingCard(root)
         try await chatSpeed(root)
-        chatViewScroll()
+        await chatViewScroll()
         try await chatViewFollows(root)
         try await chatViewStaysUp(root)
         chatViewDiffWidth()
@@ -1068,52 +1068,146 @@ extension Tests {
 
     // MARK: Scrolling
 
-    /// The column keeps to its end through everything but the person's own scroll.
-    private static func chatViewScroll() {
-        // A column 1000 points long in 400 of room, at its end.
-        func at(_ length: CGFloat, _ offset: CGFloat, room: CGFloat = 400) -> ChatScrollEnd { ChatScrollEnd(length: length, room: room, offset: offset) }
-        let end = at(1000, 600)
-        func follow(_ new: ChatScrollEnd, pinned: Bool = true, scrolling: Bool = false, from old: ChatScrollEnd = end) -> (Bool, Bool) {
-            let next = ChatScrollEnd.follow(old, new, pinned: pinned, scrolling: scrolling)
-            return (next.pinned, next.scroll)
+    /// The column keeps to its end through everything but the person's own scroll, and nothing takes that back.
+    static func chatViewScroll() async {
+        final class Column: NSView { override var isFlipped: Bool { true } }
+        // A column 1000 points long in 400 of room.
+        let view = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 400)), column = Column(frame: NSRect(x: 0, y: 0, width: 300, height: 1000))
+        view.automaticallyAdjustsContentInsets = false
+        view.drawsBackground = false
+        view.documentView = column
+        let scroll = ChatScroll(), clip = view.contentView
+        scroll.watch(view)
+        /// What is asked for the next turn of the run loop has been done.
+        func done() async { for _ in 0 ..< 3 { await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } } } }
+        var offset: CGFloat { clip.bounds.minY }
+        /// As SwiftUI makes it longer or shorter: in a layout, which is a transaction of its own.
+        func grow(_ length: CGFloat) {
+            CATransaction.begin()
+            column.setFrameSize(NSSize(width: 300, height: length))
+            CATransaction.commit()
         }
-        check(end.exact && end.reached && at(1000, 590).reached && !at(1000, 590).exact && !at(1000, 560).reached,
-              "Near the end is close enough to keep to it; at the end is to the point")
-        check(follow(at(1100, 600)) == (true, true) && follow(at(1000, 600, room: 300)) == (true, true) && follow(at(1000, 700, room: 300)) == (true, false),
-              "Words that come in, a card and a taller composer bring the column back to its end; one that left it there needs nothing")
-        // Two changes, the second before the column was back at its end.
-        let behind = at(1100, 600)
-        check(follow(at(1250, 600), from: behind) == (true, true),
-              "A change that comes while the column is still on its way back to its end is followed too")
-        check(follow(at(600, 2000), from: at(2400, 2000)) == (true, true) && follow(at(600, 2000), pinned: false, from: at(2400, 2000)) == (true, true),
-              "A column that turns out shorter than it guessed, which would leave it past its end with nothing in view, goes back to its end, kept to it or not")
-        // The turn's end in the QA: the last words settled a line longer than the lazy column thought, and the column
-        // stopped a line short, which was near enough to count as its end.
-        check(follow(at(1022, 600), from: at(1022, 580)) == (true, true) && follow(at(1022, 622), from: at(1022, 600)) == (true, false),
-              "A column that came to rest a line short of its end goes the rest of the way, and stops there")
-        // A big resize from narrow to wide: the text takes fewer lines, and the column is shorter.
-        check(follow(at(700, 300, room: 400), from: at(1600, 1200, room: 400)) == (true, false)
-              && follow(at(700, 250, room: 400), from: at(1600, 1200, room: 400)) == (true, true),
-              "After a resize the column follows to its new end")
-        check(follow(at(1000, 500), scrolling: true) == (false, false) && follow(at(1000, 560)) == (false, false)
-              && follow(at(1000, 590)) == (false, false),
-              "The person's own scroll away from the end, with a trackpad or with a mouse wheel's first tick, lets the column be")
-        check(follow(at(1300, 500), pinned: false, from: at(1100, 500)) == (false, false),
-              "Scrolled up to read, the column stays where it is as more comes in")
-        // QA round 3: the system's figures at the column's real end, as the offscreen window gives them: the container
-        // leaves out the composer's inset, which counted twice put the end 91 points too far.
-        let real = ChatScrollEnd(ScrollGeometry(contentOffset: CGPoint(x: 0, y: 2296), contentSize: CGSize(width: 760, height: 2725),
-                                                contentInsets: EdgeInsets(top: 0, leading: 0, bottom: 91, trailing: 0),
-                                                containerSize: CGSize(width: 760, height: 429)))
-        check(real.exact && real.reached && real.gap == 0, "At its real end, with the composer's inset under it, the column is at its end: \(real.gap)")
-        // A reply and an approval card went under the composer. A scroll phase the system had not ended, as
-        // a mouse wheel's can be, kept the column from following while words came in under it.
-        check(follow(at(1100, 600), scrolling: true) == (true, true) && follow(at(1000, 600, room: 300), scrolling: true) == (true, true)
-              && follow(at(1300, 500), pinned: false, scrolling: true, from: at(1100, 500)) == (false, false),
-              "A scroll phase left behind, with the column standing still, does not stop it following its end; scrolled up, it stays")
-        check(follow(at(1100, 690), pinned: false, scrolling: true, from: at(1100, 500)) == (true, false)
-              && follow(at(1100, 690), pinned: false, from: at(1100, 650)) == (true, true),
-              "Scrolled back near the end, with a trackpad or a wheel, the column keeps to it again and goes the rest of the way")
+        /// As a wheel without a gesture, the keys, or VoiceOver move it.
+        func wheel(_ to: CGFloat) { clip.scroll(to: NSPoint(x: 0, y: to)); view.reflectScrolledClipView(clip) }
+        func say(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: view) }
+        /// As a hand on a trackpad moves it, which AppKit says around it.
+        func drag(_ to: CGFloat) { wheel(to); say(NSScrollView.didLiveScrollNotification) }
+        await done()
+        check(offset == 600 && scroll.pinned, "The column is at its end from the start: \(offset)")
+        grow(1300); await done()
+        check(offset == 900, "and follows it as words come: \(offset)")
+        grow(800); await done()
+        check(offset == 400 && scroll.pinned, "and as it turns out shorter: \(offset)")
+        view.contentInsets.bottom = 90; scroll.settle(); await done()
+        check(offset == 490, "The bars that come over the composer leave the end over them: \(offset)")
+        view.contentInsets.bottom = 0; scroll.settle(); await done()
+        view.setFrameSize(NSSize(width: 300, height: 300)); await done()
+        check(offset == 500 && scroll.pinned, "and so does a lower window: \(offset)")
+        view.setFrameSize(NSSize(width: 300, height: 400)); grow(1000); await done()
+
+        // The cause of the check that failed every other time: words came, and the person scrolled before the column had
+        // followed them.
+        grow(1100)
+        wheel(500)
+        check(!scroll.pinned, "The person's scroll lets go of the end in the moment it is made")
+        await done()
+        check(offset == 500, "and a move to the end that was on its way does not take it back: \(offset)")
+        grow(1400); await done(); grow(1390); await done()
+        check(offset == 500 && !scroll.pinned, "Scrolled up, the column stays while more comes in: \(offset)")
+        wheel(970); await done()
+        check(offset == 990 && scroll.pinned, "Near the end again, it goes the rest of the way and keeps to it: \(offset)")
+        wheel(985); await done()
+        check(offset == 985 && !scroll.pinned, "A wheel's first tick up lets go of it")
+        scroll.toEnd(); await done()
+        check(offset == 990 && scroll.pinned, "The button to the latest takes it back")
+
+        // Another hears of the scroll first, and makes the column longer as rows come into view: the first thing told
+        // here is the new length.
+        let nested = NSScrollView(frame: view.frame), rows = Column(frame: NSRect(x: 0, y: 0, width: 300, height: 1000))
+        nested.documentView = rows
+        nested.contentView.postsBoundsChangedNotifications = true
+        let early = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nested.contentView, queue: nil) { _ in
+            MainActor.assumeIsolated { if nested.contentView.bounds.minY < 100, rows.frame.height < 1200 { rows.setFrameSize(NSSize(width: 300, height: 1200)) } }
+        }
+        let lazy = ChatScroll()
+        rows.setFrameSize(NSSize(width: 300, height: 1300))
+        lazy.watch(nested); await done()
+        rows.setFrameSize(NSSize(width: 300, height: 1000)); await done()
+        check(nested.contentView.bounds.minY == 600 && lazy.pinned, "A lazy column is at its end")
+        nested.contentView.scroll(to: .zero)
+        check(nested.contentView.bounds.minY == 0 && !lazy.pinned, "Scrolled to its top, which made it longer, it stays there: \(nested.contentView.bounds.minY)")
+        await done()
+        check(nested.contentView.bounds.minY == 0, "and later")
+        NotificationCenter.default.removeObserver(early)
+        // As SwiftUI does: it lays the column out while `pinned` changes, before the new value can be read.
+        lazy.toEnd(); await done()
+        withObservationTracking { _ = lazy.pinned } onChange: { MainActor.assumeIsolated { rows.setFrameSize(NSSize(width: 300, height: 1500)) } }
+        nested.contentView.scroll(to: .zero)
+        check(nested.contentView.bounds.minY == 0 && rows.frame.height == 1500 && !lazy.pinned,
+              "What is laid out as the column lets go of its end does not take the scroll back: \(nested.contentView.bounds.minY)")
+
+        // A hand on the trackpad. Words that come do not pull the column from under it.
+        say(NSScrollView.willStartLiveScrollNotification)
+        for step in 1 ... 6 {
+            drag(990 - CGFloat(step) * 6)
+            grow(1390 + CGFloat(step) * 5)
+            await done()
+        }
+        check(offset == 954 && !scroll.pinned, "A slow scroll up while words come is not pulled back: \(offset)")
+        say(NSScrollView.didEndLiveScrollNotification); await done()
+        check(offset == 954 && !scroll.pinned, "nor once the hand is off")
+        say(NSScrollView.willStartLiveScrollNotification); drag(1015)
+        check(scroll.pinned, "Back near the end it keeps to it")
+        say(NSScrollView.didEndLiveScrollNotification); await done()
+        check(offset == 1020, "and goes the rest of the way once the hand is off: \(offset)")
+        say(NSScrollView.willStartLiveScrollNotification); drag(1010)
+        check(scroll.pinned, "A nudge of a few points is not away")
+        say(NSScrollView.didEndLiveScrollNotification); await done()
+        check(offset == 1020 && scroll.pinned, "and goes back to the end")
+        // A hand that rests on the trackpad: the system has not ended the scroll (QA round 3).
+        say(NSScrollView.willStartLiveScrollNotification)
+        grow(1500); await done()
+        check(offset == 1100, "A hand that only rests there does not keep the column from following: \(offset)")
+        say(NSScrollView.didEndLiveScrollNotification)
+
+        // SwiftUI moves the column by what the rows above came out shorter or taller, in one go with its new length, as
+        // the window gets another width. That is not the person's scroll; one right after it is.
+        scroll.toEnd(); await done()
+        CATransaction.begin()
+        column.setFrameSize(NSSize(width: 300, height: 1600)); wheel(1100)
+        CATransaction.commit()
+        await done()
+        check(offset == 1200 && scroll.pinned, "What a layout moves is not the person's scroll, and the column goes to its end again: \(offset)")
+        grow(1700); wheel(900); await done()
+        check(offset == 900 && !scroll.pinned, "A scroll in the same moment, after the layout, is: \(offset)")
+        scroll.toEnd(); await done()
+        CATransaction.begin()
+        column.setFrameSize(NSSize(width: 300, height: 1750)); drag(1200)
+        CATransaction.commit()
+        await done()
+        check(offset == 1200 && !scroll.pinned, "and a wheel's in the middle of one too, as AppKit says that it was a wheel: \(offset)")
+        scroll.toEnd(); grow(1500); await done()
+
+        // Find, and a move of the column's own that ends near the end.
+        scroll.find()
+        wheel(1070); wheel(1080); await done()
+        check(offset == 1080 && !scroll.pinned, "Where find takes the column says nothing of the person, near the end too: \(offset)")
+        try? await Task.sleep(for: .milliseconds(1100))
+        wheel(1085); await done()
+        check(offset == 1100 && scroll.pinned, "Once it is there, a scroll is the person's again: \(offset)")
+        wheel(700); grow(1000); await done()
+        check(offset == 600 && !scroll.pinned, "A column that got shorter than where it stood shows its end, and does not keep to it: \(offset)")
+        grow(1200); await done()
+        check(offset == 600, "so that it stays there")
+        grow(300); await done()
+        check(offset == 0 && scroll.pinned, "One that shows whole is at its top, and at its end: \(offset)")
+        grow(1200); scroll.toEnd(); await done()
+
+        // The scroll view goes, and another takes its place.
+        let next = NSScrollView(frame: view.frame)
+        next.documentView = Column(frame: NSRect(x: 0, y: 0, width: 300, height: 900))
+        scroll.watch(next); scroll.stop(view); await done()
+        check(next.contentView.bounds.minY == 500, "The one it is shown in now is followed: \(next.contentView.bounds.minY)")
     }
 
     /// A diff with a line longer than the column is as wide as the column, as the cards around it are: the line is cut.
@@ -1223,6 +1317,15 @@ extension Tests {
         await fake.say(.toolUpdated(id: "edit-1", ChatToolUpdate(diffs: [DiffModel(path: folder + "/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
             DiffModel.Line(kind: .removed, text: "a"), DiffModel.Line(kind: .added, text: "b")])])])))
         _ = await soon { conversation.pinnedPlan != nil }
+        // The window is made larger and smaller while words come: nothing of it is the person's scroll, and the column
+        // keeps to its end through all of it.
+        for (step, size) in [(700, 420), (560, 640), (760, 380), (900, 600), (620, 700), (760, 520)].enumerated() {
+            host.setFrameSize(NSSize(width: size.0, height: size.1))
+            await fake.say(.textDelta(id: "reply-7b", story + "\n\n"))
+            if step % 2 == 0 { try? await Task.sleep(for: .milliseconds(20)) }
+            let sized = await settled()
+            check(abs(sized.0) <= 2, "In a window of \(size) the column is at its end: \(sized.0) (\(sized.1))")
+        }
         let panels = await settled()
         check(abs(panels.0) <= 2 && panels.1.contains("insets") && !panels.1.contains("insets 91.0"),
               "With the plan and the changes over the composer, the column's end is over them: \(panels.0) (\(panels.1))")
@@ -1338,6 +1441,35 @@ extension Tests {
         for _ in 0 ..< 2 { await fake.say(.textDelta(id: "reply-8", story + "\n\n")) }
         let sent = await settled()
         check(abs(sent) <= 2 && conversation.sends == 1, "A message the person sends brings the column to its end: \(sent)")
+
+        // Find takes the column to its match, and is done with it: scrolled elsewhere, the column stays there, whatever
+        // comes. SwiftUI goes to a place it was sent to again with a later update.
+        func offset() -> CGFloat { column()?.contentView.bounds.minY ?? -1 }
+        ChatMotion.still = true
+        defer { ChatMotion.still = false }
+        conversation.find.open()
+        conversation.find.query = "Message 4"
+        check(await soon { offset() > 300 && gap() > 300 }, "Find takes the column to its match: \(offset()), \(gap())")
+        try? await Task.sleep(for: .milliseconds(400))
+        await scrollUp()
+        let top = offset()
+        for _ in 0 ..< 2 { await fake.say(.textDelta(id: "reply-8", story + "\n\n")) }
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await soon { conversation.status == .idle }
+        _ = await settled()
+        check(abs(offset() - top) <= 2, "Scrolled away from the match, the column stays there as words come: \(offset()), \(top)")
+        conversation.find.close()
+        _ = await settled()
+        check(gap() > 300, "and as the find bar goes")
+
+        // Shown anew, as when the person comes back to the chat, it opens at its end: no frame shows its top.
+        let again = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        again.frame = host.frame
+        window.contentView = again
+        again.layoutSubtreeIfNeeded()
+        again.displayIfNeeded()
+        let first = scrolls(again).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }.map(ChatScrollEnd.init)
+        check(first.map { $0.length > 1000 && $0.gap <= 24 } == true, "The chat opens at its end, in its first frame: \(String(describing: first))")
     }
 
     // MARK: Keys

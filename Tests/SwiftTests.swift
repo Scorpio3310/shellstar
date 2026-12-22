@@ -1087,6 +1087,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "scrolling" { try await chatScrolling(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "menubar" { try await menuBarMark(temp); return }
         // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
@@ -7131,6 +7132,7 @@ extension Tests {
 
         // MARK: The item in the menu bar, and a window that closes while chats run
 
+        try await menuBarMark(temp)
         check(ChatTally().summary == "No chat is running" && ChatTally(running: 1).summary == "1 chat running"
               && ChatTally(running: 3, working: 1, waiting: 2).summary == "3 chats running, 1 working, 2 waiting for you"
               && ChatTally(running: 0, waiting: 1).summary == "0 chats running, 1 waiting for you",

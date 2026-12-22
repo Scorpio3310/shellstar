@@ -320,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return quick
     }()
     /// Where that item gets its place from. The checks hand in none.
-    var menuBarPlace: @MainActor () -> NSStatusItem? = { MenuBarItem.system() }
+    var menuBarPlace: @MainActor () -> MenuBarItem.Place? = { MenuBarItem.system() }
     /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
     var grace = Duration.seconds(3)
     /// The wait in `leave` is over, so the quit that follows is not to wait again.

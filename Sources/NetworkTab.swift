@@ -1,9 +1,8 @@
 import SwiftUI
 import AppKit
 
-// The pane beside a chat's terminal holds the browser or the chat's connections, one at a time: the toolbar's globe shows
-// the browser there and its Network button the connections, and the one that shows hides the pane again. With the
-// browser off in Settings the pane holds the connections alone.
+// The pane beside a chat's terminal holds the browser or the chat's connections, one at a time, with both as words on its
+// top (SidePane.swift). With the browser off in Settings the pane holds the connections alone.
 
 // MARK: Which one shows
 
@@ -15,9 +14,10 @@ enum NetworkTab {
     /// Whether the pane shows the Network tab.
     @MainActor static func shown(_ chat: UUID, network: NetworkHub, browsers: BrowserHub) -> Bool { network.tabs.contains(chat) }
     /// Shows the Network tab in the pane, opening the pane if it is closed; or closes the pane. The browser, while it is
-    /// on, keeps its place behind the tab, so that the globe brings it back to the front.
+    /// on, keeps its place behind the tab, and comes back to the front with one press.
     @MainActor static func show(_ chat: UUID, _ on: Bool, network: NetworkHub, browsers: BrowserHub) {
         if on {
+            network.last.insert(chat)
             network.tabs.insert(chat)
             if browsers.policy.enabled { browsers.shown.insert(chat) }
         } else {
@@ -37,7 +37,8 @@ struct ChatSidePane: View {
 
     var body: some View {
         let browsers = browserStandIn ?? state.browsers, network = networkStandIn ?? state.network
-        Group {
+        VStack(spacing: 0) {
+            SidePaneTabs(state: state, chat: chat)
             if network.tabs.contains(chat.id) {
                 NetworkPage(state: state, chat: chat)
             } else {

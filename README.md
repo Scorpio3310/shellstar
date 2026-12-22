@@ -201,7 +201,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 - **What it asks the internet by itself.** Two things a day, each with its switch in Settings: the npm registry for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or the repository and Shellstar's version, and nothing else.
 - **What harnesses report to it.** That a chat works, waits, finished or failed, with one short line and token counts, and of a tool call its name, a command's first words, an edited file's name and a fingerprint. Never a prompt, a reply or a tool's output. It comes over a socket that only your user can open.
 - **The agent's browser** keeps each project's website data apart from Safari and from other projects, and clears it when you ask.
-- **What a harness, its tools and your scripts connect to is up to them.** The Network button shows you, and **Block Internet** keeps a harness and what it runs to this Mac, within the limits above.
+- **What a harness, its tools and your scripts connect to is up to them.** The Network page shows you, and **Block Internet** keeps a harness and what it runs to this Mac, within the limits above.
 
 [What stays on your Mac](docs/guide.md#what-stays-on-your-mac) in the guide names every file the app reads and every request it makes.
 

@@ -11,6 +11,9 @@ enum ChatMotion {
         still || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .snappy(duration: 0.2)
     }
 
+    /// A shorter step without a spring: a list that opens, a page of a command. Or none.
+    @MainActor static var quick: Animation? { snappy == nil ? nil : .easeOut(duration: 0.15) }
+
     /// How a chip comes and goes: growing into its place, or only fading while Reduce Motion is on.
     static func chip(reduced: Bool) -> AnyTransition {
         reduced ? .opacity : .scale(scale: 0.85).combined(with: .opacity)

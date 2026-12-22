@@ -301,6 +301,27 @@ extension Tests {
         picker.cancelMove()
         check(picker.moveRequest == nil && !chat.movesLater && chat.surface == .chat, "Cancel leaves the chat as it is")
 
+        // The reply ends before the person answers: nothing is lost any more, so the question goes and the chat moves.
+        let soon = SlowChatEngineBox(SlowChatEngine())
+        await soon.engine.end()
+        let early = try await bench.conversing("asks-ends", soon)
+        await soon.engine.turn(true)
+        _ = await until { early.replying }
+        picker.requestMove(early, to: .terminal)
+        check(picker.moveRequest != nil, "The question is up")
+        await soon.engine.turn(false)
+        check(await until { early.surface == .terminal && early.moving == nil && !early.over } && picker.moveRequest == nil,
+              "When the reply ends meanwhile, the question goes and the chat moves")
+        // What the terminal said of the move is not said twice in the Chat view, which says it over the composer.
+        picker.notice = ChatSurface.prefill(early.harness) ?? ""
+        terminals.show(early)
+        await picker.move(early, to: .chat)
+        check(early.surface == .chat && early.conversation?.notice == ChatSurface.prefill(early.harness) && picker.notice.isEmpty,
+              "Back in the Chat view the words about the move stand over the composer alone: \(picker.notice)")
+        await soon.engine.end()
+        terminals.close(early)
+        terminals.show(chat)
+
         picker.requestMove(chat, to: .terminal)
         if let asked = picker.moveRequest { picker.confirmMove(asked, now: false) }
         check(chat.movesLater && picker.title(.chatView) == "Stay in Chat View" && chat.surface == .chat, "Told to wait, the chat says so in the menu")
@@ -409,11 +430,21 @@ extension Tests {
         if let asked = picker.moveRequest { picker.confirmMove(asked, now: true) }
         let there = await until { chat.surface == .terminal && chat.moving == nil && !chat.over }
         check(there, "The chat is in its terminal")
+        // A turn the harness's records may not have: a reply that was stopped, as far as it came.
+        let words = [ChatItem(id: "asked", content: .user(ChatUserMessage(text: "Write a poem"))),
+                     ChatItem(id: "half", content: .assistant(ChatText(text: "Half a poem", streaming: false)))]
+        chat.leftChatView?.turns = [ChatTurn(id: "stopped", items: words, stop: .cancelled)]
         picker.freeze()
         await picker.settled()
         let kept = bench.store.openChats()
         check(kept.first?.composer?.draft.text == "Half a thought" && kept.first?.composer?.queued.map(\.text) == ["First", "Second"],
               "A quit while it is there keeps what the composer held")
+        check(kept.first?.turns?.map(\.reply) == ["Half a poem"] && kept.first?.turns?.first?.stop == "cancelled",
+              "and a stopped reply's words: \(String(describing: kept.first?.turns))")
+        let left = chat.leftChatView
+        chat.leftChatView?.session = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a99"
+        check(PickerState.lasting(chat) == nil, "but not another conversation's")
+        chat.leftChatView = left
         picker.thaw()
         let back = SlowChatEngineBox(SlowChatEngine())
         terminals.chatMode.engine = { _, start in back.start(start) }

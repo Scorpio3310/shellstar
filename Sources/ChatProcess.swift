@@ -62,7 +62,7 @@ enum ChatEnvironment {
         "SHELLSTAR_MOVE_WORDS", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
-        "SHELLSTAR_BROWSER_PATH",
+        "SHELLSTAR_BROWSER_PATH", BrowserWiring.qwenVariable,
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS", "SHELLSTAR_HOOK_PRINT",
         // And the proxy's from this app's own watch, or none.
@@ -185,7 +185,8 @@ struct ChatLaunch: Equatable, Sendable {
         guard said.allSatisfy(printable) else { throw LauncherError.invalid }
         if !said.isEmpty { values[moveWordsVariable] = said.joined(separator: "\n") }
         // The app's sockets stay within reach of a chat with Block Internet.
-        let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 })
+        let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
+                                                  home: values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path)
         var pass: HermesBrowser.Pass?
         if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.

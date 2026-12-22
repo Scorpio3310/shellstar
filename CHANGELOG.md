@@ -38,7 +38,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 ### Good to know
 
 - **Updating.** From beta 3 to beta 8, **Shellstar › Check for Updates…** installs this version. From beta 1, beta 2 or 0.6.1, download the disk image below and drag Shellstar to Applications. It takes nothing over from 0.6.1, and leaves that version's folder as it is. From now on your copy gets final versions only, unless you choose Beta in **Settings › About › Update Channel**.
-- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous, and Block Internet doesn't cover its tools, which run outside the chat; [the guide](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#network) says what else that leaves open. A chat that opens in Terminal can't be kept off the internet. Qwen Code, Oh My Pi, Goose and OpenClaw have no browser for agents.
+- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous, and Block Internet doesn't cover its tools, which run outside the chat; [the guide](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#network) says what else that leaves open. A chat that opens in Terminal can't be kept off the internet. OpenClaw has no browser for agents: it runs outside the chat.
 
 [Every change since 0.6.1, in full](https://github.com/Scorpio3310/shellstar/blob/main/docs/history/1.0.0-betas.md) has the rest.
 

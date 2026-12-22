@@ -323,6 +323,22 @@ extension Tests {
               "Each has a reason of its own: \(BenchStats.failures(easy.runs).map { "\($0.1) \($0.0.rawValue)" }.joined(separator: ", "))")
     }
 
+    /// A result of which nothing ran, as both of its harnesses were left out, each for a reason of its own.
+    static func benchLeftOut(_ tasks: [String]) -> BenchResult {
+        var result = benchLetters([("a-4B", tasks.map { _ in ". ." })], tasks: tasks)
+        result.setup.models = nil
+        for (index, why) in ["Ran out of time.", "Its model called no tool."].enumerated() {
+            var cold = BenchColdStart(harness: result.harnesses[index].id)
+            cold.error = why
+            cold.leftOut = true
+            result.harnesses[index].coldStart = cold
+        }
+        // As the coordinator ends it.
+        result.state = .paused
+        result.problem = "No task was run. " + (BenchAdvisor.leftOut(result).first?.text ?? "")
+        return result
+    }
+
     /// A result with one letter for each run, by model, task and harness: P solved, F failed, C the harness crashed.
     static func benchLetters(_ table: [(model: String, runs: [String])], tasks: [String], harnesses: [String] = ["pi", "codex"], skipped: [String] = []) -> BenchResult {
         var result = benchSample()
@@ -447,6 +463,13 @@ extension Tests {
         let part = BenchBest.of(stopped)?.line
         for index in stopped.runs.indices { stopped.runs[index].outcome = .failed }
         check(part == "a-4B with Pi solved 2 of 6 tasks that ran." && BenchBest.of(stopped)?.line == "None of the 6 tasks that ran was solved.", "A stopped result speaks of the tasks that ran: \(part ?? "")")
+        // Where nothing ran, what stopped the result says who was left out: that one isn't said again, another's reason is.
+        let none = benchLeftOut(tasks)
+        let left = BenchAdvisor.leftOut(none)
+        var one = none
+        one.state = .finished
+        check(left.count == 2 && left.map(none.says) == [true, false] && left.map(one.says) == [false, false] && BenchBest.of(none) == nil,
+              "A harness left out is named once: \(none.problem ?? "") | \(left.compactMap(\.line))")
         // Pairs, repeats, and one that is not through.
         var pairs = benchLetters([("a-4B", tasks.map { _ in "PPP PPP" }), ("b-35B", tasks.map { $0 == "t1" ? "PPF PPP" : "PPP PPP" })], tasks: tasks)
         let level = BenchBest.of(pairs)

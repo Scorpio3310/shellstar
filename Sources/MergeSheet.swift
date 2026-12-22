@@ -17,8 +17,8 @@ import AppKit
     enum Problem: Equatable {
         case hook(String, [String])
         case words(String)
-        /// The folder could not be put back as it was.
-        case half(String)
+        /// The folder could not be put back as it was, and this brings the rest back in a terminal.
+        case half(String?)
     }
 
     let chat: GitChat
@@ -95,9 +95,9 @@ import AppKit
         case .failed(let words):
             phase = .tried(tried)
             problem = .words(words)
-        case .half(let words):
+        case .half(let words, let command):
             phase = .stuck(words)
-            problem = .half(words)
+            problem = .half(command)
         }
     }
 
@@ -145,7 +145,16 @@ struct MergeSheet: View {
                     Button("Send to Chat") { if model.handHook() { dismiss() } }.buttonStyle(.borderedProminent)
                 }
             case .words(let words): GitBox { GitStateRow(tone: .warning, text: words) }
-            case .half, nil: EmptyView()
+            case .half(let command?):
+                GitBox {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(command).font(.system(.callout, design: .monospaced)).lineLimit(6).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("Copy") { GitDesk.copy([command]) }.controlSize(.small)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                }
+            case .half(nil), nil: EmptyView()
             }
         } foot: {
             Spacer()

@@ -392,7 +392,7 @@ enum ClaudeHistory {
                 events.append(.toolUpdated(id: id, ChatToolUpdate(diffs: ClaudeStreamTools.diffs(patch, result: made),
                                                                   locations: [ChatLocation(path: patch.filePath, line: line)])))
             }
-            events.append(.toolFinished(id: id, output: result.text, failed: result.isError))
+            events.append(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError))
             if result.isError, let refused = ClaudeStreamTools.refused(result.text) { events.append(.toolUpdated(id: id, refused)) }
         }
 

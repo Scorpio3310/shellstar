@@ -66,6 +66,9 @@ final class ProcessKin: Sendable {
         var app: pid_t = 0
         var families: [UUID: Family] = [:]
         var whose: [pid_t: UUID] = [:]
+        /// What has ended, for `remembered`, with `apps` for what is no chat's own: on a busy Mac macOS tells of a short one's connection when the
+        /// program is over, at a load of 100 for every third.
+        var ended: [pid_t: (chat: UUID, entry: ProcessEntry, at: ContinuousClock.Instant)] = [:]
         /// From the app's earlier run.
         var before: [ProcessLeft] = []
         /// The ports the engines listen at.
@@ -75,6 +78,7 @@ final class ProcessKin: Sendable {
         var tell: (@Sendable ([ProcessLeft]) -> Void)?
     }
     private let state = Mutex(State())
+    private static let remembered: Duration = .seconds(30)
     /// What the app itself starts, such as git, that is no chat's.
     private let apps = UUID()
 
@@ -162,11 +166,14 @@ final class ProcessKin: Sendable {
                 for event in events.prefix(Int(count)) {
                     let pid = pid_t(truncatingIfNeeded: event.ident)
                     if event.fflags & Self.forked != 0 { look(under: pid, &state) }
-                    if event.fflags & Self.exited != 0, let chat = state.whose.removeValue(forKey: pid) { state.families[chat]?.members[pid] = nil }
+                    if event.fflags & Self.exited != 0, let chat = state.whose.removeValue(forKey: pid), let member = state.families[chat]?.members.removeValue(forKey: pid) {
+                        state.ended[pid] = (member.under == nil ? chat : apps, member.entry, .now)
+                    }
                 }
             }
             if ContinuousClock.now - looked > .seconds(2) {
                 looked = .now
+                state.withLock { state in if !state.ended.isEmpty { state.ended = state.ended.filter { looked - $0.value.at < Self.remembered } } }
                 report()
             }
             if ContinuousClock.now - window > .milliseconds(250) {
@@ -224,11 +231,21 @@ final class ProcessKin: Sendable {
         return chat.map { strays(of: $0, in: table).contains { $0.entry == entry && $0.kind == .own } } ?? false
     }
     /// The chat whose own program this is, by what was seen as it started, without a look at all processes: in time for a
-    /// command that lives for a moment. Nil for one that others use too, or that nobody saw start.
+    /// command that lives for a moment, also when it is over by now. Nil for one that others use too, or that nobody saw start.
     func chat(of pid: pid_t) -> UUID? {
+        if let ended = state.withLock({ state in state.whose[pid] == nil ? state.ended[pid] : nil }) {
+            // The number may be another program's by now.
+            return ended.chat != apps && ended.at.duration(to: .now) < Self.remembered && ProcessTree.entry(pid).map { $0 == ended.entry || $0.zombie } ?? true ? ended.chat : nil
+        }
         guard let (chat, member) = state.withLock({ state in state.whose[pid].flatMap { chat in state.families[chat]?.members[pid].map { (chat, $0) } } }),
               chat != apps, member.under == nil, Self.kind(ProcessTree.executable(of: pid) ?? "", ProcessTree.arguments(of: pid)) == nil else { return nil }
         return chat
+    }
+    /// Whether it was seen as it ran, whosever it is: one that is over and was not seen can be anybody's.
+    func saw(_ pid: pid_t) -> Bool { state.withLock { $0.whose[pid] != nil || $0.ended[pid] != nil } }
+    /// A chat's own programs that were seen, those that have ended a moment ago included: what ran below what.
+    func seen(of chat: UUID) -> [ProcessEntry] {
+        state.withLock { state in (state.families[chat]?.members.values.map(\.entry) ?? []) + state.ended.values.filter { $0.chat == chat }.map(\.entry) }
     }
     /// The chat's row is gone. What it left is still known, by its folder.
     func forget(_ chat: UUID) {
@@ -240,6 +257,7 @@ final class ProcessKin: Sendable {
                 .map { ProcessLeft(pid: $0.entry.pid, started: $0.entry.started, folder: family.folder) }
             for pid in Array(state.families[chat]?.members.keys ?? [:].keys) { state.whose[pid] = nil }
             state.families[chat] = nil
+            state.ended = state.ended.filter { $0.value.chat != chat }
         }
         report()
     }

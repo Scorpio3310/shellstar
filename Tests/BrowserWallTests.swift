@@ -133,7 +133,7 @@ extension Tests {
         outside.heard.withLock { $0 = [] }
         let page = await send(hub, chat, .open, .init(url: there + "/agent")), site = "www.shut.localhost:\(outside.port)"
         let line = "\(site) did not open. shut.localhost is blocked for this chat, on its Network page."
-        check(!page.ok && page.error == .blocked && page.text.contains("is blocked for this chat") && hub.tabProblems[id] == line && hub.questions[id] == nil, "The agent's page there is refused, and nobody is asked: \(page.text) \(hub.tabProblems[id] ?? "nothing")")
+        check(!page.ok && page.error == .blocked && page.text.contains("The person blocked shut.localhost for this chat, on its Network page in Shellstar, so \(site) was not opened") && page.text.contains("Don't try another way.") && hub.tabProblems[id] == line && hub.questions[id] == nil, "The agent's page there is refused, and nobody is asked: \(page.text) \(hub.tabProblems[id] ?? "nothing")")
         server.put("/sites-links", title: "Links", #"<a id="away" href="/sites-frame">Away</a>"#)
         _ = await send(hub, chat, .open, .init(url: server.url("/sites-links").absoluteString))
         hub.tabProblems[id] = nil

@@ -15,6 +15,8 @@ enum NetworkWiring {
         var allowed: @Sendable (UUID, NetAllowance) -> Bool = { _, _ in false }
         /// The chat's blocked sites, and its local network, asked at each request.
         var rules: @Sendable (UUID) -> NetRules = { _ in NetRules() }
+        /// Whether macOS keeps the app from a device on the local network, asked where a connection to one failed.
+        var held: @Sendable (String, Int) -> Bool = { _, _ in false }
         /// The person's own proxy, as it is when a chat starts.
         var upstream: @Sendable () -> NetUpstream? = { NetUpstream.current() }
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
@@ -35,7 +37,7 @@ enum NetworkWiring {
         let place = engine.flatMap(NetEngine.of)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
-                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, allowed: setup.allowed, rules: setup.rules,
+                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, allowed: setup.allowed, rules: setup.rules, held: setup.held,
                                                      began: setup.began, ended: setup.ended, apart: setup.apart), run: run)
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")
@@ -112,6 +114,8 @@ enum NetworkWiring {
         self.shared = shared
         sockets = NetworkSockets(scanOnly: scanOnly, report: { shared.send($0) }, trouble: { [weak hub] text in
             Task { @MainActor in hub?.problem = text }
+        }, untraced: { [weak hub] chats in
+            Task { @MainActor in hub?.lost(chats) }
         })
         // At once, and not at the next look: what is taken back is so from this moment, open connections too.
         hub.allowances = { [shared] allowed in
@@ -156,6 +160,7 @@ enum NetworkWiring {
             blocked: { chat in shared.state.withLock { $0.blocked.contains(chat) } },
             allowed: { chat, asked in shared.state.withLock { $0.allowed[chat]?.contains(asked) == true } },
             rules: { chat in shared.state.withLock { $0.rules[chat] ?? NetRules() } },
+            held: { LocalNetworkAsk.holds($0, $1) },
             began: { [weak hub] network in
                 guard let chat = network.chat else { return }
                 let history = shared.state.withLock { state -> NetworkHistory? in

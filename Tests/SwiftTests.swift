@@ -1120,7 +1120,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatmodel" { try await chatModel(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         // SHELLSTAR_TEST_ONLY=keychain runs the checks of a Keychain that asks the person, or refuses, alone.
-        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychain" { try await keychain(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychainrecord" { try await keychainRecord(temp); return }
         // SHELLSTAR_TEST_ONLY=chatclaude runs the checks of Claude Code's stream for the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatclaude" { try await chatClaude(); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
@@ -1141,8 +1141,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // Parts of it alone, and the browser's wall.
-        // SHELLSTAR_TEST_ONLY=keychain-live is the check of the app's record against another program's, in a virtual machine.
-        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychain-live" { try await keychainLive(temp); return }
+        // SHELLSTAR_TEST_ONLY=keychainrecord is the check of the app's record against another program's, which starts itself with a HOME of its own.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychainrecord" { try await keychainRecord(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "localnames" { try await localNames(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkwatch" { try await networkWatch(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkplaces" { try await networkPlaces(temp); return }

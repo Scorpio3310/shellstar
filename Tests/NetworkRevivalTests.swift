@@ -859,7 +859,9 @@ extension Tests {
         check(state.network.blocked.contains(hangs.id) && state.network.untold[hangs.id] != nil, "The answer opens no chat that runs: its page says why it is blocked")
         await quit(state)
         state = await app(NetworkVaultStandIn())
-        check(state.terminals.chats.first.map { state.network.next($0.id).blocked } == false, "and the next time it is open, as it was")
+        let rows = state.terminals.chats.map { "next \(state.network.next($0.id).blocked), own \(state.network.own[$0.id]?.blocked as Any), untold \(state.network.untold[$0.id] as Any), older \(state.network.older.contains($0.id))" }
+        check(state.terminals.chats.first.map { state.network.next($0.id).blocked } == false,
+              "and the next time it is open, as it was: \(rows), restored \(state.chatsRestored), Keychain \(state.networks.reading), files \(store.openChats().map(\.blocked)) \(store.chatSwitches().list.map(\.own.blocked))")
         await quit(state)
         // Block Internet in New Chats, by the same rule.
         for name in [Store.chats, Store.chatSwitches, NetworkBook.file, NetworkPolicy.file] { try? fm.removeItem(at: store.file(name)) }

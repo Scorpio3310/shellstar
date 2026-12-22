@@ -3858,6 +3858,21 @@ struct Tests {
         await window.settled()
         check(window.path == c && project(c).pinned, "With nothing pressed in between, pinning a row still selects it")
 
+        // The chats of a folder take as long to read as its transcripts are large.
+        let held = Shared(true)
+        let slow = PickerState(store: store, handoff: { _ in }, chats: { folder in
+            while held.get() { Thread.sleep(forTimeInterval: 0.005) }
+            return folder == a ? sample : []
+        }, fetch: { _, _ in catalog }, services: inert)
+        slow.catalog = catalog
+        slow.reload()
+        slow.select(project(a))
+        check(slow.readingChats && slow.chatOptions.isEmpty, "While a folder's chats are read, an empty list does not say that it has none")
+        held.set(false)
+        check(await until { !slow.readingChats } && slow.chatOptions.count == sample.count, "Then its chats are there")
+        slow.select(project(b))
+        check(await until { !slow.readingChats } && slow.chatOptions.isEmpty, "Of a folder without any it is said once they were looked for")
+
         // A model picked in place, then R before it is saved.
         window.select(project(a))
         window.pickModel(medium)

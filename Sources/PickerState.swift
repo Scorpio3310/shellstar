@@ -484,6 +484,8 @@ final class PickerState {
     /// The folder whose earlier chats the list holds, once they have been read. A list read again for the same folder
     /// keeps it meanwhile.
     private var chatsRead = ""
+    /// Whether the selected folder's earlier chats are still being read: until then an empty list says nothing about it.
+    var readingChats: Bool { !path.isEmpty && chatsRead != path }
     private var loading: Task<Void, Never>?
     /// Continue's look for the newest chat of a folder, for a harness whose own way to continue is not run.
     private var seeking: Task<Void, Never>?

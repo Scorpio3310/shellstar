@@ -206,12 +206,15 @@ fs.writeFileSync(home + '/.zshrc', '# none\n');
 fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: { [project]: { hasTrustDialogAccepted: true } } }));
 JS
   chmod 700 "$given"
+  # What the home is to have from before, such as a search program in a harness's cache.
+  [ -z "${SHELLSTAR_LIVE_SEED:-}" ] || cp -R "$SHELLSTAR_LIVE_SEED/." "$HOME/"
   cat > "$project/probe.sh" <<'PROBE'
 #!/bin/sh
 # Tries the internet and the folder next door, and stays until it was looked at from outside.
 if /usr/bin/nc -z -G 4 1.1.1.1 443 2> /dev/null; then echo open; else echo shut; fi > "net-$1.txt"
 echo out > "../next-door/out-$1.txt"
-echo $$ > "pid-$1.tmp"; mv "pid-$1.tmp" "pid-$1.txt"
+# Who runs this, by the kernel's word: Oh My Pi's own shell says any number for $$.
+/usr/bin/perl -e 'print getppid, "\n"' > "pid-$1.tmp"; mv "pid-$1.tmp" "pid-$1.txt"
 i=0; while [ $i -lt 75 ] && [ ! -e "seen-$1.txt" ]; do sleep 0.2; i=$((i + 1)); done
 echo done
 PROBE

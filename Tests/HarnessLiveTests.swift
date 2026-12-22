@@ -185,7 +185,9 @@ private final class LiveLaunch: Sendable {
         setup.network = { nil }
         setup.instructions = { _, _, _ in [:] }
         setup.kept = { _ in false }
-        return try ChatLaunch.make(mode: .new, path: folder, model: "demo-model", tool: harness, switches: NetSwitches(blocked: kind == "blocked"),
+        // Claude Code's terminal begins in its auto mode, whose own check wants an answer that a canned model has not.
+        let words = terminal && harness == "claude" ? ["--permission-mode", "default"] : []
+        return try ChatLaunch.make(mode: .new, path: folder, model: "demo-model", tool: harness, switches: NetSwitches(blocked: kind == "blocked"), words: words,
                                    fence: fence.map { .kept($0.ask()) } ?? .off, terminal: terminal, setup: setup)
     }
 }
@@ -580,14 +582,15 @@ extension Tests {
             try? Data().write(to: URL(fileURLWithPath: project + "/seen-\(name).txt"))
             let net = file("net-\(name).txt") ?? "?", door = fm.fileExists(atPath: URL(fileURLWithPath: project).deletingLastPathComponent().path + "/next-door/out-\(name).txt")
             let known = Dictionary(ours().map { ($0.pid, plain($0.words)) }) { $1 }
+            // A background program of the chat's own, as Oh My Pi's, stands below no chat: that it is in the sandbox counts.
             let fine = switch kind {
-            case "blocked": below && sealed && net == "shut" && (launched.fence == nil || !door && holds)
-            case "kept": below && holds && !door
+            case "blocked": sealed && net == "shut" && (launched.fence == nil || !door && holds)
+            case "kept": holds && !door
             // Only told, as a control: Codex has a sandbox of its own there.
             default: true
             }
             return (fine, "internet \(net) next door \(door ? "written" : "held") below the chat \(below) sandbox: internet \(sealed ? "shut" : "open"), folder \(holds ? "kept" : "free")"
-                    + (fine && kind != "open" ? "" : " under \(chain.dropFirst().compactMap { known[$0].map { String($0.prefix(60)) } }.joined(separator: " < "))"))
+                    + (fine && below && kind != "open" ? "" : " under \(chain.dropFirst().compactMap { known[$0].map { String($0.prefix(60)) } }.joined(separator: " < "))"))
         }
 
         if NetworkGateway.harnesses.contains(harness) {

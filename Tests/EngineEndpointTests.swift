@@ -198,7 +198,9 @@ extension Tests {
               "llama-server loads and unloads and says how fast it writes, but sets no memory limit and is not started by the app")
         stub.bodies.withLock { $0 = [] }
         stub.asked.withLock { $0 = [] }
-        stub.answers.withLock { $0["POST /models/load"] = (200, #"{"success":true}"#); $0["POST /models/unload"] = (400, #"{"error":{"message":"model is not loaded"}}"#) }
+        stub.answers.withLock { $0["POST /models/load"] = (200, #"{"success":true}"#); $0["POST /models/unload?wait=1"] = (400, #"{"error":{"message":"model is not loaded"}}"#) }
+        let arrived = llamaModels.replacingOccurrences(of: #""value":"unloaded""#, with: #""value":"loaded""#)
+        stub.queued.withLock { $0["GET /v1/models"] = [(200, arrived)] }
         check(await router.change(.load, "Qwen3-30B-A3B-Q4_K_M") == .done
               && stub.bodies.withLock { $0 } == [#"{"model":"Qwen3-30B-A3B-Q4_K_M"}"#],
               "llama-server's router loads a model by its id")

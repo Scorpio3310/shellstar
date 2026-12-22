@@ -114,7 +114,12 @@ extension Tests {
         hub.set(chat, hub.wanted(chat).turned(blocked: true, quiet: false))
         check(hub.lan(chat) == false && hub.canBlock(flow("other.example")) == nil && hub.sites[chat] == ["video.example"], "With Block Internet the local network is off too, and the site stays")
         hub.setLAN(chat, true)
-        check(hub.lan(chat) == true && hub.own[chat]?.lan == nil, "Opened beside Block Internet it is for this run alone: no record brings it back open")
+        let filed = hub.own[chat] ?? OwnSwitches(), yes = ProjectNetwork(blocked: true, lan: true)
+        check(hub.lan(chat) == true && filed.lan == true && PickerState.held(filed, .nothing).lan == nil && PickerState.held(filed, .said(ProjectNetwork(blocked: true))).lan == nil && PickerState.held(filed, .unknown).lan == nil
+              && PickerState.held(OwnSwitches(), .said(yes)) == OwnSwitches(blocked: true, lan: true), "Opened beside Block Internet it comes back by the person's word in the Keychain, and by no record")
+        check(PickerState.held(OwnSwitches(blocked: false), .said(ProjectNetwork(blocked: true, sites: [OwnSite(name: "a.example")]))) == OwnSwitches(blocked: true, sites: ["a.example"]) && PickerState.held(OwnSwitches(blocked: false), .unknown).blocked == true
+              && PickerState.held(OwnSwitches(sites: ["b.example"]), .said(ProjectNetwork(sites: [OwnSite(name: "a.example")]))) == OwnSwitches(sites: ["a.example", "b.example"]) && PickerState.held(OwnSwitches(blocked: false), .nothing).blocked == false,
+              "What closes counts from either, what opens from none that a chat can write in")
         hub.set(chat, hub.wanted(chat).turned(blocked: false, quiet: false))
         hub.set(chat, hub.wanted(chat).turned(blocked: true, quiet: false))
         check(hub.lan(chat) == false, "Block Internet switched off and on again closes it")
@@ -321,8 +326,15 @@ extension Tests {
             let (said, rule) = try await ask(target, on, blocked: true)
             check(said == "none/403" && rule == .internet && log.reached.isEmpty && (target.hasPrefix("trick") || log.lookedUp.isEmpty), "and nothing else is, nor is its name looked up: \(target) (\(said), \(log.lookedUp))")
         }
-        let (closed, _) = try await ask("192.168.1.20:8080", NetRules(), blocked: true)
-        check(closed == "none/403", "With Block Internet alone it is not (\(closed))")
+        for target in ["192.168.1.20:8080", "nas.local:5000"] {
+            let (closed, rule) = try await ask(target, NetRules(), blocked: true)
+            check(closed == "none/403" && rule == .lan && log.lookedUp.isEmpty, "With Block Internet alone it is not, for the local network's sake: \(target) (\(closed))")
+        }
+        let told = try rulesNetwork(reports, log, port: server.port, addresses: addresses)
+        let (_, words) = try await netChat("/usr/bin/curl -s -m 20 http://192.168.1.20:8080/; /usr/bin/curl -s -m 20 http://shop.example/", environment: told.harnessEnvironment()) { told.begin(chat: chat, leader: $0) }
+        told.end()
+        check(words.contains("Local Network is off for this chat in Shellstar, so 192.168.1.20 was not reached. The person can switch it on, on the chat's Network page.")
+              && words.contains("Block Internet is on for this chat in Shellstar: only this Mac and the local model are reachable."), "and the program hears which switch it is: \(words)")
         // Off while the internet is open.
         let off = NetRules(lan: false)
         for target in ["192.168.1.20:80", "router.example:80", "half.example:80", "nas.local:80", "169.254.169.254:80", "0xc0a80114:80"] {

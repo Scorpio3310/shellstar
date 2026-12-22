@@ -477,20 +477,80 @@ extension PickerState {
 
     // MARK: The record of what each conversation has of its own
 
-    /// What a conversation had of its own when it last ran here. A record that could not be read says of one it does not
-    /// have that it is to be kept off the internet: it may have been.
-    func ownSwitches(_ tool: String, _ session: String) -> OwnSwitches {
+    /// What a conversation had of its own when it last ran here.
+    func ownSwitches(_ tool: String, _ session: String) -> OwnSwitches { Self.held(filedSwitches(tool, session), networks.word(tool, session)) }
+    /// What the file says of it. A record that could not be read says of one it does not have that it is to be kept off the
+    /// internet: it may have been.
+    func filedSwitches(_ tool: String, _ session: String) -> OwnSwitches {
         let record = switchRecord()
         return record.of[ChatSwitches.key(tool, session)]?.own ?? OwnSwitches(blocked: record.whole ? nil : true)
+    }
+    /// What counts of it. Any program of a chat can write in the app's files, a blocked one's too. So what closes counts from
+    /// there and from the Keychain, and what opens from the Keychain alone. Where that has nothing, as of a chat of an older
+    /// version, the file is believed, and what it closes is in the Keychain from then on. Where nobody can say, it is blocked.
+    nonisolated static func held(_ filed: OwnSwitches, _ word: NetworkBook.ChatWord) -> OwnSwitches {
+        var own = filed
+        if own.lan == true { own.lan = nil }
+        switch word {
+        case .nothing: break
+        case .said(let mine):
+            if mine.blocked == true { own.blocked = true }
+            let off = Set(own.sites ?? []).union(mine.off)
+            own.sites = off.isEmpty ? nil : off.sorted()
+            if mine.lan == true, own.blocked == true, own.lan == nil { own.lan = true }
+        case .unknown: own.blocked = true
+        }
+        return own
+    }
+    /// The Keychain has answered. The chats it was waited for have what they had; one that has started meanwhile runs on, blocked,
+    /// and its page says so. What the files close is in the Keychain from now on.
+    func keychainAnswered() {
+        guard networks.reading == .read else { return }
+        for chat in terminals.chats {
+            guard let was = network.untold[chat.id], network.revived.contains(chat.id) else { continue }
+            network.untold[chat.id] = nil
+            takeUp(chat, was.own, session: chat.conversationID, older: was.older)
+        }
+        networks.hold(switchRecord().of.values.compactMap { entry in
+            guard case .nothing = networks.word(entry.harness, entry.session), entry.own.vouched.closing.isEmpty == false else { return nil }
+            return (entry.harness, entry.session, HeldChat(folder: entry.folder, network: entry.own.vouched.closing))
+        })
+        noteSwitches()
+    }
+    /// Gives a chat that is listed again what counts of what the files say of it (`filed`).
+    func takeUp(_ chat: OpenChat, _ filed: OwnSwitches, session: String?, older: Bool) {
+        let word = session.map { networks.word(chat.tool, $0) } ?? .nothing, own = Self.held(filed, word)
+        network.heldAs[chat.id] = session
+        network.revive(chat.id, own, usual: usualSwitches(in: chat.folder))
+        if word == .unknown { network.untold[chat.id] = (filed, older) } else if own.blocked == nil, older { network.older.insert(chat.id) }
+        network.listed[chat.id] = own.listed
+    }
+    /// What of a chat's switches the Keychain is to have. What the person has just switched stands as it is now. Else what the
+    /// chat runs with is added, and nothing taken off: the harness may have gone on with another conversation by itself.
+    private func holdSwitches(_ chat: OpenChat, _ session: String) {
+        guard network.untold[chat.id] == nil else { return }
+        let now = (network.own[chat.id] ?? OwnSwitches()).vouched
+        // What was switched in a chat that has gone on with an earlier conversation since was not said of that one.
+        let known = network.heldAs.updateValue(session, forKey: chat.id) == session || networks.word(chat.tool, session) == .nothing
+        if network.said.remove(chat.id) != nil, known { return networks.hold([(chat.tool, session, HeldChat(folder: chat.folder, network: now))]) }
+        guard !now.closing.isEmpty else { return }
+        var made = now.closing
+        if case .said(let before) = networks.word(chat.tool, session) {
+            made.blocked = made.blocked ?? before.blocked
+            made.lan = before.lan
+            made.sites = Set((made.sites ?? []) + before.list).sorted { $0.name < $1.name }
+        }
+        networks.hold([(chat.tool, session, HeldChat(folder: chat.folder, network: made))])
     }
     /// Whether a conversation of a harness in a folder is to be kept off the internet, as the app's record says, or may be.
     func keepsOffline(_ tool: String, in folder: String) -> Bool {
         let record = switchRecord()
-        return !record.whole || record.of.values.contains { $0.harness == tool && $0.folder == folder && $0.own.blocked == true }
+        return !record.whole || networks.blocks(tool, in: folder) || record.of.values.contains { $0.harness == tool && $0.folder == folder && $0.own.blocked == true }
     }
     /// What a chat in the window has of its own now, for its row and for the record.
     func own(of chat: OpenChat) -> OwnSwitches {
-        var own = network.own[chat.id] ?? OwnSwitches()
+        // Of one that is blocked because nobody knows, what was known stays written.
+        var own = network.untold[chat.id]?.own ?? network.own[chat.id] ?? OwnSwitches()
         own.kept = chat.fenceChoice?.on == true ? true : nil
         let list = network.list(chat.id)
         own.on = list.on.isEmpty ? nil : list.on.sorted()
@@ -514,6 +574,7 @@ extension PickerState {
         var record = switchRecord(), changed = false
         for chat in terminals.chats {
             guard let session = chat.conversationID, KeptChat.named(session), chat.mode != .update else { continue }
+            holdSwitches(chat, session)
             let key = ChatSwitches.key(chat.tool, session), own = own(of: chat)
             guard !own.isEmpty else {
                 // All that was noted of it was that it is kept to its folder, or its rules, and the person took that off.
@@ -554,7 +615,7 @@ extension PickerState {
         terminals.restore(kept) { chat, item in
             var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet, kept: item.kept, sites: item.sites, lan: item.lan)
             if let session = item.session {
-                let said = ownSwitches(item.harness, session)
+                let said = filedSwitches(item.harness, session)
                 if own.blocked == nil { own.blocked = said.blocked; guessed = guessed || !whole && said.blocked == true && switchRecord().of[ChatSwitches.key(item.harness, session)] == nil }
                 if own.quiet == nil { own.quiet = said.quiet }
                 if own.kept == nil { own.kept = said.kept }
@@ -563,9 +624,7 @@ extension PickerState {
                 (own.on, own.given) = (said.on, said.given)
             }
             if own.blocked == nil, ran.contains(ChatSwitches.key(item.harness, item.folder)) { own.blocked = true }
-            network.revive(chat.id, own, usual: usualSwitches(in: item.folder))
-            if own.blocked == nil, older || item.older == true || item.session.map({ olderChat(item.harness, $0) }) == true { network.older.insert(chat.id) }
-            network.listed[chat.id] = own.listed
+            takeUp(chat, own, session: item.session, older: own.blocked == nil && (older || item.older == true || item.session.map { olderChat(item.harness, $0) } == true))
             keep(chat, own)
         }
         if guessed { notice = Self.unreadSwitches }
@@ -634,6 +693,7 @@ extension PickerState {
                                      time: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
             record.of[entry.key] = entry
             switchesRead = record
+            if blocked { networks.hold([(tool, session, HeldChat(folder: folder, network: ProjectNetwork(blocked: true)))]) }
             let list = Array(record.of.values)
             enqueue { [self] in do { try await save { try $0.record(chatSwitches: list) } } catch { notice = "The answer could not be saved, so \(appName) will ask again. " + error.localizedDescription } }
         }

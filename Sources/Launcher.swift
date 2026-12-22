@@ -145,7 +145,13 @@ struct Launcher {
             // Whether an earlier chat is to be kept off the internet, which no chat in Terminal can be: the harness, the
             // conversation or an empty word for the newest, and the folder.
             case "--offline" where args.count == 4:
-                if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline") }
+                if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline"); break }
+                // The file is no proof of the contrary: a chat's programs can write in it. The Keychain has what the person blocked.
+                Task.detached {
+                    if await NetworkBook.holds(args[1], args[2], folder: args[3]) == true { print("offline") }
+                    exit(0)
+                }
+                dispatchMain()
             // The same for a new chat in a folder, whose project may have it so or have sites blocked.
             case "--offline" where args.count == 2:
                 if NetworkBook.closes(args[1], store: store) { print("offline") }

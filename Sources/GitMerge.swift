@@ -351,14 +351,9 @@ extension GitWork {
         if now.index != before.index { kept.putIndexBack(into) }
         // The files come from the index as it was, by way of the copy: a git that was killed may have left its lock on the
         // index itself.
-        var list = tried.writes.filter { $0.before != nil }
-        if again {
-            // The person may have gone on by now. What they wrote is not git's.
-            let changed = Set(now.different(from: before))
-            var ours: [GitTreeChange] = []
-            for change in list where changed.contains(change.path) { if await written(change, into) { ours.append(change) } }
-            list = ours
-        }
+        // The person may have gone on with one of them while git was at it. What they wrote is not git's, and stays.
+        let changed = Set(now.different(from: before))
+        let list = await written(tried.writes.filter { $0.before != nil && changed.contains($0.path) }, into)
         if !list.isEmpty {
             _ = await run(["-C", into.top, "-c", "core.hooksPath=/dev/null", "checkout-index", "--force", "--quiet", "-z", "--stdin"],
                           variables: ["GIT_INDEX_FILE": kept.index.path], input: Data(list.flatMap { $0.path.bytes + [0] }), fenced: [into.top, into.common])
@@ -369,11 +364,28 @@ extension GitWork {
         kept.putFilesBack(into, only: broken)
         return await GitProof.of(into, self, writes: tried.writes)
     }
-    /// Whether what is in a file is git's: gone, or the beginning of what the merge or the last commit has of it.
-    private func written(_ change: GitTreeChange, _ into: GitPlace) async -> Bool {
-        guard Self.contents(into.file(change.path)) != nil else { return true }
-        for file in [change.after, change.before].compactMap(\.self) { if await holds(file, change.path, into) { return true } }
-        return false
+    /// The files in which only git has written: gone, or the beginning of what the merge or the last commit has of them.
+    private func written(_ changes: [GitTreeChange], _ into: GitPlace) async -> [GitTreeChange] {
+        var ours: [GitTreeChange] = [], rest: [GitTreeChange] = []
+        for change in changes {
+            var known = Self.contents(into.file(change.path)) == nil
+            for file in [change.after, change.before].compactMap(\.self) where !known { known = await holds(file, change.path, into, filters: false) == true }
+            if known { ours.append(change) } else { rest.append(change) }
+        }
+        // A filter may be what git hung in. The first that doesn't answer is the last that is asked: what it would have known
+        // stays, and is told.
+        var brief = self
+        brief.patience = .seconds(20)
+        for change in rest {
+            for file in [change.after, change.before].compactMap(\.self) {
+                guard let known = await brief.holds(file, change.path, into, filters: true) else { return ours }
+                if known {
+                    ours.append(change)
+                    break
+                }
+            }
+        }
+        return ours
     }
     /// Whether nothing of the merge is left: all of git's own is as it was, and so is every file that git could have
     /// touched. What the person has written meanwhile is theirs, and stays.
@@ -397,14 +409,22 @@ extension GitWork {
         let writes = Dictionary(tried.writes.map { ($0.path, $0) }) { first, _ in first }
         // An open merge has all its files staged: the ones that keep it from being taken back are changed besides.
         let open = await commit("MERGE_HEAD", into) == tried.tip
-        var files: [GitPath] = []
+        var new: [GitPath] = [], old: [GitPath] = [], own: [GitPath] = []
         if open {
-            files = GitEntry.read(now.status.split(separator: 0).map { GitPath($0) }).entries.filter { $0.unstaged != "." && writes[$0.path] != nil }.map(\.path).sorted()
+            old = GitEntry.read(now.status.split(separator: 0).map { GitPath($0) }).entries.filter { $0.unstaged != "." && writes[$0.path] != nil }.map(\.path)
         } else {
-            for path in now.different(from: before) where writes[path] != nil || kept.gone.contains(path) { files.append(path) }
-            for path in before.marks.keys.sorted() where !kept.same(path, into) { if await cut(path, kept, tried.base, into) { files.append(path) } }
+            // By what is in the folder, not by what is staged, which may be the merge's still.
+            let changed = await ask(["diff", "--name-only", "-z", "--no-ext-diff", "--no-renames"], into, files: true, index: kept.index.path)
+            old = (changed.ok ? changed.fields : now.different(from: before)).filter { writes[$0]?.before != nil }
+            new = tried.writes.filter { $0.before == nil && Self.changed(into.file($0.path)) != nil }.map(\.path)
+            own = kept.gone.filter { Self.changed(into.file($0)) != nil }
+            for path in before.marks.keys where !kept.same(path, into) { if await cut(path, kept, tried.base, into) { own.append(path) } }
         }
-        func list(_ files: [GitPath]) -> String { files.count > 6 ? files.prefix(6).map(\.shown).joined(separator: ", ") + " and \(files.count - 6) more" : ChatRevert.list(files.map(\.shown)) }
+        let files = (new + old + own).sorted()
+        func list(_ files: [GitPath]) -> String {
+            let shown = files.sorted().prefix(6).map(\.shown)
+            return files.count > 6 ? shown.joined(separator: ", ") + " and \(files.count - 6) more" : ChatRevert.list(shown)
+        }
         func git(_ words: [String]) -> String { (["git", "-C", into.top] + words).map(Self.quoted).joined(separator: " ") }
         var half = GitHalf(words: "git stopped half way, and \(GitPath.shown(into.name)) could not be put back as it was" + (files.isEmpty ? "." : ": look at \(list(files))."))
         guard now.head == before.head, now.branch == before.branch else {
@@ -419,18 +439,19 @@ extension GitWork {
             half.command = git(["merge", "--abort"])
             return half
         }
-        let new = files.filter { writes[$0].map { $0.before == nil } ?? false }, old = files.filter { writes[$0]?.before != nil }
-        if !new.isEmpty { half.words += " Delete \(list(new)): \(new.count == 1 ? "it belongs" : "they belong") to \(GitPath.shown(tried.branch))." }
-        if !old.isEmpty {
-            half.words += " This brings \(list(old)) back:"
-            half.command = git(["restore", "--source=" + at, "--staged", "--worktree", "--"] + old.map(\.text))
-        } else if now.index != before.index {
+        // One that is as git wrote it is gone by now, so the person has written in it, or it can't be deleted.
+        if !new.isEmpty { half.words += " \(list(new)) \(new.count == 1 ? "was" : "were") not there before: delete \(new.count == 1 ? "it if you don't need it" : "them if you don't need them")." }
+        let staged = now.index != before.index, back = "brings \(list(old)) back, without what was changed in \(old.count == 1 ? "it" : "them") since"
+        if staged, old.isEmpty {
             half.words += " What is staged is not as it was. This takes all of it back out, and changes no file:"
-            half.command = git(["reset"])
+        } else if !old.isEmpty {
+            half.words += staged ? " What is staged is not as it was. This takes all of it back out, and \(back):" : " This \(back):"
         } else if files.isEmpty {
             half.words += " Your files and what is staged are as they were. Only ORIG_HEAD, git's note of where a branch was before, is another."
             half.later = true
         }
+        let commands = (staged ? [git(["reset"])] : []) + (old.isEmpty ? [] : [git(["restore", "--source=" + at, "--"] + old.sorted().map(\.text))])
+        if !commands.isEmpty { half.command = commands.joined(separator: " && ") }
         return half
     }
     private static func unsure(_ place: GitPlace) -> String {
@@ -455,15 +476,18 @@ extension GitWork {
     /// Whether a file on the disk is what git has of it, as far as it was written, or `whole`. A filter is only asked
     /// where the object alone does not say it: it may be what git was stopped at.
     func holds(_ file: GitFile, _ path: GitPath, _ into: GitPlace, whole: Bool = false) async -> Bool {
+        if await holds(file, path, into, whole: whole, filters: false) == true { return true }
+        return await holds(file, path, into, whole: whole, filters: true) == true
+    }
+    /// The same of the object as it is, or as the project's `filters` make a file of it. Nil when git does not say.
+    private func holds(_ file: GitFile, _ path: GitPath, _ into: GitPlace, whole: Bool = false, filters: Bool) async -> Bool? {
         guard let written = Self.contents(into.file(path)) else { return false }
-        func ours(_ arguments: [String], files: Bool) async -> Bool {
-            let object = await ask(arguments, into, files: files)
-            return object.ok && (whole ? object.output == written : object.output.starts(with: written))
-        }
         if !whole, written.isEmpty { return true }
-        if await ours(["cat-file", "blob", file.object], files: false) { return true }
-        guard file.mode != "120000" else { return false }
-        return await ours(["cat-file", "--filters", "--path=" + path.text, file.object], files: true)
+        if filters, file.mode == "120000" { return false }
+        let object = filters ? await ask(["cat-file", "--filters", "--path=" + path.text, file.object], into, files: true)
+            : await ask(["cat-file", "blob", file.object], into)
+        guard object.ok else { return object.end == .late ? nil : false }
+        return whole ? object.output == written : object.output.starts(with: written)
     }
     /// What is in a file, or where a link leads. Nil for a folder, and where there is nothing.
     static func contents(_ path: String) -> Data? {

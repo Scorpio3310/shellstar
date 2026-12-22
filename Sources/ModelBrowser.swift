@@ -60,7 +60,7 @@ struct ModelBrowser: View {
                 }
                 .listStyle(.inset)
                 .contextMenu(forSelectionType: String.self) { ids in
-                    if state.loadable, let model = state.options.first(where: { ids.contains($0.id) }) {
+                    if let model = state.options.first(where: { ids.contains($0.id) }), state.loadable(model) {
                         Button(model.loaded ? "Unload Model" : "Load Model") { state.toggleLoaded(model.id) }
                             .disabled(!state.canChange(model))
                     }
@@ -84,7 +84,7 @@ struct ModelBrowser: View {
             TierIssue(text: state.catalog.need).padding([.top, .horizontal], 16)
             if !state.notice.isEmpty { Feedback(state: state).padding(.top, 12) }
             HStack {
-                if state.loadable, let model = highlighted {
+                if let model = highlighted, state.loadable(model) {
                     Button(model.loaded ? "Unload" : "Load") { state.toggleLoaded(model.id) }
                         .disabled(!state.canChange(model))
                         .help(state.hint(model))

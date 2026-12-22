@@ -160,7 +160,7 @@ extension Tests {
         await locked.settled()
         locked.save(shop) { $0.set("c.example", on: false) }
         await locked.settled()
-        check(closed.now.writes == 1 && locked.of(shop).network.off.contains("c.example"), "A Keychain that refused a list isn't asked at each change: \(closed.now.writes)")
+        check(closed.now.writes == 0 && closed.now.reads == 2 && locked.of(shop).network.off.contains("c.example"), "A Keychain that can't be read is not written over, and is asked once more at a change, not at each: \(closed.now.reads), \(closed.now.writes)")
         locked.save(shop) { $0.remove("c.example") }
         await locked.settled()
         check(trouble.count == 1 && trouble[0].hasPrefix("The Keychain did not take") && !trouble[0].contains("a.example") && locked.of(shop).network.off == ["youtube.com", "a.example"], "What it doesn't take is said, without the list: \(trouble)")

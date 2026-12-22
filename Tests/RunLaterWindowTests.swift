@@ -239,8 +239,8 @@ extension Tests {
         check(terminals.shown === chat, "and Open shows it")
         picker.show(.later)
         picker.laterActions().act(picker.later.list.tasks[0], .review)
-        check(await until { picker.laterReview === chat } && picker.screen == .projects, "Review opens its changes, once the list has closed")
-        picker.laterReview = nil
+        check(await until { picker.reviewed == chat.id } && picker.screen == .projects, "Review opens its changes, once the list has closed")
+        picker.reviewed = nil
         picker.laterActions().act(picker.later.list.tasks[0], .commit)
         check(await until { picker.git.sheet != nil }, "and Commit… the sheet that asks before anything is committed")
         picker.git.sheet = nil

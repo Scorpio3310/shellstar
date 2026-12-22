@@ -111,7 +111,7 @@ enum Command: Int, CaseIterable {
 }
 
 /// The View menu's Show Browser and Hide Browser, for the chat that is shown. The item asks the window's state
-/// itself, by the same rules as the toolbar's Browser button.
+/// itself, by the same rules as the side pane's button.
 @MainActor final class BrowserMenu: NSObject, NSMenuItemValidation {
     static let shortcut = (key: "b", modifiers: NSEvent.ModifierFlags([.command, .option]))
     private let state: @MainActor () -> PickerState?
@@ -133,7 +133,7 @@ enum Command: Int, CaseIterable {
 }
 
 /// The View menu's Show Network and Hide Network, for the chat that is shown: its connections in the pane beside the
-/// terminal, as the toolbar's Network button shows them.
+/// terminal, as the side pane's Network page shows them.
 @MainActor final class NetworkMenu: NSObject, NSMenuItemValidation {
     private let state: @MainActor () -> PickerState?
     init(state: @escaping @MainActor () -> PickerState?) { self.state = state }

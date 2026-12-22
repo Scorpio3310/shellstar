@@ -213,6 +213,8 @@ final class PickerState {
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
+    /// The branch and the changes of the folders the chats work in, for the bar over the chat that is shown.
+    let places = ChatPlaces()
     /// Search Inside Chats: what the sidebar's search finds in what was said. See ChatSearchWindow.swift. The checks give
     /// one with folders of their own.
     @ObservationIgnored var inside = ChatSearch.standard()
@@ -381,8 +383,8 @@ final class PickerState {
     var laterShown: LaterTask.ID?
     /// The list Run Later comes back once the sheet that it opened has closed.
     @ObservationIgnored var laterWaits = false
-    /// The task's chat whose changes the Review sheet shows, asked for on the list.
-    var laterReview: OpenChat?
+    /// The open chat whose changes the Review sheet over the window shows: asked for in the window's bar, or on the list Run Later.
+    var reviewed: OpenChat.ID?
     /// The sheet Keep to This Folder over the window, for the project that is selected.
     var fencing = false
     /// Opens a file that was clicked in a chat's terminal. The checks hand in their own, and open none.

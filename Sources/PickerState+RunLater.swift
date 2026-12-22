@@ -163,7 +163,7 @@ extension PickerState {
             // The list's sheet closes first: a window has one sheet at a time.
             try? await Task.sleep(for: .milliseconds(50))
             guard terminals.shown === chat else { return }
-            if action == .commit { git.commit(gitChat(chat)) } else if chat.conversation != nil { laterReview = chat }
+            if action == .commit { git.commit(gitChat(chat)) } else if chat.conversation != nil { reviewed = chat.id }
         }
     }
     /// Shows a task's chat, and returns it. One that was closed since is among its worktree's earlier chats.

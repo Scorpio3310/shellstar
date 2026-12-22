@@ -210,6 +210,8 @@ private func piReplayed(_ name: String, permission: ChatPermission = .ask, temp:
         }
     }
     await watch.quiet()
+    let unknown = watch.events.compactMap { if case .unread(let name) = $0 { name.words } else { nil } }
+    if !unknown.isEmpty { throw ChatEngineError.refused("Pi's recording has messages the engine does not know: \(Set(unknown).sorted())") }
     return PiPlayed(script: script, watch: watch, engine: engine)
 }
 

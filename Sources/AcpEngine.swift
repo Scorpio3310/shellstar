@@ -761,7 +761,8 @@ actor AcpEngine: ChatEngine {
                 // Qwen Code's word that a turn it began by itself is over, as after a task in the background: no prompt's
                 // answer ends it. A turn a prompt is in ends with that prompt's answer.
                 if let turn, !prompts.values.contains(turn) { close(turn == stopped ? .cancelled : Acp.stop(params["reason"]?.string)) }
-            case "qwen/notify/session/recency": break
+            // Qwen Code's own notes of a session, for its own editor: none is about a turn.
+            case let own where own.hasPrefix("qwen/notify/"): break
             default: emit(.unread(.init(.message, method)))
             }
         case .request(let id, let method, let params):
@@ -769,7 +770,7 @@ actor AcpEngine: ChatEngine {
             case "session/request_permission": permission(id, params)
             default:
                 write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
-                emit(.unread(.init(.request, method)))
+                if !Self.declined.contains(method) { emit(.unread(.init(.request, method))) }
             }
         }
     }
@@ -1104,6 +1105,10 @@ actor AcpEngine: ChatEngine {
         emit(.approval(id: id, approval))
     }
 
+    /// Requests the app knows and does not take: the protocol's for a client's files and terminals, which it says it has
+    /// none of and OpenCode asks for all the same, and Qwen Code's for messages to put into its turn.
+    static let declined: Set<String> = ["fs/read_text_file", "fs/write_text_file", "terminal/create", "terminal/output", "terminal/wait_for_exit",
+                                       "terminal/kill", "terminal/release", "craft/drainMidTurnQueue"]
     private static func kind(_ option: AcpJSON) -> ChatApprovalChoice.Kind? { option["kind"]?.string.flatMap(ChatApprovalChoice.Kind.init(rawValue:)) }
     /// The app's own Deny, where the agent offers no refusal that the app knows: its request is answered as cancelled.
     private static let denial = ChatApprovalChoice(id: "shellstar-deny", label: nil, kind: .rejectOnce, option: .deny)

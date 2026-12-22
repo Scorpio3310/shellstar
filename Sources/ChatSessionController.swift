@@ -696,8 +696,8 @@ final class ChatSessionController {
         let files = untold, servers = endedServers
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
-            let given = Self.seen(try await brought(attachments), by: sight)
-            try await pictured {
+            let given = Self.seen(await filled(try await brought(attachments)), by: sight)
+            try await pictured(text) {
                 // What was undone until now: an undo made while the picture is taken is told with the next message.
                 let undone = undo.untold
                 var words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
@@ -717,8 +717,8 @@ final class ChatSessionController {
         if transcript.title == nil { heard(.prompted(text)) }
     }
     /// Undo's picture of the project goes before what may begin a turn, and holds it up for a second at the most.
-    private func pictured(_ go: () async throws -> Void) async throws {
-        let ticket = undo.before()
+    private func pictured(_ text: String, _ go: () async throws -> Void) async throws {
+        let ticket = undo.before(text)
         await undo.wait(ticket)
         do { try await go() } catch { undo.drop(ticket); throw error }
         undo.sent(ticket)
@@ -785,7 +785,7 @@ final class ChatSessionController {
         let engine = try await ready()
         guard mayGo(command.line(arguments), command: true) else { return }
         wrote(command.line(arguments))
-        try await pictured { try await engine.run(command, arguments: arguments) }
+        try await pictured(command.line(arguments)) { try await engine.run(command, arguments: arguments) }
     }
     /// The engine, once its program has started and taken what it says as it starts. A chat with nothing running
     /// starts its harness.
@@ -827,7 +827,7 @@ final class ChatSessionController {
         guard mayGo("/compact", command: true) else { return }
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
         let command = transcript.commands.first { $0.name == "compact" }
-        try await pictured {
+        try await pictured("/compact") {
             if let command { try await engine.run(command, arguments: "") } else { try await engine.compact() }
         }
     }
@@ -883,8 +883,11 @@ final class ChatSessionController {
     /// composer.
     func stop() async {
         if held != nil { return unqueue() }
+        if engine != nil { transcript.stop() }
         await engine?.interrupt()
     }
+    /// Stop on the note about a command that outlived its turn.
+    func end(command id: String) async { _ = await engine?.end(command: id) }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
     /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
     func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }

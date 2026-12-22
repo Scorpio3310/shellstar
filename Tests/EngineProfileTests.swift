@@ -106,6 +106,23 @@ extension Tests {
         check(supports("Qwen3-VL-8B")["vision"] as? Bool == true && supports("Qwen3-VL-8B")["reasoning_effort"] as? [String] == ["low", "high"]
               && supports("plain")["vision"] as? Bool == false && supports("plain")["reasoning_effort"] == nil,
               "Copilot CLI: each model sees as its profile says, and one that thinks gets its efforts")
+        // What the app's own names say goes to Qwen Code as well, which guesses otherwise and swaps the picture for a word.
+        for (model, sees) in [("gemma-3-27b", true), ("gpt-oss-20b", false), ("mystery", nil)] as [(String, Bool?)] {
+            let settings = try Recipe.plan(EngineRun.Launch(tool: "qwen", model: model, words: []), target: target, context: nil, models: [], folder: folder, environment: [:],
+                                           profiles: [ModelProfile(id: model)]).environment[Recipe.qwenSettingsVariable]
+            let written = object(settings.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) })
+            let image = (((written["model"] as? [String: Any])?["generationConfig"] as? [String: Any])?["modalities"] as? [String: Any])?["image"] as? Bool
+            check(image == sees && ModelProfile(id: model).vision.value == sees, "Qwen Code is told whether \(model) sees as the composer has it: \(image.map(String.init) ?? "nothing")")
+        }
+        // Where a harness is told that a model nothing says of takes words alone, the composer withholds its pictures.
+        func mystery(_ tool: String) throws -> EngineRun.Plan {
+            try Recipe.plan(EngineRun.Launch(tool: tool, model: "mystery", words: []), target: target, context: nil, models: [("mystery", nil)], folder: folder, environment: [:],
+                            profiles: [ModelProfile(id: "mystery")])
+        }
+        let told = [("pi", Recipe.piVariable), ("omp", Recipe.ompVariable)].filter { tool, variable in
+            ((object(try? mystery(tool).environment[variable])["models"] as? [[String: Any]])?.first?["input"] as? [String]) == ["text"]
+        }
+        check(told.count == 2 && told.allSatisfy { ChatSessionController.seesWhenTold.contains($0.0) }, "Pi and Oh My Pi are told so, and get no picture that they would leave out: \(told.map(\.0))")
         let opencode = object(try plan("opencode", "Qwen3-VL-8B").environment[BrowserWiring.opencodeVariable])
         let opencodeModel = (((opencode["provider"] as? [String: Any])?["shellstar"] as? [String: Any])?["models"] as? [String: Any])?["Qwen3-VL-8B"] as? [String: Any]
         check(opencodeModel?["attachment"] as? Bool == true && (opencodeModel?["modalities"] as? [String: Any])?["input"] as? [String] == ["text", "image"]

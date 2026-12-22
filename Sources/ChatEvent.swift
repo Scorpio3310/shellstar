@@ -83,6 +83,8 @@ struct ChatAttachment: Equatable, Sendable, Identifiable {
     var element: ChatElement? = nil
     /// The model can't see pictures: this one goes as its path, in words.
     var blind = false
+    /// What is in the file, where the harness is handed that in the message's words (`ChatFileWords`). Only on its way there.
+    var words: String? = nil
 
     var id: String { element.map { "element:\($0.line):" + path } ?? path }
     /// "shot.png", "Pasted Image", `button "Sign In"`.
@@ -333,6 +335,8 @@ struct ChatNote: Equatable, Sendable {
     var retry: Retry?
     /// A commit or a merge that the person made of the chat's work, with the next step.
     var git: GitLine?
+    /// The call of a command that still runs though its turn was stopped: the note has a Stop for it.
+    var running: String?
 }
 
 /// The program made the conversation shorter to fit the model's context window.

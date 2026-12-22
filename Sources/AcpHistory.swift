@@ -20,6 +20,8 @@ enum AcpHistory {
         var hermes = HermesStore.database
         var goose = GooseStore.database
         var opencode = OpenCodeStore.database
+        /// Where the chats of OpenCode and Oh My Pi that are kept to their project have theirs (`Fence.chats`).
+        var fence = Fence.chatRoot
     }
 
     /// The harnesses with a reader: every one the Chat view speaks ACP with.
@@ -37,15 +39,19 @@ enum AcpHistory {
         case "qwen": qwen(session, folder: folder, in: places.qwen)
         case "vibe": vibe(session, in: places.vibe)
         // The conversations of kept chats are apart (`Fence.chats`).
-        case "omp": omp(session, folder: folder, in: places.omp) ?? Fence.chats("omp").lazy.compactMap { omp(session, folder: folder, in: $0) }.first
+        case "omp": omp(session, folder: folder, in: places.omp) ?? Fence.chats("omp", root: places.fence).lazy.compactMap { omp(session, folder: folder, in: $0) }.first
         case "hermes": hermes(session, at: places.hermes)
         case "goose": goose(session, at: places.goose)
-        case "opencode": opencode(session, at: places.opencode) ?? Fence.chats("opencode").lazy.compactMap { opencode(session, at: $0) }.first
+        // A database that has no such conversation gives one without a word.
+        case "opencode": ([places.opencode] + Fence.chats("opencode", root: places.fence)).lazy.compactMap { opencode(session, at: $0) }.first(where: spoken)
         default: nil
         }
-        guard let events, events.contains(where: { if case .user = $0 { true } else { false } }) else { return nil }
+        guard let events, spoken(events) else { return nil }
         return ChatHistory.of(events, harness: harness, folder: folder ?? "")
     }
+
+    /// Whether there is a prompt in it.
+    private static func spoken(_ events: [ChatEvent]) -> Bool { events.contains { if case .user = $0 { true } else { false } } }
 
     /// The first prompt of a conversation as read, in one line: what a list can call a chat by when the harness's
     /// own list leaves it out, as Goose's does the conversations its agent began (`session_type` "acp") and Hermes
@@ -72,12 +78,17 @@ enum AcpHistory {
         return text.firstMatch(of: /(?i)\b(user (has )?(rejected|declined|denied)|(rejected|declined|denied) by (the )?(user|approval))\b/) != nil
     }
 
-    /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong.
+    /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong. Qwen Code
+    /// says more, after a mark of its own, and Oh My Pi puts one behind what a command had printed.
     static func stopped(_ output: String) -> Bool {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("[Operation Cancelled]") || text.hasSuffix("[aborted]") { return true }
         guard !text.isEmpty, text.count <= 200 else { return false }
         return text.firstMatch(of: /(?i)\b(cancell?ed|interrupted)\b/) != nil
     }
+
+    /// What OpenCode 1 puts at the end of a stopped command's output, whose call it says is completed.
+    static func aborted(_ output: String) -> Bool { output.hasSuffix("<shell_metadata>\nUser aborted the command\n</shell_metadata>") }
 
     /// A conversation's events in the order its records say them. A prompt begins a turn, and what comes before the
     /// first one, the end of a piece that was cut, is left out. A turn ends as the next begins, cancelled when the
@@ -139,8 +150,10 @@ enum AcpHistory {
             events.append(.toolFinished(id: "\(tag)-tool-\(id)", output: output, failed: failed))
             // A call the person refused, or stopped, which the records keep as one that failed (Goose's "Tool call
             // cancelled"): it reads Denied, or Stopped, as it did live.
-            guard failed, let output else { return }
-            if AcpHistory.refused(output) {
+            guard let output else { return }
+            if !failed {
+                if tag == "history-opencode", AcpHistory.aborted(output) { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
+            } else if AcpHistory.refused(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(denied: true)))
             } else if AcpHistory.stopped(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled)))

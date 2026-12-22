@@ -368,12 +368,13 @@ struct ChatPhaseLine: View {
     let conversation: ChatSessionController
     /// What the model thinks now, by its item's id.
     var thought: (id: String, thinking: ChatThinking)? = nil
+    @Environment(\.chatScroll) private var scroll
 
     var body: some View {
         let open = thought.map { conversation.folds.shows($0.id, standard: ChatFolds.opensThinking($0.thinking)) } ?? false
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                if let thought { withAnimation(ChatMotion.snappy) { conversation.folds.flip(thought.id) } }
+                if let thought { scroll.fold(opens: !open) { conversation.folds.flip(thought.id) } }
             } label: {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let meter = conversation.meter, turn = conversation.transcript.openTurn

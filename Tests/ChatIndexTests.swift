@@ -30,11 +30,12 @@ private struct SearchWorld {
         acp.hermes = place("hermes/state.db")
         acp.goose = place("goose/sessions.db")
         acp.opencode = place("opencode/opencode.db")
+        acp.fence = place("fence")
         places = ChatRecords.Places(claude: place("claude/projects"), codex: place("codex"), pi: place("pi/agent/sessions"), acp: acp, home: home.path)
         index = root.appendingPathComponent("support/Search", isDirectory: true)
-        let all = [places.claude, places.codex, places.pi, acp.copilot, acp.qwen, acp.vibe, acp.omp, acp.hermes, acp.goose, acp.opencode, index]
+        let all = [places.claude, places.codex, places.pi, acp.copilot, acp.qwen, acp.vibe, acp.omp, acp.hermes, acp.goose, acp.opencode, acp.fence, index]
         let mirror = Mirror(reflecting: acp).children.compactMap { $0.value as? URL }
-        Tests.check(all.count == 11 && mirror.count == 7 && (all + mirror).allSatisfy { $0.path.hasPrefix(root.path + "/") } && places.home.hasPrefix(root.path + "/"),
+        Tests.check(all.count == 12 && mirror.count == 8 && (all + mirror).allSatisfy { $0.path.hasPrefix(root.path + "/") } && places.home.hasPrefix(root.path + "/"),
                     "search: every place of the made-up home \(name) is inside the run's own folder")
     }
 
@@ -354,6 +355,30 @@ extension Tests {
         check(file.first?.who == .files && file.first?.place.files == true && file.first?.snippet.before == "src/", "search: a changed file is found by its name")
         // Only in the folders that were asked for.
         check(await index.find("canned", in: [world.shop])?.hits.isEmpty == true, "search: a chat of a folder that is not asked for is not shown")
+        // OpenCode and Oh My Pi keep the conversations of chats that are kept to their project apart, one place to a project.
+        func inside(_ harness: String, _ path: String) -> URL { Fence.cacheFolder(for: world.shop, harness: harness, root: world.places.acp.fence).appendingPathComponent(path) }
+        let kept = (opencode: "ses_d6987b209ffeKeptKept9y4uy3", omp: SearchWorld.id(77))
+        try fm.createDirectory(at: inside("opencode", "opencode"), withIntermediateDirectories: true)
+        let rows = try String(contentsOf: URL(fileURLWithPath: "Tests/Fixtures/acp-history/opencode.sql"), encoding: .utf8)
+            .replacingOccurrences(of: "ses_d6987b209ffeDUZzDde9y4uy3r", with: kept.opencode).replacingOccurrences(of: "canned", with: "quinceopencode")
+        sqlite3_close(database(inside("opencode", "opencode/opencode.db"), [rows,
+            "CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL, title text NOT NULL, time_updated integer NOT NULL, time_archived integer)",
+            "INSERT INTO session VALUES ('\(kept.opencode)', NULL, '\(world.shop)', 'A kept chat', 1797820800000, NULL)"]))
+        try world.write(inside("omp", "data/omp/sessions/" + PiStore.omp.folderName(world.shop, home: world.places.home) + "/2026-12-22T10-00-00-000Z_\(kept.omp).jsonl"),
+                        searchPi(kept.omp, world.shop, "The quinceomp is broken", "I fixed it."))
+        index.look(world.folders, views: [])
+        await index.settled()
+        for (harness, session) in [("opencode", kept.opencode), ("omp", kept.omp)] {
+            let hits = await index.find("quince" + harness, in: world.folders)?.hits ?? []
+            check(hits.map(\.session) == [session] && hits.first?.folder == world.shop, "search: \(harness)'s chats that are kept to their project are found: \(hits.map(\.session))")
+            let turns = AcpHistory.read(harness: harness, session: session, folder: world.shop, places: world.places.acp)?.turns ?? []
+            check(!turns.isEmpty && turns[0].items.contains { if case .user = $0.content { true } else { false } }, "and are read, though the harness has other chats in its own place: \(harness) \(turns.count)")
+            if case .there = ChatRecords.look(harness, session, folder: world.shop, places: world.places) {} else { check(false, "and are looked at one by one: \(harness)") }
+        }
+        try fm.removeItem(at: world.places.acp.fence)
+        index.look(world.folders, views: [])
+        await index.settled()
+        check(index.standing.chats == 10, "search: and leave the index when they are gone")
         // A folder that left the app, and one that came back.
         index.look([world.shop], views: [])
         await index.settled()

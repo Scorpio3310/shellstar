@@ -4253,18 +4253,27 @@ struct Tests {
         release(lock)
         await desk.settled()
         delegate.grace = .seconds(3)
+        // A turn that the quit cut short has the picture after it still being taken.
+        let picture = DispatchSemaphore(value: 0), said = app.replies.count
+        UndoKeeper.shared.end(in: TurnUndo(folder: temp.path, place: temp.appendingPathComponent("no-copies"))) { _ in picture.wait() }
+        let cut = delegate.applicationShouldTerminate(app)
+        try await Task.sleep(for: .milliseconds(100))
+        check(cut == .terminateLater && app.replies.count == said, "Quit waits for the picture after a turn it cut short")
+        picture.signal()
+        try await wait { app.replies.count > said }
+        check(app.replies.last == true && !UndoKeeper.shared.isEnding, "And goes on once it is taken")
 
         // A finished launch and a closed window end the app from its own code. They wait for the same saves.
         func launched() { desk.quit() }
         lock = hold()
         desk.perform(.pin)
-        let ends = app.quits
+        let ends = app.quits, answers = app.replies.count
         launched()
         try await Task.sleep(for: .milliseconds(100))
         check(app.quits == ends && desk.busy && !pinned(), "A finished launch with a save in flight does not end the app yet")
         release(lock)
         try await wait { app.quits > ends }
-        check(app.quits == ends + 1 && pinned() && app.replies.count == 2, "It ends once the change is on disk")
+        check(app.quits == ends + 1 && pinned() && app.replies.count == answers, "It ends once the change is on disk")
         // That quit comes from a task. Put off, it would wait for an answer that only the main thread it blocks could give.
         lock = hold()
         desk.perform(.pin)
@@ -7261,16 +7270,16 @@ extension Tests {
         let barReturns = barForward.count
         barState.setMenuBar(false)
         await barState.settled()
-        check(await until { !barItem.shown && barForward.count == barReturns + 1 } && !barState.menuBar && !barStore.menuBar && barState.attended
-              && barDelegate.applicationShouldTerminateAfterLastWindowClosed(app),
+        check(await until { !barItem.shown && barForward.count == barReturns + 1 } && !barState.menuBar && !barStore.menuBar && barState.attended,
               "Switching the item off while the window is closed brings the window back: the app is its window again")
+        check(!barDelegate.applicationShouldTerminateAfterLastWindowClosed(app), "The small window that closes while this one is hidden doesn't end the app, with the item or without")
         try barStore.setMenuBar(true)
         barState.reload()
         check(await until { barItem.shown } && barState.menuBar, "An item that was switched on elsewhere is taken up when the settings are read again")
         barState.setMenuBar(false)
         await barState.settled()
         barDelegate.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: barWindow))
-        check(await until { app.quits == barQuits + 2 }, "Without the item, closing the window ends the app as before")
+        check(await until { app.quits == barQuits + 2 } && barDelegate.applicationShouldTerminateAfterLastWindowClosed(app), "Without the item, closing the window ends the app as before")
 
         // MARK: What the app says about itself
 

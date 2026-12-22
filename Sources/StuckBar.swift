@@ -72,7 +72,7 @@ struct StuckActions: View {
         let name = chat.harness.name
         if chat.interrupts {
             Button("Interrupt") { chat.interrupt() }
-                .help((chat.conversation == nil ? "Presses Escape in the chat, which stops \(name)'s turn." : "Stops \(name)'s turn.") + " \(name) goes on running.")
+                .help(StuckWords.interrupt(chat.tool, name, terminal: chat.conversation == nil))
         }
         if chat.asksWhy {
             Button("Interrupt and Ask Why") { chat.interruptAndAsk() }

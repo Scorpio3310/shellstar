@@ -79,6 +79,7 @@ extension Tests {
         acp.hermes = place(".hermes/state.db")
         acp.goose = place(".local/share/goose/sessions/sessions.db")
         acp.opencode = place(".local/share/opencode/opencode.db")
+        acp.fence = caches
         let places = ChatRecords.Places(claude: place(".claude/projects"), codex: place(".codex"), pi: place(".pi/agent/sessions"), acp: acp, home: home.path)
         for url in [places.claude, places.pi, acp.qwen, acp.omp, acp.vibe, acp.copilot, acp.goose.deletingLastPathComponent(), acp.hermes.deletingLastPathComponent(), acp.opencode.deletingLastPathComponent(), places.codex] {
             try fm.createDirectory(at: url, withIntermediateDirectories: true)
@@ -102,8 +103,6 @@ extension Tests {
         }
 
         var written: [String: [Int: Set<String>]] = [:], refused: [String: [String]] = [:], number = 0
-        /// The conversations that OpenCode and Oh My Pi keep in the fence, and not in the shared place, where search looks.
-        var apart = Set<String>()
         /// The conversation's id, which the folder's list is to have.
         func new(_ harness: String, _ folder: Int, _ id: (Int) -> String = { "4c1f7a52-3b8e-4d61-9a0e-" + String(format: "%012d", $0) }) -> String {
             number += 1
@@ -143,7 +142,6 @@ extension Tests {
                     continue
                 }
                 let id = new(harness, index)
-                if harness == "omp" { apart.insert(id) }
                 if let words = await kept(start, text(id), own, name(id), in: folder.path) { refused[harness, default: []].append(folder.what + ": " + words) }
                 // And without the fence, where Pi and Oh My Pi go by their own names alone.
                 let alone = harness == "pi" ? places.pi.path + "/" + pis(folder.own) : acp.omp.path + "/-" + slashes(folder.own.dropFirst(home.path.count + 1))
@@ -172,7 +170,6 @@ extension Tests {
             // A kept chat's is in a database of its own.
             let inside = URL(fileURLWithPath: try Fence.start(plan("opencode", folder.path)).environment["OPENCODE_DB"] ?? "")
             let own = new("opencode", index) { "ses_kept\($0)" }
-            apart.insert(own)
             sqlite3_close(database(inside, [openCodeTable, session(own)]))
             check(Fence.began(own, harness: "opencode", in: folder.path, root: caches) == true, "names: opencode's kept chat of \(folder.what) goes on in the fence")
             let copilot = new("copilot", index), vibe = new("vibe", index)
@@ -215,8 +212,8 @@ extension Tests {
             for (index, folder) in folders.enumerated() {
                 guard let ids = written[harness]?[index] else { cannot.append(folder.what); continue }
                 if Set(list(harness, folder.path).map(\.id)) != ids { unlisted.append(folder.what) }
-                if searched[harness + folder.path, default: []] != ids.subtracting(apart) { unsearched.append(folder.what) }
-                for id in ids.subtracting(apart) {
+                if searched[harness + folder.path, default: []] != ids { unsearched.append(folder.what) }
+                for id in ids {
                     if case .there = ChatRecords.look(harness, id, folder: folder.path, places: places) { continue }
                     gone.append(folder.what)
                 }

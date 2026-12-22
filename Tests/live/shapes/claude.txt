@@ -22,6 +22,11 @@ assistant  message: object
 assistant  parent_tool_use_id: null
 assistant  session_id: string
 assistant  timestamp: string
+assistant  tool_use_meta: list
+assistant  tool_use_meta[].display_name: string
+assistant  tool_use_meta[].id: string
+assistant  tool_use_meta[].server_display_name: string
+assistant  tool_use_meta[].tool_name: string
 assistant  type: string
 assistant  user_message_uuid: string
 assistant  user_message_uuids: list
@@ -36,9 +41,13 @@ command_lifecycle  uuid: string
 command_lifecycle  written_at: string
 control_request can_use_tool
 control_request can_use_tool  request.blocked_path: string
+control_request can_use_tool  request.decision_reason_type: string
 control_request can_use_tool  request.description: string
 control_request can_use_tool  request.display_name: string
 control_request can_use_tool  request.input: object
+control_request can_use_tool  request.mcp_server.name: string
+control_request can_use_tool  request.mcp_server.source: string
+control_request can_use_tool  request.mcp_server: object
 control_request can_use_tool  request.permission_suggestions: list
 control_request can_use_tool  request.permission_suggestions[].behavior: string
 control_request can_use_tool  request.permission_suggestions[].destination: string
@@ -48,6 +57,7 @@ control_request can_use_tool  request.permission_suggestions[].rules: list
 control_request can_use_tool  request.permission_suggestions[].rules[].ruleContent: string
 control_request can_use_tool  request.permission_suggestions[].rules[].toolName: string
 control_request can_use_tool  request.permission_suggestions[].type: string
+control_request can_use_tool  request.server_policy_ask_only: bool
 control_request can_use_tool  request.subtype: string
 control_request can_use_tool  request.tool_name: string
 control_request can_use_tool  request.tool_use_id: string
@@ -115,6 +125,7 @@ control_response success  response.response.updatedInput.file_path: string
 control_response success  response.response.updatedInput.new_string: string
 control_response success  response.response.updatedInput.old_string: string
 control_response success  response.response.updatedInput.replace_all: bool
+control_response success  response.response.updatedInput.text: string
 control_response success  response.response.updatedInput: object
 control_response success  response.response: object
 control_response success  response.subtype: string
@@ -437,7 +448,11 @@ user
 user  isReplay: bool
 user  message.content: list
 user  message.content: string
+user  message.content[].content: list
 user  message.content[].content: string
+user  message.content[].content[].text: string
+user  message.content[].content[].tool_name: string
+user  message.content[].content[].type: string
 user  message.content[].is_error: bool
 user  message.content[].text: string
 user  message.content[].tool_use_id: string
@@ -456,6 +471,7 @@ user  tool_result_meta[].permission_decision.decision: string
 user  tool_result_meta[].permission_decision.reason_type: string
 user  tool_result_meta[].permission_decision.source: string
 user  tool_result_meta[].permission_decision: object
+user  tool_use_result: list
 user  tool_use_result: object
 user  tool_use_result: string
 user  type: string

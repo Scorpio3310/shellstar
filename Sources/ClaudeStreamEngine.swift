@@ -873,7 +873,7 @@ actor ClaudeStreamEngine: ChatEngine {
         guard var call = calls[id] else {
             // A call from before this run, as when a chat is resumed in the middle of one.
             item(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError), parent: user.parentToolUseID)
-            if result.isError, let refused = ClaudeStreamTools.refused(result.text) { item(.toolUpdated(id: id, refused), parent: user.parentToolUseID) }
+            if result.isError, let refused = ClaudeStreamTools.refused(result.text, live: true) { item(.toolUpdated(id: id, refused), parent: user.parentToolUseID) }
             return
         }
         guard !call.finished else { return }
@@ -901,7 +901,7 @@ actor ClaudeStreamEngine: ChatEngine {
             item(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs, locations: [ChatLocation(path: patch.filePath, line: line)])), parent: call.parent)
         }
         item(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError), parent: call.parent)
-        if result.isError, let refused = ClaudeStreamTools.refused(result.text) { item(.toolUpdated(id: id, refused), parent: call.parent) }
+        if result.isError, let refused = ClaudeStreamTools.refused(result.text, live: true) { item(.toolUpdated(id: id, refused), parent: call.parent) }
     }
 
     // MARK: Claude Code's requests
@@ -1202,13 +1202,17 @@ enum ClaudeStreamTools {
     static let unanswered = "The turn ended before the person answered."
     /// A failed call's result that says it never ran: refused, by the app's answer (`ClaudeStreamPermission.deny`), by
     /// the mode, or in Claude Code's own terminal, it reads Denied; one whose turn was stopped first reads Stopped.
-    static func refused(_ text: String) -> ChatToolUpdate? {
+    ///
+    /// Claude Code gives a call that was stopped while it ran the words of a refusal too. 2.1.353 corrects them in the same
+    /// text; an older one may not. In the Chat view (`live`) they only ever come of a stop: the person's no there has the
+    /// app's own words.
+    static func refused(_ text: String, live: Bool = false) -> ChatToolUpdate? {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("Error: ") { text.removeFirst("Error: ".count) }
         if text == stopped || text == unanswered || text.hasPrefix("[Request interrupted by user") { return ChatToolUpdate(status: .cancelled) }
         if text.hasPrefix("Permission to use "), text.contains(" has been denied") { return ChatToolUpdate(denied: true) }
         if text.hasPrefix("The user doesn't want to proceed with this tool use") || text.hasPrefix("The user doesn't want to take this action") {
-            return ChatToolUpdate(denied: true)
+            return live || text.contains("this call was stopped while running") ? ChatToolUpdate(status: .cancelled) : ChatToolUpdate(denied: true)
         }
         return nil
     }

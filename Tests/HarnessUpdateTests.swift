@@ -274,7 +274,7 @@ extension Tests {
         let claude = Harness.named("claude"), claw = Harness.named("openclaw")
         check(HarnessChecked.covers("2.1.353", of: "claude", checked: table) && HarnessChecked.covers("2.1.9", of: "claude", checked: table)
               && !HarnessChecked.covers("2.1.361", of: "claude", checked: table) && HarnessChecked.covers("9.9", of: "stranger", checked: table)
-              && HarnessChecked.covers("19.7.0", of: "omp") && !HarnessChecked.covers("19.7.1", of: "omp"),
+              && HarnessChecked.covers("19.7.0", of: "omp", checked: ["omp": "19.7"]) && !HarnessChecked.covers("19.7.1", of: "omp", checked: ["omp": "19.7"]),
               "A version is checked up to the one in the table, and a harness in no table has nothing said of it")
         func question(_ harness: Harness, _ installed: String, _ newest: String) -> String {
             HarnessChecked.question(harness, upgrade: Upgrade(harness: harness, installed: installed, newest: newest), checked: table)

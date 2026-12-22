@@ -135,6 +135,9 @@ protocol ChatEngine: AnyObject, Sendable {
     /// it went (the engine shows it as it shows a message sent); false when the harness can't take one mid-turn, or no
     /// turn runs, and the caller sends it its own way.
     func steer(_ message: ChatUserMessage) async throws -> Bool
+    /// Ends the command of the call `id`, which goes on though the person stopped its turn (`ChatNote.running`). False
+    /// while it still runs.
+    func end(command id: String) async -> Bool
 }
 
 extension ChatEngine {
@@ -142,6 +145,7 @@ extension ChatEngine {
     nonisolated var efforts: [String] { [] }
     func setEffort(_ effort: String) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
     func startsAgain(for permission: ChatPermission) async -> Bool { false }
+    func end(command id: String) async -> Bool { false }
     /// An engine that says nothing of its harness's commands offers none: the `/` menu has the app's own then.
     nonisolated var commands: [ChatCommand] { [] }
     /// The harness takes the command as a message that begins with it, as its terminal does.

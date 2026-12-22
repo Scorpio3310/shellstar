@@ -7,24 +7,20 @@ extension Tests {
     static func turnUndo(_ temp: URL) async throws {
         let root = temp.appendingPathComponent("undo")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        // SHELLSTAR_UNDO_PARTS=late,gone runs these of them alone.
+        let env = ProcessInfo.processInfo.environment, wanted = env["SHELLSTAR_UNDO_PARTS"].map { Set($0.split(separator: ",").map(String.init)) }
         undoPaths()
         undoEdits()
-        try await undoWhole(root)
-        try await undoStays(root)
-        try await undoLetters(root)
-        try await undoLinks(root)
-        try await undoCompany(root)
-        try await undoRepositories(root)
-        try await undoSecrets(root)
-        try await undoFolders(root)
-        try await undoLimits(root)
-        try await undoWaits(root)
-        try await undoUpkeep(root)
-        try await undoQuits(root)
-        try await undoOthers(root)
-        try await undoChat(root)
+        let parts: [(String, @MainActor (URL) async throws -> Void)] = [
+            ("whole", undoWhole), ("stays", undoStays), ("letters", undoLetters), ("links", undoLinks), ("company", undoCompany),
+            ("repositories", undoRepositories), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("waits", undoWaits),
+            ("late", undoLate), ("gone", undoGone), ("many", undoMany), ("upkeep", undoUpkeep), ("quits", undoQuits),
+            ("others", undoOthers), ("chat", undoChat),
+        ]
+        for (name, part) in parts where wanted?.contains(name) ?? true { try await part(root) }
+        if wanted != nil, wanted?.contains("fuzz") != true { return }
 
-        let env = ProcessInfo.processInfo.environment, first = env["SHELLSTAR_FUZZ_SEED"].flatMap(UInt64.init) ?? 1
+        let first = env["SHELLSTAR_FUZZ_SEED"].flatMap(UInt64.init) ?? 1
         let count = env["SHELLSTAR_FUZZ"].flatMap(Int.init) ?? (env["SHELLSTAR_FUZZ_SEED"] == nil ? 24 : 1)
         let bad = await UndoFuzz.run(root.appendingPathComponent("fuzz"), first: first, count: count)
         if let bad { print("SHELLSTAR_TEST_ONLY=undo SHELLSTAR_FUZZ_SEED=… plays it again: " + bad) }
@@ -520,7 +516,7 @@ extension Tests {
 
     static func undoLimits(_ root: URL) async throws {
         var limits = UndoLimits()
-        check(limits.files == 50_000 && limits.bytes == 2_000_000_000 && limits.file == 20_000_000 && limits.message == .seconds(1) && limits.later == .seconds(5) && limits.age == 7 * 86_400
+        check(limits.files == 50_000 && limits.bytes == 2_000_000_000 && limits.file == 20_000_000 && limits.message == .seconds(1) && limits.later == .seconds(120) && limits.quit == .seconds(6) && limits.age == 7 * 86_400
               && limits.turns == 100 && limits.store == 5_000_000_000 && limits.free == 5_000_000_000, "The limits are the ones that the app says it has")
         limits.files = 20
         let many = try UndoBench(root, "many", limits: limits)

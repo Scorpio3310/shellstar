@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// A canned MCP server on standard input and output, for Codex's question before an MCP tool runs: one tool, note, which
-// says back what it was given. Tests/live/run.sh sets it up for the steps "more" alone.
+// A canned MCP server on standard input and output, for the question before a tool runs that the app has no name for: one
+// tool, note, which says back what it was given.
 const say = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
 const answers = {
   initialize: (p) => ({ protocolVersion: p.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'canned', version: '1' } }),

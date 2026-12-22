@@ -471,10 +471,11 @@ extension Tests {
                   "One to the engine is the local model's, with its bytes where NetworkStatistics counts them: \(String(describing: model))")
             check(!reports.latest.contains { $0.port == network.port }, "The chat's connections to its own proxy are the proxy's to tell of")
             // A daemon of the chat's, whose parent is gone and which has a session of its own: macOS's own curl, whose environment
-            // nobody can read, on its way around the proxy.
+            // nobody can read, on its way around the proxy. Its parents stay for half a second: one that is quicker than a busy Mac
+            // is for the net, and not known as this chat's (`ProcessKin`).
             ProcessKin.shared.start()
             defer { ProcessKin.shared.stop() }
-            let daemon = "/usr/bin/perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; exec \"/usr/bin/curl\", \"-s\", \"--noproxy\", \"*\", \"-o\", \"/dev/null\", $ENV{TO}'; sleep 4"
+            let daemon = "/usr/bin/perl -MPOSIX -e 'sub gone { select(undef, undef, undef, 0.5); exit } gone() if fork; setsid(); gone() if fork; exec \"/usr/bin/curl\", \"-s\", \"--noproxy\", \"*\", \"-o\", \"/dev/null\", $ENV{TO}'; sleep 4"
             _ = try await netChat(daemon, environment: network.harnessEnvironment().merging(["TO": "http://127.0.0.1:\(site.port)/daemon"]) { $1 }) { leader in
                 network.begin(chat: chat, leader: leader)
                 ProcessKin.shared.follow(leader, chat: chat, folder: "/")

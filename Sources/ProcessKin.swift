@@ -97,7 +97,8 @@ final class ProcessKin: Sendable {
         guard queue >= 0 else { return }
         let thread = Thread { [self] in listen(queue) }
         thread.name = "Chats' programs"
-        thread.qualityOfService = .utility
+        // Little work, but at once: a program that forks twice and goes is only seen while it is there.
+        thread.qualityOfService = .userInteractive
         thread.start()
     }
     #if TESTING
@@ -139,8 +140,9 @@ final class ProcessKin: Sendable {
 
     /// NOTE_FORK and NOTE_EXIT, which Swift imports as different kinds of number.
     private typealias Event = Darwin.kevent
-    /// Between two looks, in microseconds.
-    private static let rest: UInt32 = 4_000
+    /// The pause between two looks while a build starts one program after the other, in microseconds, and how many events in a
+    /// quarter of a second are such a build. macOS keeps a program's forks for one answer meanwhile.
+    private static let rest: UInt32 = 4_000, many = 60
     private static let forked: UInt32 = 0x4000_0000, exited: UInt32 = 0x8000_0000
     private static func ask(_ queue: Int32, _ pid: pid_t) {
         var event = Event(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_CLEAR),
@@ -148,7 +150,7 @@ final class ProcessKin: Sendable {
         _ = kevent(queue, &event, 1, nil, 0, nil)
     }
     private func listen(_ queue: Int32) {
-        var events = [Event](repeating: Event(), count: 256), looked = ContinuousClock.now, busy = looked
+        var events = [Event](repeating: Event(), count: 256), looked = ContinuousClock.now, busy = looked, window = looked, heard = 0
         while true {
             // While programs start and end, and until the newest has lived long enough to be told of, a look at what there is
             // every two seconds. Else it waits for the next one.
@@ -167,8 +169,12 @@ final class ProcessKin: Sendable {
                 looked = .now
                 report()
             }
-            // A build starts hundreds of programs a second, and macOS keeps a program's forks for one answer.
-            usleep(Self.rest)
+            if ContinuousClock.now - window > .milliseconds(250) {
+                window = .now
+                heard = 0
+            }
+            heard += Int(count)
+            if heard > Self.many { usleep(Self.rest) }
         }
     }
     /// The children of a program that has forked, and theirs, as they may have forked before they were asked about.

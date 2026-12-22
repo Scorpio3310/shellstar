@@ -133,7 +133,7 @@ A chat in a worktree (⌥⌘N) works on a branch of its own, beside the others. 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
-  <img src="docs/images/plan-light.png" alt="A Claude Code chat in Plan mode whose plan waits on an orange card, with Keep Planning, Accept Edits and Start; in the sidebar its row has a bell and asks Start on this plan?, and a chat in another project asks Run npm test -- auth?" width="840">
+  <img src="docs/images/plan-light.png" alt="A Claude Code chat in Plan mode whose plan waits on an orange card, with Keep Planning, Accept Edits and Start; in the sidebar its row has a bell and asks Start on the plan?, and a chat in another project asks Run npm test -- auth?" width="840">
 </picture></p>
 
 ### Just a question

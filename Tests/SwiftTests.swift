@@ -809,6 +809,10 @@ struct Tests {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "runlater" {
+                try renderRunLater(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "projectcheck" {
                 try renderProjectCheck(suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1007,6 +1011,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "fence" { try await fence(temp); return }
         // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
+        // SHELLSTAR_TEST_ONLY=runlater runs the checks of the list that runs while nobody is there alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "runlater" { try await runLater(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1857,6 +1863,7 @@ struct Tests {
         try harnessTables(temp)
         try await fence(temp)
         try await projectCheck(temp)
+        try await runLater(temp)
     }
 
     // MARK: Which version a harness is, and its update

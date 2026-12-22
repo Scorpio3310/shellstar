@@ -290,6 +290,8 @@ struct Store {
     static let chatsRead = 32 << 20
     /// The Chat view's conversations, newest first. See `ViewChat`.
     static let viewChats = "chat-view-chats.json"
+    /// What is being written on the projects' pages. See `KeptDraft`.
+    static let drafts = "project-drafts.json"
     /// A record that could not be read, put aside rather than written over.
     static let viewChatsUnread = "chat-view-chats-unread.json"
     /// No more of them than this are kept, the newest: a few hundred bytes each.
@@ -351,7 +353,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", Store.turns,
-          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence, ProjectChecks.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -502,7 +504,7 @@ struct Store {
         try locked {
             try write(on ? "on\n" : "off\n", "restore-chats")
             // What was kept until now is not offered when this is turned on again some day.
-            if !on { try? fm.removeItem(at: file(Store.chats)) }
+            if !on { for name in [Store.chats, Store.drafts] { try? fm.removeItem(at: file(name)) } }
         }
     }
     /// The chats that were open, in the order of their rows. Each entry that the launcher could not have written is
@@ -526,6 +528,32 @@ struct Store {
             return chat.sound ? chat : nil
         }
         return Array(chats.prefix(Store.mostChats))
+    }
+    /// What was being written on the projects' pages when the app quit. A file the app could not have written counts as
+    /// nothing.
+    func drafts() -> [KeptDraft] {
+        let url = file(Store.drafts)
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Store.chatsRead,
+              let data = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([KeptDraft].self, from: data) else { return [] }
+        return Array(list.filter(\.sound).prefix(KeptDraft.most))
+    }
+    /// Writes the list, within `chatsWritten` bytes: the longest go first until it fits.
+    func keep(drafts list: [KeptDraft]) throws {
+        guard list.allSatisfy(\.sound) else { throw LauncherError.invalid }
+        try locked {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            var list = Array(list.prefix(KeptDraft.most)), data = try encoder.encode(list)
+            while data.count > Store.chatsWritten, let longest = list.indices.max(by: { list[$0].composer.draft.text.utf8.count < list[$1].composer.draft.text.utf8.count }) {
+                list.remove(at: longest)
+                data = try encoder.encode(list)
+            }
+            guard !list.isEmpty else {
+                if fm.fileExists(atPath: file(Store.drafts).path) { try fm.removeItem(at: file(Store.drafts)) }
+                return
+            }
+            try data.write(to: file(Store.drafts), options: .atomic)
+        }
     }
     /// The Chat view's conversations, newest first. Each entry the app could not have written is passed over; a file that
     /// cannot be read at all counts as none, and is put aside (`viewChatsUnread`) rather than written over.
@@ -784,6 +812,14 @@ struct Store {
     func assign(_ path: String, harness: String?) throws {
         guard path.hasPrefix("/"), printable(path), harness.map(Harness.valid) ?? true else { throw LauncherError.invalid }
         try choose(path, harness, in: Store.harnesses)
+    }
+    /// The checks after each turn, by project (see ProjectCheck.swift). None of a file that can't be read, and nothing runs.
+    func checks() -> [String: ProjectCheck] { ProjectChecks.read(file(ProjectChecks.file)) ?? [:] }
+    func check(for path: String) -> ProjectCheck? { ProjectChecks.check(for: path, in: checks()) }
+    /// Nil takes the project's check out of the file.
+    func assign(_ path: String, check: ProjectCheck?) throws {
+        guard path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
+        try locked { try ProjectChecks.write(check, for: path, in: file(ProjectChecks.file)) }
     }
     /// What an entry of the options file is called: the harness, a colon, the folder. A harness's name
     /// has no colon in it, so the first one ends it.

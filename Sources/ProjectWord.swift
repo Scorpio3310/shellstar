@@ -1,0 +1,149 @@
+import SwiftUI
+
+/// The one line under the field of a project's page: how its next chat would begin. What is wrong comes first, the worst
+/// of it, with the button that helps. A model that is loaded is only named as that.
+struct ProjectWord: Equatable {
+    enum Tone: Equatable { case warning, quiet }
+    enum Sign: Equatable {
+        /// A green dot, a grey one, or a spinner.
+        case ready, asleep, busy
+        case symbol(String)
+    }
+    enum Act: Equatable {
+        case start, reload, useOllama, source, choose, install, load, overrides, note(HarnessNote)
+    }
+    var text: String
+    var sign: Sign
+    var tone = Tone.quiet
+    var button: String?
+    var act: Act?
+    var help = ""
+
+    private static func warning(_ text: String, _ button: String? = nil, _ act: Act? = nil, help: String = "") -> ProjectWord {
+        ProjectWord(text: text, sign: .symbol("exclamationmark.triangle.fill"), tone: .warning, button: button, act: act, help: help)
+    }
+
+    /// The word for the selected project.
+    @MainActor static func of(_ state: PickerState) -> ProjectWord {
+        let facts = ChatHeader.Facts(state), engine = state.engine.name, harness = state.harness, catalog = state.catalog
+        // Nothing runs without the engine.
+        if state.lacksOnlyOMLX { return warning("oMLX is not installed. Ollama is.", "Use Ollama", .useOllama, help: "Runs this project on Ollama") }
+        if !catalog.need.isEmpty, catalog.state != .ready {
+            return catalog.lacksModel ? warning(catalog.need, "Get a Model…", .source) : warning(catalog.need)
+        }
+        if facts.engine == .trouble {
+            return switch facts.action {
+            case .start: warning("\(engine) is stopped", "Start \(engine)", .start, help: facts.help)
+            case .reload: warning(facts.words, "Reload", .reload, help: facts.help)
+            case nil: warning(facts.words, help: facts.help)
+            }
+        }
+        if facts.engine == .waiting { return ProjectWord(text: state.starting ? "\(engine) is starting…" : "Checking \(engine)…", sign: .busy, help: facts.help) }
+        // Then the harness, and a model for it.
+        if !harness.unavailable.isEmpty { return warning("\(harness.name) can't run on \(engine)", "Choose…", .choose, help: harness.unavailable) }
+        if !harness.installed {
+            return warning("\(harness.name) is not installed", "How to Install…", .install,
+                           help: "\(engine) does not find it. Install it, or choose another harness for this project.")
+        }
+        if !catalog.need.isEmpty { return catalog.lacksModel ? warning(catalog.need, "Get a Model…", .source) : warning(catalog.need) }
+        guard let model = state.chosen else {
+            return warning(state.modelID.isEmpty ? "Choose a model first" : "\(state.modelID) is not on \(engine) any more", "Choose…", .choose)
+        }
+        if model.blocked { return warning(tooSmall(model, for: harness) ?? model.reason, "Choose…", .choose) }
+        // It would begin, and not as the person thinks.
+        if state.tool == Harness.standard, let first = state.claudeOverrides.first {
+            return warning(first.line, "Show in Finder", .overrides, help: first.effect(engine) + " " + ClaudeOverride.why(engine))
+        }
+        if let short = state.contextShortfall { return warning(short.text, "Choose…", .choose) }
+        if let note = state.harnessNote(nil), note.warns {
+            return warning("\(harness.name) " + note.lowered, note.button, .note(note), help: state.harnessNoteHelp(note))
+        }
+        if let host = model.remote {
+            return ProjectWord(text: "In the cloud: what you write leaves this Mac", sign: .symbol("cloud"), help: "Runs at \(host): every prompt, file and reply of a chat goes there")
+        }
+        if state.loading(model) { return ProjectWord(text: "", sign: .busy, help: ModelStatus.help(state, model)) }
+        if state.unloading(model) { return ProjectWord(text: "Unloading…", sign: .busy) }
+        if model.loaded { return ProjectWord(text: "Loaded", sign: .ready, help: ModelStatus.help(state, model)) }
+        // An engine of one model that says nothing of loading has it ready.
+        guard state.loadable else { return ProjectWord(text: model.availability, sign: .ready, help: ModelStatus.help(state, model)) }
+        if !catalog.fits(model) { return warning("\(model.id) is too large for this Mac's memory", "Choose…", .choose, help: state.explanation(model)) }
+        let wait = catalog.loadTime(model).flatMap { $0 >= 1 ? ", about \(PickerState.seconds($0))" : nil } ?? ""
+        return ProjectWord(text: "Loads first" + wait, sign: .asleep, button: "Load Now", act: .load, help: ModelStatus.help(state, model))
+    }
+
+    /// "Claude Code needs 48K, Qwen3-4B has 32K", where that is what keeps the model from being used.
+    static func tooSmall(_ model: Model, for harness: Harness) -> String? {
+        guard let floor = harness.minimum, let limit = model.limit, limit < floor else { return nil }
+        return "\(harness.name) needs \(Catalog.size(floor)), \(model.id) has \(Catalog.size(limit))"
+    }
+}
+
+extension HarnessNote {
+    /// What it says, to go on after the harness's name.
+    var lowered: String { text.prefix(1).lowercased() + text.dropFirst() }
+}
+
+extension PickerState {
+    /// A wait as a line names it: in steps of five seconds, or in minutes.
+    static func seconds(_ time: TimeInterval) -> String {
+        time < 55 ? "\(max(1, Int((time / 5).rounded(.up))) * 5) s" : "\(Int((time / 60).rounded())) min"
+    }
+    /// Does what the button of a project's line says. `choose`: opens the panel of harness, model and engine.
+    func act(on word: ProjectWord, choose: () -> Void) {
+        switch word.act {
+        case .start: startServer()
+        case .reload: perform(.reload)
+        case .useOllama: pickEngine(.ollama)
+        case .source, nil: break
+        case .choose: choose()
+        case .install: showInstall(harness)
+        case .load: if let chosen { toggleLoaded(chosen.id) }
+        case .overrides: if let first = claudeOverrides.first { revealClaudeSettings(first) }
+        case .note(let note): act(on: note)
+        }
+    }
+}
+
+/// The line as it stands under the field, with its button.
+struct ProjectWordView: View {
+    let state: PickerState
+    let word: ProjectWord
+    let choose: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                sign
+                // The estimate counts down, so the line is drawn again every second.
+                if let model = state.chosen, word.text.isEmpty {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in Text(state.progress(model, at: context.date)).monospacedDigit() }
+                } else {
+                    Text(word.text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(word.tone == .warning ? ChatInk.warning : ChatInk.secondary)
+            .help(word.help)
+            if word.act == .source {
+                ModelSourceButton(engine: state.engine).controlSize(.small).fixedSize()
+            } else if let button = word.button {
+                Button(button) { state.act(on: word, choose: choose) }
+                    .controlSize(.small).fixedSize().padding(.vertical, -3)
+                    .disabled(word.act == .load && state.chosen.map(state.canChange) != true)
+            }
+        }
+        .foregroundStyle(.primary)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var sign: some View {
+        switch word.sign {
+        case .ready: dot(.green)
+        case .asleep: dot(Color.secondary.opacity(0.6))
+        case .busy: ProgressView().controlSize(.mini).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+        case .symbol(let name): Image(systemName: name).font(.system(size: 11)).accessibilityHidden(true)
+        }
+    }
+    private func dot(_ colour: Color) -> some View {
+        Circle().fill(colour).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }.accessibilityHidden(true)
+    }
+}

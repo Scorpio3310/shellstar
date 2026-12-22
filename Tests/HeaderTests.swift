@@ -109,18 +109,19 @@ extension Tests {
         func awake() -> Element? { found.first { $0.text == "Keep Mac Awake" && ["AXButton", "AXCheckBox"].contains($0.role) } }
         let labels = { window.toolbar?.items.map(\.label) ?? [] }
         let tools = ["Keep Mac Awake", "Network", "Browser"]
+        /// An item with a view that stands beside the sidebar, not over it.
+        func beside(_ item: NSToolbarItem) -> Bool { Tests.besideSidebar(item) }
         /// Every item after the sidebar's is in view, none in the toolbar's menu, and the chat's tools are three, in order.
         func inView(_ other: NSWindow? = nil) -> Bool {
             guard let toolbar = (other ?? window).toolbar, let visible = toolbar.visibleItems else { return false }
-            let items = toolbar.items.dropFirst(3).filter { $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+            let items = toolbar.items.filter(beside)
             let order = tools.compactMap { name in toolbar.items.firstIndex { $0.label == name } }
             return order.count == 3 && order == order.sorted() && items.allSatisfy(visible.contains)
         }
         /// Chat | Terminal's item, unlabelled, before the tools. Nil where the toolbar has none.
         func picker(_ other: NSWindow? = nil) -> NSToolbarItem? {
             guard let toolbar = (other ?? window).toolbar, let first = toolbar.items.firstIndex(where: { $0.label == tools[0] }) else { return nil }
-            return toolbar.items[..<first].dropFirst(3).last { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace
-                && !ToolbarMarker.marks($0.view!, .engine) }
+            return toolbar.items[..<first].last { $0.label.isEmpty && beside($0) && !ToolbarMarker.marks($0.view!, .engine) }
         }
         /// The engine's capsule's item. Nil while it is not there.
         func capsule() -> NSToolbarItem? { window.toolbar?.items.first { $0.view.map { ToolbarMarker.marks($0, .engine) } ?? false } }
@@ -344,13 +345,6 @@ extension Tests {
               "A frame saved smaller than the least size, 210 by 160, comes back as large as it, \(restored.size)")
         tiny.contentViewController = nil
         tiny.close()
-        // A project's page in a window 720 points high, measured: 612.5 points of page under a toolbar of 52, in 668 points,
-        // or in 612 with the bar pinned at the foot, which is 56 high. At 600 points, 548 or 492.
-        check(ProjectDetail.fits(content: 612.5, top: 52, container: 668, bottom: 0)
-              && ProjectDetail.fits(content: 612.5, top: 52, container: 612, bottom: 56)
-              && !ProjectDetail.fits(content: 612.5, top: 52, container: 548, bottom: 0)
-              && !ProjectDetail.fits(content: 612.5, top: 52, container: 492, bottom: 56),
-              "A window that grows back to where the project's page fits has Continue and New Chat under the chats again, as one that opens at that size has")
         narrowest.contentViewController = nil
         narrowest.close()
         terminals.close(long)
@@ -370,9 +364,18 @@ extension Tests {
         state.select(state.projects[0])
         try await settled()
         found = elements(window)
-        check(window.title == name && window.subtitle.isEmpty && !tools.contains(where: labels().contains)
-              && part("oMLX status")?.value == "Not running" && button("Start oMLX") != nil,
-              "With no chat shown the title and subtitle are as before, no tools, and the capsule while the engine is stopped")
+        check(window.title == name && window.subtitle == "The folder isn’t there" && !tools.contains(where: labels().contains)
+              && button("Look Again") != nil && button("Start oMLX") == nil,
+              "With no chat shown there are no tools, and a project whose folder is gone says so in the subtitle and on its page: \(window.subtitle)")
+        let there = root.appendingPathComponent("shop")
+        try fm.createDirectory(at: there, withIntermediateDirectories: true)
+        state.projects = [Project(path: there.path, time: 1_700_000_000)]
+        state.select(state.projects[0])
+        try await settled()
+        found = elements(window)
+        check(window.title == "shop" && window.subtitle == shortened(there.path) && !tools.contains(where: labels().contains)
+              && part("oMLX status") == nil && button("Start oMLX") != nil,
+              "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }
 

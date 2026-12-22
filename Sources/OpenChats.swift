@@ -95,6 +95,8 @@ final class OpenChats {
     @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
     /// What a chat in Chat mode needs of the app: each chat gets it as it is listed.
     @ObservationIgnored var chatMode = ChatModeHost()
+    /// Since when each chat has needed the person.
+    @ObservationIgnored let waits = ChatWaits()
     /// The chats on one engine take turns.
     @ObservationIgnored let turns = ChatTurns()
     /// The engine a chat's model runs on. Nil for one that needs none here: an update, or a model on another computer.
@@ -118,6 +120,7 @@ final class OpenChats {
     init() {
         turns.facts = { [weak self] in self?.facts() ?? [] }
         turns.shown = { [weak self] in self?.shownID }
+        waits.follow(self)
     }
     /// How the chats are at this moment, for the engines' lines. A turn whose end the app may have missed holds nobody.
     private func facts() -> [ChatTurns.Fact] {
@@ -163,8 +166,9 @@ final class OpenChats {
         startSoon(chat)
         return chat
     }
-    /// Lists a chat without showing it.
-    func add(_ chat: OpenChat) {
+    /// Gives a chat what it needs of the app for its Chat view: as it is listed, and before that to one a project's page
+    /// holds.
+    func host(_ chat: OpenChat) {
         var host = chatMode
         if host.retire == nil { host.retire = { [weak self] in await self?.end($0)?.value } }
         if host.release == nil { host.release = { [weak self] in await self?.end(OpenChat.Retired(conversation: $0))?.value } }
@@ -173,6 +177,10 @@ final class OpenChats {
         }
         if host.turns == nil { host.turns = turns }
         chat.chatMode = host
+    }
+    /// Lists a chat without showing it.
+    func add(_ chat: OpenChat) {
+        host(chat)
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }
         chat.stuckChanged = { [weak self] in self?.stuckChanged($0, fresh: $1) }
@@ -333,7 +341,7 @@ final class OpenChats {
         guard chat.tool == Harness.standard, chat.conversation == nil else {
             // A harness's hooks say why, where they do, and in Chat mode the harness's own events. They may say that a
             // turn failed when the program says only that it is done.
-            chat.conclude(ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
+            chat.conclude(chat.verdict ?? ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
             return
         }
         let read = turnEnd, wait = settling, leader = chat.process, folder = chat.folder, session = chat.session
@@ -397,6 +405,7 @@ final class OpenChats {
     @discardableResult
     private func end(_ retired: OpenChat.Retired) -> Task<Void, Never>? {
         guard !retired.targets.isEmpty || retired.conversation != nil else { return nil }
+        retired.conversation?.checker?.close()
         let task = Task {
             await retired.conversation?.end()
             if !retired.targets.isEmpty { _ = await ProcessTree.end(retired.targets) }

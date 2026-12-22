@@ -161,7 +161,6 @@ extension Tests {
         try draw("card-go-on", page(card))
         try draw("quiet-line", page(GoneOnWords(name: "coffee-store")))
         try draw("no-folder", page(LooseChatsBanner(refusal: LooseChats.Refusal(reason: "The disk is full."), close: {})))
-        try draw("page-head", width: 640, page(LooseChatsIdentity()))
 
         // The foot of the welcome screen, before there is a model and after.
         func foot() -> some View {

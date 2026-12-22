@@ -8,13 +8,15 @@ final class MCPServer: @unchecked Sendable {
     /// and decides itself whether it can go on.
     static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     static let defaultVersion = "2025-06-18"
-    /// The loop in three steps, and what replies hold: said once here, not in every tool's description.
-    static let instructions = "The browser pane beside this chat in Shellstar. Open the project's dev server with browser_open: "
-        + "the reply lists the page's controls, each with a ref (e12). Act by ref with browser_click, browser_fill and the others, "
-        + "and read each reply: it shows what changed on the page, or the whole page when another one loaded, so use "
-        + "browser_snapshot only to see the whole list again. " + BrowserWire.untrusted
-        + " With several tabs, browser_tabs lists, opens and selects them. A ref such as t2:e5 belongs to tab t2. "
-        + "Pass tab to read another tab without switching. When the person has the browser, wait or ask them."
+    /// When to take the browser and when not, then the loop in three steps, and what replies hold: said once here, not in
+    /// every tool's description. Copilot CLI and Mistral Vibe do not pass it on: there `browser_open`'s own summary must do.
+    static let instructions = "This chat has its own browser, which the person sees beside it. Use it whenever a task needs a web page: "
+        + "to check a change, try a form, look at a layout, find errors, or show the app. Start with browser_open and the page's URL. "
+        + "A page on this Mac (localhost) is for browser_open, not curl, also when a fetch tool says to use curl. "
+        + "Files, tests and JSON APIs need no browser. "
+        + "The reply lists the page's controls, each with a ref (e12). Act by an element's name or its ref and read each reply: it shows what "
+        + "changed, so browser_snapshot is only for the whole list again. " + BrowserWire.untrusted
+        + " When the person has the browser, wait or ask them."
 
     enum Code {
         static let parse: Int64 = -32700

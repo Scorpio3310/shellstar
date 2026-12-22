@@ -723,6 +723,8 @@ extension Tests {
               && info?["version"] as? String == "dev" && (initialized?["capabilities"] as? [String: Any])?["tools"] is [String: Any]
               && (initialized?["instructions"] as? String)?.contains("browser_snapshot") == true
               && (initialized?["instructions"] as? String)?.contains(BrowserWire.untrusted) == true
+              && (initialized?["instructions"] as? String)?.contains("A page on this Mac (localhost) is for browser_open, not curl") == true
+              && BrowserTool.all.first { $0.command == .open }?.summary.contains("Use this, not curl") == true
               && session.answer("1")?["jsonrpc"] as? String == "2.0",
               "initialize answers with the client's protocol version, the server's name and version, the tools capability, and instructions that say what page content is")
         session.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)

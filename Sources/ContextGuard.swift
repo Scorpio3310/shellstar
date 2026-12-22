@@ -29,7 +29,7 @@ enum HarnessStart {
 }
 
 /// A model whose context is smaller than its harness needs to start. The project page says it under the model, and
-/// the Chat view over the composer until the first turn; neither stops the chat (`ContextShortNote`, `ChatContextNote`).
+/// the Chat view over the composer until the first turn; neither stops the chat (`ProjectWord`, `ChatContextNote`).
 struct ContextShortfall: Equatable, Sendable {
     var model: String
     var harness: String
@@ -122,18 +122,6 @@ extension PickerState {
         guard let model = catalog.models.first(where: { $0.id == id || (!$0.alias.isEmpty && $0.alias == id) }), !model.blocked
         else { return nil }
         return ContextShortfall.of(model: model.id, context: model.limit, estimated: model.estimated, harness: chat.tool, engine: engine)
-    }
-}
-
-/// Under the project's model: its context is smaller than the harness needs to start.
-struct ContextShortNote: View {
-    let state: PickerState
-    var body: some View {
-        if let short = state.contextShortfall {
-            Label(short.text, systemImage: "exclamationmark.triangle.fill")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 }
 

@@ -202,6 +202,8 @@ struct ChatComposer: View {
             if let page {
                 ProjectFieldFoot(state: state, chat: chat, conversation: conversation, field: page, attach: attach, send: enter)
             } else {
+                // Over the mode, whose name gives way in a narrow column.
+                if conversation.capabilities.modes, let asks = conversation.permissionMode.asks { ChatAsksLine(why: asks) }
                 ChatComposerFoot(state: state, chat: chat, conversation: conversation,
                                  mode: conversation.capabilities.modes ? conversation.permissionMode : nil,
                                  running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
@@ -909,6 +911,21 @@ extension ChatEffort {
     }
 }
 
+/// While a chat in Don't Ask in This Folder asks: that it does, and why. It goes by itself with the reason.
+struct ChatAsksLine: View {
+    let why: String
+    @Environment(\.chatType) private var type
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "hand.raised").imageScale(.small).accessibilityHidden(true)
+            Text(FenceWords.asks(why)).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// How far the harness may go without asking, in its own words, and whether the chat keeps to its folder. Not asking there
 /// is a mode like the others, so that the composer always says the truth of it.
 struct ChatModeMenu: View {
@@ -923,7 +940,7 @@ struct ChatModeMenu: View {
         Menu {
             ForEach(conversation.permissionModes) { mode in
                 let needs = mode.permission == .inFolder && !kept
-                MenuSwitch(title: mode.title, note: needs ? "Needs Keep to This Folder" : mode.note,
+                MenuSwitch(title: mode.title, note: needs ? "Needs Keep to This Folder" : mode.permission == .inFolder ? current.asks.map(FenceWords.asks) ?? mode.note : mode.note,
                            on: Binding(get: { mode.permission == current.permission }, set: { if $0 { choose(mode.permission) } }), off: needs)
             }
             if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
@@ -941,6 +958,7 @@ struct ChatModeMenu: View {
     }
 
     private var help: String {
+        if let asks = current.asks { return FenceWords.asks(asks) }
         let folder = URL(fileURLWithPath: conversation.folder).lastPathComponent, loose = conversation.keeping.loose()
         if conversation.keeping.held() { return "Kept to \(folder)" }
         return loose > 0 ? "No lock: \(FenceWords.loose(loose)) to \(folder)"

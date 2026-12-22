@@ -977,8 +977,8 @@ final class ChatSessionController {
     // MARK: Don't Ask in This Folder
 
     /// The app allows what the harness asks, once: an edit, a command, a read or a search, in a chat that is kept to its
-    /// folder and in the mode for it. Only when macOS says at this very moment that the harness's own process is kept.
-    /// Else the card asks the person, as it would without the mode.
+    /// folder and in the mode for it. Only when macOS says at this very moment that the harness's own process is kept, and
+    /// nothing of the chat runs outside (`PickerState.holds`). Else the card asks the person, as it would without the mode.
     private func allows(_ approval: ChatApproval) -> Bool {
         permission == .inFolder && !replaying && approval.pending && approval.options.contains(.once)
             && Fence.answersWithoutAsking(approval) && keeping.proves()
@@ -1063,9 +1063,11 @@ final class ChatSessionController {
     /// The mode the chat is in, for the menu's label.
     var permissionMode: ChatPermissionMode {
         let held = keeping.held()
-        // Without the fence it asks, and says so.
-        if permission == .inFolder, keeping.on() { return .inFolder(held: held) }
+        // Where the fence doesn't hold it asks, and says why. Before the harness has spoken nothing is known of it.
+        let asks = permission == .inFolder && (running || keeping.loose() > 0) ? keeping.why() : nil
+        if permission == .inFolder, keeping.on() { return .inFolder(held: held, asks: asks) }
         var mode = Self.mode(permission.told, in: modes, harness: harness)
+        mode.asks = asks
         if held { mode.mark = Fence.lockMark }
         return mode
     }

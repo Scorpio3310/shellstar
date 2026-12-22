@@ -64,6 +64,10 @@ struct NetStray: Identifiable, Equatable, Sendable {
     /// Which of the chats' programs no sandbox keeps off the network, by chat. `fenced`: what macOS says of a process.
     @concurrent static func outside(_ chats: [UUID], kin: ProcessKin = .shared,
                                     fenced: @escaping @Sendable (pid_t) -> Bool = { NetworkBlock.fenced($0) }) async -> [UUID: [NetStray]] {
+        look(chats, kin: kin, fenced: fenced)
+    }
+    /// The same at once, for an answer that depends on it.
+    static func look(_ chats: [UUID], kin: ProcessKin = .shared, fenced: (pid_t) -> Bool) -> [UUID: [NetStray]] {
         let table = ProcessTree.table()
         var found: [UUID: [NetStray]] = [:]
         for chat in chats {
@@ -104,7 +108,7 @@ extension PickerState {
         if network.outsideCertain != certain { network.outsideCertain = certain }
     }
     /// Each with what the look before knew of it, and its addresses by the names that the chat asked for.
-    private func known(_ found: [UUID: [NetStray]], _ last: [UUID: [NetStray]]) -> [UUID: [NetStray]] {
+    func known(_ found: [UUID: [NetStray]], _ last: [UUID: [NetStray]]) -> [UUID: [NetStray]] {
         Dictionary(uniqueKeysWithValues: found.map { chat, strays in
             let names = Dictionary((network.flows[chat] ?? []).compactMap { flow in flow.host.map { (flow.address, $0) } }) { $1 }
             return (chat, strays.map { stray in stray.after(last[chat]?.first { $0.id == stray.id }) { names[$0] } })

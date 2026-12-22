@@ -145,11 +145,11 @@ extension Tests {
         walk.same("Edit and resend", "Sources/ChatRewind.swift", Set(walk.ids.filter { !ChatRewinding.standard($0).isEmpty }),
                   Set(walk.ids.filter { ChatCapabilities.standard($0).rewind }), "`ChatCapabilities.rewind`")
 
-        // To these a picture goes as its path while nobody knows whether the model sees: they would leave it out without a word.
+        // To these a picture goes as its path while nobody knows whether the model sees: they would leave it out without a
+        // word, or, as Hermes Agent, may show it to another service's model.
         walk.table("Pictures only for a model known to see", "Sources/ChatAttachment.swift", of: chat,
                    none: ["claude": "it sends a picture to any model",
-                          "goose": "it knows from a list of its own which models see, so its pictures always go as their paths",
-                          "hermes": "it has the model describe the picture in a request of its own, and says so in the message when that fails"],
+                          "goose": "it knows from a list of its own which models see, so its pictures always go as their paths"],
                    names: ChatSessionController.seesWhenTold) { ChatSessionController.seesWhenTold.contains($0) }
 
         let words: Set = ["claude", "codex"]  // The app's own words for their modes, in `ChatPermissionMode.modes`.

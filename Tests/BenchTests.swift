@@ -697,6 +697,11 @@ extension Tests {
         let plain = try sleeper(["PATH": "/usr/bin:/bin"])
         let longer = try sleeper(["PATH": "/usr/bin:/bin", BenchProcess.markVariable: String(entry.dropFirst(BenchProcess.markVariable.count + 1)) + "0"])
         let worded = try sleeper(["PATH": "/usr/bin:/bin"], words: [entry])
+        // The same mark as if it were made after all of them, which none that ran by then can carry.
+        let later = mark.map { ProcessMark(entry: $0.entry, file: $0.file, since: (table.filter { found.contains($0.pid) }.map(\.started).max() ?? 0) + 1) }
+        check(later.map { ProcessTree.carrying([$0], in: table).isEmpty } == true && (mark?.since ?? 0) > 0
+              && table.filter { $0.started >= (mark?.since ?? 0) }.count < table.count,
+              "Only what was started since a mark was made is asked whether it carries it")
         let bystanders = [other, plain, longer, worded]
         defer { for process in bystanders where process.isRunning { process.terminate() } }
         try await Task.sleep(for: .milliseconds(300))
@@ -714,10 +719,16 @@ extension Tests {
         let quick = try BenchProcess.spawn(["/bin/sh", "-c", perl + "; sleep 0.3", "sh", second.path, "302"],
                                            environment: ["PATH": "/usr/bin:/bin"], directory: folder.path, output: null, errors: null)
         let behind = await pid(in: second)
-        let finished = await BenchProcess.wait(quick, limit: .seconds(30))
+        let finished = await BenchProcess.wait(quick, limit: .seconds(30)), cleaned = BenchClock.awake.now()
         try await Task.sleep(for: .milliseconds(100))
         check(finished.status == 0 && !finished.timedOut && behind != nil && !running(behind) && bystanders.allSatisfy(\.isRunning),
               "A program that ends by itself is not let leave a sleeper behind in a session of its own")
+        // One whose leftover hears no request to end, and so takes the whole second that it is given.
+        let deaf = try BenchProcess.spawn(["/bin/sh", "-c", "(trap '' HUP TERM; while :; do /bin/sleep 1; done) & sleep 0.3"],
+                                          environment: ["PATH": "/usr/bin:/bin"], directory: folder.path, output: null, errors: null)
+        let heard = await BenchProcess.wait(deaf, limit: .seconds(30)), all = BenchClock.awake.now()
+        check(finished.at.map { $0 <= cleaned } == true && heard.status == 0 && heard.at.map { all - $0 >= .milliseconds(900) } == true,
+              "A program's time ends with the program, not once what it left behind has been ended")
 
         // A quit ends them at once.
         let third = folder.appendingPathComponent("third.pid"), thirdOther = folder.appendingPathComponent("third-python.pid")

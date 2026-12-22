@@ -788,7 +788,8 @@ struct BenchRunner: Sendable {
             guard let refused = proxy?.budget.exhausted else { return false }
             return Date().timeIntervalSince(refused) > grace
         })
-        let wall = clock.now() - began
+        // The harness's own time: not what the app then takes to end what it left behind, which grows on a busy Mac.
+        let wall = (ending.at ?? clock.now()) - began
         peaks.thermal(heat())
         watch.cancel()
         let trace = await stream.finish()

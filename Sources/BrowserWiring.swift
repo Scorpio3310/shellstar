@@ -53,35 +53,38 @@ enum BrowserWiring {
     static let sessions: Set<String> = ["goose", "omp", HermesBrowser.tool]
     /// The harnesses whose questions about the browser the app answers in the Chat view with Use Browser Tools Without
     /// Asking on, as nothing told at their start does: those, and Pi, whose steps are commands that the app's own
-    /// extension asks about. Hermes Agent asks about no step.
-    static let answered: Set<String> = ["goose", "omp", "pi"]
+    /// extension asks about, and Mistral Vibe, which takes the skill's commands. Hermes Agent asks about no step.
+    static let answered: Set<String> = ["goose", "omp", "pi", "vibe"]
     /// The browser for a session of the chat that `launch` starts. Hermes's gateway starts the helper, outside every
     /// chat, so the server carries the chat's pass.
     static func session(_ tool: String, launch: ChatLaunch, setup: Setup?) -> Session {
         let values = launch.values
-        guard let setup, sessions.contains(tool), values[BrowserWire.helperVariable] == setup.helper,
-              values[BrowserWire.socketVariable] == setup.socket else { return Session() }
+        guard let setup, values[BrowserWire.helperVariable] == setup.helper, values[BrowserWire.socketVariable] == setup.socket else { return Session() }
+        let unasked = setup.unasked && answered.contains(tool)
+        guard sessions.contains(tool) else { return Session(unasked: unasked) }
         let pass = launch.browserPass.map { [AcpJSON.object(["name": .string(BrowserWire.passVariable), "value": .string($0.code)])] }
         let entry = AcpJSON.object(["name": .string(server), "command": .string(setup.helper),
                                     "args": .array(arguments(setup).map(AcpJSON.string)), "env": .array(pass ?? [])])
-        return Session(servers: [entry], unasked: setup.unasked && answered.contains(tool))
+        return Session(servers: [entry], unasked: unasked)
     }
 
     /// The server's name where a name may have a dash in it.
     static let server = "shellstar-browser"
     /// The same where it is a TOML key or an identifier: Codex and Mistral Vibe.
     static let identifier = "shellstar_browser"
-    /// Seconds Codex and Qwen Code give one call: an approval waits 2 minutes for the person, then the page loads. The
-    /// helper waits 200 for the app, so its own answer comes before they give up.
+    /// Seconds Codex, Qwen Code, OpenCode and Mistral Vibe give one call: an approval waits 2 minutes for the person, then the
+    /// page loads. The helper waits 200 for the app, so its own answer comes before they give up. The last two would after 60.
     static let timeout = 210
     /// The Agent Skill for harnesses that learn the command-line helper instead, in the app's Resources.
     static let skill = "BrowserSkill"
     static let claudeFile = "claude-mcp.json", copilotFile = "copilot-mcp.json"
     /// Where OpenCode and Mistral Vibe read servers from beside their own configuration.
     static let opencodeVariable = "OPENCODE_CONFIG_CONTENT", vibeVariable = "VIBE_MCP_SERVERS"
-    /// The servers for Qwen Code, for its recipe, which writes them into the settings of the run (see `Recipe.qwen`). Its
+    /// More folders of skills for Mistral Vibe, beside the ones of the person's own configuration.
+    static let vibeSkillsVariable = "VIBE_SKILL_PATHS"
+    /// The settings for Qwen Code, for its recipe, which writes them into the settings of the run (see `Recipe.qwen`). Its
     /// `--mcp-config` would do, but Qwen Code does not start with two, and one may be among the folder's Launch Options.
-    static let qwenVariable = "SHELLSTAR_BROWSER_SERVERS"
+    static let qwenVariable = "SHELLSTAR_BROWSER_SETTINGS"
 
     // The browser's tools without asking, in each harness's own words, and nothing broader.
 
@@ -124,14 +127,15 @@ enum BrowserWiring {
                 words = ["--additional-mcp-config", "@" + file] + (setup.unasked ? [copilotAllowed] : [])
             }
         case "qwen":
-            if let servers = json(qwen(setup)) { result[qwenVariable] = String(decoding: servers, as: UTF8.self) }
+            if let settings = json(qwen(setup)) { result[qwenVariable] = String(decoding: settings, as: UTF8.self) }
         case "goose":
             // Beside the ones of the person's own configuration, which stays as it is. Goose keeps it with the conversation,
             // though, so the recipe leaves it out where it is there already (see `Recipe.gooseWords`).
             words = ["--with-extension", server + ":" + ([setup.helper] + arguments(setup)).map(HermesBrowser.quoted).joined(separator: " ")]
         case "pi", "omp":
-            // In their terminals neither asks before a command, unless the person's own settings for Oh My Pi say so.
-            if let folder = skillFolder(setup) { words = ["--skill", folder] }
+            // An extension of the app's gives them the helper's tools, as they take no MCP server for one run. In their
+            // terminals neither asks before a step, unless the person's own settings for Oh My Pi say so.
+            if let file = save(BrowserExtension.source(setup).map { Data($0.utf8) }, as: BrowserExtension.file, in: setup.files) { words = ["-e", file] }
         case HermesBrowser.tool:
             // Its skill is in its own folder, where the person put it, so no word names it here.
             result.merge(HermesBrowser.environment(setup, pass: hermes, base: base)) { $1 }
@@ -141,6 +145,9 @@ enum BrowserWiring {
             if let servers = vibe(setup, existing: base[vibeVariable]) {
                 result[vibeVariable] = servers
                 if setup.unasked { result.merge(vibeUnasked(base)) { $1 } }
+                // Vibe 3.2 gives its model a server's tools only inside a TypeScript program it writes. The skill has the same
+                // steps as commands for its shell, which a small model gets right.
+                if let folders = vibeSkills(setup, existing: base[vibeSkillsVariable]) { result[vibeSkillsVariable] = folders }
             }
         default:
             break
@@ -191,10 +198,12 @@ enum BrowserWiring {
         let entry: [String: Any] = ["type": "local", "command": setup.helper, "args": arguments(setup), "tools": ["*"]]
         return json(["mcpServers": [server: entry]])
     }
-    /// Qwen Code's `mcpServers`. `alwaysLoadTools` keeps the browser's tools in every request, not behind its tool search,
-    /// and `trust` is its word for a server whose tools run without asking.
+    /// Qwen Code's settings with the browser's server. `alwaysLoadTools` keeps its tools in every request, not behind Qwen
+    /// Code's tool search. Without asking they are allowed by a rule for this server alone. Its own word for that, `trust`,
+    /// has the model judge every step in the terminal's Auto mode, which costs a local model as long as the step itself.
     static func qwen(_ setup: Setup) -> [String: Any] {
-        [server: ["command": setup.helper, "args": arguments(setup), "alwaysLoadTools": true, "timeout": timeout * 1000, "trust": setup.unasked]]
+        let servers = [server: ["command": setup.helper, "args": arguments(setup), "alwaysLoadTools": true, "timeout": timeout * 1000] as [String: Any]]
+        return ["mcpServers": servers].merging(setup.unasked ? ["permissions": ["allow": ["mcp__" + server]]] : [:]) { $1 }
     }
     /// Codex's `-c` overrides, each `key=value` with the value in TOML. `approve` is Codex's word for an MCP
     /// server's tools that run without asking.
@@ -222,7 +231,8 @@ enum BrowserWiring {
             servers = members
         }
         let command = OrderedJSON.array(([setup.helper] + arguments(setup)).map(OrderedJSON.string))
-        servers[member: server] = .object([.init("command", command), .init("enabled", .literal("true")), .init("type", .string("local"))])
+        servers[member: server] = .object([.init("command", command), .init("enabled", .literal("true")), .init("timeout", .literal(String(timeout * 1000))),
+                                         .init("type", .string("local"))])
         config[member: "mcp"] = .object(servers)
         if setup.unasked, let agents = opencodeAllowed(config[member: "agent"]) { config[member: "agent"] = agents }
         return OrderedJSON.object(config).text
@@ -267,9 +277,23 @@ enum BrowserWiring {
             guard let list = try? JSONSerialization.jsonObject(with: Data(existing.utf8)) as? [Any] else { return nil }
             servers = list.filter { ($0 as? [String: Any])?["name"] as? String != identifier }
         }
-        let entry: [String: Any] = ["name": identifier, "transport": "stdio", "command": setup.helper, "args": arguments(setup)]
+        let entry: [String: Any] = ["name": identifier, "transport": "stdio", "command": setup.helper, "args": arguments(setup),
+                                    "tool_timeout_sec": timeout]
         servers.append(entry)
         return json(servers).map { String(decoding: $0, as: UTF8.self) }
+    }
+    /// Vibe's folders of skills with one of the app's added, in which the browser's has a folder by its name. Nil where the
+    /// skill cannot be written, or where the value the chat has is no list.
+    static func vibeSkills(_ setup: Setup, existing: String?) -> String? {
+        var folders: [Any] = []
+        if let existing, !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let list = try? JSONSerialization.jsonObject(with: Data(existing.utf8)) as? [Any] else { return nil }
+            folders = list
+        }
+        let folder = (setup.files as NSString).appendingPathComponent("skills")
+        guard let from = skillFolder(setup), let skill = fm.contents(atPath: from + "/SKILL.md"),
+              save(skill, as: "SKILL.md", in: folder + "/" + server) != nil else { return nil }
+        return json(folders.filter { $0 as? String != folder } + [folder]).map { String(decoding: $0, as: UTF8.self) }
     }
     /// The skill's folder, when the app has one. Pi refuses to start with a skill that is not there.
     static func skillFolder(_ setup: Setup) -> String? {

@@ -111,9 +111,9 @@ extension Tests {
         check(fm.contents(atPath: simple.files + "/claude-mcp.json") == Data(#"{"mcpServers":{"shellstar-browser":{"alwaysLoad":true,"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/shellstar-browser","type":"stdio"}}}"#.utf8)
               && fm.contents(atPath: simple.files + "/copilot-mcp.json") == Data(#"{"mcpServers":{\#(named),"tools":["*"],"type":"local"}}}"#.utf8)
               && BrowserWiring.environment(tool: "opencode", setup: simple, base: [:])[BrowserWiring.opencodeVariable]
-                  == #"{"mcp":{"shellstar-browser":{"command":["/A/shellstar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"type":"local"}}}"#
+                  == #"{"mcp":{"shellstar-browser":{"command":["/A/shellstar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"timeout":210000,"type":"local"}}}"#
               && BrowserWiring.environment(tool: "vibe", setup: simple, base: [:])[BrowserWiring.vibeVariable]
-                  == #"[{"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/shellstar-browser","name":"shellstar_browser","transport":"stdio"}]"#,
+                  == #"[{"args":["--mcp","--socket","/S/browser.sock"],"command":"/A/shellstar-browser","name":"shellstar_browser","tool_timeout_sec":210,"transport":"stdio"}]"#,
               "Claude Code, Copilot CLI, OpenCode and Mistral Vibe are given the server in plain JSON, the same text every time")
         let codex = BrowserWiring.environment(tool: "codex", setup: setup, base: [:])
         let overrides = words(codex) ?? []
@@ -138,13 +138,17 @@ extension Tests {
 
         // MARK: Pi
 
-        check(BrowserWiring.environment(tool: "pi", setup: setup, base: [:]) == both,
-              "Pi is not told of a skill the app does not have, which would keep it from starting")
         let skill = app.appendingPathComponent("Resources/BrowserSkill")
         try fm.createDirectory(at: skill, withIntermediateDirectories: true)
         try Data("---\nname: shellstar-browser\n---\n".utf8).write(to: skill.appendingPathComponent("SKILL.md"))
-        let pi = BrowserWiring.environment(tool: "pi", setup: setup, base: [:])
-        check(pi.count == 3 && words(pi) == ["--skill", skill.path], "Pi is given the skill that teaches it the helper's commands")
+        let pi = BrowserWiring.environment(tool: "pi", setup: setup, base: [:]), extended = (setup.files as NSString).appendingPathComponent(BrowserExtension.file)
+        let source = (try? String(contentsOfFile: extended, encoding: .utf8)) ?? ""
+        check(pi.count == 3 && words(pi) == ["-e", extended] && mode(extended) == 0o600, "Pi is given an extension of the app's, which registers the helper's tools")
+        let startWords = source.components(separatedBy: "const server = ").last?.components(separatedBy: ", own = ").first
+        check(parsed(startWords) as? NSArray == [setup.helper] + arguments as NSArray && source.contains(#"own = "shellstar_", first = "browser_open";"#)
+              && source.contains(#""tools/call""#) && source.contains("210000") && !source.contains("\\#("),
+              "It starts the helper as an MCP client does, with its path in a JavaScript text, and takes the tools and their words from it")
+        check(BrowserWiring.environment(tool: "pi", setup: unwritable, base: [:]) == both, "Where it cannot be written Pi is told of nothing, as it would not start")
         // The skill's head is YAML. A plain value with ": " or " #" in it is no value at all, and Pi leaves the skill out.
         let head = try String(contentsOfFile: "BrowserSkill/SKILL.md", encoding: .utf8).components(separatedBy: "\n---\n").first ?? ""
         let fields = Array(head.components(separatedBy: "\n").dropFirst())
@@ -159,7 +163,7 @@ extension Tests {
 
         // MARK: OpenCode
 
-        let server: NSDictionary = ["type": "local", "command": [setup.helper] + arguments, "enabled": true]
+        let server: NSDictionary = ["type": "local", "command": [setup.helper] + arguments, "enabled": true, "timeout": 210_000]
         func opencode(_ existing: String?) -> [String: String] {
             BrowserWiring.environment(tool: "opencode", setup: setup, base: existing.map { [BrowserWiring.opencodeVariable: $0] } ?? [:])
         }
@@ -183,13 +187,22 @@ extension Tests {
 
         // MARK: Mistral Vibe
 
-        let entry: NSDictionary = ["name": "shellstar_browser", "transport": "stdio", "command": setup.helper, "args": arguments]
+        let entry: NSDictionary = ["name": "shellstar_browser", "transport": "stdio", "command": setup.helper, "args": arguments, "tool_timeout_sec": 210]
         func vibe(_ existing: String?) -> [String: String] {
             BrowserWiring.environment(tool: "vibe", setup: setup, base: existing.map { [BrowserWiring.vibeVariable: $0] } ?? [:])
         }
         let alone = vibe(nil)
-        check(alone.count == 3 && words(alone) == nil && parsed(alone[BrowserWiring.vibeVariable]) as? NSArray == [entry],
-              "Mistral Vibe is given a list with the server and no words")
+        let skills = (setup.files as NSString).appendingPathComponent("skills")
+        check(alone.count == 4 && words(alone) == nil && parsed(alone[BrowserWiring.vibeVariable]) as? NSArray == [entry]
+              && parsed(alone[BrowserWiring.vibeSkillsVariable]) as? NSArray == [skills]
+              && fm.contents(atPath: skills + "/shellstar-browser/SKILL.md") == fm.contents(atPath: setup.resources + "/BrowserSkill/SKILL.md"),
+              "Mistral Vibe is given a list with the server and no words, and the skill in a folder by its name")
+        func folders(_ existing: String?) -> Any? {
+            parsed(BrowserWiring.environment(tool: "vibe", setup: setup, base: existing.map { [BrowserWiring.vibeSkillsVariable: $0] } ?? [:])[BrowserWiring.vibeSkillsVariable])
+        }
+        check(folders(#"["~/mine"]"#) as? NSArray == ["~/mine", skills] && folders(alone[BrowserWiring.vibeSkillsVariable]) as? NSArray == [skills] && folders(" ") as? NSArray == [skills]
+              && folders("{}") == nil && folders("~/mine") == nil,
+              "Folders of skills it has already are kept, and a value that is no list is left alone")
         let list = #"[{"name":"fetch","transport":"stdio","command":"uvx","args":["mcp-server-fetch"]},{"name":"shellstar_browser","command":"/old"},7]"#
         check(parsed(vibe(list)[BrowserWiring.vibeVariable]) as? NSArray
                   == [["name": "fetch", "transport": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]], 7, entry],
@@ -201,14 +214,14 @@ extension Tests {
 
         let qwen = BrowserWiring.environment(tool: "qwen", setup: setup, base: [:])
         check(qwen.count == 3 && words(qwen) == nil && (parsed(qwen[BrowserWiring.qwenVariable]) as? NSDictionary)
-                  == ["shellstar-browser": ["command": setup.helper, "args": arguments, "alwaysLoadTools": true, "timeout": 210_000, "trust": false] as [String: Any]],
+                  == ["mcpServers": ["shellstar-browser": ["command": setup.helper, "args": arguments, "alwaysLoadTools": true, "timeout": 210_000] as [String: Any]]],
               "Qwen Code's server is for its recipe, which writes the run's settings, with its tools in every request")
         check(ChatEnvironment.foreign.contains(BrowserWiring.qwenVariable), "A chat started from a chat has none from there")
         let goose = BrowserWiring.environment(tool: "goose", setup: simple, base: [:]), ompWords = words(BrowserWiring.environment(tool: "omp", setup: simple, base: [:]))
         check(words(goose) == ["--with-extension", "shellstar-browser:'/A/shellstar-browser' '--mcp' '--socket' '/S/browser.sock'"]
               && words(BrowserWiring.environment(tool: "goose", setup: setup, base: [:]))?.count == 2,
               "Goose's terminal is given an extension for its session, named, with every word of its command quoted")
-        check(ompWords == words(BrowserWiring.environment(tool: "pi", setup: simple, base: [:])), "Oh My Pi's terminal is given the skill, as Pi is")
+        check(ompWords == words(BrowserWiring.environment(tool: "pi", setup: simple, base: [:])), "Oh My Pi's terminal is given the same extension, as Pi is")
         try browserWiringSessions(root, setup: setup)
 
         // MARK: Each word on a line of its own
@@ -334,12 +347,14 @@ extension Tests {
               && first.browserPass != nil && first.browserPass?.code != second.browserPass?.code && said(one) != said(two) && !one.unasked,
               "Each Hermes chat's session gets a server with the chat's own pass, which its gateway starts outside every chat")
         for tool in ["claude", "codex", "opencode", "copilot", "vibe", "pi", "qwen"] {
-            check(BrowserWiring.session(tool, launch: try launch(tool, trusting), setup: trusting).servers.isEmpty, "\(tool) is told as it starts, and its session of nothing more")
+            let made = try launch(tool, trusting), session = BrowserWiring.session(tool, launch: made, setup: trusting)
+            check(session.servers.isEmpty && session.unasked == ["vibe", "pi"].contains(tool) && !BrowserWiring.session(tool, launch: made, setup: setup).unasked,
+                  "\(tool) is told as it starts, and its session of nothing more")
         }
         let untold = try launch("goose", nil)
         check(BrowserWiring.session("goose", launch: untold, setup: nil).servers.isEmpty && BrowserWiring.session("goose", launch: untold, setup: setup).servers.isEmpty,
               "While the browser is off, or was as the chat's launch was made, no session gets it")
-        check(BrowserWiring.answered.isSubset(of: BrowserWiring.sessions.union(["pi"])), "The app answers only for harnesses whose steps it can tell")
+        check(BrowserWiring.answered.isSubset(of: BrowserWiring.sessions.union(["pi", "vibe"])), "The app answers only for harnesses whose steps it can tell")
     }
 
     private static func browserWiringUnasked(setup: BrowserWiring.Setup, simple: BrowserWiring.Setup, unwritable: BrowserWiring.Setup) {
@@ -377,11 +392,10 @@ extension Tests {
               "Copilot CLI is allowed every tool of the browser's server, as one word after its MCP file")
         check(["pi", "omp", "goose", "hermes", "openclaw", "newcomer"].allSatisfy { on($0) == off($0) },
               "Pi, Oh My Pi and Goose, for which the app answers in the Chat view, Hermes Agent, which does not ask, and those without the browser get nothing more")
-        func trust(_ values: [String: String]) -> Any? {
-            let servers = (values[BrowserWiring.qwenVariable].flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }) as? [String: [String: Any]]
-            return servers?["shellstar-browser"]?["trust"]
-        }
-        check(trust(on("qwen")) as? Bool == true && trust(off("qwen")) as? Bool == false, "Qwen Code trusts the browser's server alone, only with the setting on")
+        func settings(_ values: [String: String]) -> NSDictionary? { parsed(values[BrowserWiring.qwenVariable]) as? NSDictionary }
+        check((settings(on("qwen"))?["permissions"] as? NSDictionary) == ["allow": ["mcp__shellstar-browser"]] && settings(off("qwen"))?["permissions"] == nil
+              && settings(on("qwen"))?["mcpServers"] as? NSDictionary == settings(off("qwen"))?["mcpServers"] as? NSDictionary,
+              "Qwen Code allows the browser's server alone by a rule, only with the setting on, and does not trust it, which its Auto mode would judge")
         var trustingUnwritable = unwritable
         trustingUnwritable.unasked = true
         check(BrowserWiring.environment(tool: "claude", setup: trustingUnwritable, base: [:]) == both
@@ -399,8 +413,8 @@ extension Tests {
                       key == BrowserWire.wordsVariable ? (words(more) ?? []).starts(with: words(less) ?? [])
                           : key == BrowserWiring.opencodeVariable ? (parsed(more[key]) as? NSDictionary)?["mcp"] as? NSDictionary
                               == (parsed(value) as? NSDictionary)?["mcp"] as? NSDictionary
-                          // Qwen Code's setting is a word within its server, which is checked above.
-                          : key == BrowserWiring.qwenVariable ? more[key]?.replacingOccurrences(of: #""trust":true"#, with: #""trust":false"#) == value
+                          // Qwen Code's setting stands beside its server, which is checked above.
+                          : key == BrowserWiring.qwenVariable ? (parsed(more[key]) as? NSDictionary)?["mcpServers"] as? NSDictionary == (parsed(value) as? NSDictionary)?["mcpServers"] as? NSDictionary
                           : more[key] == value
                   }
               },

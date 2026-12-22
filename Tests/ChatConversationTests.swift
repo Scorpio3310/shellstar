@@ -144,9 +144,9 @@ extension Tests {
             return ChatToolWords.verb(call) + " | " + ChatToolWords.title(call, folder: "/p")
         }
         let clicked = "Clicked: button \"Add Mug to Cart\" [e12]\nThe page: Products"
-        // As Claude Code, Qwen Code, Codex, OpenCode, Copilot CLI, Goose, Oh My Pi and Hermes Agent name it (seen in the VM).
+        // As Claude Code, Qwen Code, Codex, OpenCode, Copilot CLI, Goose, Pi, Oh My Pi and Hermes Agent name it (seen in the VM).
         for name in ["mcp__shellstar-browser__browser_click", "mcp__shellstar_browser__browser_click", "shellstar-browser_browser_click",
-                     "shellstar-browser-browser_click", "shellstar-browser__browser_click", "mcp__shellstar_browser_browser_click",
+                     "shellstar-browser-browser_click", "shellstar-browser__browser_click", "shellstar_browser_click", "mcp__shellstar_browser_browser_click",
                      "mcp__editor_shellstar_browser_02874d31__browser_click", "mcp__editor_shellstar_browser_02874d31__browser_click: e12"] {
             check(row(name, #"{"ref":"@e12"}"#, clicked) == "Clicked | Add Mug to Cart", "\(name) reads as the browser's step: \(row(name, #"{"ref":"@e12"}"#, clicked))")
         }

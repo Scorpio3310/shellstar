@@ -518,8 +518,13 @@ enum Recipe {
             settings["modelProviders"] = providers
             // The chat's browser, beside the servers of the Mac's settings here and of the person's and the project's own.
             if let given = environment[BrowserWiring.qwenVariable],
-               let servers = try? JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any] {
-                settings["mcpServers"] = (settings["mcpServers"] as? [String: Any] ?? [:]).merging(servers) { $1 }
+               let browser = try? JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any] {
+                settings["mcpServers"] = (settings["mcpServers"] as? [String: Any] ?? [:]).merging(browser["mcpServers"] as? [String: Any] ?? [:]) { $1 }
+                if let allowed = (browser["permissions"] as? [String: Any])?["allow"] as? [String] {
+                    var permissions = settings["permissions"] as? [String: Any] ?? [:]
+                    permissions["allow"] = (permissions["allow"] as? [Any] ?? []) + allowed
+                    settings["permissions"] = permissions
+                }
             }
             if [HookWire.helperVariable, HookWire.socketVariable].allSatisfy({ environment[$0]?.hasPrefix("/") == true }) {
                 var hooks = settings["hooks"] as? [String: Any] ?? [:]

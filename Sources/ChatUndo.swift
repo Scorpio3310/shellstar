@@ -658,12 +658,17 @@ struct ChatTurnChanges: Equatable {
 
         if let undone = turn.undone {
             let back = Set(turn.undoneFiles.map(key)), stayed = Set(turn.stayedFiles.map(key)), aside = Set(turn.aside.map { key($0.shown) })
-            let left = rows.filter { !back.contains(key($0.path)) && ($0.badge != nil || stayed.contains(key($0.path)) || aside.contains(key($0.path))) }
-            let unnamed = undone.stayed.count - left.filter { stayed.contains(key($0.path)) }.count
-            if left.isEmpty, unnamed <= 0 { undo = .undone } else {
+            // The files that stayed first, by name. The turn may have no row for one, as it keeps the names of a few hundred alone.
+            let known = Dictionary(rows.map { (key($0.path), $0) }) { first, _ in first }
+            var seen = Set<UndoPath>()
+            let named = undone.stayed.sorted().filter { seen.insert(key(turn.shown($0))).inserted }.map { path in
+                known[key(turn.shown(path))] ?? Row(path: turn.shown(path), kept: path)
+            }
+            let left = named + rows.filter { !back.contains(key($0.path)) && !stayed.contains(key($0.path)) && ($0.badge != nil || aside.contains(key($0.path))) }
+            if left.isEmpty { undo = .undone } else {
                 undo = .partly
                 rows = left.map { row in var row = row; row.badge = row.badge ?? "Stayed"; return row }
-                hidden = max(0, unnamed)
+                hidden = 0
                 foot = Self.aside(turn.aside)
             }
         } else if turn.count == 0 || turn.missing != nil { undo = .none } else {

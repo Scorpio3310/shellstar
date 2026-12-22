@@ -653,6 +653,26 @@ extension Tests {
         check(totals.first.map { $0.cause == .model && $0.flows == 1 && $0.sent == 2_000 } == true && totals.count == 4,
               "A chat's connections add up by cause and host")
 
+        // While a model answers, its connection carries more every second: that alone isn't written each time.
+        let slow = folder.appendingPathComponent("slow.sqlite")
+        guard let often = NetworkHistory(file: slow, soon: 0.05, later: 1.5) else { return check(false, "The history opens") }
+        often.began(NetworkHistory.Chat(id: chat, project: "/p/one", harness: "claude", model: "m", engine: "oMLX", started: now, blocked: false))
+        often.keep(flow(chat, 1, "127.0.0.1", .model, sent: 1, received: 1, ended: false))
+        while often.writes == 0, Date().timeIntervalSince(now) < 10 { Thread.sleep(forTimeInterval: 0.02) }
+        let first = often.writes, began = Date()
+        for more in 1 ... 20 {
+            often.keep(flow(chat, 1, "127.0.0.1", .model, sent: 1, received: Int64(more) * 100, ended: false))
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        let during = often.writes, most = 1 + Int(Date().timeIntervalSince(began) / 1.5), limit = Date().addingTimeInterval(10)
+        often.keep(flow(chat, 2, "github.com", .unknown, sent: 1, received: 1, ended: false))
+        while often.writes == during, Date() < limit { Thread.sleep(forTimeInterval: 0.02) }
+        let soon = often.writes
+        often.keep(flow(chat, 1, "127.0.0.1", .model, sent: 1, received: 5_000, ended: false))
+        while often.writes == soon, Date() < limit { Thread.sleep(forTimeInterval: 0.02) }
+        check(first == 1 && during <= most && soon == during + 1 && often.writes == soon + 1 && often.flows(chat: chat).flows.first { $0.id == 1 }?.received == 5_000,
+              "A new connection is written at once, and what one has carried since only now and then: \(first), \(during), \(soon), \(often.writes) writes")
+
         // Ended: the day totals.
         history.ended(chat, at: now)
         history.ended(other, at: now)

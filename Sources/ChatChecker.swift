@@ -284,8 +284,8 @@ final class ChatChecker {
         if [.stopped, .message].contains(end) { return nil }
         // The line says it, to one who looks at the chat. "Is done" would tell another that all is well.
         switch run.state {
-        case .failed: return ChatCall(headline: "\(run.check.name) failed", stopped: true)
-        case .late, .missing, .unstarted: return ChatCall(headline: "\(run.check.name) gave no answer", stopped: true)
+        case .failed: return ChatCall(headline: "\(run.check.name) failed", stopped: true, command: true)
+        case .late, .missing, .unstarted: return ChatCall(headline: "\(run.check.name) gave no answer", stopped: true, command: true)
         case .running, .passed, .stopped: return nil
         }
     }

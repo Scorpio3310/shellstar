@@ -15,7 +15,7 @@ extension Tests {
             ("whole", undoWhole), ("stays", undoStays), ("letters", undoLetters), ("links", undoLinks), ("company", undoCompany),
             ("repositories", undoRepositories), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("waits", undoWaits),
             ("late", undoLate), ("gone", undoGone), ("many", undoMany), ("upkeep", undoUpkeep), ("quits", undoQuits),
-            ("others", undoOthers), ("chat", undoChat),
+            ("others", undoOthers), ("chat", undoChat), ("box", undoBox),
         ]
         for (name, part) in parts where wanted?.contains(name) ?? true { try await part(root) }
         if wanted != nil, wanted?.contains("fuzz") != true { return }

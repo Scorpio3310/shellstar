@@ -108,11 +108,14 @@ struct OwnTasksRows: View {
 struct OwnQuestions: ViewModifier {
     let model: BenchWindowModel
     @State private var name = ""
+    /// How tall the window is inside, which is all that a sheet over it may take.
+    @State private var room = CGFloat.infinity
 
     func body(content: Content) -> some View {
         @Bindable var model = model
         func asks(_ kind: OwnQuestion.Kind) -> Binding<Bool> { Binding(get: { model.asked?.kind == kind }, set: { if !$0, model.asked?.kind == kind { model.asked = nil } }) }
         return content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
             .onChange(of: model.asked) { _, asked in if asked?.kind == .rename { name = asked?.title ?? "" } }
             .alert("Rename the task", isPresented: asks(.rename), presenting: model.asked) { question in
                 TextField("Name", text: $name)
@@ -126,11 +129,14 @@ struct OwnQuestions: ViewModifier {
                 Text("Its copy of the project's code goes. Your project and the results stay.")
             }
             .sheet(item: Binding(get: { model.again }, set: { if $0 == nil { model.stopTrying() } })) { again in
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(again.title).font(.title2.bold()).lineLimit(1).truncationMode(.tail)
-                    OwnTrialView(phase: again.phase, again: true, stop: { model.stopTrying() }, close: { model.again = nil })
+                SheetRoom(height: room) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text(again.title).font(.title2.bold()).lineLimit(1).truncationMode(.tail)
+                        OwnTrialView(phase: again.phase, again: true, stop: { model.stopTrying() }, close: { model.again = nil })
+                    }
+                    .padding(18)
                 }
-                .padding(18).frame(width: KeepTaskSheet.width)
+                .frame(width: KeepTaskSheet.width)
                 .interactiveDismissDisabled(model.ownLocked)
             }
     }

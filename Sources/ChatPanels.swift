@@ -567,7 +567,7 @@ struct ChatStatusPanel: View {
         let session = conversation.transcript.session
         var lines: [(String, String)] = [("Harness", chat.harness.name), ("Engine", (chat.engine ?? state.engine).name)]
         lines.append(("Model", session.model.isEmpty ? conversation.model : session.model))
-        if let effort = conversation.effort { lines.append(("Effort", ChatEffort.title(effort))) }
+        if let effort = conversation.effortChoices.first(where: \.on) { lines.append(("Effort", effort.title)) }
         if conversation.capabilities.modes { lines.append(("Mode", conversation.permissionMode.title)) }
         lines.append(("Folder", shortened(conversation.folder)))
         if let title = conversation.transcript.title { lines.append(("Conversation", title)) }
@@ -613,10 +613,13 @@ struct ChatModelPanel: View {
                 Button { choose(model.id) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark").opacity(model.id == conversation.model ? 1 : 0).frame(width: 14)
-                        Text(model.id).font(.callout).lineLimit(1).truncationMode(.middle)
-                        ChatModelBadges(badges: ModelProfile.of(model.id, in: state.catalog(of: chat)).badges.filter { $0.symbol != nil })
-                        Spacer(minLength: 8)
-                        Text(ChatModelMenu.note(model, conversation)).font(.caption).foregroundStyle(ChatInk.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(model.id).font(.callout).lineLimit(1).truncationMode(.middle)
+                            if let line = ChatModelMenu.line(model, conversation, in: state.catalog(of: chat)) {
+                                Text(line).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
                     }
                     .padding(.vertical, 4).contentShape(Rectangle())
                 }

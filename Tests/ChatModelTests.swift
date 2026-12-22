@@ -17,6 +17,8 @@ actor FakeChatEngine: ChatEngine {
     private let steers: Bool
     private let offered: Mutex<[String]>
     nonisolated var efforts: [String] { offered.withLock { $0 } }
+    private let stands: Mutex<ChatEffort.Standing>
+    nonisolated var effortStanding: ChatEffort.Standing { stands.withLock { $0 } }
     /// The harness's own modes, as an engine that has them says them.
     nonisolated let modes: [ChatModeOption]
     /// The models the harness lists itself, as an ACP agent does.
@@ -29,7 +31,8 @@ actor FakeChatEngine: ChatEngine {
 
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
     /// `restartsFor`: a mode it takes only as it starts, as Claude Code does the one that never asks.
-    init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
+    /// `standing`: what it says of its effort, as Claude Code does. Without it, it says nothing.
+    init(harness: String = "claude", efforts: [String] = [], standing: ChatEffort.Standing = .init(), offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
          models: [ChatModelOption] = [], steers: Bool = false, restartsFor: ChatPermission? = nil, saysLate: Bool = false, waits: Bool = false) {
         self.harness = harness
         self.saysLate = saysLate
@@ -39,6 +42,7 @@ actor FakeChatEngine: ChatEngine {
         self.models = models
         self.steers = steers
         levels = efforts
+        stands = Mutex(standing)
         atStart = offeredAtStart
         offered = Mutex(offeredAtStart ? [] : efforts)
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -96,9 +100,15 @@ actor FakeChatEngine: ChatEngine {
         asked.append("model \(model)")
         continuation.yield(.session(id: nil, model: model, permission: nil))
     }
-    func setEffort(_ effort: String) async throws {
-        guard levels.contains(effort) else { throw ChatEngineError.unsupported("change the reasoning effort") }
-        asked.append("effort \(effort)")
+    func setEffort(_ effort: String?) async throws {
+        guard effort.map(levels.contains) ?? true else { throw ChatEngineError.unsupported("change the reasoning effort") }
+        asked.append("effort \(effort ?? "of its own")")
+        stands.withLock { if $0 != .init() { $0.now = effort ?? $0.own } }
+    }
+    /// The harness changes its effort by itself, or says it only now.
+    func stand(_ standing: ChatEffort.Standing) {
+        stands.withLock { $0 = standing }
+        continuation.yield(.session(id: nil, model: nil, permission: nil))
     }
     private let restarting: ChatPermission?
     func startsAgain(for permission: ChatPermission) async -> Bool { permission == restarting && starts.last?.permission != permission }

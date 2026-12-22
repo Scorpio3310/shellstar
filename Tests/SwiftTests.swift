@@ -556,10 +556,9 @@ struct Tests {
             let view = window.contentView!
             view.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.18))
-            // Chat | Terminal gets its room in the toolbar a few turns after the window's first layout, later on a busy Mac.
-            let picked = { window.toolbar?.items.contains { $0.label.isEmpty && ($0.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth } == true }
+            // The bar's items take their places a few turns after the window's first layout, later on a busy Mac.
             let late = Date(timeIntervalSinceNow: 5)
-            while name.hasPrefix("ChatView"), !picked(), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
+            while name.hasPrefix("ChatView"), !barInView(window), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
             // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
             // takes the room it has a turn after it.
             if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") {
@@ -601,31 +600,18 @@ struct Tests {
             }
             if name.hasPrefix("Open"), let list = controls.compactMap({ $0 as? NSOutlineView }).first {
                 // A row for each project and one for each open chat, under its project.
-                check(list.numberOfRows == state.projects.count + state.terminals.chats.count && window.title == state.terminals.shown?.name
-                      && window.subtitle == state.terminals.shown.map { $0.harness.name + " · " + shortened($0.folder) },
-                      "Open chats are listed under their projects, and the window is titled with the shown chat's folder, its harness and its path · " + name)
+                check(list.numberOfRows == state.projects.count + state.terminals.chats.count && window.title == state.terminals.shown.map(SidebarWords.title)
+                      && window.subtitle == state.terminals.shown.map { state.headerLine($0).words },
+                      "Open chats are listed under their projects, and the window is named after the shown chat and where it works · " + name)
             }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
                       "Chat search field and one row per chat · " + name)
             }
-            if name.hasPrefix("ChatView-Window") {
-                // The whole window's pictures have a state of their own, and widths where the switch gives way to its icons.
-            } else if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
-               let span = reading.span {
-                // Chat | Terminal has the room the toolbar has, as in a window in use: in words, before the chat's tools, and no
-                // capsule in the middle while the engine runs.
-                let room = ToolbarRoom.room(width: window.frame.width, title: reading.title, span: span, engine: reading.engine)
-                let unlabeled = toolbar.items.filter { $0.label.isEmpty && besideSidebar($0) }
-                let tools = toolbar.items.firstIndex { $0.label == "Keep Mac Awake" }
-                check(ChatSurfacePicker.fit(chat, room: room) == .words && unlabeled.count == 1 && reading.engine == 0
-                      && unlabeled.allSatisfy { toolbar.visibleItems?.contains($0) == true }
-                      && (unlabeled.first?.view?.frame.width ?? 0) > ChatSurfacePicker.compactWidth
-                      && tools.map { toolbar.items.firstIndex(of: unlabeled[0])! < $0 } == true,
-                      "Chat | Terminal is in the toolbar in words, before the chat's tools · " + name)
-            } else if name.hasPrefix("ChatView") {
-                check(false, "The toolbar of the Chat view's picture can be measured · " + name)
+            if name.hasPrefix("ChatView") {
+                // The whole window's pictures have widths where the facts are signs.
+                check(barInView(window) && surfaceItem(window) != nil, "The bar has the chat's name, Chat | Terminal and the side pane's button in view · " + name)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError() }
             // In a window the rows that scroll under the toolbar, the search field and the bar at the bottom are faded
@@ -8179,12 +8165,6 @@ extension Tests {
         case .stopped: return OpenChat.still(folder: folder, model: large, tool: tool, phase: .ended(1), title: title, attention: true,
                                              call: ChatStop.call(code: 1, harness: name))
         }
-    }
-
-    /// A toolbar's item that has a view and stands beside the sidebar: not the sidebar's own button, nor the bell and New Chat.
-    static func besideSidebar(_ item: NSToolbarItem) -> Bool {
-        guard let view = item.view, item.itemIdentifier != .flexibleSpace, !item.itemIdentifier.rawValue.localizedCaseInsensitiveContains("sidebar") else { return false }
-        return !ToolbarMarker.marks(view, .sidebar)
     }
 
     /// Held by a picture's views alone, so that it is gone when they are.

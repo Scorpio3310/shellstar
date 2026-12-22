@@ -213,6 +213,8 @@ final class PickerState {
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
+    /// The branch and the changes of the folders the chats work in, for the bar over the chat that is shown.
+    let places = ChatPlaces()
     /// Search Inside Chats: what the sidebar's search finds in what was said. See ChatSearchWindow.swift. The checks give
     /// one with folders of their own.
     @ObservationIgnored var inside = ChatSearch.standard()

@@ -47,6 +47,13 @@ struct BenchSetup: Equatable, Sendable, Codable {
         var id: String
         var window: Int?
         var sizeBytes: Int?
+        /// As `BenchSetup.effort` and `toolCheck`, of this model.
+        var effort: String? = nil
+        var toolCheck: String? = nil
+        /// The Patience its tasks had, and how much slower than the reference speed it was taken to be, where Patience
+        /// went by each model's speed. Nil where the person chose one for all, and in a result from before that.
+        var patience: Double? = nil
+        var slowness: Double? = nil
     }
 
     var engine: String
@@ -60,6 +67,12 @@ struct BenchSetup: Equatable, Sendable, Codable {
     var missing: [String] = []
     /// Every model it ran on, in order, where it ran on more than one. Nil in a result of schema 1, which ran on `model`.
     var models: [Model]?
+    /// What `model` does when a harness asks for no effort, in the engine's words: "on" where it thinks, "off" where it
+    /// doesn't, or a level. Nil where the engine doesn't say.
+    var effort: String? = nil
+    /// What came of asking `model` for one tool call before the runs: "called", or "none" and "text" where it made none,
+    /// or wrote it as text that the engine didn't read. Nil where it wasn't asked, or the answer said neither.
+    var toolCheck: String? = nil
 }
 
 /// One harness as it ran: its version, the words it was given, and its warm-up.
@@ -123,6 +136,13 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
         /// The close calls, run `BenchPlan.closeCallRepeats` more times than `repeats` once the rest was done: the tasks
         /// where the harnesses disagreed or a run solved part. Nil until Repeat the Close Calls.
         var closeCalls: [String]? = nil
+        /// "speed" where the app chose Patience by the model's measured speed, `BenchPlan.patience(slowness:)`. Nil where
+        /// the person chose it, and in a result from before that. With several models `patience` is then the largest, and
+        /// `setup.models` has each one's.
+        var patienceBy: String? = nil
+        /// How many times slower than the reference speed the model was, the slowest of several, when Patience was chosen
+        /// by it. Nil where that wasn't known.
+        var slowness: Double? = nil
     }
 
     /// 2 since runs say their model and the hidden tests their groups. A result of schema 1 reads as one of schema 2

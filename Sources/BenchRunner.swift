@@ -210,6 +210,8 @@ struct BenchColdStart: Equatable, Sendable, Codable {
     var error: String?
     /// Whether it failed for want of the engine or the harness, not by the harness's fault.
     var setup = false
+    /// True where the harness's tasks on this model were not run because of it: `error` says why. Nil where they were.
+    var leftOut: Bool? = nil
 
     static let prompt = "Reply with OK."
     /// Seconds a warm-up has, before Patience: loading a large model and reading a long system prompt take a while.
@@ -452,6 +454,9 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     /// The tokens after which its last reply was cut off, by the limit the harness asked for. Nil where it was not cut off,
     /// or is not known: `BenchStats.cutOff` reads a result from before it was kept.
     var cut: Int?
+    /// The reasoning effort most of its requests asked for, in the harness's word. Nil where they named none, so that the
+    /// model's own applied (`BenchSetup.effort`), and where it wasn't recorded.
+    var effort: String?
 
     var id: String { "\(task)/\(harness)/\(self.repeat)" }
     var score: Double? { verdict.score }

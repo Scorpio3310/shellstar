@@ -968,7 +968,9 @@ extension Tests {
         mac.state.perform(.newChat)
         await mac.state.settled()
         check(await soon { mac.state.terminals.shown?.folder == mac.folder } && fm.fileExists(atPath: mac.folder) && mac.state.available(mac.folder), "New Chat on its page makes a deleted folder again: \(mac.state.notice)")
-        check(ChatHeader.subtitle(mac.state) == "Pi", "The header names the harness alone: \(ChatHeader.subtitle(mac.state))")
+        let shown = mac.state.terminals.shown
+        check(ChatHeader.subtitle(mac.state) == "Chats" && shown.map(HeaderMenu.place) == "Pi",
+              "The bar says Chats under the chat's name, as the sidebar does, and the harness alone in its tooltip and menu, never the app's own folder: \(ChatHeader.subtitle(mac.state)), \(shown.map(HeaderMenu.place) ?? "no chat")")
         let menu = MenuBarItem(state: mac.state, place: { nil })
         var asked = 0
         menu.actions.newChat = { asked += 1 }

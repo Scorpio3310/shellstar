@@ -337,7 +337,8 @@ struct UndoCopiesLine: View {
     var body: some View {
         SettingLine(text: SettingText(id: text.id, pane: text.pane, section: text.section, title: text.title, detail: Self.detail(text.detail, size), help: text.help, keywords: text.keywords)) {
             HStack(spacing: 12) {
-                Button("Delete Copies…") { asking = true }.disabled(size == 0)
+                // Without copies there is nothing to delete, and the line has the room.
+                if size ?? 0 > 0 { Button("Delete Copies…") { asking = true } }
                 Toggle(text.title, isOn: $keeps).labelsHidden()
             }
         }

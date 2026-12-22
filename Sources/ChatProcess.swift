@@ -59,7 +59,7 @@ enum ChatEnvironment {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS", "SHELLSTAR_PIPE_READY",
-        "SHELLSTAR_MOVE_WORDS", "SHELLSTAR_FIRST_MESSAGE", Fence.Ask.variable, InstructionWiring.wordsVariable,
+        "SHELLSTAR_MOVE_WORDS", OpenCodeSearch.variable, "SHELLSTAR_FIRST_MESSAGE", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
         "SHELLSTAR_BROWSER_PATH", BrowserWiring.qwenVariable,
@@ -127,6 +127,8 @@ struct ChatSetup: Sendable {
     }
     /// What oMLX said of a model's window, for OpenCode's limit of a reply there (see `OpenCodeLimit`).
     var window: @Sendable (String) -> OpenCodeLimit.Window? = { OpenCodeLimit.window(of: $0) }
+    /// Where OpenCode finds what it searches with in a chat that can't fetch it (see `OpenCodeSearch.word`).
+    var search: @Sendable () -> String? = { OpenCodeSearch.word() }
     /// Whether the chats of a folder are to be kept to it (Keep to This Folder), asked only of a launch that does not say
     /// (see `Fence.Word`).
     var kept: @Sendable (String) -> Bool = { Store().fence(for: $0).on }
@@ -231,6 +233,8 @@ struct ChatLaunch: Equatable, Sendable {
         // After the hooks': OpenCode's inline configuration then has their plugin and the instructions.
         values.merge(setup.instructions(tool, path, values)) { $1 }
         if tool == "opencode" { values.merge(OpenCodePackage.environment(folder: path, base: values)) { $1 } }
+        // One that can't fetch ripgrep, or put it where it looks for it.
+        if tool == "opencode", switches.blocked || kept { values[OpenCodeSearch.variable] = setup.search() }
         // On oMLX, whose launcher starts OpenCode with a limit that leaves a small window no room. The recipe names it elsewhere.
         if tool == "opencode", engine?.kind == .omlx,
            let content = OpenCodeLimit.content(model: model, window: setup.window(model), existing: values[BrowserWiring.opencodeVariable],

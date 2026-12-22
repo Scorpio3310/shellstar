@@ -385,7 +385,7 @@ extension Tests {
                                 fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
         let long = (1 ... 60).map { "Paragraph \($0) of an answer that is longer than any window shows at once, so that its start and its end are far apart." }.joined(separator: "\n\n")
         /// A chat whose turns are over, opened in a window; how far its last message is under the toolbar, and where the column stands.
-        struct Opened { var window: NSWindow; var conversation: ChatSessionController; var fake: FakeChatEngine; var column: NSScrollView; var start: NSView? }
+        struct Opened { var window: NSWindow; var conversation: ChatSessionController; var fake: FakeChatEngine; var column: NSScrollView }
         func opened(_ answers: [String], running: Bool = false) async throws -> Opened? {
             let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
             let fake = FakeChatEngine(), conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: nil) { _ in fake }
@@ -406,13 +406,22 @@ extension Tests {
             for _ in 0 ..< 24 { try await Task.sleep(for: .milliseconds(50)); host.layoutSubtreeIfNeeded() }
             func find<Kind: NSView>(_ view: NSView, _ kind: Kind.Type) -> Kind? { (view as? Kind) ?? view.subviews.lazy.compactMap { find($0, kind) }.first }
             guard let mark = find(host, ChatScrollWatch.Finder.self), let column = mark.enclosingScrollView else { check(false, "The column is there"); return nil }
-            return Opened(window: window, conversation: conversation, fake: fake, column: column, start: find(host, ChatScrollStart.Mark.self))
+            return Opened(window: window, conversation: conversation, fake: fake, column: column)
         }
-        func top(_ open: Opened) -> CGFloat? { open.start.map { open.column.contentView.convert($0.bounds, from: $0).minY - open.column.contentView.bounds.minY - open.column.contentInsets.top } }
+        /// How far under the toolbar the last question's row begins, by what the column knows of its rows; and, told by the view itself, how far the
+        /// text of the answer under it is from where the column has it.
+        func top(_ open: Opened) -> (start: CGFloat, off: CGFloat)? {
+            let rows = ChatBlock.placed(open.conversation.turns), heights = open.conversation.rows.heights, clip = open.column.contentView
+            guard let place = rows.lastIndex(where: { if case .user = $0.block { true } else { false } }), let head = heights.top(rows[place].id),
+                  case let answer = rows[place + 1], let under = heights.top(answer.id) else { return nil }
+            func texts(_ view: NSView) -> [NSTextView] { ((view as? NSTextView).map { [$0] } ?? []) + view.subviews.flatMap(texts) }
+            let shown = texts(clip).map { clip.convert($0.bounds, from: $0).minY }.filter { $0 > clip.bounds.minY }.min() ?? .infinity
+            return (ChatColumn.over + head + rows[place].above - clip.bounds.minY - clip.contentInsets.top, shown - (ChatColumn.over + under + answer.above))
+        }
         func gap(_ open: Opened) -> CGFloat { ChatScrollEnd(open.column).gap }
         func close(_ open: Opened) async { open.window.contentView = nil; open.window.close(); await open.conversation.end() }
         guard let back = try await opened([long, long]) else { return }
-        check(top(back).map { abs($0 - ChatScroll.over) <= 1 } == true && gap(back) > 500, "A chat opens at its last question, with the answer from its first word: \(String(describing: top(back))), \(gap(back))")
+        check(top(back).map { abs($0.start - ChatScroll.over) <= 1 && abs($0.off) <= 4 } == true && gap(back) > 500, "A chat opens at its last question, with the answer from its first word: \(String(describing: top(back))), \(gap(back))")
         let place = back.column.contentView.bounds.minY
         // The harness begins a turn by itself, and the window gets the focus or loses it: nothing moves.
         await back.fake.say(.turnStarted(id: "own"), .text(id: "own-1", long), .turnEnded(.endTurn, usage: nil))
@@ -432,7 +441,7 @@ extension Tests {
         await short.fake.say(.turnStarted(id: "own"), .text(id: "own-1", long))
         for _ in 0 ..< 10 { try await Task.sleep(for: .milliseconds(50)); short.window.contentView?.layoutSubtreeIfNeeded() }
         check(abs(gap(short)) <= 2, "and follows what comes from there: \(gap(short))")
-        check(abs(gap(runs)) <= 1 && runs.start == nil, "One at work shows its end: \(gap(runs))")
+        check(abs(gap(runs)) <= 1 && top(runs).map { $0.start < -500 } == true, "One at work shows its end: \(gap(runs))")
         await close(short)
         await close(runs)
     }

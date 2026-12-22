@@ -1090,6 +1090,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "page" { try await projectPage(temp); return }
+        // SHELLSTAR_TEST_ONLY=escape runs the checks of what Escape closes, and what it never does, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "escape" { try await escapeCloses(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
@@ -1574,8 +1576,7 @@ struct Tests {
         quits = 0
         let escapes = [await send("", 53), await send("", 53, repeated: true), await send("", 53, repeated: true)]
         check(escapes == [true, true, true] && picker.search.isEmpty && quits == 0, "A held Escape clears the search and goes no further")
-        await send("", 53)
-        check(quits == 1, "Escape with nothing left to close quits")
+        check(await send("", 53) && quits == 0 && picker.screen == .projects && picker.path == project.path, "Escape with nothing left to close leaves the window as it is")
         await send("\r", 36, voiceOver: true)
         check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 5, "Return still starts a chat with VoiceOver on")
         picker.launch("new")
@@ -1991,6 +1992,7 @@ struct Tests {
         try await looseChats(temp)
         try await screenGuard()
         try await projectPage(temp)
+        try await escapeCloses(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
         try await gitCrashes(temp)
@@ -4217,17 +4219,14 @@ struct Tests {
         await desk.settled()
         delegate.grace = .seconds(3)
 
-        // Escape, a finished launch and a closed window end the app from its own code. They wait for the same saves.
-        func escape() {
-            _ = desk.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                                          characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
-        }
+        // A finished launch and a closed window end the app from its own code. They wait for the same saves.
+        func launched() { desk.quit() }
         lock = hold()
         desk.perform(.pin)
         let ends = app.quits
-        escape()
+        launched()
         try await Task.sleep(for: .milliseconds(100))
-        check(app.quits == ends && desk.busy && !pinned(), "Escape with a save in flight does not end the app yet")
+        check(app.quits == ends && desk.busy && !pinned(), "A finished launch with a save in flight does not end the app yet")
         release(lock)
         try await wait { app.quits > ends }
         check(app.quits == ends + 1 && pinned() && app.replies.count == 2, "It ends once the change is on disk")
@@ -4240,7 +4239,7 @@ struct Tests {
         // Asked for again during that wait, as when a session ends just then: the window is back and the app stays.
         lock = hold()
         desk.perform(.pin)
-        escape()
+        launched()
         let back = fronted.count
         _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
         release(lock)
@@ -7197,11 +7196,14 @@ extension Tests {
         for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
         check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
               "Closed chats leave the item and its menu")
-        // Escape leaves the launcher. With the item, only the window goes.
+        // Escape closes nothing here, and a launch that went to Terminal only the window, as the item stays.
         _ = barState.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
                                           characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
         try await Task.sleep(for: .milliseconds(200))
-        check(app.quits == barQuits + 1 && !barState.attended, "Escape closes the window and leaves the app in the menu bar")
+        check(app.quits == barQuits + 1 && barState.attended, "Escape leaves the window open, with no chat in it too")
+        barState.quit()
+        try await Task.sleep(for: .milliseconds(200))
+        check(app.quits == barQuits + 1 && !barState.attended, "A finished launch closes the window and leaves the app in the menu bar")
         let barCalls = barForward.count
         barChoose("Show Shellstar")
         check(barForward.count == barCalls + 1 && barState.attended, "Show brings the window back")

@@ -146,8 +146,9 @@ struct SettingsPaneView: View {
         Form {
             ForEach(sections) { section in
                 Section {
-                    if !section.note.isEmpty {
-                        Text(section.note).font(.subheadline).foregroundStyle(.secondary)
+                    let note = section.note(on: state.defaultEngine)
+                    if !note.isEmpty {
+                        Text(note).font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(section.rows.filter(state.offers)) { SettingsRow(state: state, text: $0) }
@@ -227,6 +228,8 @@ struct SettingLine<Control: View>: View {
     /// Said in place of the catalog's line, where the row has more to show than words, such as a path. It keeps
     /// to one line: a long path gives up its middle.
     var detail: Text?
+    /// Said under `detail`, whole, however many lines it takes.
+    var finding = ""
     /// False where the control explains itself: a help text around it would take the place of its own.
     var explainsControl = true
     @ViewBuilder var control: Control
@@ -239,6 +242,7 @@ struct SettingLine<Control: View>: View {
                 Group {
                     if let detail {
                         detail.lineLimit(1).truncationMode(.middle)
+                        if !finding.isEmpty { Text(finding).fixedSize(horizontal: false, vertical: true) }
                     } else {
                         Text(text.detail).fixedSize(horizontal: false, vertical: true)
                     }
@@ -328,12 +332,9 @@ struct SettingsRow: View {
         case Store.turns:
             toggle(Binding(get: { state.takesTurns(state.defaultEngine) }, set: { state.setTakesTurns(state.defaultEngine, $0) }))
         case EndpointSettings.file:
-            // Once there is an address, the line is the address and what the server was found to be.
-            let line = state.endpoint.map { endpoint in
-                let found = !state.endpointFinding.isEmpty ? state.endpointFinding : endpoint.wires.isEmpty ? "" : endpoint.preset.name
-                return [endpoint.url, found].filter { !$0.isEmpty }.joined(separator: " · ")
-            }
-            SettingLine(text: text, detail: line.map { Text($0) }, explainsControl: false) { EndpointControl(state: state) }
+            // Once there is an address, the line is the address, and under it what the server was found to be.
+            let found = state.endpoint.map { !state.endpointFinding.isEmpty ? state.endpointFinding : $0.wires.isEmpty ? "" : $0.preset.name } ?? ""
+            SettingLine(text: text, detail: state.endpoint.map { Text($0.url) }, finding: found, explainsControl: false) { EndpointControl(state: state) }
                 .help(state.endpointHarnesses.isEmpty ? "" : "Starts \(Phrase.list(state.endpointHarnesses)) on it")
         default:
             SettingLine(text: text, enabled: state.endpoint != nil, explainsControl: false) { EndpointKeyControl(state: state) }

@@ -292,7 +292,8 @@ struct GetStarted: View {
             HStack(spacing: 8) {
                 Image(systemName: item.met ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                     .foregroundStyle(item.met ? .green : .orange).accessibilityHidden(true)
-                Text(item.text)
+                // Whole, on two lines where one has no room: it says what to do.
+                Text(item.text).lineLimit(nil).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                 switch item.remedy {
                 case .none: EmptyView()
                 case .start:

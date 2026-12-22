@@ -624,6 +624,7 @@ extension Tests {
         check(state.draft?.folder == folder && state.draft?.conversation?.hint("Claude Code") == "Ask anything" && ChatOpening.question("Claude Code", folder: folder) == "What do you want to ask?",
               "The page of the chats without a project asks for a question, not for a task")
         check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its settings have no instructions: there is no project for them to be about")
+        check(!ProjectPage.lists(state, folder), "Without a chat there is no heading over nothing")
         // No model is chosen there yet: Return asks for one, and goes on with what was written.
         try fm.removeItem(atPath: folder)
         mac.words = "What is a monad?"

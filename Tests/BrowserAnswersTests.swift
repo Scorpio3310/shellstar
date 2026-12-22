@@ -390,8 +390,12 @@ extension Tests {
         let head = "<tr><th></th><th>Order</th><th>Customer</th><th></th></tr>"
         bench.server.put("/orders", title: "Orders", "<h1>Orders</h1><table>\(head)\(rows(1000 ..< 1500))</table><button>Export</button>")
         var text = await bench.open("/orders")
-        check(text.contains("#1004") && !text.contains("#1005") && text.contains("\n… 495 more rows of this table: find a word of one to get it with its controls\n- button \"Export\"")
-              && text.contains("Customer 1000") && text.count < 1500, "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
+        check(text.contains("\n#1000 | Customer 1000\n#1001 | Customer 1001\n") && text.contains("#1004") && !text.contains("#1005")
+              && text.contains("\n… 495 more rows of this table. In each row: checkbox \"Select\", button \"Edit\", button \"Delete\"\n- button \"Export\"") && text.count < 1000,
+              "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
+        check(!text.contains("- button \"Delete\"") && !text.contains("- link \"#1000\"") && AnswersBench.ref(text, "Export") == "e1"
+              && text.hasSuffix("</untrusted-content>\nThe rows of a long table are listed as text, not all of them. To do something in one, give the name of its button with a word of that row as ref, such as Delete #17. Or get the row and its refs with browser_find."),
+              "Its rows are text: no button of a row nobody asked for has a ref to take by mistake, and how to act in one is the app's word: \(text)")
         text = await bench.send(.find, BrowserArguments(text: "1200")).text
         check(text.contains("- link \"#1200\" [") && text.contains("\n  in the row \"#1200 Customer 1200\": checkbox \"Select\" [") && text.contains("button \"Delete\" [") && text.components(separatedBy: "in the row").count == 2,
               "A row is found by a word of it, with its controls: \(text)")
@@ -415,7 +419,7 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: "Export")).text
         check(text.contains("Nothing changed on the page."), "Rows that are known and not shown are not told as gone: \(text)")
         text = await bench.send(.snapshot).text
-        check(text.contains("more rows of this table") && text.contains("beside \"#1003 Customer 1003") && text.contains("- button \"Export\""),
+        check(text.contains("more rows of this table") && text.contains("beside \"#1011 Customer 1011") && text.contains("- button \"Export\"") && text.contains("such as Delete #17"),
               "Without its text, a snapshot tells the buttons of one name apart by their rows: \(text)")
         text = await bench.send(.find, BrowserArguments(role: "row", name: "1400")).text
         check(text.contains("- row \"") && text.contains("#1400") && text.contains("\n  with checkbox \"Select\" ["), "A row is an element to find: \(text)")
@@ -435,7 +439,8 @@ extension Tests {
         }.joined()
         bench.server.put("/docs", title: "Docs", "<a href='/'>Home</a><h1>Docs</h1>" + parts)
         text = await bench.open("/docs")
-        check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support", "… text left out: browser_text reads it, with find the part you need"].allSatisfy(text.contains) && text.count < BrowserHub.sightBudget + 200,
+        check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support"].allSatisfy(text.contains)
+              && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it.") && text.count < BrowserHub.sightBudget + 200,
               "A long text gives its headings, and how to read it: \(text)")
         text = await bench.send(.text, BrowserArguments(find: "working days")).text
         check(text.contains("Refunds\n…\nIt takes 9 working days") && text.count < 400, "find gives the line under its heading: \(text)")

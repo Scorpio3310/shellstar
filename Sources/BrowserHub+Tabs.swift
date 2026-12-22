@@ -141,7 +141,7 @@ extension BrowserHub {
             element.row = named(element.row)
             return element
         }
-        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, lines: $0.lines, controls: $0.controls.map(named)) } }
+        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, listed: $0.listed, lines: $0.lines, controls: $0.controls.map(named)) } }
         var url: URL? { inner.url }
         var title: String { inner.title }
         var loading: Bool { inner.loading }

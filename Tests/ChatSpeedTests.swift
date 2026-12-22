@@ -161,6 +161,17 @@ extension Tests {
         let before = kept.made
         _ = ChatBlock.placed(turns, folder: "/p", reverted: ["x", "y"], kept: kept)
         check(kept.made == before + 51, "A part taken back has them all made again")
+        // Turns with their work folded, as all but the newest are, cost a word nothing more.
+        func call(_ id: String) -> ChatItem { ChatItem(id: id, content: .tool(ChatToolCall(name: "Read", kind: .read, title: "/p/a.ts", status: .done))) }
+        for turn in turns.indices.dropLast() { turns[turn].items.insert(contentsOf: (0 ..< 8).map { call("call-\(turn)-\($0)") }, at: 1) }
+        let folding = ChatBlock.Kept()
+        var column: [ChatBlock.Placed] = []
+        for word in 0 ..< 100 {
+            turns[50].items[0].content = .assistant(ChatText(text: String(repeating: "word ", count: word + 1), streaming: true))
+            column = ChatBlock.placed(turns, folder: "/p", kept: folding) { _ in .folded }
+        }
+        check(folding.made == 50 + 100 && column.count { if case .work = $0.block { true } else { false } } == 50 && column.count == 50 * 4 + 1,
+              "Fifty turns with their work folded are folded once: \(folding.made), \(column.count)")
         chatSpeedFind()
     }
 
@@ -190,9 +201,17 @@ extension Tests {
         _ = await waits { conversation.transcript.item("reply") != nil }
         let diff = DiffModel(path: folder + "/src/cart.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [
             DiffModel.Line(kind: .removed, text: "a"), DiffModel.Line(kind: .added, text: "b")])])
-        let calls = [ChatItem(id: "bash", content: .tool(ChatToolCall(name: "Bash", kind: .execute, title: "npm test", status: .done)))]
+        // Every kind of line: a command the person allowed, one that failed and is open, and an agent with its steps.
+        var failed = ChatToolCall(name: "Bash", kind: .execute, title: "npm test", status: .failed)
+        failed.output = "boom"
+        let calls = [ChatItem(id: "bash", content: .tool(ChatToolCall(name: "Bash", kind: .execute, title: "npm test", status: .done))),
+                     ChatItem(id: "ask", content: .approval(ChatApproval(tool: "bash", kind: .execute, summary: "npm test", resolution: .chosen(.always)))),
+                     ChatItem(id: "agent", content: .tool(ChatToolCall(name: "Task", kind: .other, title: "Look", status: .done))),
+                     ChatItem(id: "inner", content: .tool(ChatToolCall(name: "Read", kind: .read, title: "a.ts", status: .done)), parent: "agent"),
+                     ChatItem(id: "failed", content: .tool(failed))]
         let (host, window) = stage(VStack {
-            ChatToolGroup(conversation: conversation, items: calls)
+            ChatWorkLine(conversation: conversation, turn: "before", work: ChatWork(steps: 8, failed: 1), open: false)
+            ChatToolGroup(conversation: conversation, items: calls, live: true)
             ChatChangesCard(state: state, conversation: conversation, id: "changes:1", files: [diff])
         })
         defer { close(window) }

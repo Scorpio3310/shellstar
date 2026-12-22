@@ -183,7 +183,7 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 
 - The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. ⌘-click a path that the harness prints, such as `src/cart.ts:42`, to open the file in your editor at the line. ⌘F finds, ⌘G and ⇧⌘G go on to the next match and the one before. Faint text is drawn dark or light enough to read in both appearances.
 - The harness starts through your login shell, as it does in Terminal, so it sees the same `PATH` and environment.
-- **Settings › Terminal › Font** sets the font of the built-in terminal for every chat. It lists the installed fonts whose letters are all one width, and starts with the system's monospaced font. **Text Size** there sets the size, as ⌘+, ⌘− and ⌘0 do.
+- **Settings › Terminal › Font** sets the font of the built-in terminal for every chat. It lists the installed fonts whose letters are all one width, and starts with the system's monospaced font. **Text Size** there sets the size, as ⌘+, ⌘− and ⌘0 do; the Chat view's text grows and shrinks with it.
 - The terminal is not the slow part. Measured side by side, it takes in text five to seven times as fast as Terminal.app and needs about as little of the processor while a chat works. [How fast the terminal is](how-it-works.md#how-fast-the-terminal-is) has the numbers.
 - To keep using Terminal.app for chats, choose **Settings › Chats › Open Chats In › Terminal**. The launcher then hands each chat to Terminal and quits, or waits in the menu bar when it has its item there.
 

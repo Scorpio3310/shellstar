@@ -355,8 +355,8 @@ struct Tests {
         services.history = { tool, _ in histories.get()[tool] ?? [] }
         /// SHELLSTAR_RENDER_ONLY=browser draws only the pictures of the browser pane, =chats draws only the pictures of chats in several harnesses, =header only those of the
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
-        /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
-        /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
+        /// going in circles, =chatview only those of the Chat view, =reading those of its conversation in every state,
+        /// =network only those of the chats' connections, and =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
         /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, =projects
         /// those of the window with its projects, its sheets and Settings, and =welcome only those of a first start and of a
@@ -772,6 +772,10 @@ struct Tests {
             }
             if only == "chatview" {
                 try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "reading" {
+                try renderReading(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "attachments" {

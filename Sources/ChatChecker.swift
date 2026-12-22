@@ -1,0 +1,278 @@
+import Foundation
+
+/// Joins a project's check to one conversation: runs it after a turn that changed files, keeps what came of it by turn,
+/// and sends failures back while the loop says so (`CheckLoop`). One for each conversation in the Chat view.
+///
+/// It knows of the conversation only what its `Port` says, so that the checks drive it without a harness. The
+/// conversation tells it three things: that a turn ended (`turnEnded`), that the person sent something (`personSent`),
+/// and that it closed (`close`).
+@MainActor @Observable
+final class ChatChecker {
+    /// What the conversation says and does for its check. Nothing has a value of its own where forgetting it would run
+    /// something that must not run.
+    struct Port {
+        /// The project's check as it is saved now, also one that is off.
+        var check: @MainActor () -> ProjectCheck?
+        var folder: @MainActor () -> String
+        /// Whether the person trusts the folder. Where they don't yet, nothing runs.
+        var trusted: @MainActor () -> Bool
+        /// What holds the chat, for its check to run inside too.
+        var fence: @MainActor () async -> CheckFence
+        /// Whether a turn is at work: the files change under a check that begins now.
+        var busy: @MainActor () -> Bool
+        /// What of the person's stands in the way of a message by itself, asked as a failure comes in.
+        var held: @MainActor () -> CheckLoop.Hold?
+        /// Sends the app's own message. False when it could not go.
+        var send: @MainActor (String) async -> Bool
+        /// Stops the turn that runs.
+        var interrupt: @MainActor () -> Void
+        /// A run has ended: the moment for the picture of what the check itself wrote, which belongs to the turn.
+        var after: @MainActor (_ turn: String) async -> Void = { _ in }
+        /// The end of a turn that was held back (see `turnEnded`) can be told now. With a reason, the loop ended.
+        var settled: @MainActor (CheckLoop.End?) -> Void = { _ in }
+    }
+    /// A turn that has just ended.
+    struct Turn {
+        var id: String
+        var stop: ChatTurn.Stop
+        /// The files it changed, by their paths. Empty when it changed none.
+        var changed: [String]
+        /// It only planned.
+        var plan = false
+        /// A message of the person's waits and goes now.
+        var waits = false
+        /// The harness still has something at work in the background.
+        var background = false
+        /// The chat may be going in circles.
+        var stuck = false
+    }
+
+    private(set) var runs: [String: CheckRun] = [:]
+    /// The turn with the newest run. Only its line has buttons: a run is about the folder as it is now, and an older
+    /// turn's card would say something of files that have changed since.
+    private(set) var newest: String?
+    private(set) var loop = CheckLoop()
+    /// How the last loop ended, until the person puts it away or goes on.
+    private(set) var ended: CheckLoop.End?
+
+    @ObservationIgnored private let port: Port
+    @ObservationIgnored private let runner: CheckRunner
+    /// Ends the run that is at work.
+    @ObservationIgnored private var stop: CheckStop?
+    /// Counts the person's messages. What was begun before the last one no longer sends anything.
+    @ObservationIgnored private var story = 0
+    /// Files changed, and no check has seen them yet: the one after that turn did not run, or was stopped by a message.
+    @ObservationIgnored private var owed = false
+    /// The tests changed since the person's last message. A turn that weakened them and failed is followed by one that
+    /// passes, and that pass is not green either.
+    @ObservationIgnored private var tests: [String] = []
+    /// The end of a turn waits to be told until the check has been.
+    @ObservationIgnored private var holding = false
+    @ObservationIgnored private var closed = false
+    /// Which try each message was, by its text.
+    private var sent: [String: (number: Int, of: Int)] = [:]
+    /// The turns whose failure went back by itself.
+    private var returned: Set<String> = []
+    /// How many runs each turn's line has had.
+    private var count: [String: Int] = [:]
+
+    init(port: Port, runner: CheckRunner) {
+        self.port = port
+        self.runner = runner
+    }
+
+    // MARK: What the conversation says
+
+    /// A turn ended. Runs the check when it is due. True: the end of the turn is not to be told yet, neither as a mark
+    /// nor as a notification, because a failure would go back by itself. `Port.settled` says when.
+    @discardableResult
+    func turnEnded(_ turn: Turn) -> Bool {
+        guard !closed else { return false }
+        if !turn.changed.isEmpty { owed = true }
+        guard let check = port.check(), check.sound, check.on else { return over(.gone) }
+        for path in CheckTests.among(turn.changed, folder: port.folder(), command: check.command) where !tests.contains(path) { tests.append(path) }
+        if turn.waits { return over(.queued) }
+        switch turn.stop {
+        case .endTurn: break
+        case .cancelled: return over(.stopped)
+        case .maxTokens, .refusal, .error: return over(.turnFailed)
+        }
+        if turn.plan { return over(.unchanged) }
+        if turn.background { return over(.background) }
+        guard owed else { return over(.unchanged) }
+        // Its check runs all the same, but nothing follows from it by itself.
+        if turn.stuck { over(.stuck) }
+        if !loop.going, loop.end == nil, loop.sent == 0 { loop.begin(tries: check.tries) }
+        start(check, on: turn.id, byPerson: false)
+        holding = loop.tries > 0 && loop.end == nil
+        return holding
+    }
+
+    /// The person sent a message of their own. A check at work ends, since the files are about to change under it, and
+    /// runs after that turn. Not for the messages that go through `Port.send`.
+    func personSent() {
+        story += 1
+        if stop != nil {
+            stop?.set(.message)
+            owed = true
+        }
+        if !owed { tests = [] }
+        loop.begin(tries: port.check().map { $0.on ? $0.tries : 0 } ?? 0)
+        ended = nil
+        holding = false
+    }
+
+    /// The chat closed, or the app quits. Nothing begins again by itself.
+    func close() {
+        closed = true
+        stop?.set(.closed)
+        loop.finish(.gone)
+        holding = false
+    }
+
+    // MARK: What the person does
+
+    var running: Bool { stop != nil }
+    /// Run Check in the Chat menu, and Run Again: the check on the folder as it is now, in the line of `turn`. What
+    /// comes of it goes nowhere by itself, as the person is looking at it.
+    func run(on turn: String) {
+        guard !closed, !running, !port.busy(), let check = port.check(), check.sound else { return }
+        start(check, on: turn, byPerson: true)
+    }
+    /// Stop in the check's line.
+    func stopRun() { stop?.set(.person) }
+    /// Stop in the banner: the loop, and whatever of it is at work now.
+    func stopLoop() {
+        guard loop.finish(.stopped) else { return }
+        if running { stopRun() } else { port.interrupt() }
+    }
+    /// Send Failure Back, and Keep Going: the newest failure goes to the model. With tries set, a new round begins.
+    func sendBack() {
+        guard !closed, !running, !port.busy(), let newest, let run = runs[newest], case .send(let number) = loop.goOn(with: run) else { return }
+        ended = nil
+        send(run, number)
+    }
+    func putAway() { ended = nil }
+
+    // MARK: What the column shows
+
+    /// Whether the line is open before anyone pressed it: a failure is, but for one that went back by itself, as the next
+    /// result comes soon.
+    func opens(_ turn: String) -> Bool { runs[turn]?.failed == true && !returned.contains(turn) }
+    /// The line's name among the conversation's folds (`ChatFolds`). A new run in the same line has a name of its own, so
+    /// that what the person did with the last one does not count for it.
+    func fold(_ turn: String) -> String { "check:\(turn):\(count[turn] ?? 0)" }
+    /// Whether the line of a turn has its buttons.
+    func acts(_ turn: String) -> Bool { turn == newest && !running && !port.busy() && !loop.going }
+    /// "try 2 of 3" beside a message that the app sent. Nil for one it did not send in this run of the app, and for one
+    /// that the person sent on without a loop.
+    func tries(of message: String) -> (number: Int, of: Int)? {
+        sent[ChatRevert.parted(message).text].flatMap { $0.of > 0 ? $0 : nil }
+    }
+
+    /// What stands over the composer.
+    struct Banner: Equatable {
+        enum Action: Equatable { case stop, keepGoing, sendBack }
+        var title: String
+        var text: String?
+        var warning = false
+        var action: Action?
+    }
+    var banner: Banner? {
+        guard let newest, let check = runs[newest]?.check else { return nil }
+        if loop.going { return Banner(title: "Fixing until \(check.name) passes", text: "Try \(loop.sent) of \(loop.tries)", action: .stop) }
+        return ended.flatMap { Self.banner($0, check: check, sent: loop.sent, tests: !(runs[newest]?.tests.isEmpty ?? true)) }
+    }
+    /// What a notification about a chat out of sight says of the end of a loop, in the place of "is done". Nil where the
+    /// turn's own end says it.
+    func call(_ end: CheckLoop.End) -> ChatCall? {
+        guard let newest, let run = runs[newest] else { return nil }
+        return Self.banner(end, check: run.check, sent: loop.sent, tests: !run.tests.isEmpty)
+            .map { ChatCall(headline: $0.title, stopped: $0.warning) }
+    }
+    /// The endings that are told. The others are plain to see: the line says it, or the person did it.
+    static func banner(_ end: CheckLoop.End, check: ProjectCheck, sent: Int, tests: Bool) -> Banner? {
+        let tries = sent == 1 ? "1 try" : "\(sent) tries"
+        switch end {
+        case .passed: return Banner(title: "\(check.name) passed after \(tries)")
+        case .doubtful: return tests ? Banner(title: "Passed, but tests changed") : nil
+        case .tries: return Banner(title: "Still failing after \(tries)", text: "The last failure is above.", warning: true, action: .keepGoing)
+        case .same:
+            return Banner(title: "Stopped: same failure twice", text: "Tell the chat what you know about it.", warning: true, action: .sendBack)
+        case .message, .queued, .typing, .stopped, .turnFailed, .unchanged, .stuck, .background, .late, .unstarted, .unsent, .gone: return nil
+        }
+    }
+
+    // MARK: Its work
+
+    /// The loop ends for a reason other than a run. The turn's end is told as any other.
+    @discardableResult
+    private func over(_ why: CheckLoop.End) -> Bool {
+        if loop.finish(why) { ended = why }
+        holding = false
+        return false
+    }
+
+    private func start(_ check: ProjectCheck, on turn: String, byPerson: Bool) {
+        stop?.set(.closed)
+        let stop = CheckStop(), story = story, folder = port.folder(), runner = runner, port = port
+        self.stop = stop
+        owed = false
+        newest = turn
+        runs[turn] = CheckRun(check, tests: tests)
+        returned.remove(turn)
+        count[turn, default: 0] += 1
+        Task { [weak self] in
+            var done = CheckRun(check, state: .unstarted(.untrusted))
+            if port.trusted() {
+                let fence = await port.fence()
+                done = await runner.run(check, folder: folder, fence: fence, stop: stop) { [weak self] date in
+                    await self?.began(date, on: turn, stop)
+                }
+            }
+            await port.after(turn)
+            self?.finished(done, on: turn, stop, story: story, byPerson: byPerson)
+        }
+    }
+    private func began(_ date: Date, on turn: String, _ stop: CheckStop) {
+        if self.stop === stop { runs[turn]?.began = date }
+    }
+    private func finished(_ done: CheckRun, on turn: String, _ stop: CheckStop, story: Int, byPerson: Bool) {
+        // Another run has begun in the meantime, and it is that one's line now.
+        guard self.stop === stop else { return }
+        self.stop = nil
+        var run = done
+        run.tests = runs[turn]?.tests ?? []
+        runs[turn] = run
+        guard !closed else { return }
+        guard !byPerson, story == self.story else {
+            // The person ran it again and it passed: what the banner says is no longer so.
+            if byPerson, run.state == .passed { ended = nil }
+            return
+        }
+        switch loop.take(run, held: port.held()) {
+        case .send(let number):
+            returned.insert(turn)
+            send(run, number)
+        case .end(let why):
+            ended = why
+            settle(why)
+        case .rest: settle(nil)
+        }
+    }
+    private func settle(_ why: CheckLoop.End?) {
+        guard holding else { return }
+        holding = false
+        port.settled(why)
+    }
+    private func send(_ run: CheckRun, _ number: Int) {
+        guard let text = CheckMessage.text(run) else { return }
+        sent[text] = (number, loop.tries)
+        let story = story
+        Task {
+            guard await !port.send(text), story == self.story else { return }
+            if loop.finish(.unsent) { ended = .unsent }
+            settle(.unsent)
+        }
+    }
+}

@@ -79,11 +79,11 @@ private final class ClaudeScript: Sendable {
         written.last { $0["type"]?.string == "control_response" && $0["response"]?["request_id"]?.string == id }?["response"]
     }
     /// Answers a request of the engine's as Claude Code does.
-    func respond(_ id: String, error: String? = nil) {
+    func respond(_ id: String, error: String? = nil, with answer: String = "{}") {
         if let error {
             play([#"{"type":"control_response","response":{"subtype":"error","request_id":"\#(id)","error":"\#(error)"}}"#])
         } else {
-            play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{}}}"#])
+            play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":\#(answer)}}"#])
         }
     }
     /// Waits until the engine has written what `enough` asks for, or `limit` has passed.
@@ -196,7 +196,143 @@ extension Tests {
         try await chatClaudeOdd()
         try await chatClaudeLaunch()
         try await chatClaudePlansAndRewinds()
+        try await chatClaudeHalves()
+        try await chatClaudeStops()
+        try await chatClaudeSlowRewind()
+        try await chatClaudeLeftWaiting()
+        try chatClaudeAllowed()
     }
+
+    /// Claude Code's first line in a session, with what it can do.
+    private static func begins(_ capabilities: String...) -> String {
+        #"{"type":"system","subtype":"init","cwd":"/Users/person/project","session_id":"s","tools":[],"model":"x","permissionMode":"default","capabilities":[\#(capabilities.map { "\"\($0)\"" }.joined(separator: ","))]}"#
+    }
+
+    /// Stop is for all the person sent, and holds when Claude Code says yes to it and goes on.
+    static func chatClaudeStops() async throws {
+        let (engine, script, log) = try await scripted()
+        script.play([begins("interrupt_receipt_v1", "interrupt_cancel_queued_v1")])
+        check(await log.wait { $0.session.model == "x" }, "Claude Code says what it can do")
+        try await engine.send(ChatUserMessage(text: "Build it"))
+        let first = script.written.last?["uuid"]?.string ?? ""
+        script.play([#"{"type":"user","message":{"role":"user","content":"Build it"},"parent_tool_use_id":null,"uuid":"\#(first)","isReplay":true}"#, calling("t1", "make")])
+        check(await log.wait { $0.tool("t1") != nil }, "A turn runs")
+        check(try await engine.steer(ChatUserMessage(text: "And deploy it")), "A message goes into it")
+        let second = script.written.last?["uuid"]?.string ?? ""
+        await engine.interrupt()
+        let request = script.request("interrupt")
+        check(request?.request == .object(["subtype": .string("interrupt"), "cancel_queued": .bool(true)]),
+              "Stop takes back the messages Claude Code has not read, where it can: \(String(describing: request?.request))")
+        script.play([#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(request?.id ?? "")","response":{"still_queued":[],"cancelled":["\#(second)"]}}}"#,
+                     #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s","uuid":"r1"}"#])
+        check(await log.wait { $0.turns.last?.stop == .cancelled }
+              && log.chat.notices.map(\.text) == ["Stopped before Claude Code read “And deploy it”. Send it again if you still want it."]
+              && log.chat.turns.count == 1,
+              "The person reads which message did not arrive: \(log.chat.notices.map(\.text))")
+        await engine.stop()
+
+        // Said yes, and the turn runs on: Ctrl+C. A turn that ends in time gets none.
+        for ends in [false, true] {
+            let (engine, script, log) = try await scripted(grace: .milliseconds(100))
+            script.play([begins()])
+            try await engine.send(ChatUserMessage(text: "Go"))
+            check(await log.wait { $0.openTurn != nil }, "A turn runs")
+            await engine.interrupt()
+            script.respond(script.request("interrupt")?.id ?? "")
+            if ends {
+                script.play([#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s","uuid":"r1"}"#])
+                _ = await log.wait { $0.turns.last?.stop == .cancelled }
+                try await engine.send(ChatUserMessage(text: "Something else"))
+                try? await Task.sleep(for: .milliseconds(600))
+                check(script.signals == 0, "A turn that ended after Stop gets no Ctrl+C, nor does the next one")
+            } else {
+                check(await script.wait { _ in script.signals == 1 }, "A turn that runs on after Claude Code took the interrupt is stopped with Ctrl+C")
+            }
+            await engine.stop()
+        }
+    }
+
+    /// Putting many files back can take long: it is waited for longer than any other request, and without an answer the
+    /// person reads that nobody knows whether the files went back.
+    static func chatClaudeSlowRewind() async throws {
+        let (engine, script, _) = try await scripted(patience: .milliseconds(150))
+        let clock = ContinuousClock(), began = clock.now
+        let slow = Task { try await engine.rewind(before: "u-1", turn: "t-1", files: true) }
+        check(await script.wait { _ in script.request("rewind_files") != nil }, "The files are asked back")
+        do { try await slow.value; check(false, "Files that nobody said went back are an error") } catch {
+            check(error as? ChatEngineError == .refused("Claude Code did not say whether the files went back. Look at them before you go on.")
+                  && clock.now - began >= .milliseconds(1000) && script.request("rewind_conversation") == nil,
+                  "Files that nobody said went back are said so, after a longer wait, and the conversation stays")
+        }
+        await engine.stop()
+    }
+
+    /// What waits for the person as a turn ends: a call of the turn's own is answered with no, and a subagent that works on
+    /// in the background asks again.
+    static func chatClaudeLeftWaiting() async throws {
+        let (engine, script, log) = try await scripted()
+        script.play([begins()])
+        try await engine.send(ChatUserMessage(text: "Go"))
+        script.play([calling("t1", "make"), asking("own", tool: "Bash", input: #"{"command":"make"}"#, call: "t1"), calling("t2", "touch a", parent: #""task1""#),
+                     asking("child", tool: "Bash", input: #"{"command":"touch a"}"#, call: "t2"), resulted])
+        check(await log.wait { $0.turns.count == 2 && $0.pendingApproval != nil } && log.chat.turns.first?.stop == .endTurn
+              && log.chat.pendingApproval?.approval.summary == "Run touch a",
+              "A subagent's question is asked again when the turn it was asked in ends")
+        check(await script.wait { _ in script.answer(to: "own") != nil }
+              && script.answer(to: "own")?["response"]?["behavior"]?.string == "deny" && script.answer(to: "own")?["response"]?["interrupt"] == nil
+              && script.answer(to: "child") == nil,
+              "A call of the turn's own is answered, as Claude Code waits for it")
+        try await engine.respond(to: log.chat.pendingApproval?.id ?? "", with: .once)
+        check(script.answer(to: "child")?["response"]?["behavior"]?.string == "allow", "The answer goes to the request Claude Code made")
+        await engine.stop()
+    }
+
+    /// The project's allow rules, which Claude Code's `-p` leaves out until its own record trusts the folder, go along in a
+    /// folder the person trusts, and in no other.
+    static func chatClaudeAllowed() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("shellstar-chatclaude-\(UUID().uuidString)")
+        scratch.append(root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settings = root.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
+        try Data(#"{"permissions":{"allow":["Bash(npm run test:*)","Read"," ","--model evil","Bash(a\nb)",7],"deny":["Bash(rm:*)"],"ask":["WebFetch"]}}"#.utf8)
+            .write(to: settings.appendingPathComponent("settings.json"))
+        try Data(#"{"permissions":{"allow":["Read","mcp__github__list_issues"]}}"#.utf8).write(to: settings.appendingPathComponent("settings.local.json"))
+        let rules = ["--allowedTools=Bash(npm run test:*)", "--allowedTools=Read", "--allowedTools=mcp__github__list_issues"]
+        var start = ChatStart(folder: root.path, model: small, permission: .ask)
+        let untrusted = ClaudeStreamEngine.words(start)
+        start.trusted = true
+        let trusted = ClaudeStreamEngine.words(start)
+        check(!untrusted.contains { $0.contains("allowedTools") }, "In a folder that is not trusted the project's allow rules are not passed on")
+        check(trusted.filter { $0.hasPrefix("--allowedTools") } == rules && trusted.filter { !$0.hasPrefix("--allowedTools") } == untrusted,
+              "In a trusted one they are, each a word of its own, and nothing else in the file is taken for a rule: \(trusted)")
+        try FileManager.default.removeItem(at: settings)
+        check(ClaudeStreamEngine.words(start) == untrusted, "A project without settings starts as before")
+        check(Darwin.mkdir(settings.path, 0o755) == 0 && mkfifo(settings.appendingPathComponent("settings.json").path, 0o600) == 0
+              && ClaudeStreamEngine.words(start) == untrusted, "A pipe in the settings' place is not waited on")
+    }
+
+    /// Half an emoji in what Claude Code says, as its own cutting of a long output leaves it.
+    static func chatClaudeHalves() async throws {
+        let (engine, script, log) = try await scripted()
+        try await engine.send(ChatUserMessage(text: "List it"))
+        script.play([calling("t1", "cat big.txt"),
+                     #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"abc \ud83d"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"u2"}"#])
+        check(await log.wait { $0.tool("t1")?.status == .done } && log.chat.tool("t1")?.output == "abc \u{FFFD}",
+              "A tool's output that ends in half an emoji is shown, not empty")
+        script.play([asking("ask1", tool: "Bash", input: #"{"command":"echo \ud83d"}"#, call: "t2")])
+        check(await log.wait { $0.pendingApproval != nil } && script.answer(to: "ask1") == nil
+              && log.chat.pendingApproval?.approval.summary == "Run echo \u{FFFD}",
+              "A command with half an emoji is asked about, not refused unasked")
+        await engine.stop()
+    }
+
+    /// A Bash call of the main conversation, whole.
+    private static func calling(_ call: String, _ command: String, parent: String = "null") -> String {
+        #"{"type":"assistant","message":{"id":"m-\#(call)","role":"assistant","model":"x","content":[{"type":"tool_use","id":"\#(call)","name":"Bash","input":{"command":"\#(command)"}}],"stop_reason":"tool_use"},"parent_tool_use_id":\#(parent),"session_id":"s","uuid":"u-\#(call)"}"#
+    }
+    /// The end of a turn.
+    private static let resulted = #"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"ok","session_id":"s","uuid":"r1","usage":{"input_tokens":1,"output_tokens":1}}"#
 
     // MARK: Tools in the app's words
 
@@ -320,7 +456,7 @@ extension Tests {
         check(first?["type"]?.string == "control_request" && first?["request"]?["subtype"]?.string == "initialize" && script.raw.count == 1
               && log.chat.session.status == .starting,
               "The engine's first line is initialize, and the chat is starting until Claude Code answers")
-        script.respond(first?["request_id"]?.string ?? "")
+        script.respond(first?["request_id"]?.string ?? "", with: #"{"commands":[]}"#)
         check(await log.wait { $0.session.status == .idle && $0.session.id == "5d0c2b8e-3f4a-4c1e-9a7b-2e6f1d8c4a90" },
               "Claude Code's answer to initialize makes the chat ready, with the id of the conversation it resumes")
         do { try await engine.start(ChatStart(folder: project, model: small, permission: .ask)); check(false, "A chat that runs is not started again") }
@@ -526,7 +662,8 @@ extension Tests {
         let (denied, deniedScript, deniedEngine) = try await asked(.deny)
         let waiting = denied.events.compactMap { if case .approval(let found, let approval) = $0 { (found, approval) } else { nil } }.first
         check(waiting?.0 == id && waiting?.1 == ChatApproval(tool: "toolu_01perm", kind: .execute, summary: "Run rm -rf build",
-                                                           detail: "Remove the build folder", options: [.once, .session, .always, .deny])
+                                                           detail: "Remove the build folder", options: [.once, .session, .always, .deny],
+                                                           rules: ["Bash(rm -rf build)"])
               && denied.statuses("toolu_01perm") == [.running, .pending],
               "An approval says what the call would do, and offers to remember it because Claude Code suggests a rule")
         check(deniedScript.answer(to: id) == .object(["subtype": .string("success"), "request_id": .string(id), "response": .object([
@@ -536,7 +673,8 @@ extension Tests {
         deniedScript.end(0)
         let after = await denied.finished()
         check(after.item(id)?.content == .approval(ChatApproval(tool: "toolu_01perm", kind: .execute, summary: "Run rm -rf build", detail: "Remove the build folder",
-                                                                options: [.once, .session, .always, .deny], resolution: .chosen(.deny)))
+                                                                options: [.once, .session, .always, .deny], resolution: .chosen(.deny),
+                                                                rules: ["Bash(rm -rf build)"]))
               && after.tool("toolu_01perm").map { $0.status == .failed && $0.output == "Keep the build folder." } == true
               && after.texts == ["Understood: the build folder stays."] && after.turns.first?.stop == .endTurn,
               "The refused call fails with Claude Code's words, and the turn goes on to its end")
@@ -825,6 +963,7 @@ extension Tests {
             #!/bin/sh
             { printf '%s\\n' "$@"; printf -- '-- words\\n%s\\n-- embedded\\n%s\\n-- tasks\\n%s\\n' "$SHELLSTAR_PIPE_WORDS" "$SHELLSTAR_EMBEDDED" "$CLAUDE_CODE_ENABLE_TODO_TOOLS"; } > '\(told.path)'
             echo 'the script says this' >&2
+            printf '\\nshellstar-ready %s\\n' "$SHELLSTAR_PIPE_READY"
             cat '\(fixture)'
             exec cat > /dev/null
             """.write(to: script, atomically: true, encoding: .utf8)

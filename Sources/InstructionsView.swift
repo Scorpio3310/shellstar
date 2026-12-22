@@ -206,6 +206,7 @@ struct InstructionsSheet: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Text(caption(editor))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let note = editor.inTerminal(state.chatPlace) { trap("Not given to chats in Terminal", note) }
                 if project && editor.files.claudeOnly { claudeChoice(editor) }
                 if project, let file = editor.files.override { trap("AGENTS.override.md is here too", ContextPanel.name(file, in: editor.path)
                     + " is what Codex, Pi and Hermes Agent read in place of AGENTS.md.") }

@@ -94,14 +94,6 @@ enum AcpHarness {
     static func modelUnsaid(_ harness: String) -> String {
         "\(Harness.named(harness).name) doesn’t say which model it runs, so Shellstar can’t confirm that it is the one this chat shows."
     }
-    /// Why a chat does not start with an agent that speaks another version of the protocol, as its specification asks.
-    static func versionRefused(_ harness: String, said: Int) -> ChatSetupProblem {
-        let name = Harness.named(harness).name
-        return ChatSetupProblem(
-            title: "\(name) speaks another version of ACP",
-            words: "Shellstar speaks version \(Acp.protocolVersion) of the Agent Client Protocol, and \(name) answered with version \(said).",
-            advice: "Update Shellstar or \(name), or open the conversation in \(name)’s terminal.")
-    }
 
     // MARK: Starting it
 

@@ -65,6 +65,16 @@ final class InstructionsEditor {
         return result
     }
     var previewReadsClaude: Bool { files.claudeOnly && claudeChoice == .everywhere && draft.allSatisfy(\.isWhitespace) }
+    /// What the sheet says while new chats open in Terminal, if it promises something there: the words and settings the
+    /// app adds as a chat starts are for the chats in its window.
+    func inTerminal(_ place: ChatPlace) -> String? {
+        guard place == .terminal, ProjectInstructions.harnesses.contains(where: {
+            (scope == .personal ? ProjectInstructions.personal($0)
+                : ProjectInstructions.reading($0, preview, readsClaude: previewReadsClaude)).state == .bridged
+        }) else { return nil }
+        return "New chats open in Terminal, and \(appName) adds these only to chats in this window. There a harness reads what it "
+            + "finds in the folder by itself. Choose This Window for chats in Settings › Chats."
+    }
     /// Whether Save would change anything.
     var changed: Bool {
         draft != loaded || personalDraft != personalLoaded

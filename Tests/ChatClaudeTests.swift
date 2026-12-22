@@ -61,6 +61,30 @@ extension Tests {
               "A value is written as compact JSON with its keys in order, a newline escaped")
         check(ClaudeStreamJSON.number(2.5).int == nil && ClaudeStreamJSON.number(120000).int == 120000 && ClaudeStreamJSON.parse("{") == nil,
               "Only a whole number reads as one, and text that is not JSON has no value")
+        chatHalves()
+    }
+
+    /// Half an emoji, as a harness that cuts text by UTF-16 units leaves it, in every harness's lines.
+    static func chatHalves() {
+        func mended(_ json: String) -> String { String(decoding: ChatJSON.mended(json), as: UTF8.self) }
+        check(mended(#"["\ud83d"]"#) == #"["\ufffd"]"# && mended(#"["a\ud83d b","\uDE00"]"#) == #"["a\ufffd b","\ufffd"]"#
+              && mended(#"["\ud83d\ud83d\ude00"]"#) == #"["\ufffd\ud83d\ude00"]"# && mended(#"["\ud83d"#) == #"["\ufffd"#,
+              "Half a surrogate pair, first or second, becomes the character for text that could not be read")
+        for whole in [#"["\ud83d\ude00"]"#, #"["\\ud83d"]"#, #"["C:\\\\ud83d"]"#, #"["\ud7ff\ue000"]"#, #"["\ud8"]"#, "[\"\u{1F600} č\"]", ""] {
+            check(mended(whole) == whole, "Whole pairs, escaped backslashes and other text stay as they are: \(whole)")
+        }
+        let half = #"abc \ud83d"#, shown = "abc \u{FFFD}"
+        check(ClaudeStreamJSON.parse(#"{"a":"\#(half)"}"#)?["a"]?.string == shown, "Claude Code: a value with half an emoji is read")
+        if case .notification(let method, let params) = Acp.read(Data(#"{"jsonrpc":"2.0","method":"session/update","params":{"text":"\#(half)"}}"#.utf8)) {
+            check(method == "session/update" && params["text"]?.string == shown, "ACP: a line with half an emoji is read")
+        } else { check(false, "ACP: a line with half an emoji is read") }
+        if case .event("message_end", let event) = PiRpc.read(Data(#"{"type":"message_end","text":"\#(half)"}"#.utf8)) {
+            check(event["text"]?.string == shown, "Pi: a line with half an emoji is read")
+        } else { check(false, "Pi: a line with half an emoji is read") }
+        if case .notification(.agentMessageDelta(let delta)) = CodexAppServer.read(Data(#"{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"u","itemId":"i","delta":"\#(half)"}}"#.utf8)) {
+            check(delta.delta == shown, "Codex: a line with half an emoji is read")
+        } else { check(false, "Codex: a line with half an emoji is read") }
+        check(ChatToolCall.whole(#"{"command":"echo \#(half)"}"#), "A tool call's input with half an emoji is whole")
     }
 
     // MARK: Each line of a turn
@@ -229,8 +253,10 @@ extension Tests {
         }
         check(ClaudeStreamInput.control(requestID: "req_1_ab", .initialize).line
                 == #"{"request":{"hooks":null,"subtype":"initialize"},"request_id":"req_1_ab","type":"control_request"}"#.line
-              && ClaudeStreamInput.control(requestID: "req_2_ab", .interrupt).line
+              && ClaudeStreamInput.control(requestID: "req_2_ab", .interrupt(cancelQueued: false)).line
                 == #"{"request":{"subtype":"interrupt"},"request_id":"req_2_ab","type":"control_request"}"#.line
+              && ClaudeStreamInput.control(requestID: "req_2_cd", .interrupt(cancelQueued: true)).line
+                == #"{"request":{"cancel_queued":true,"subtype":"interrupt"},"request_id":"req_2_cd","type":"control_request"}"#.line
               && ClaudeStreamInput.control(requestID: "req_3_ab", .setModel("qwen3-q8:0.6b")).line
                 == #"{"request":{"model":"qwen3-q8:0.6b","subtype":"set_model"},"request_id":"req_3_ab","type":"control_request"}"#.line
               && ClaudeStreamInput.control(requestID: "req_4_ab", .setModel(nil)).line

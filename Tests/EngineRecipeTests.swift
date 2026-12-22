@@ -53,7 +53,7 @@ extension Tests {
               && claude.environment["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536" && claude.environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == nil
               && claude.environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384" && claude.environment["API_TIMEOUT_MS"] == "3000000"
               && claude.environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
-              && claude.removed == ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"],
+              && claude.removed == ClaudeSettings.providers && claude.removed.contains("CLAUDE_CODE_USE_BEDROCK"),
               "Claude Code gets the engine's address and the model for every tier, with its window and a reply that fits in it")
         claude = try plan(["claude", "--model", "big", "--opus", "huge", "--haiku", "tiny", "--cross-session", "--",
                            "--settings", "{}", "--disallowedTools", "Bash"], Recipe.Target(base: "http://127.0.0.1:8080", name: "x", key: "s3cret"),

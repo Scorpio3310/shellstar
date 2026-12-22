@@ -414,47 +414,63 @@ extension Tests {
         await engine.stop()
     }
 
-    /// The launcher's stand-in for an agent omlx-cli has no word for is made by the script, which takes it away as it
-    /// ends, also when the agent never started.
+    /// The launcher's stand-in for a harness starts the ACP agent omlx-cli has no word for. The script makes it, and
+    /// takes it away as it ends, also when the agent never started.
     static func acpStandInFolder() throws {
         let script = try String(contentsOfFile: "Shellstar.command", encoding: .utf8)
         var functions = ""
-        for name in ["acp_stand_in", "drop_stand_in", "cleanup", "embedded_tool", "embedded_chat"] {
+        for name in ["whole_paths", "clear_of_project", "stand_in", "drop_stand_in", "cleanup", "embedded_tool", "embedded_chat"] {
             guard let start = script.range(of: "\n\(name)() {"), let end = script[start.upperBound...].range(of: "\n}\n") else {
                 return check(false, "acp: the launcher has \(name)")
             }
             functions += String(script[start.lowerBound ..< end.upperBound])
         }
+        guard let asked = script.range(of: "\nruns_omlx() {"), let line = script[asked.upperBound...].firstIndex(of: "\n") else {
+            return check(false, "acp: the launcher has runs_omlx")
+        }
+        functions += script[asked.lowerBound ..< line]
         let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-standin-" + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        let programs = temp.appendingPathComponent("bin"), kept = temp.appendingPathComponent("temp")
+        for folder in [programs, kept] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         scratch.append(temp)
+        for name in ["hermes", "vibe", "vibe-acp"] {
+            let program = programs.appendingPathComponent(name)
+            try "#!/bin/sh\necho \"\(name) $* $PATH\"\n".write(to: program, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        }
         let process = Process(), out = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = ["-c", functions + """
 
-            PIPED=1; ENGINE=omlx; OMLX_CLI=/bin/omlx-cli; LAUNCHER=(/bin/omlx-cli); PIPE_WORDS=(acp); ACP_STAND_IN=""
-            acp_stand_in hermes
-            made=$ACP_STAND_IN; [ -x "$made/hermes" ] && printf 'made|'
-            case ":$PATH:" in *":$made:"*) printf 'path|' ;; esac
+            PIPED=1; ENGINE=omlx; OMLX_CLI=/bin/omlx-cli; LAUNCHER=(/bin/omlx-cli); PIPE_WORDS=(acp); STAND_IN=""
+            stand_in hermes
+            made=$STAND_IN; [ -x "$made/hermes" ] && printf 'made|'
+            ( clear_of_project /; case "$PATH" in "$made:"*) printf 'path|' ;; esac )
+            "$made/hermes" chat --tui acp; "$made/hermes" --version
             drop_stand_in; [ -e "$made" ] || printf 'gone|'
-            PIPE_WORDS=(); acp_stand_in hermes; printf '%s|' "${ACP_STAND_IN:-none}"
+            stand_in vibe; "$STAND_IN/vibe" acp; drop_stand_in
+            PIPE_WORDS=(); stand_in hermes; "$STAND_IN/hermes" chat acp; drop_stand_in
+            stand_in absent; printf '%s|' "${STAND_IN:-none}"
+            ENGINE=ollama; stand_in hermes; printf '%s|' "${STAND_IN:-none}"
             """]
-        process.environment = ["PATH": "/usr/bin:/bin", "TMPDIR": temp.path]
+        let path = programs.path + ":/usr/bin:/bin"
+        process.environment = ["PATH": path, "TMPDIR": kept.path]
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         try process.run()
         process.waitUntilExit()
         let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        check(said == "made|path|gone|none|", "acp: the stand-in's folder is made, on the PATH, and taken away: \(said)")
-        let left = (try? fm.contentsOfDirectory(atPath: temp.path)) ?? []
+        check(said == "made|path|hermes acp \(path)\nhermes --version \(path)\ngone|vibe-acp  \(path)\nhermes chat acp \(path)\nnone|none|",
+              "acp: the stand-in's folder is made, on omlx-cli's PATH, starts the agent or the program itself, and is taken away: \(said)")
+        let left = (try? fm.contentsOfDirectory(atPath: kept.path)) ?? []
         check(left.isEmpty, "acp: no folder of the stand-in is left: \(left)")
         func body(_ name: String) -> String {
             guard let start = functions.range(of: "\n\(name)() {"), let end = functions[start.upperBound...].range(of: "\n}\n") else { return "" }
             return String(functions[start.lowerBound ..< end.upperBound])
         }
         let chat = body("embedded_chat")
-        check(body("cleanup").contains("\n  drop_stand_in\n") && !body("embedded_tool").contains("acp_stand_in")
-              && (chat.range(of: "acp_stand_in \"$TOOL\"").map { $0.lowerBound < (chat.range(of: "embedded_tool \"$@\"")?.lowerBound ?? chat.startIndex) } ?? false),
+        check(body("cleanup").contains("\n  drop_stand_in\n") && !body("embedded_tool").contains("stand_in \"$")
+              && (chat.range(of: "stand_in \"$TOOL\"").map { $0.lowerBound < (chat.range(of: "embedded_tool \"$@\"")?.lowerBound ?? chat.startIndex) } ?? false),
               "acp: the script makes the stand-in before the tool runs beside it, and its exit takes it away")
     }
 

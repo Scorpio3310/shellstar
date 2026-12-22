@@ -554,6 +554,13 @@ extension Tests {
         let blockedHub = NetworkHub()
         for flow in networkViewBlockedSample(chat.id) { blockedHub.record(flow) }
         blockedHub.blocked = [chat.id]
+        // A cloud model of Ollama's: the harness talks to this Mac alone, and its prompts go on from there.
+        let cloudHub = NetworkHub()
+        cloudHub.modelPlace = { _ in ("ollama.com", "Ollama") }
+        for (id, sent) in [(Int64(1), Int64(212_000)), (2, 96_400)] {
+            cloudHub.watched(NetFlow(id: id, chat: chat.id, started: Date(timeIntervalSinceNow: Double(id) * 40 - 200), host: nil, address: "127.0.0.1:11434", port: 11434,
+                                     seenBy: .socket, chain: ["claude"], cause: .model, sent: sent, received: 18_300))
+        }
         ChatHeader.drawnActive = true
         defer { ChatHeader.drawnActive = false }
 
@@ -665,6 +672,12 @@ extension Tests {
             blockedHub.tabs = [chat.id]
             try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, blockedHub), "Network-Tab-Blocked-" + suffix, appearance,
                      width: 600, height: 420)
+            cloudHub.tabs = [chat.id]
+            for blocked in [false, true] {
+                cloudHub.blocked = blocked ? [chat.id] : []
+                try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, cloudHub), "Network-Tab-Cloud-" + (blocked ? "Blocked-" : "") + suffix, appearance,
+                         width: 460, height: 340)
+            }
             browsers.policy.enabled = false
             try part(ChatSidePane(state: state, chat: chat).environment(\.networkHub, hub), "Network-Tab-Alone-" + suffix, appearance,
                      width: 460, height: 420)

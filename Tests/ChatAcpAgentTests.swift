@@ -276,7 +276,7 @@ extension Tests {
         let next = MadeProgram.acp(AcpScript.asking("opencode"), version: 2)
         let engine = AcpEngine(harness: "opencode") { _, _ in next.agent }
         let failure = await madeFailure { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) }
-        check(failure == .setup(AcpHarness.versionRefused("opencode", said: 2)) && next.methods == ["initialize"] && next.stops == 1,
+        check(failure == .unread(.shape) && next.methods == ["initialize"] && next.stops == 1,
               "acp: an agent that speaks another version of the protocol does not start, and the card says so: \(failure.map { "\($0)" } ?? "-")")
         let grouped = AcpJSON.parse(#"{"id":"model","name":"Model","category":"model","type":"select","currentValue":"b","options":[{"group":"one","name":"One","options":[{"value":"a","name":"A"}]},{"group":"two","name":"Two","options":[{"value":"b","name":"B"},{"value":"c","name":"C"}]}]}"#)
         check(grouped.flatMap(Acp.Option.init)?.choices.map(\.value) == ["a", "b", "c"], "acp: an option whose values come in groups has them all")

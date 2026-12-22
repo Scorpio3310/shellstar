@@ -60,7 +60,7 @@ enum ClaudeStreamJSON: Sendable, Hashable, Codable {
 
     /// The value of a JSON text, or nil when the text is not JSON.
     static func parse(_ text: some StringProtocol) -> ClaudeStreamJSON? {
-        try? JSONDecoder().decode(ClaudeStreamJSON.self, from: Data(text.utf8))
+        try? JSONDecoder().decode(ClaudeStreamJSON.self, from: ChatJSON.mended(text))
     }
 
     /// Compact JSON with the keys in order, so that the same value is always the same text.
@@ -189,8 +189,7 @@ enum ClaudeStreamMessage: Sendable, Equatable, Decodable {
     static func decode(line: some StringProtocol) -> ClaudeStreamMessage? {
         let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        let data = Data(text.utf8)
-        if let message = try? JSONDecoder().decode(ClaudeStreamMessage.self, from: data) { return message }
+        if let message = try? JSONDecoder().decode(ClaudeStreamMessage.self, from: ChatJSON.mended(text)) { return message }
         guard let raw = ClaudeStreamJSON.parse(text) else { return .notJSON(text) }
         return .unknown(type: raw["type"]?.string ?? "", raw: raw)
     }
@@ -993,5 +992,41 @@ struct ClaudeStreamControlResponse: Sendable, Equatable, Decodable {
         } else {
             outcome = .success(response?.json("response"))
         }
+    }
+}
+
+// MARK: What the app does not know
+
+extension ClaudeStreamMessage {
+    /// Messages, and `system` lines by their subtype, that the app knows of and shows nothing of.
+    static let passed: Set<String> = [
+        "auth_status", "command_lifecycle", "conversation_reset", "prompt_suggestion", "rate_limit_event", "tool_progress", "tool_use_summary",
+        "system/commands_changed", "system/elicitation_complete", "system/files_persisted", "system/hook_progress", "system/hook_response",
+        "system/hook_started", "system/local_command_output", "system/notification", "system/permission_denied", "system/session_state_changed",
+        "system/session_title_changed", "system/task_notification", "system/task_progress", "system/task_started", "system/task_updated",
+    ]
+
+    /// The names of what the line has that the app does not know. The tools the API runs itself have a result block each,
+    /// `web_search_tool_result`, whose end the engine shows.
+    var unread: [ChatUnread.Name] {
+        func blocks(_ content: [ClaudeStreamBlock]) -> [ChatUnread.Name] {
+            content.compactMap { if case .unknown(let type, _) = $0, !type.hasSuffix("_tool_result") { .init(.content, type) } else { nil } }
+        }
+        switch self {
+        case .unknown(let type, _): return Self.passed.contains(type) ? [] : [.init(.message, type)]
+        case .system(let subtype, _): return Self.passed.contains("system/" + subtype) ? [] : [.init(.message, "system/" + subtype)]
+        case .assistant(let message): return blocks(message.content)
+        case .controlRequest(let request):
+            if case .other(let subtype, _) = request.request { return [.init(.request, subtype)] }
+        case .streamEvent(let partial):
+            switch partial.event {
+            case .unknown(let type, _): return [.init(.message, "stream_event/" + type)]
+            case .blockStart(_, let block): return blocks([block])
+            case .blockDelta(_, .unknown(let type, _)): return [.init(.content, type)]
+            default: break
+            }
+        default: break
+        }
+        return []
     }
 }

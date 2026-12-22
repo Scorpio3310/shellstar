@@ -4,7 +4,7 @@ extension AcpHistory {
     /// Oh My Pi's conversation: a JSONL file in its working folder's own folder (`PiStore.omp`), named by the time it
     /// began and its id, `<time>_<id>.jsonl`, looked for in the chat's folder first and then in any.
     static func omp(_ session: String, folder: String?, in root: URL) -> [ChatEvent]? {
-        ompFile(session, folder: folder, in: root).flatMap(ChatHistory.lines).map { pi($0.lines, harness: "omp") }
+        ompFile(session, folder: folder, in: root).flatMap { ChatHistory.lines(of: $0) }.map { pi($0.lines, harness: "omp") }
     }
 
     /// The engine's models that a conversation of Oh My Pi's ran on, in the order they came: each change of the model
@@ -12,7 +12,7 @@ extension AcpHistory {
     static func ompModels(_ session: String, folder: String?, in root: URL) -> [String] {
         let own = Recipe.provider + "/"
         var models: [String] = []
-        for line in ompFile(session, folder: folder, in: root).flatMap(ChatHistory.lines)?.lines ?? [] {
+        for line in ompFile(session, folder: folder, in: root).flatMap({ ChatHistory.lines(of: $0) })?.lines ?? [] {
             guard line.contains("\"model\""), let record = object(line) else { continue }
             var model: String?
             if record["type"] as? String == "model_change", let said = record["model"] as? String, said.hasPrefix(own) {

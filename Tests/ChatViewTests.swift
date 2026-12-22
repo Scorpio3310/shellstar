@@ -126,6 +126,7 @@ extension Tests {
         try await chatViewController()
         try await chatViewMenu(root)
         try await chatViewKeys(root)
+        try await chatSpeed(root)
         chatViewScroll()
         try await chatViewFollows(root)
         try await chatViewStaysUp(root)
@@ -329,6 +330,10 @@ extension Tests {
               && ChatComposerAction.of(.ended(error: "gone"), draft: "Again") == .send && ChatComposerAction.of(.idle, draft: "", attachments: 1) == .send
               && [.working, .waitingApproval, .waitingQuestion, .retrying].allSatisfy { ChatComposerAction.of($0, draft: "More") == .stop },
               "The composer sends what was written while nothing runs, and stops the turn while one does")
+        let sizes = [10, 13, 18, 24, 99].map { ChatType.beside(terminal: $0) }
+        check(ChatType.beside(terminal: TerminalFont.standard) == .standard && sizes.map(\.words) == [11, 14, 19, 25, 25]
+              && sizes.map(\.step) == [10, 12, 17, 23, 23] && sizes.map(\.meta) == [9, 11, 16, 22, 22],
+              "The Chat view's text is 14 points beside a terminal's 13, and each size grows and shrinks with it: \(sizes)")
         check(ChatProgress.line("Writing", speed: "47 tok/s", elapsed: 41) == "Writing · 47 tok/s · 0:41" && ChatProgress.clock(3723) == "1:02:03"
               && ChatProgress.thought(ChatThinking(text: "", streaming: false), seconds: 9.2) == "Thought for 9 s"
               && ChatProgress.thought(ChatThinking(text: "", streaming: false), seconds: 65) == "Thought for 1 min 5 s"
@@ -1284,6 +1289,8 @@ extension Tests {
             _ = await soon { conversation.status == .idle }
         }
         check(abs(await settled()) <= 2 && latest() == nil, "At the column's end, there is no button to the latest")
+        // The empty chat this began as: a title that wraps with no limit asked the window for a thousand points.
+        check(window.frame.height == 520, "The window is as tall as it was before the empty chat's opening showed: \(window.frame.height)")
 
         // A turn runs, with a message queued for its end; the person scrolls up to read.
         try await conversation.send("Message 6")

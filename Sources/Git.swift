@@ -289,9 +289,10 @@ extension Git {
     /// worked, else what went wrong.
     ///
     /// This is `git worktree add`, asked for by name, and it is run the way a chat is: through the
-    /// account's shell, so that git is the one the person uses and finds what its hooks and filters
-    /// need, such as Git LFS. What is checked out is the repository's own, as it is for every chat
-    /// that starts in it afterwards.
+    /// account's shell, so that git is the one the person uses and finds what its filters need, such as
+    /// Git LFS, without which the files would not be the project's. The repository's hooks and its file
+    /// watcher stay off, and no object it lacks is fetched, through a program its config names: nobody
+    /// has said yet that the folder is to be trusted. A chat that starts there asks.
     @concurrent static func addWorktree(_ plan: WorktreePlan, tool: String? = Git.tool(), shell: ChatShell = .account,
                                         environment: [String: String] = env, patience: Duration = .seconds(180)) async -> String? {
         guard let tool else { return "git was not found on this Mac." }
@@ -308,9 +309,11 @@ extension Git {
         values["SHELLSTAR_EMBEDDED"] = nil
         // Nobody is there to answer a question, so git must not wait for one.
         values["GIT_TERMINAL_PROMPT"] = "0"
+        values["GIT_NO_LAZY_FETCH"] = "1"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell.path)
-        process.arguments = shell.arguments([tool, "-C", plan.source, "worktree", "add", "-b", plan.branch, plan.folder, "HEAD"])
+        process.arguments = shell.arguments([tool, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", plan.source,
+                                             "worktree", "add", "-b", plan.branch, plan.folder, "HEAD"])
         process.environment = values
         process.currentDirectoryURL = URL(fileURLWithPath: values["HOME"].flatMap { folder($0) ? $0 : nil } ?? "/")
         process.standardInput = FileHandle.nullDevice

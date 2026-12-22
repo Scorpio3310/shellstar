@@ -44,7 +44,10 @@ extension Tests {
         try modelProfiles(temp)
         try await endpoint(temp)
         try await engineChoice(temp)
+        try launchScript()
         try await engineLocal(temp)
+        try await launchFenced(temp)
+        try await launchStandIn(temp)
     }
 
     // MARK: A first start, on a Mac with one engine or another
@@ -318,6 +321,10 @@ extension Tests {
         let first = Requirement.list(catalog: Catalog(state: .invalid, engine: "Custom Endpoint"), listed: nil, standard: Harness.named("opencode"))
         check(first[0].remedy == .configure && first[0].text == "Check the endpoint's address in Settings" && first[0].title == "Custom Endpoint",
               "Get Started on an endpoint without an address offers Settings")
+        let silent = Requirement.list(catalog: Catalog(state: .offline, engine: "Custom Endpoint"), listed: nil, standard: Harness.named("opencode"),
+                                      startable: false)
+        check(silent[0].remedy == .configure && silent[0].text == "Not running" && silent[0].title == "Custom Endpoint",
+              "Get Started on an endpoint that does not answer offers Settings, where its address is")
         try store.setEngine(.omlx)
     }
 

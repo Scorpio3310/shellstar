@@ -224,7 +224,7 @@ extension CodexAppServer {
     /// What a line says. It never fails: a line it cannot read is `unreadable`, a method it does not know is the
     /// `unknown` case of its kind, and a member it does not know is passed over.
     static func read(_ line: Data) -> Incoming {
-        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: line) else {
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: ChatJSON.mended(line)) else {
             return .unreadable(String(decoding: line, as: UTF8.self))
         }
         switch (envelope.id, envelope.method) {
@@ -461,6 +461,26 @@ extension CodexAppServer {
     /// left out was skipped, and none at all is the whole skipped: the model reads the answer as it is, `{"answers":{}}`.
     static func answer(_ id: RequestID, userInput answers: [String: [String]]) throws -> Data {
         try line(Outgoing(id: id, result: UserInputAnswers(answers: answers.mapValues { .init(answers: $0) })))
+    }
+
+    /// What becomes of what an MCP server, or Codex about one of its tools, asked: `decline` keeps the tool from running
+    /// and lets the turn go on, `cancel` stops the turn.
+    enum ElicitationAction: String, Equatable, Sendable, Encodable { case accept, decline, cancel }
+    /// How an accepted tool is remembered: for the session, or in Codex's own `config.toml` from now on.
+    enum ElicitationMemory: String, Equatable, Sendable, Encodable { case session, always }
+    private struct ElicitationAnswer: Encodable {
+        struct Meta: Encodable { let persist: ElicitationMemory }
+        let action: ElicitationAction
+        /// An accepted form has its fields' values: Codex's question about a tool has no fields.
+        let content: [String: String]?
+        let meta: Meta?
+        enum CodingKeys: String, CodingKey { case action, content, meta = "_meta" }
+    }
+
+    /// The line that answers an elicitation.
+    static func answer(_ id: RequestID, elicitation action: ElicitationAction, remember: ElicitationMemory? = nil) throws -> Data {
+        try line(Outgoing(id: id, result: ElicitationAnswer(action: action, content: action == .accept ? [:] : nil,
+                                                            meta: remember.map { .init(persist: $0) })))
     }
 
     /// The line that turns down a request of the server's that the app cannot answer, so that the server does not wait

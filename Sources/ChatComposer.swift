@@ -8,8 +8,11 @@ struct ChatComposer: View {
     let state: PickerState
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
+    /// A notice stands over the composer: the one about the model's context, on the composer itself, waits for it.
+    var noticed = false
     @FocusState private var focused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.chatType) private var type
     /// The `/` menu's row that the arrows move, by its place among the rows.
     @State private var chosen = 0
     /// The draft the menu was closed at with Escape: it stays closed until the draft changes.
@@ -19,6 +22,16 @@ struct ChatComposer: View {
     /// When the composer's own handling last took the Return key. The field's submit that follows the same key, a
     /// moment later, does nothing more.
     @State private var returned: ContinuousClock.Instant?
+    /// How wide the field is, once it was laid out.
+    @State private var fieldWidth: CGFloat?
+
+    private var hint: String {
+        let size = type.words
+        return conversation.hint(chat.harness.name) { words in
+            guard conversation.draft.isEmpty, let fieldWidth else { return true }
+            return (words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width + 4 <= fieldWidth
+        }
+    }
 
     /// The `/` menu, while a command's name is being typed and it has not been closed.
     /// The project's files for the `@` list, once read, and whether they are being read.
@@ -42,7 +55,6 @@ struct ChatComposer: View {
     }
 
     var body: some View {
-        let action = ChatComposerAction.of(conversation.status, draft: conversation.draft, attachments: conversation.attachments.count)
         let menu = menu, mentions = mentions
         VStack(alignment: .leading, spacing: 10) {
             // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
@@ -50,8 +62,8 @@ struct ChatComposer: View {
             if !conversation.queued.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(ChatQueuedRow.header(conversation.queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
-                        .font(.system(size: 11)).foregroundStyle(ChatInk.secondary)
-                        .frame(height: 18)
+                        .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
+                        .frame(minHeight: 18)
                     ForEach(Array(conversation.queued.enumerated()), id: \.element.id) { place, message in
                         ChatQueuedRow(message: message, place: place, count: conversation.queued.count,
                                       edit: { conversation.editQueued(message.id); focused = true },
@@ -60,12 +72,17 @@ struct ChatComposer: View {
                                       remove: { conversation.unqueue(message.id) })
                     }
                 }
+                Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.top, -4).accessibilityHidden(true)
             }
-            ChatContextNote(state: state, chat: chat, conversation: conversation)
+            if !noticed { ChatContextNote(state: state, chat: chat, conversation: conversation) }
             ChatAttachmentTray(conversation: conversation)
-            TextField(conversation.hint(chat.harness.name), text: $conversation.draft, axis: .vertical)
+            TextField("Message", text: $conversation.draft, prompt: Text(hint).foregroundStyle(ChatInk.secondary), axis: .vertical)
                 .textFieldStyle(.plain)
+                // As large as the bubble it becomes.
+                .font(.system(size: type.words))
                 .lineLimit(1 ... 10)
+                // In steps, so that a column that is dragged wider does not make the composer again for each point.
+                .onGeometryChange(for: CGFloat.self) { ($0.size.width / 8).rounded(.down) * 8 } action: { fieldWidth = $0 }
                 .focused($focused)
                 // Return sends, and queues while a turn runs; Shift-Return and Option-Return start a new line. Keys
                 // that an input method takes to finish what it composes are its own.
@@ -133,40 +150,13 @@ struct ChatComposer: View {
                     returnKey()
                 }
                 .accessibilityLabel("Message to \(chat.harness.name)")
-            HStack(spacing: 6) {
-                Button("Add Files…", systemImage: "plus") { attach() }
-                    .labelStyle(.iconOnly)
-                    .help("Add files or pictures to the message")
-                ChatModelMenu(state: state, chat: chat, conversation: conversation)
-                if conversation.capabilities.modes { ChatModeMenu(state: state, conversation: conversation) }
-                Spacer(minLength: 4)
-                if action == .stop {
-                    Button { chat.interrupt() } label: {
-                        Image(systemName: "stop.fill").font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(ChatColumn.page)
-                            .frame(width: 26, height: 26)
-                            .background(Color.primary, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(".", modifiers: .command)
-                    .help("Stop (⌘.)")
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button { enter() } label: {
-                        Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(action == .send ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
-                            .frame(width: 26, height: 26)
-                            .background(action == .send ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ChatColumn.well), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(action != .send)
-                    .help("Send (Return)")
-                    .accessibilityLabel("Send")
-                }
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .font(.callout)
+            ChatComposerFoot(state: state, chat: chat, conversation: conversation,
+                             mode: conversation.capabilities.modes ? conversation.permissionMode : nil,
+                             running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
+                             // A command does what it does at once, also while a turn runs.
+                             sending: conversation.sending.map { commands ? .send : $0 },
+                             attach: attach, send: enter)
+                .equatable()
         }
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 9)
         // Lifted off the conversation as the popovers over it are; its edge darker where the keys go.
@@ -220,6 +210,13 @@ struct ChatComposer: View {
             if closedAt != nil, closedAt != now { closedAt = nil }
             if panel != nil, !now.isEmpty { panel = nil }
         }
+    }
+
+    /// The composer holds a command of the menu's, or one being typed.
+    private var commands: Bool {
+        guard conversation.attachments.isEmpty else { return false }
+        if menu?.rows.isEmpty == false { return true }
+        return ChatSlashMenu.split(conversation.draft).map { typed in conversation.commands.contains { $0.named(typed.name) } } ?? false
     }
 
     /// Return: in the `@` list it puts the chosen file in the text. In the `/` menu it runs the chosen command; one
@@ -388,8 +385,147 @@ struct ChatComposer: View {
     }
 }
 
-/// A message that waits for the turn to end, over the composer: its words, and on hover Edit, Send Now and Remove,
-/// all in one quiet outline style. With more than one, a handle on the left drags it elsewhere in the queue.
+/// The composer's foot: Add Files, the model and the mode on the left; Stop and Send on the right. It is drawn again
+/// only when what it shows changes, not with every key typed or word that comes in. Its text stays the size it is while
+/// the conversation's grows: it is a row of controls.
+struct ChatComposerFoot: View, @MainActor Equatable {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+    /// Nil for a harness that has none.
+    let mode: ChatPermissionMode?
+    let running: Bool
+    let sending: ChatComposerSend?
+    let attach: () -> Void
+    let send: () -> Void
+    @State private var width: CGFloat?
+
+    static func == (one: ChatComposerFoot, other: ChatComposerFoot) -> Bool {
+        one.state === other.state && one.chat === other.chat && one.conversation === other.conversation
+            && one.mode == other.mode && one.running == other.running && one.sending == other.sending
+    }
+
+    /// How much of its words the foot has room for. Beside the browser the column can be 360 points wide: the mode gives
+    /// up its name first, then the button at the end its word, and the model's name is cut in its middle, as short as it
+    /// must be. Stop, Send and a mode's mark always show whole.
+    ///
+    /// Worked out from the foot's measured width, and not left to `ViewThatFits`: that made the whole foot anew with every
+    /// word that came in while a reply streamed.
+    enum Room: Equatable {
+        case whole
+        /// The mode is its symbol.
+        case narrow
+        /// The button to send has no word either.
+        case least
+
+        /// What the buttons take, the gaps with them: Add Files and what stands between; Stop, the longest word and Send.
+        /// The longest, whatever stands there now: the mode does not lose its name with the first key that is typed.
+        static let adding: CGFloat = 38, ending: CGFloat = 152
+        /// The least the model's name is cut to before something else gives way.
+        static let name: CGFloat = 150, cut: CGFloat = 110
+
+        /// `mode` and `short`: how wide the mode's menu is with its name, and without. Nothing for a harness that has none.
+        static func of(_ width: CGFloat, mode: CGFloat, short: CGFloat) -> Room {
+            let left = width - adding - ending
+            return left - mode >= name ? .whole : left - short >= cut ? .narrow : .least
+        }
+    }
+
+    var body: some View {
+        let room = width.map {
+            Room.of($0, mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, short: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0)
+        } ?? .whole
+        HStack(spacing: 2) {
+            Button(action: attach) {
+                Image(systemName: "plus").font(.system(size: 13)).frame(width: 26, height: ChatMenuLabel.height)
+            }
+            .buttonStyle(ChatActionStyle())
+            .help("Add files or pictures to the message")
+            .accessibilityLabel("Add Files…")
+            ChatModelMenu(state: state, chat: chat, conversation: conversation)
+            if let mode { ChatModeMenu(state: state, conversation: conversation, current: mode, short: room != .whole).layoutPriority(1) }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                // Words in the field take the place at the end: a click there by habit then sends them, and never stops
+                // the turn they are for.
+                if running { ChatStopButton(quiet: sending != nil) { chat.interrupt() } }
+                if sending != nil || !running {
+                    ChatSendButton(sending: sending, name: chat.harness.name, short: room == .least, action: send)
+                }
+            }
+            .layoutPriority(1)
+        }
+        // As wide as it is offered, whatever is in it: a foot that could not get smaller would push the composer out of
+        // the column, and be measured as wide as it had made itself.
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
+        .foregroundStyle(ChatInk.secondary)
+        .font(.system(size: ChatMenuLabel.size))
+        // The plus stands under the text's first letter, its ground around it.
+        .padding(.leading, -7)
+    }
+}
+
+/// Stops the turn that runs. Beside words to send it is quiet: the button at the end is theirs.
+struct ChatStopButton: View {
+    let quiet: Bool
+    let action: () -> Void
+    @State private var over = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "stop.fill").font(.system(size: 10, weight: .bold))
+                .foregroundStyle(quiet ? Color.primary : ChatColumn.page)
+                .frame(width: 26, height: 26)
+                .background(quiet ? ChatColumn.well : Color.primary.opacity(over ? 0.8 : 1), in: Circle())
+                .overlay { if quiet { Circle().strokeBorder(over ? ChatInk.secondary : ChatColumn.edge) } }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over = $0 }
+        .keyboardShortcut(".", modifiers: .command)
+        .help("Stop (⌘.)")
+        .accessibilityLabel("Stop")
+    }
+}
+
+/// Sends what the composer holds. Where Return does something else with it, such as keep it for the turn's end, a word
+/// beside the arrow says so.
+struct ChatSendButton: View {
+    /// Nil with nothing to send.
+    let sending: ChatComposerSend?
+    let name: String
+    /// Without the word, in a narrow column.
+    var short = false
+    let action: () -> Void
+    @State private var over = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                if !short, let word = sending?.word {
+                    Text(word).font(.system(size: ChatMenuLabel.size))
+                        .foregroundStyle(over ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatInk.secondary))
+                        .lineLimit(1).fixedSize()
+                }
+                Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(sending != nil ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+                    .frame(width: 26, height: 26)
+                    .background(sending != nil ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(ChatColumn.well), in: Circle())
+                    .brightness(over && sending != nil ? -0.06 : 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { over = $0 }
+        .disabled(sending == nil)
+        .help((sending ?? .send).help(name))
+        .accessibilityLabel(sending?.word ?? "Send")
+    }
+}
+
+/// A message that waits for the turn to end, over the composer: its words, and Edit, Send Now and Remove, quiet until
+/// the pointer is over one. With more than one, a handle on the left drags it elsewhere in the queue.
 struct ChatQueuedRow: View {
     let message: ChatQueuedMessage
     let place: Int
@@ -400,8 +536,11 @@ struct ChatQueuedRow: View {
     let remove: () -> Void
     @State private var dragged: CGFloat = 0
     @State private var hovered = false
+    @Environment(\.chatType) private var type
 
     static let height: CGFloat = 28
+    /// A row's height with the text at its size.
+    private var height: CGFloat { max(Self.height, type.step + 16) }
 
     /// The line over the queue: "2 queued · sent when Claude Code finishes".
     static func header(_ count: Int, harness: String, starting: Bool = false) -> String {
@@ -417,11 +556,12 @@ struct ChatQueuedRow: View {
             Spacer(minLength: 4)
             buttons
         }
-        .labelStyle(.iconOnly).buttonStyle(.borderless)
-        .font(.callout).foregroundStyle(ChatInk.secondary)
-        .frame(height: Self.height)
-        .padding(.horizontal, 4)
+        .font(.system(size: type.step)).foregroundStyle(ChatInk.secondary)
+        .frame(height: height)
+        // The words stand over the field's; the row's ground reaches past them.
+        .padding(.leading, 8).padding(.trailing, 2)
         .background(ground, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
+        .padding(.horizontal, -8)
         .onHover { hovered = $0 }
         .offset(y: dragged)
         .zIndex(dragged == 0 ? 0 : 1)
@@ -438,28 +578,26 @@ struct ChatQueuedRow: View {
         Image(systemName: "line.3.horizontal")
             .font(.system(size: 11))
             .foregroundStyle(ChatInk.secondary)
-            .frame(width: 14, height: Self.height)
+            .frame(width: 14, height: height)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 2)
                 .onChanged { dragged = $0.translation.height }
                 .onEnded { value in
                     dragged = 0
-                    let steps = Int((value.translation.height / Self.height).rounded())
+                    let steps = Int((value.translation.height / height).rounded())
                     if steps != 0 { move(place + steps) }
                 })
             .help("Drag to send it earlier or later")
     }
 
-    /// Edit, Send Now and Remove: shown while the pointer is over the row.
+    /// Edit, Send Now and Remove, each as large as a reply's actions.
     private var buttons: some View {
-        HStack(spacing: 2) {
-            Button("Edit", systemImage: "pencil", action: edit).help("Take it back into the field to change it")
-            Button("Send Now", systemImage: "arrow.up", action: sendNow).help("Send Now")
-            Button("Remove", systemImage: "xmark", action: remove).help("Don't send this message")
+        HStack(spacing: 0) {
+            ChatIconButton(symbol: "pencil", label: "Edit: take it back into the field", action: edit)
+            ChatIconButton(symbol: "arrow.up", label: "Send Now", action: sendNow)
+            ChatIconButton(symbol: "xmark", label: "Remove: don’t send it", action: remove)
         }
-        .font(.system(size: 12))
-        .opacity(hovered ? 1 : 0)
-        .accessibilityHidden(!hovered)
+        .opacity(hovered ? 1 : 0.75)
     }
 
     @ViewBuilder private var menu: some View {
@@ -523,9 +661,8 @@ struct ChatModelMenu: View {
         let current = conversation.model, models = Self.models(state, chat)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
-        // Beside the name only what tells: a model that can't see pictures, one that reasons, and its window. The menu
-        // has them all.
-        let telling: [ModelProfile.Badge] = badges.filter { [.blind, .thinking, .window].contains($0.kind) }
+        let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
+                                   small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
@@ -541,12 +678,18 @@ struct ChatModelMenu: View {
         } label: {
             ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube", badges: telling)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-        .fixedSize()
+        .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(fixed)
         .help(fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
         .accessibilityLabel("Model")
         .accessibilityValue(said)
+    }
+
+    /// The badges beside the name, only what tells: a model that can't see pictures. Its window too where the status bar
+    /// does not say it, or where it is smaller than the harness needs or counts on. The menu has them all.
+    static func telling(_ badges: [ModelProfile.Badge], counted: Bool, small: Bool) -> [ModelProfile.Badge] {
+        badges.filter { $0.kind == .blind || $0.kind == .window && (!counted || small) }
     }
 
     private var efforts: some View {
@@ -622,9 +765,11 @@ extension ChatEffort {
 struct ChatModeMenu: View {
     let state: PickerState
     let conversation: ChatSessionController
+    let current: ChatPermissionMode
+    /// Its symbol alone, in a narrow column.
+    var short = false
 
     var body: some View {
-        let current = conversation.permissionMode
         Menu {
             ForEach(conversation.permissionModes) { mode in
                 Toggle(isOn: Binding(get: { mode.permission == current.permission }, set: { if $0 { choose(mode.permission) } })) {
@@ -633,9 +778,9 @@ struct ChatModeMenu: View {
                 }
             }
         } label: {
-            ChatMenuLabel(title: current.title, symbol: current.symbol)
+            ChatMenuLabel(title: short ? nil : current.title, symbol: current.symbol, mark: current.mark)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel("Mode")
         .accessibilityValue(current.title)
@@ -656,21 +801,36 @@ struct ChatModeMenu: View {
 
 /// A menu in the composer, quiet until it is used: its symbol, what is chosen and the up and down chevrons of a pop-up.
 struct ChatMenuLabel: View {
-    let title: String
+    /// Nil leaves the symbol alone, in a narrow column.
+    let title: String?
     let symbol: String
     /// What the model can do, after its name (`ModelProfile.badges`).
     var badges: [ModelProfile.Badge] = []
+    /// A symbol that stays when the title gives way: what the person must not lose sight of, such as a mode's lock.
+    var mark: String?
+
+    static let size: CGFloat = 12, height: CGFloat = 26
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: symbol).imageScale(.small)
-            Text(title).lineLimit(1)
+            // A long name keeps its start and its end: models of one family differ there.
+            if let title { Text(title).lineLimit(1).truncationMode(.middle) }
+            if let mark { Image(systemName: mark).font(.system(size: 10, weight: .medium)) }
             if !badges.isEmpty { ChatModelBadges(badges: badges) }
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
         }
-        .font(.callout).foregroundStyle(ChatInk.secondary)
-        .padding(.horizontal, 6).frame(height: 24)
+        .font(.system(size: Self.size))
+        .padding(.horizontal, 6).frame(height: Self.height)
         .contentShape(Rectangle())
+    }
+
+    /// How wide the label is with its title whole, or without one.
+    static func width(_ title: String?, mark: String? = nil) -> CGFloat {
+        // The padding, the symbol, the chevrons and the gap between them, and the mark with its gap.
+        let around: CGFloat = 12 + 15 + 5 + 9 + (mark == nil ? 0 : 15)
+        guard let title else { return around }
+        return around + 5 + ceil((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width)
     }
 }
 
@@ -710,27 +870,5 @@ struct ChatModelBadges: View {
         }
         guard let marks else { return Text(verbatim: name) }
         return Text("\(Text(verbatim: name))  \(marks)")
-    }
-}
-
-/// Under a turn at work: what it does, the model's speed, and how long the turn has run.
-struct ChatProgressLine: View {
-    let state: PickerState
-    let chat: OpenChat
-    let conversation: ChatSessionController
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let speed = state.status(of: chat).first { $0.kind == .speed }?.text
-            let elapsed = conversation.turnBegan.map { context.date.timeIntervalSince($0) }
-            HStack(spacing: 6) {
-                Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion).foregroundStyle(.tint)
-                Text(ChatProgress.line(ChatProgress.doing(conversation.transcript.openTurn), speed: speed, elapsed: elapsed))
-                    .monospacedDigit()
-            }
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 }

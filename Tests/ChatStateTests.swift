@@ -63,6 +63,7 @@ extension Tests {
         try await chatStateHookTrust()
         try chatStateFolderRecords(root)
         try await chatStateFolderTrust()
+        try await chatStateNeverAsk()
     }
 
     /// Waits until `done` holds, or `limit` has passed. Whether it held.
@@ -104,7 +105,7 @@ extension Tests {
         check(state.next(chat)?.activity == .working, "Answered, it works again")
         chat.apply(.turnEnded(.maxTokens, usage: nil))
         let long = state.next(chat)
-        check(long?.activity == .failed && long?.reason == "The reply reached the most the model may write at once",
+        check(long?.activity == .failed && long?.reason == ChatProblem.cut.title("Codex"),
               "A reply cut at the most the model may write stopped the turn")
         chat.apply(.turnStarted(id: "b"))
         _ = state.next(chat)
@@ -344,6 +345,42 @@ extension Tests {
               "Moved back then, its terminal goes on with it")
         chats.close(chat)
         _ = await until { !chats.busy }
+    }
+
+    /// Never Ask chosen in a Claude Code chat that asks: Claude Code takes it only as it starts, so the chat starts it again
+    /// on the same conversation, between turns.
+    static func chatStateNeverAsk() async throws {
+        let made = Mutex<[FakeChatEngine]>([])
+        let conversation = ChatSessionController(harness: "claude", folder: "/someone/repo", model: "m") { _ in
+            let engine = FakeChatEngine(harness: "claude", restartsFor: .bypass)
+            made.withLock { $0.append(engine) }
+            return engine
+        }
+        conversation.begin()
+        _ = await until { conversation.running }
+        try await conversation.send("Hello")
+        _ = await until { conversation.busy }
+        do { try await conversation.setPermission(.bypass); check(false, "Never Ask waits for the turn to end") } catch {
+            check(error as? ChatEngineError == .refused("Never Ask starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
+                  && conversation.permission == .ask && made.withLock { $0.count } == 1,
+                  "Never Ask in the middle of a turn is refused with what to do, and nothing is stopped")
+        }
+        let first = made.withLock { $0[0] }
+        await first.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { !conversation.busy }
+        let session = conversation.session
+        try await conversation.setPermission(.bypass)
+        _ = await until { conversation.running && made.withLock { $0.count } == 2 }
+        let engines = made.withLock { $0 }
+        let starts = await engines.last?.starts ?? []
+        check(engines.count == 2 && starts.count == 1 && starts.first?.permission == .bypass && starts.first?.resume == session && session != nil
+              && conversation.permission == .bypass,
+              "Between turns Claude Code starts again in Never Ask, on the same conversation")
+        check(await !first.asked.contains { $0.hasPrefix("permission") }, "The program that asks is never sent the mode, which it would refuse")
+        try await conversation.setPermission(.ask)
+        check(await engines.last?.asked.contains("permission ask") == true && made.withLock { $0.count } == 2,
+              "Back to asking needs no new start")
+        await conversation.end()
     }
 
     /// Codex's terminal has no Ask First: a chat in it moves to its terminal in Read Only, and comes back in Ask First
@@ -1767,7 +1804,7 @@ extension Tests {
         await engine.say(.compaction(id: "c2", ChatCompaction(automatic: false, before: 147_000, done: true)), .turnEnded(.endTurn, usage: nil))
         check(await until { !conversation.busy && !state.contextPanel(chat).crowded } && !ChatContextStrip.shown(state.contextPanel(chat), putAway: nil)
               && conversation.usage?.context == nil && conversation.usage?.window == 131_072 && !chat.crowded
-              && !state.status(of: chat).contains { $0.kind == .context },
+              && !state.status(of: chat).contains { $0.kind == .context && ($0.fraction != nil || $0.said != "Context 128K") },
               "After it no strip shows, and no count from before it: \(state.status(of: chat).map(\.text))")
         await engine.say(.usage(ChatUsage(context: 16_000, window: 131_072)))
         check(await until { state.status(of: chat).contains { $0.text == "16K of 128K" } } && state.contextPanel(chat).total == 16_000,
@@ -1793,7 +1830,7 @@ extension Tests {
             check(ChatContextStrip.shown(state.contextPanel(full), putAway: nil) && full.crowded,
                   "A restored chat whose records end over full has the strip")
             check(!ChatContextStrip.shown(state.contextPanel(small), putAway: nil) && !small.crowded && small.conversation?.usage?.window == 131_072
-                  && !state.status(of: small).contains { $0.kind == .context },
+                  && !state.status(of: small).contains { $0.kind == .context && $0.fraction != nil },
                   "One whose records end in a compaction has none: \(state.contextPanel(small).percent ?? "-")")
         } else {
             check(false, "Two chats from last time come back in the Chat view")
@@ -2632,7 +2669,16 @@ extension Tests {
         _ = await until { conversation.running }
         check(log.asks == before + 1 && conversation.folderTrust == nil && log.made == 2,
               "A trusted chat starts again without a question: the app looks again, and the yes that was kept covers the folder")
+        check(await engine.starts.map(\.trusted) == [true, true], "The harness is told that the folder is trusted, the next time too")
         await conversation.end()
+
+        // With no question asked nothing is said of the folder.
+        let bare = FakeChatEngine(harness: "claude")
+        let unasked = ChatSessionController(harness: "claude", folder: "/someone/repo", model: "m") { _ in bare }
+        unasked.begin()
+        _ = await until { unasked.running }
+        check(await bare.starts.map(\.trusted) == [false], "A folder nobody asked about is not said to be trusted")
+        await unasked.end()
 
         // A folder the harness trusts already starts at once.
         let other = FolderTrustLog()

@@ -81,6 +81,12 @@ struct ChatLines: Sendable {
 /// with pipes for standard input, output and error. Like a terminal's shell it leads a session and a process group of
 /// its own, which hold what it starts. An interrupt is Ctrl+C, SIGINT to that group, and the end is that of a closed
 /// terminal (`ProcessTree.end`: SIGHUP, then SIGTERM, then SIGKILL). Nothing else the app has open is passed on.
+///
+/// The shell runs the person's startup files first, with these pipes as its own. Whatever reads standard input there
+/// would get the chat's messages: a shell that took the place of the first one (`exec fish`) ran a message's lines as
+/// commands, and a `read` ate the harness's first request. So a chat's pipe is shut until the launcher script says, in a
+/// line made for this launch, that it holds the pipes (`Gate`): nothing is written before, and what was said before is
+/// the shell's and not the harness's. The engines wait for it (`ready`).
 final class ChatPipe: Sendable {
     enum Output: Equatable, Sendable {
         /// One line of standard output, without its break.
@@ -98,6 +104,46 @@ final class ChatPipe: Sendable {
             switch self {
             case .spawn(let program, let code): "Can't start \((program as NSString).lastPathComponent): \(String(cString: strerror(code)))."
             }
+        }
+    }
+    /// What a chat's pipe waits for before anything is written to it.
+    struct Gate: Equatable, Sendable {
+        /// The whole line the launcher script writes on standard output once it holds the pipes.
+        var line: Data
+        /// A word of the launch's, which the shell has among its own, and the script after it. A program without it has
+        /// taken the shell's place, and will never get to the script.
+        var word: String
+        /// How long the startup files may take, while the Mac is awake. A shell that sets up nvm, conda and the like can
+        /// need many seconds; one that waits for an answer waits for ever.
+        var patience = Duration.seconds(120)
+        /// How often the shell is looked at meanwhile.
+        var look = Duration.milliseconds(500)
+    }
+    /// Why the shell never got to the launcher script.
+    enum Detour: Equatable, Sendable {
+        /// It ended, with its exit status and the last it said on standard error.
+        case ended(Int32, said: [String])
+        /// Another program took its place.
+        case replaced(String)
+        /// Its startup files did not come to their end in this time.
+        case endless(Duration)
+
+        var problem: ChatSetupProblem {
+            let words: String, advice: String
+            switch self {
+            case .ended(let status, let said):
+                words = "Your shell ended before the chat could start" + (status == 0 ? "" : " (exit code \(status))") + "."
+                    + (said.isEmpty ? "" : " It said: “\(said.joined(separator: " / "))”.")
+                advice = "Check what its startup files do, such as ~/.zshrc and ~/.zprofile, then send the message again."
+            case .replaced(let program):
+                words = "A startup file of your shell runs \(program) in the shell’s place, so the chat could not start."
+                advice = "Let that file do so only in a terminal, as with [[ -t 0 ]] && exec \(program), then send the message again."
+            case .endless(let time):
+                words = "Your shell’s startup files had not finished after \(time.formatted(.units(allowed: [.minutes, .seconds], width: .wide))). "
+                    + "One of them may wait for an answer, which can’t be given in the Chat view."
+                advice = "Let that file ask only in a terminal, as after [[ -t 0 ]], then send the message again."
+            }
+            return ChatSetupProblem(title: "Your shell didn’t start the chat", words: words, advice: advice)
         }
     }
     /// How long a line of standard error may be. Only people read those.
@@ -125,7 +171,17 @@ final class ChatPipe: Sendable {
         var finished = false
         /// What was still running in the program's group and session when it ended.
         var leftovers: [ProcessEntry] = []
+        /// Whether the program holds the pipes: at once without a gate.
+        var open: Bool
+        /// Why it never will.
+        var refusal: ChatEngineError?
+        /// Who waits to hear which.
+        var waiters: [CheckedContinuation<Void, any Error>] = []
+        /// The last lines of standard error from before the gate opened, for `Detour.ended`.
+        var said: [String] = []
+        var errorsDone = false
     }
+    private let gate: Gate?
 
     /// Held while the pipes are made, until they are close-on-exec, and while a terminal's program is forked (`forking`).
     /// A fork passes on every descriptor that is not close-on-exec, and a terminal's program that got the end of a
@@ -135,12 +191,15 @@ final class ChatPipe: Sendable {
     static func forking(_ body: () -> Void) { spawning.withLock { _ in body() } }
 
     /// A chat's launch, as `ChatLaunch.make` and `piped(_:)` made it. It starts where its shell starts, the home folder.
-    static func start(_ launch: ChatLaunch) throws -> ChatPipe {
-        try start([launch.executable] + launch.arguments, environment: launch.environment, directory: launch.start)
+    /// `patience`: another time for the shell's startup files than `Gate.patience`, for the checks.
+    static func start(_ launch: ChatLaunch, patience: Duration? = nil) throws -> ChatPipe {
+        var gate = launch.gate
+        if let patience { gate?.patience = patience }
+        return try start([launch.executable] + launch.arguments, environment: launch.environment, directory: launch.start, gate: gate)
     }
     /// Any program, with its words, an environment of `KEY=VALUE` entries and a folder to start in. The checks start
-    /// small scripts this way.
-    static func start(_ command: [String], environment: [String], directory: String) throws -> ChatPipe {
+    /// small scripts this way. With a `gate` the pipe is shut until its line has come.
+    static func start(_ command: [String], environment: [String], directory: String, gate: Gate? = nil) throws -> ChatPipe {
         guard let program = command.first, program.hasPrefix("/") else { throw Fault.spawn(command.first ?? "", ENOENT) }
         var input: [Int32] = [-1, -1], output: [Int32] = [-1, -1], errors: [Int32] = [-1, -1]
         // No other program the app starts gets these, and a program that stops reading does not end the app. A
@@ -183,26 +242,85 @@ final class ChatPipe: Sendable {
             close(input[1]); close(output[0]); close(errors[0])
             throw Fault.spawn(program, code)
         }
-        let started = ChatPipe(pid: pid, input: input[1])
+        let started = ChatPipe(pid: pid, input: input[1], gate: gate)
         started.listen(output: output[0], errors: errors[0])
+        if let gate { Task { await started.watch(gate) } }
         return started
     }
 
-    private init(pid: pid_t, input: Int32) {
+    private init(pid: pid_t, input: Int32, gate: Gate?) {
         self.pid = pid
+        self.gate = gate
         leader = ProcessTree.entry(pid)
         (output, continuation) = AsyncStream.makeStream(of: Output.self)
-        state = Mutex(State(input: input))
+        state = Mutex(State(input: input, open: gate == nil))
+    }
+
+    // MARK: The gate
+
+    /// Returns once the program holds the pipes and takes what is sent, at once for one without a gate. Throws why it
+    /// never will (`Detour`), or that the chat was stopped first.
+    func ready() async throws {
+        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, any Error>) in
+            let known: Result<Void, any Error>? = state.withLock { state in
+                if state.open { return .success(()) }
+                if let refusal = state.refusal { return .failure(refusal) }
+                state.waiters.append(waiter)
+                return nil
+            }
+            if let known { waiter.resume(with: known) }
+        }
+    }
+    /// Whether the shell is still at its startup files after `time`.
+    func slow(after time: Duration) async -> Bool {
+        try? await Task.sleep(for: time)
+        return state.withLock { !$0.open && $0.refusal == nil }
+    }
+    private func open() { settle { $0.open = true } }
+    private func refuse(_ detour: Detour) {
+        // A chat that was stopped has nothing to put right.
+        settle { $0.refusal = $0.taking ? .setup(detour.problem) : .notRunning }
+    }
+    private func settle(_ change: (inout State) -> Void) {
+        let (waiters, refusal) = state.withLock { state -> ([CheckedContinuation<Void, any Error>], ChatEngineError?) in
+            guard !state.open, state.refusal == nil else { return ([], nil) }
+            change(&state)
+            defer { state.waiters = [] }
+            return (state.waiters, state.refusal)
+        }
+        for waiter in waiters { if let refusal { waiter.resume(throwing: refusal) } else { waiter.resume() } }
+    }
+    /// Looks at the shell until it has got to the script: another program may take its place, and startup files may
+    /// never come to their end. The engine then ends the program.
+    private func watch(_ gate: Gate) async {
+        // Time in which the Mac sleeps does not count.
+        let clock = SuspendingClock(), began = clock.now
+        var strayed = 0
+        while state.withLock({ !$0.open && $0.refusal == nil && $0.status == nil }) {
+            // Its words, as the kernel has them: none at all for one that has just gone.
+            let words = ProcessTree.arguments(of: pid)
+            strayed = words.isEmpty || words.contains(gate.word) ? 0 : strayed + 1
+            // Twice in a row, so that a program on its way to another is not taken for the last.
+            if strayed == 2 { return refuse(.replaced(Self.name(words[0]))) }
+            if clock.now - began >= gate.patience { return refuse(.endless(gate.patience)) }
+            try? await Task.sleep(for: gate.look)
+        }
+    }
+    /// A program by the first of its words: "fish" for "-fish", as a login shell calls itself, and for its full path.
+    private static func name(_ word: String) -> String {
+        let last = (word as NSString).lastPathComponent
+        return last.hasPrefix("-") ? String(last.dropFirst()) : last
     }
 
     /// How the program ended, once it has.
     var status: Int32? { state.withLock { $0.status } }
 
-    /// Sends one message as a line of its own. False once the input is closed, and for a message with a line break.
+    /// Sends one message as a line of its own. False once the input is closed, for a message with a line break, and
+    /// before the program holds the pipes (see `ready`).
     @discardableResult func send(_ message: Data) -> Bool {
         guard let line = ChatLines.frame(message) else { return false }
         return state.withLock { state in
-            guard state.taking else { return false }
+            guard state.taking, state.open else { return false }
             writes.async { [self] in write(line) }
             return true
         }
@@ -247,8 +365,17 @@ final class ChatPipe: Sendable {
 
     private func listen(output: Int32, errors: Int32) {
         let reader = Thread { [self] in
+            var shut = gate
             Self.read(output, limit: ChatLines.standardLimit) { pieces in
                 for piece in pieces {
+                    if let gate = shut {
+                        // The shell's own output, until the script's line.
+                        if piece == .line(gate.line) {
+                            shut = nil
+                            open()
+                        }
+                        continue
+                    }
                     switch piece {
                     case .line(let line): continuation.yield(.line(line))
                     case .overlong(let length): continuation.yield(.overlong(length))
@@ -266,9 +393,14 @@ final class ChatPipe: Sendable {
                 // As plain text, for the engines to show: the launcher's banner is coloured (see `TerminalText.output`).
                 for case .line(let line) in pieces {
                     let text = TerminalText.output(String(decoding: line, as: UTF8.self))
-                    if !text.isEmpty { continuation.yield(.errorLine(text)) }
+                    guard !text.isEmpty else { continue }
+                    state.withLock { state in
+                        if !state.open { state.said = state.said.suffix(2) + [String(text.prefix(200))] }
+                    }
+                    continuation.yield(.errorLine(text))
                 }
             }
+            state.withLock { $0.errorsDone = true }
         }
         let waiter = Thread { [self] in collect() }
         reader.name = "Shellstar.ChatPipe.output"
@@ -318,6 +450,11 @@ final class ChatPipe: Sendable {
             return status
         }
         guard let status else { return }
+        if state.withLock({ !$0.open && $0.refusal == nil }) {
+            // What it said last says why, and may still be on its way.
+            for _ in 0 ..< 30 where !state.withLock({ $0.errorsDone }) { Thread.sleep(forTimeInterval: 0.01) }
+            refuse(.ended(status, said: state.withLock { $0.said }))
+        }
         continuation.yield(.ended(status))
         continuation.finish()
     }
@@ -351,6 +488,25 @@ extension ChatLaunch {
     static let pipes = "pipes"
     /// The harness's own words for a chat on pipes, one a line, which the script puts first after "--".
     static let pipeWordsVariable = "SHELLSTAR_PIPE_WORDS"
+    /// This launch's own word, which the script writes back after `readyMark` once it holds the pipes. A startup file
+    /// that prints its environment prints the word, and never the line.
+    static let readyVariable = "SHELLSTAR_PIPE_READY"
+    static let readyMark = "shellstar-ready "
+
+    /// For a line of standard error in which the launcher says what it left out of the folder's own words for the harness
+    /// (`acp_folder_words`): what the chat says of it.
+    static func leftOut(_ line: String, harness: String) -> ChatNote? {
+        guard line.hasPrefix(AcpEngine.leftOutMark) else { return nil }
+        let words = line.dropFirst(AcpEngine.leftOutMark.count).trimmingCharacters(in: .whitespaces)
+        return words.isEmpty ? nil : ChatNote(level: .info, text: "\(Harness.named(harness).name) started without some of this folder's launch "
+            + "options, which its Chat view does not take: \(words)")
+    }
+
+    /// What the pipe of a chat waits for. Nil for a launch that `piped` did not make.
+    var gate: ChatPipe.Gate? {
+        guard let word = values[Self.readyVariable], !word.isEmpty else { return nil }
+        return ChatPipe.Gate(line: Data((Self.readyMark + word).utf8), word: "--native")
+    }
 
     /// The same chat on pipes, for `ChatPipe`. The launcher script is told so: it reads nothing from them and writes
     /// nothing to them itself, so that they are the harness's alone, and it starts the harness with `words`, such as
@@ -375,6 +531,7 @@ extension ChatLaunch {
         guard values["SHELLSTAR_EMBEDDED"] == "1" else { throw LauncherError.invalid }
         values["SHELLSTAR_EMBEDDED"] = Self.pipes
         values[Self.pipeWordsVariable] = words.joined(separator: "\n")
+        values[Self.readyVariable] = UUID().uuidString.lowercased()
         values.merge(extra) { $1 }
         return ChatLaunch(executable: executable, arguments: arguments, environment: ChatEnvironment.list(values),
                           directory: directory, start: start, browserPass: browserPass, network: network)
@@ -389,6 +546,10 @@ extension ChatLaunch {
 /// (`start`), and the chat ends the run once its program has gone, or once the chat has left Chat mode (`end`).
 final class ChatPipeRun: Sendable {
     let chat: UUID
+    /// How long the shell's startup files may take before the chat says that it waits for them, and who is told so, and
+    /// when the wait is over.
+    private let slow: Duration
+    private let waiting: @Sendable (Bool) -> Void
     private let state = Mutex(State())
     private struct State {
         var leader: ProcessEntry?
@@ -397,7 +558,11 @@ final class ChatPipeRun: Sendable {
         var over = false
     }
 
-    init(chat: UUID) { self.chat = chat }
+    init(chat: UUID, slow: Duration = .seconds(4), waiting: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        self.chat = chat
+        self.slow = slow
+        self.waiting = waiting
+    }
 
     /// The program, from its start until the run is over.
     var leader: ProcessEntry? { state.withLock { $0.leader } }
@@ -428,6 +593,12 @@ final class ChatPipeRun: Sendable {
             // Within the lock, so that a run that ends meanwhile never leaves a proxy that counts as begun.
             if let leader = pipe.leader { launch.network?.begin(chat: chat, leader: leader) }
             return (false, before)
+        }
+        Task { [slow, waiting] in
+            guard await pipe.slow(after: slow) else { return }
+            waiting(true)
+            try? await pipe.ready()
+            waiting(false)
         }
         // The program before it in this run has ended: what it held goes.
         Self.release(before.0 === launch.network ? nil : before.0, before.1 == launch.browserPass ? nil : before.1)

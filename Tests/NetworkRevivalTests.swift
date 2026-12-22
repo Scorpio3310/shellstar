@@ -278,7 +278,7 @@ extension Tests {
         await crash(state)
 
         func fromBefore() async throws {
-            // Version 0.6.0 (its third beta) noted no Block Internet that was switched on while a chat ran. A stopped connection shows it.
+            // An older version noted no Block Internet that was switched on while a chat ran. A stopped connection shows it.
             func upgraded(_ name: String, stops: [Bool], _ rows: [KeptChat]) async throws -> (PickerState, NetworkHistory) {
                 for file in [Store.chatSwitches, Store.chatSwitchesUnread, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
                 try store.keep(chats: rows)

@@ -318,7 +318,10 @@ enum EngineRun {
         try? fm.moveItem(at: log, to: before)
     }
 
-    /// Starts a program in a session of its own, so that it outlives whoever started it, with its output in `log`.
+    /// In the environment of an engine that the app or the launcher in a chat has started, and of all that it starts: it is
+    /// known by that from its first moment, whatever its file is called and whether anybody saw it start (`ProcessKin`).
+    static let mark = "SHELLSTAR_STARTED_ENGINE=1"
+    /// Starts an engine in a session of its own, so that it outlives whoever started it, with its output in `log`.
     static func detach(_ program: String, _ arguments: [String], environment: [String: String], log: String) -> pid_t? {
         var attributes: posix_spawnattr_t? = nil
         var actions: posix_spawn_file_actions_t? = nil
@@ -337,7 +340,7 @@ enum EngineRun {
         posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_APPEND, 0o600)
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
         let argv = ([program] + arguments).map { strdup($0) } + [nil]
-        let envp = ChatEnvironment.list(environment).map { strdup($0) } + [nil]
+        let envp = (ChatEnvironment.list(environment).filter { $0 != mark } + [mark]).map { strdup($0) } + [nil]
         defer { (argv + envp).forEach { free($0) } }
         var pid: pid_t = 0
         guard posix_spawn(&pid, program, &actions, &attributes, argv, envp) == 0 else { return nil }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One process as the kernel lists it. The start time tells it from a later process with the same number.
 struct ProcessEntry: Hashable, Sendable {
@@ -52,15 +53,22 @@ struct ProcessMark: Hashable, Sendable {
 /// Finds and ends everything a chat started. SwiftTerm ends one process, the shell. The launcher
 /// script, the tool and whatever the tool started are separate processes, and none may outlive the app.
 enum ProcessTree {
-    private static func read(_ name: [Int32]) -> [ProcessEntry] {
-        var name = name, size = 0
-        guard sysctl(&name, UInt32(name.count), nil, &size, nil, 0) == 0, size > 0 else { return [] }
-        // Processes can start between the two calls, so there is room for some more.
+    /// `room`: for the processes that start between the two calls. On a busy Mac a build can start more than that before this
+    /// thread goes on, and macOS then gives no list at all. An empty one would say that a chat has no programs, and nothing of
+    /// it would be ended, so it is asked again with more room.
+    static func read(_ name: [Int32], room: Int = 64) -> [ProcessEntry] {
+        var name = name, room = room
         let stride = MemoryLayout<kinfo_proc>.stride
-        var list = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 64)
-        size = list.count * stride
-        guard sysctl(&name, UInt32(name.count), &list, &size, nil, 0) == 0 else { return [] }
-        return list.prefix(size / stride).map(ProcessEntry.init)
+        for _ in 0 ..< 12 {
+            var size = 0
+            guard sysctl(&name, UInt32(name.count), nil, &size, nil, 0) == 0, size > 0 else { return [] }
+            var list = [kinfo_proc](repeating: kinfo_proc(), count: max(size / stride + room, 1))
+            size = list.count * stride
+            if sysctl(&name, UInt32(name.count), &list, &size, nil, 0) == 0 { return list.prefix(size / stride).map(ProcessEntry.init) }
+            guard errno == ENOMEM else { return [] }
+            room = max(room, 64) * 2
+        }
+        return []
     }
     static func table() -> [ProcessEntry] { read([CTL_KERN, KERN_PROC, KERN_PROC_ALL]) }
     /// The files a process has open, by their paths as the system resolves them. Empty for a process
@@ -129,6 +137,20 @@ enum ProcessTree {
         var buffer: [UInt8] = []
         return started(pid, buffer: &buffer)?.arguments ?? []
     }
+    /// Its words and its environment in one look. Nil when the kernel does not say: the process has gone, belongs to someone
+    /// else, or could not be read just then.
+    static func told(_ pid: pid_t) -> (arguments: [String], environment: [String])? {
+        #if TESTING
+        if silent.withLock({ $0.contains(pid) }) { return nil }
+        #endif
+        return toldRoom.withLock { started(pid, buffer: &$0) }
+    }
+    /// A megabyte, made once: a build's programs are asked thousands of times.
+    private static let toldRoom = Mutex<[UInt8]>([])
+    #if TESTING
+    /// Of these macOS says nothing.
+    static let silent = Mutex<Set<pid_t>>([])
+    #endif
     /// The program a process runs, as the kernel has it: the file, whatever its words call it. Nil for one that has gone.
     static func executable(of pid: pid_t) -> String? {
         guard pid > 1 else { return nil }
@@ -274,9 +296,10 @@ enum ProcessTree {
         var seen = Set<pid_t>()
         result = result.filter { seen.insert($0.pid).inserted }
         guard let left = engines else { return result }
-        let all = left.union(ProcessKin.engines(among: result.filter { !targets.leaders.contains($0) }))
-        engines = all
-        return result.filter { !all.contains($0) }
+        let now = ProcessKin.engines(among: result.filter { !targets.leaders.contains($0) }, with: left), old = Set(known)
+        engines = left.union(now.engines)
+        // One that may be an engine waits for a look that says so.
+        return result.filter { !now.engines.contains($0) && !left.contains($0) && (!now.unsaid.contains($0) || old.contains($0)) }
     }
     private static func signal(_ entries: [ProcessEntry], _ signal: Int32) {
         // The start time was read a moment ago, so the number still stands for the same process.

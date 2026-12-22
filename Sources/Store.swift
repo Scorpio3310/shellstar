@@ -300,6 +300,8 @@ struct Store {
     static let viewChatsRead = 4 << 20
     /// The conversations' own Block Internet and Quiet, newest first. See `ChatSwitches`.
     static let chatSwitches = "chat-switches.json"
+    /// What chats left running in the background, by number and start, for the app's next run (see `ProcessKin`).
+    static let leftRunning = "left-running.json"
     /// A record that could not be read, put aside. While it is there, a conversation the record does not have starts with
     /// Block Internet: it may have been one that was to be kept off the internet.
     static let chatSwitchesUnread = "chat-switches-unread.json"
@@ -587,6 +589,21 @@ struct Store {
             encoder.dateEncodingStrategy = .iso8601
             let list = Array(viewChats.sorted { $0.time > $1.time }.prefix(Store.mostViewChats))
             try encoder.encode(list).write(to: file(Store.viewChats), options: .atomic)
+        }
+    }
+    /// What the chats of the app's last run left running. None from a file that can't be read.
+    func leftRunning() -> [ProcessLeft] {
+        (try? JSONDecoder().decode([ProcessLeft].self, from: Data(contentsOf: file(Store.leftRunning))))?.filter { $0.folder.hasPrefix("/") && printable($0.folder) } ?? []
+    }
+    func record(leftRunning: [ProcessLeft]) throws {
+        try locked {
+            guard !leftRunning.isEmpty else {
+                if fm.fileExists(atPath: file(Store.leftRunning).path) { try fm.removeItem(at: file(Store.leftRunning)) }
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            try encoder.encode(leftRunning).write(to: file(Store.leftRunning), options: .atomic)
         }
     }
     /// The conversations' own switches, and whether that is all the app has written: false once a record could not be read,

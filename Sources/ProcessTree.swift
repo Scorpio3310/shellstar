@@ -233,7 +233,7 @@ enum ProcessTree {
         let own = getuid(), app = getpid()
         return table().filter { entry in
             entry.user == own && entry.pid != app && entry.pid > 1 && !entry.zombie && environment(of: entry.pid).contains(mark)
-                && executable(of: entry.pid)?.contains(".app/Contents/MacOS/") != true
+                && !ProcessKin.app(executable(of: entry.pid) ?? "")
         }
     }
     static func targets(for leader: ProcessEntry) -> Targets {

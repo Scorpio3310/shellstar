@@ -51,7 +51,9 @@ enum NetChain {
         for entry in table where entry.user == own && entry.pid != app && entry.pid > 1 && !entry.zombie && !others.contains(entry.pid) {
             guard owns(entry.pid) else { continue }
             guard !NetworkBlock.fenced(entry.pid) else { return nil }
-            if ProcessTree.environment(of: entry.pid).contains(mark) { return origin(entry.pid, leader: leader.pid, table: table, tool: tool) }
+            if ProcessTree.environment(of: entry.pid).contains(mark) || ProcessKin.shared.owns(entry, leader: leader, in: table) {
+                return origin(entry.pid, leader: leader.pid, table: table, tool: tool)
+            }
             // macOS shows the environment of none of its own programs, such as its curl and git. One below the gateway of the
             // chat's harness, which launchd starts, was told of this proxy by the chat it runs for: nothing else names the port.
             guard let gateway = NetworkGateway.above(entry, tool: tool, table: table) else { return nil }

@@ -51,9 +51,11 @@ extension PickerState {
             return
         }
         guard !chat.over else {
+            let closes = switches.blocked && !network.switches(of: id).blocked
             network.choose(id, switches)
             network.set(id, switches)
             networkRestarts[id] = NetworkRestart(switches: switches)
+            if closes { Task { await OpenChats.sweep(id) } }
             return
         }
         let replies = chat.replying || chat.mayReply
@@ -89,8 +91,15 @@ extension PickerState {
             guard let self, let chat else { return }
             // What a move starts takes the switch too, but for a program that began in the moment before.
             while chat.moving != nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
-            // The Chat view ends its program first by itself, and says on its card why another can't start.
-            if chat.conversation != nil { return await chat.restartChat(keepsQueue: keepsQueue) }
+            // The Chat view ends its program first by itself, and says on its card why another can't start. What the chat left
+            // in the background goes as well: what had left it before, and what its program leaves as it ends.
+            if chat.conversation != nil {
+                let id = chat.id, now = Int64(Date().timeIntervalSince1970 * 1_000_000)
+                async let swept: Void = OpenChats.sweep(id)
+                await chat.restartChat(keepsQueue: keepsQueue)
+                await swept
+                return await OpenChats.sweep(id, before: now)
+            }
             await self.terminals.halt(chat)
             guard !Task.isCancelled, self.terminals.chats.contains(where: { $0 === chat }) else { return }
             await self.goOn(chat, what)

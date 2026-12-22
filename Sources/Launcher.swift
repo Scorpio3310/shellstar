@@ -403,6 +403,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if !TESTING
+        // Before any chat starts, so that none of its programs starts unseen.
+        ProcessKin.shared.start(before: state.store.leftRunning(), tell: { [store = state.store] left in try? store.record(leftRunning: left) })
         // The checks start the browser themselves, in folders of their own.
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-browser").path
         state.browsers.start(store: state.store, helper: fm.isExecutableFile(atPath: helper) ? helper : nil,

@@ -1082,6 +1082,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=kin runs the checks of whose a program is once its parent has gone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "kin" { try await processKin(temp); return }
         // SHELLSTAR_TEST_ONLY=filemask runs the checks of who may read what the app and its programs make.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "filemask" { try await fileMask(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
@@ -1976,6 +1978,7 @@ struct Tests {
         try await harnessLosses(temp)
         try await instructions(temp)
         try await fileMask(temp)
+        try await processKin(temp)
         try await security(temp)
         try harnessTables(temp)
         try await fence(temp)

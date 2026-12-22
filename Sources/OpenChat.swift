@@ -415,7 +415,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard view.process.running, pid > 1 else { fail(); return }
         leader = ProcessTree.entry(pid)
         began = Date()
-        if let leader { shellNetwork?.begin(chat: id, leader: leader) }
+        if let leader {
+            shellNetwork?.begin(chat: id, leader: leader)
+            ProcessKin.shared.follow(leader, chat: id, folder: folder, mark: shellNetwork?.mark)
+        }
         phase = .running
     }
     private func fail() {

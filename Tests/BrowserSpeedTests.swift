@@ -106,6 +106,9 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     func select(_ ref: String, value: String) async throws -> String { try await clock.time("select") { try await inner.select(ref, value: value) } }
     func text(scope: String?, limit: Int) async throws -> String { try await clock.time("text") { try await inner.text(scope: scope, limit: limit) } }
     func contains(_ text: String) async throws -> Bool { try await clock.time("contains") { try await inner.contains(text) } }
+    func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+        try await clock.time("comes") { try await inner.comes(text: text, ref: ref, within: limit) }
+    }
     func focused() async throws -> PageElement? { try await clock.time("focused") { try await inner.focused() } }
     func notices() async throws -> PageNotices { try await clock.time("notices") { try await inner.notices() } }
     func wide() async throws -> PageWidth { try await clock.time("wide") { try await inner.wide() } }
@@ -260,7 +263,7 @@ private struct SpeedFigures {
 /// The parts of a step's calls, over many rounds.
 private struct SpeedTable {
     /// In the order things happen.
-    static let order = ["in", "target", "contains", "focused", "script", "click: glide", "click: press", "click: input", "key", "type", "wheel",
+    static let order = ["in", "target", "contains", "comes", "focused", "script", "click: glide", "click: press", "click: input", "key", "type", "wheel",
                         "load", "quiet", "follow", "snapshot", "notices", "find", "text", "picture", "hub", "out"]
     var rows: [(step: String, total: SpeedFigures, parts: [String: SpeedFigures], characters: Int)] = []
 

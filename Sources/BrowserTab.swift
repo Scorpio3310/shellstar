@@ -437,6 +437,9 @@ private struct Unchecked: @unchecked Sendable {
 /// Whether a script came back, and whether it said that something moved.
 @MainActor private final class Answered { var done = false, moving = false }
 
+/// What a page answered to `whileHere`, once it has.
+@MainActor private final class Reply { var result: Result<Bool, Error>? }
+
 /// Someone who waits for the page to do something, or for a time to pass, whichever comes first.
 @MainActor private final class Waiter {
     private var continuation: CheckedContinuation<Void, Never>?
@@ -637,9 +640,9 @@ private struct Unchecked: @unchecked Sendable {
     private var asking = false
     /// The page still had something under way when settling ran out of time.
     private(set) var restless = false
-    /// Trusted keyup and mouseup events the page saw, counted in the engine's world.
+    /// Trusted keyup, mousedown and mouseup events the page saw, counted in the engine's world.
     private var keyups = 0
-    private var mouseups = 0
+    private var mousedowns = 0, mouseups = 0
     /// The document in which keyups did not come back, so that keys there do not wait for them again.
     private var keylessGeneration: Int?
     private var eventNumber = 0
@@ -1080,10 +1083,25 @@ private struct Unchecked: @unchecked Sendable {
         return result.value
     }
 
+    /// Asks the page something it takes its time to answer, and lets go of it once another page is there, the tab closes or
+    /// the caller is called off: a script of a page that has gone may never answer.
+    func whileHere(_ ask: @escaping @MainActor () async throws -> Bool) async throws -> Bool {
+        let generation = generation, answer = Reply()
+        Task {
+            do { answer.result = .success(try await ask()) } catch { answer.result = .failure(error) }
+            wake()
+        }
+        while answer.result == nil, !closed, self.generation == generation, !Task.isCancelled { await change(within: .milliseconds(200)) }
+        try Task.checkCancellation()
+        guard let result = answer.result else { throw BrowserError.script("Another page has come.") }
+        return try result.get()
+    }
+
     /// Why the page answers no script now, when a dialog of its is the reason.
     private var dialogWords: String? {
         if loopsDialogs { return "The page opens one dialog after another and does nothing else meanwhile. Open another page, or ask the person." }
-        guard dialogs.open > 0, dialogs.last.map({ ContinuousClock.now - $0 > .milliseconds(100) }) == true else { return nil }
+        // One of the page before it holds up nothing here.
+        guard dialogs.page == generation, dialogs.open > 0, dialogs.last.map({ ContinuousClock.now - $0 > .milliseconds(100) }) == true else { return nil }
         return "The page shows the person a dialog and answers nothing until they have answered it. Wait a moment, then try again."
     }
 
@@ -1100,17 +1118,18 @@ private struct Unchecked: @unchecked Sendable {
             pointer?.rest()
             return
         }
-        await pointer?.press()
-        guard await proceeds(), !closed else {
-            pointer?.rest()
-            return
-        }
-        let location = webView.convert(viewPoint(point), to: nil), seen = mouseups
+        let location = webView.convert(viewPoint(point), to: nil), pressed = mousedowns, seen = mouseups
         stepped()
         deliver(mouse(.mouseMoved, at: location))
-        try? await Task.sleep(for: .milliseconds(10))
+        // The press shows while the button is down, as it does under a hand.
+        let shown = Answered()
+        Task {
+            shown.done = true
+            await pointer?.press()
+        }
         deliver(mouse(.leftMouseDown, at: location))
-        try? await Task.sleep(for: .milliseconds(40))
+        // The button comes up once the page has seen it go down: what the page does at that comes before the click.
+        await until(.milliseconds(300)) { shown.done && self.mousedowns > pressed }
         deliver(mouse(.leftMouseUp, at: location))
         stepped()
         // WebKit queues events for the page and sends scripts at once: a snapshot right after must see the click.
@@ -1187,11 +1206,14 @@ private struct Unchecked: @unchecked Sendable {
         ensureWindow()
         let size = viewport
         let at = point ?? CGPoint(x: size.width / 2, y: size.height / 2)
+        let place: [String: Any] = ["x": at.x, "y": at.y, "dx": delta.dx, "dy": delta.dy]
         let before = await scrollState(at: at)
+        let room = (try? await evaluate(Self.roomScript, arguments: place, in: Self.engineWorld)) as? Bool
         if let event = wheel(delta, at: at) { deliver(event) }
         stepped()
-        // Without a reading from before, there is no telling whether the wheel moved anything.
-        guard let before else { return }
+        // Without a reading from before, there is no telling whether the wheel moved anything. Where nothing can move
+        // that way there is nothing to wait for: only a page that uses the wheel for something else, a map, has it now.
+        guard let before, room != false else { return }
         let clock = ContinuousClock(), deadline = clock.now + .milliseconds(400)
         var moved = false
         while !closed, !moved, clock.now < deadline {
@@ -1199,7 +1221,7 @@ private struct Unchecked: @unchecked Sendable {
             if let now = await scrollState(at: at) { moved = now != before }
         }
         if !moved, !closed {
-            _ = try? await evaluate(Self.scrollByScript, arguments: ["x": at.x, "y": at.y, "dx": delta.dx, "dy": delta.dy], in: Self.engineWorld)
+            _ = try? await evaluate(Self.scrollByScript, arguments: place, in: Self.engineWorld)
         }
         stepped()
     }
@@ -1680,6 +1702,7 @@ private struct Unchecked: @unchecked Sendable {
         if message.name == "shellstarEngine" {
             switch message.body as? String {
             case "keyup": keyups += 1
+            case "mousedown": mousedowns += 1
             case "mouseup": mouseups += 1
             default: break
             }
@@ -2337,7 +2360,7 @@ extension BrowserTab {
     })();
     """#
 
-    /// In the engine's world: the trusted keyups and mouseups the page saw, so that input is known to have arrived.
+    /// In the engine's world: the trusted keyups, mousedowns and mouseups the page saw, so that input is known to have arrived.
     static let engineHooks = #"""
     (() => {
       const handlers = window.webkit && window.webkit.messageHandlers;
@@ -2345,6 +2368,7 @@ extension BrowserTab {
       if (!channel) return;
       const post = channel.postMessage.bind(channel);
       addEventListener('keyup', (event) => { if (event.isTrusted) post('keyup') }, true);
+      addEventListener('mousedown', (event) => { if (event.isTrusted) post('mousedown') }, true);
       addEventListener('mouseup', (event) => { if (event.isTrusted) post('mouseup') }, true);
     })();
     """#
@@ -2415,15 +2439,30 @@ extension BrowserTab {
     return parts.join(',');
     """#
 
-    /// Scrolls the innermost box under the point that can move that way, else the page.
-    static let scrollByScript = #"""
+    /// Whether an element has room to scroll the way that is asked for. The page itself scrolls whatever its style says.
+    private static let canScroll = #"""
     const root = document.scrollingElement || document.documentElement;
     const can = (element) => {
-      const style = getComputedStyle(element), open = (value) => /(auto|scroll|overlay)/.test(value);
+      const style = getComputedStyle(element), open = (value) => element === root || /(auto|scroll|overlay)/.test(value);
       const down = dy > 0 ? element.scrollTop + element.clientHeight < element.scrollHeight - 1 : element.scrollTop > 0;
       const right = dx > 0 ? element.scrollLeft + element.clientWidth < element.scrollWidth - 1 : element.scrollLeft > 0;
       return (dy !== 0 && open(style.overflowY) && down) || (dx !== 0 && open(style.overflowX) && right);
     };
+
+    """#
+    /// Whether anything under the point can move that way. A frame's page is its own: it may.
+    static let roomScript = canScroll + #"""
+    const reach = (x, y, from) => {
+      for (let element = from.elementFromPoint(x, y); element; element = element.parentElement) {
+        if (element.localName === 'iframe' || element.localName === 'frame' || can(element)) return true;
+        if (element.shadowRoot && element.shadowRoot !== from && reach(x, y, element.shadowRoot)) return true;
+      }
+      return false;
+    };
+    return can(root) || reach(x, y, document);
+    """#
+    /// Scrolls the innermost box under the point that can move that way, else the page.
+    static let scrollByScript = canScroll + #"""
     for (let element = document.elementFromPoint(x, y); element && element !== root && element !== document.body; element = element.parentElement) {
       if (can(element)) { element.scrollBy({ left: dx, top: dy, behavior: 'instant' }); return 'element' }
     }

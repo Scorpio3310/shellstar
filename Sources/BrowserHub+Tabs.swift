@@ -202,6 +202,9 @@ extension BrowserHub {
         }
         func text(scope: String?, limit: Int) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit) }
         func contains(_ text: String) async throws -> Bool { try await inner.contains(text) }
+        func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+            try await inner.comes(text: text, ref: ref.map(own), within: limit)
+        }
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
         func notices() async throws -> PageNotices { try await inner.notices() }
         func wide() async throws -> PageWidth { try await inner.wide() }

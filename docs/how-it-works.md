@@ -268,7 +268,7 @@ The MCP server and the command are made from one table in `Sources/BrowserProtoc
 | `browser_press` | `press <key> [--wait_for <text>] [--dialog <answer>]` | A key or combination: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Meta+a`, `Shift+Tab` |
 | `browser_select` | `select <ref> <value> [--dialog <answer>]` | Chooses an option by its value, else by its label |
 | `browser_scroll` | `scroll [direction] [--amount n] [--ref <ref>]` | Scrolls by screens, or brings an element into view |
-| `browser_wait` | `wait [text] [--ref <ref>] [--url <part>] [--timeout s]` | Until the text, the element or the URL is there: every 200 ms, 10 seconds unless asked, 60 at most |
+| `browser_wait` | `wait [text] [--ref <ref>] [--url <part>] [--timeout s]` | Until the text, the element or the URL is there: 10 seconds unless asked, 60 at most. The page itself says when the text or the element comes (`comes` in the page library, a `MutationObserver`) |
 | `browser_text` | `text [scope] [--amount n]` | The page's readable text, cut at `amount` characters with a note |
 | `browser_console` | `console` | Up to 50 console lines and page errors since the last call, and how many older ones were left out |
 | `browser_network` | `network [url] [--failed] [--all]` | The page's requests since the last call, up to 50: method, status, type, URL and time, and why one failed. `failed` keeps those that failed, `url` those whose URL contains the words, `all` every request kept (500 at most), not only new ones. A request still under way is shown each time until it is done |
@@ -358,7 +358,7 @@ WebKit does not write its own console lines (a request that failed, a refusal of
 
 ### Clicks and keys
 
-The page gets real events, not JavaScript's `click()`. A click scrolls the element to the middle of the view, takes the middle of its first visible box, lets the agent's pointer glide there and sends mouse-moved, mouse-down and mouse-up events (`NSEvent`) to the web view. Keys are key events with their key codes and modifiers, and a combination with ⌘ goes through the key equivalents first, as one from the keyboard does. A character that no key event carries is inserted as text. The page sees events with `isTrusted` set, in the order a hand makes them, so frameworks that ignore synthetic events respond as they would to you.
+The page gets real events, not JavaScript's `click()`. A click scrolls the element to the middle of the view, takes the middle of its first visible box, lets the agent's pointer glide there and sends mouse-moved, mouse-down and mouse-up events (`NSEvent`) to the web view. The pointer shows the press while the button is down, and the button comes up once the page has seen it go down. Keys are key events with their key codes and modifiers, and a combination with ⌘ goes through the key equivalents first, as one from the keyboard does. A character that no key event carries is inserted as text. The page sees events with `isTrusted` set, in the order a hand makes them, so frameworks that ignore synthetic events respond as they would to you.
 
 `fill` clicks the field, selects all with ⌘A and types the new text. A field that keys cannot fill, such as date, time, colour and range, gets its value through the element's own setter, followed by `input` and `change` events, so that React, Vue and Svelte notice.
 

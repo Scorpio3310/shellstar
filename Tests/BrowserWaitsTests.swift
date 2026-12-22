@@ -8,6 +8,8 @@ extension Tests {
     static func browserWaits(_ temp: URL) async throws {
         try await waitsInView(temp)
         try await waitsForSteps(temp)
+        try await waitsForWords(temp)
+        try await waitsForHands(temp)
     }
 
     /// What a page has counted since it was last asked: whether it is in view, its frames, and what its transition did.
@@ -192,5 +194,97 @@ extension Tests {
             return [typeof id, ...got, window.fromText, x.status, (await fetch(new Request('/quick'))).status].join(' ');
             """, in: .page) as? String
         check(kept == "number 5 true text 200 200", "Timers and requests work for the page as they did: \(kept ?? "nil")")
+    }
+
+    /// `wait` and `wait_for` hear of a text or an element from the page itself, as it comes.
+    static func waitsForWords(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/words", title: "Words", """
+            <button onclick="setTimeout(flash, 700)">Go</button><p id="out"></p><p id="box" style="display:none"><a href="/after">Onward</a></p>
+            <script>
+            const out = document.getElementById('out'), box = document.getElementById('box');
+            // Shows for a moment only: whoever looks now and then misses it more often than not.
+            const flash = () => { out.textContent = 'Now or never'; setTimeout(() => { out.textContent = '' }, 90) };
+            </script>
+            """)
+        bench.server.put("/after", title: "After", "<p id='p'></p><script>setTimeout(() => { document.getElementById('p').textContent = 'Arrived' }, 400)</script>")
+        var opened = await bench.open("/words")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+        var seen = 0
+        for _ in 0 ..< 6 {
+            _ = try await tab.evaluate("setTimeout(flash, 400)", in: .page)
+            if await bench.send(.wait, BrowserArguments(text: "Now or never", timeout: 3)).ok { seen += 1 }
+        }
+        check(seen >= 5, "wait is told of a text by the page, also of one that shows for a moment: \(seen) of 6")
+        _ = try await tab.evaluate("setInterval(() => { out.dataset.time = Date.now() }, 5); setTimeout(() => { out.textContent = 'Beside the clock' }, 300)", in: .page)
+        var reply = await bench.send(.wait, BrowserArguments(text: "beside the CLOCK", timeout: 10))
+        check(reply.ok && reply.text.contains("The page shows the text"), "A page that changes all the time is waited on too: \(reply.text)")
+        reply = await bench.send(.wait, BrowserArguments(text: "Never at all", timeout: 0.6))
+        check(!reply.ok && reply.error == .timeout && reply.text.contains("does not show the text"), "A text that never comes runs out of time: \(reply.text)")
+
+        // An element that is there and not shown yet.
+        _ = try await tab.evaluate("box.style.display = 'block'", in: .page)
+        opened = await bench.send(.snapshot).text
+        let onward = AnswersBench.ref(opened, #"link "Onward""#)
+        _ = try await tab.evaluate("box.style.display = 'none'; setTimeout(() => { box.style.display = 'block' }, 300)", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(ref: onward, timeout: 10))
+        check(reply.ok && reply.text.contains("The page shows \(onward)"), "wait hears of an element that shows: \(reply.text)")
+        _ = try await tab.evaluate("setTimeout(() => box.remove(), 200); box.style.display = 'none'", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(ref: onward, timeout: 10))
+        check(reply.error == .staleRef, "One that goes for good ends the wait: \(reply.text)")
+
+        // Another page comes in between, and its text and address are waited for as well.
+        _ = try await tab.evaluate("setTimeout(() => { location.href = '/after' }, 200)", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(url: "/after", text: "Arrived", timeout: 10))
+        check(reply.ok && reply.text.contains("Arrived"), "A wait goes on over to the next page: \(reply.text)")
+        opened = await bench.open("/words")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, #"button "Go""#), waitFor: "Now or never"))
+        check(reply.ok && reply.text.contains("The page shows the text \"Now or never\" (after"), "wait_for hears of it the same way: \(reply.text)")
+    }
+
+    /// The click's events, with the press shown beside them, and a scroll where nothing can scroll.
+    static func waitsForHands(_ temp: URL) async throws {
+        let server = try EngineServer()
+        defer { server.stop() }
+        server.put("/hands", title: "Hands", """
+            <button id="go" style="margin:60px">Go</button><div id="log"></div>
+            <script>
+            window.log = []; window.wheels = 0;
+            for (const kind of ['mousemove', 'mousedown', 'mouseup', 'click']) addEventListener(kind, (event) => log.push(kind + (event.isTrusted ? '' : '?')), true);
+            // What a press begins is there before the button comes up, as a menu that opens on it needs.
+            addEventListener('mousedown', () => Promise.resolve().then(() => log.push('pressed')));
+            addEventListener('wheel', () => wheels++);
+            </script>
+            """)
+        let tab = BrowserTab(chat: UUID(), project: temp.path, store: .nonPersistent())
+        defer { tab.close() }
+        let pointer = EnginePointer()
+        tab.pointer = pointer
+        try await tab.open(server.url("/hands"))
+        for round in 1 ... 3 {
+            pointer.events = []
+            _ = try await tab.evaluate("log.length = 0", in: .page)
+            await tab.click(at: try await enginePoint(tab, "#go"))
+            let log = await engineValue(tab, "log.join(' ')")
+            check(log.hasSuffix("mousedown pressed mouseup click") && !log.contains("?"),
+                  "Click \(round) comes to the page in a hand's order, each part once the page has the one before: \(log)")
+            check(pointer.events.count == 3 && pointer.events[0].hasPrefix("glide") && pointer.events[1...] == ["press", "rest"],
+                  "The pointer glides there and shows the press: \(pointer.events)")
+        }
+        // The page fits: the wheel goes to it all the same, as a map would want, and nobody waits for it to move.
+        func room() async -> Bool? {
+            (try? await tab.evaluate(BrowserTab.roomScript, arguments: ["x": 200, "y": 300, "dx": 0, "dy": 300], in: BrowserTab.engineWorld)) as? Bool
+        }
+        let none = await room()
+        check(none == false, "Nothing there has room to scroll")
+        await tab.scroll(by: CGVector(dx: 0, dy: 300))
+        check(await waitsFor(tab, "wheels > 0", "true"), "A page with nothing to scroll still gets the wheel")
+        check(await engineValue(tab, "scrollY") == "0", "And does not move")
+        _ = try await tab.evaluate("document.getElementById('log').innerHTML = '<div style=\"height:400px;overflow:auto\"><p style=\"height:2000px\">Long</p></div>'", in: .page)
+        let some = await room()
+        check(some == true, "A box under the point has")
+        await tab.scroll(by: CGVector(dx: 0, dy: 300), at: CGPoint(x: 200, y: 300))
+        check(await waitsFor(tab, "document.querySelector('#log > div').scrollTop > 0", "true"), "And is scrolled")
     }
 }

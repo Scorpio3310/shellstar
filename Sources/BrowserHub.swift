@@ -1384,12 +1384,21 @@ struct BrowserDoing: Sendable, Equatable {
         while true {
             try Task.checkCancellation()
             guard isOpen(tab) else { throw Stop(.failed, "The chat's browser closed while waiting.") }
+            // The page itself says when the text or the element comes. It is asked again every so often: another page may
+            // have taken its place, and the person or the client may have called the wait off.
+            let turn = max(.zero, min(Self.waitTurn, deadline - clock.now))
             var met = true
-            if let text { met = (try? await page.contains(text)) ?? false }
-            if met, let ref {
-                do { met = try await page.target(ref).visible } catch BrowserError.staleRef { throw BrowserError.staleRef(ref) } catch { met = false }
+            if text != nil || ref != nil {
+                do { met = try await page.comes(text: text, ref: ref, within: turn) } catch BrowserError.staleRef { throw BrowserError.staleRef(ref ?? "") } catch {
+                    // No answer while one page goes and the next comes.
+                    met = false
+                    try await Task.sleep(for: min(.milliseconds(50), turn))
+                }
             }
-            if met, let part { met = Self.matches(page.url, part) }
+            if met, let part, !Self.matches(page.url, part) {
+                met = false
+                try await Task.sleep(for: min(.milliseconds(50), turn))
+            }
             if met { break }
             let now = clock.now
             guard now < deadline else {
@@ -1399,7 +1408,6 @@ struct BrowserDoing: Sendable, Equatable {
                 }
                 throw Stop(.timeout, waited + " Take a snapshot to see what it shows, or wait longer with a timeout of up to 60 seconds.")
             }
-            try await Task.sleep(for: min(.milliseconds(200), deadline - now))
         }
         let took = (clock.now - begun) / .milliseconds(100)
         let done = "The page shows \(what) (after \(Self.number((took).rounded() / 10)) s)."
@@ -1573,6 +1581,8 @@ struct BrowserDoing: Sendable, Equatable {
     /// How long a command waits for what it set off: a click or a key may load something, typing seldom does.
     static let long: Duration = .seconds(3)
     static let short: Duration = .milliseconds(1500)
+    /// How long a page is left to say that something has come, before it is asked again.
+    static let waitTurn: Duration = .milliseconds(250)
 
     func mark(_ tab: Record) -> Mark {
         Mark(generation: tab.page.generation, url: tab.page.url, title: tab.page.title, time: Date(), serial: serial)
@@ -1694,10 +1704,13 @@ struct BrowserDoing: Sendable, Equatable {
     private func expect(_ text: String, _ page: any Page) async -> (came: Bool, took: Double) {
         let clock = ContinuousClock(), begun = clock.now, deadline = begun + expecting
         while !Task.isCancelled {
-            if (try? await page.contains(text)) == true { return (true, (clock.now - begun) / .seconds(1)) }
-            let now = clock.now
-            guard now < deadline else { break }
-            try? await Task.sleep(for: min(.milliseconds(200), deadline - now))
+            let turn = max(.zero, min(Self.waitTurn, deadline - clock.now))
+            do {
+                if try await page.comes(text: text, ref: nil, within: turn) { return (true, (clock.now - begun) / .seconds(1)) }
+            } catch {
+                try? await Task.sleep(for: min(.milliseconds(50), turn))
+            }
+            guard clock.now < deadline else { break }
         }
         return (false, (clock.now - begun) / .seconds(1))
     }
@@ -2108,6 +2121,8 @@ extension BrowserHub {
         func select(_ ref: String, value: String) async throws -> String
         func text(scope: String?, limit: Int) async throws -> String
         func contains(_ text: String) async throws -> Bool
+        /// Whether the page shows a text, an element or both, as soon as it does or after `limit` without.
+        func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool
         func focused() async throws -> PageElement?
         func notices() async throws -> PageNotices
         func wide() async throws -> PageWidth
@@ -2170,15 +2185,25 @@ extension BrowserHub {
         }
         func text(scope: String?, limit: Int) async throws -> String { try await PageScripts.text(tab, scope: scope, limit: limit) }
         func contains(_ text: String) async throws -> Bool { try await PageScripts.contains(tab, text: text) }
+        func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+            try await tab.whileHere { [tab] in try await PageScripts.comes(tab, text: text, ref: ref, within: limit) }
+        }
         func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
         func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
     }
 }
 
-/// What a page need not say: the checks' stand-ins have no work of their own.
+/// What a page need not say: the checks' stand-ins have no work of their own, and are asked again after a while.
 extension BrowserHub.Page {
     var restless: Bool { false }
+    func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+        var met = true
+        if let text { met = try await contains(text) }
+        if met, let ref { met = try await target(ref).visible }
+        if !met { try await Task.sleep(for: limit) }
+        return met
+    }
 }
 
 // MARK: - What the hub keeps and says

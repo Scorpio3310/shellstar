@@ -205,19 +205,13 @@ extension PickerState {
         chat.conversation?.begin()
     }
 
-    /// The command and the variables that hold a program the app runs for a chat, such as its project's check, as the chat's
-    /// own are held. Nil when the chat is not kept; throws when it is and no fence can be made: then nothing may run.
-    func fenceForProgram(of chat: OpenChat) throws -> (command: [String], environment: [String: String])? {
-        guard keeping(chat).on() else { return nil }
-        let git = Fence.gitFencing(for: chat.folder)
-        let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path, short: Fence.shortRoot.path,
+    /// The command and the variables that keep a program the app runs, such as a project's check, to its folder as a chat there
+    /// is. `also`: the other folders it may write in. Throws when no fence can be made: then nothing may run.
+    static func fenceForProgram(in folder: String, also: [String], offline: Bool) throws -> (command: [String], environment: [String: String]) {
+        let git = Fence.gitFencing(for: folder)
+        let start = try Fence.start(FencePlan(project: folder, extra: also, cache: Fence.cacheFolder(for: folder, harness: "").path, short: Fence.shortRoot.path,
                                               tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree,
-                                              shut: LocalServices.shut(tool: "", home: Fence.home),
-                                              offline: network.switches(of: chat.id).enclosed || Fence.harnesses[chat.tool]?.offline == true))
+                                              shut: LocalServices.shut(tool: "", home: Fence.home), offline: offline))
         return ([Fence.sandbox, "-p", start.profile], start.environment)
-    }
-    /// The same for a chat's check (Check After Each Turn). Nil when the chat is not kept.
-    func checkFence(of chat: OpenChat) -> CheckFence? {
-        do { return try fenceForProgram(of: chat).map { .inside($0.command, environment: $0.environment) } } catch { return .unproved(error.localizedDescription) }
     }
 }

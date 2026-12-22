@@ -239,7 +239,7 @@ struct CheckTried: View {
             } else {
                 Label { Text(words).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: symbol).foregroundStyle(tint) }
                     .help(run.detail ?? "")
-                if run.failed, !run.output.isEmpty {
+                if run.failed || run.blocked != nil, !run.output.isEmpty {
                     ChatOutputView(output: run.output, tail: true, command: run.check.command).frame(maxHeight: 160)
                 }
             }

@@ -62,15 +62,16 @@ enum BenchProcess {
 
     /// Starts a program with standard input from /dev/null and its output to the descriptors given, which stay
     /// the caller's to close, and `channel`, when given, as `channelDescriptor`. Nothing else of the app's is
-    /// inherited, and every signal is as a new program has it.
+    /// inherited, and every signal is as a new program has it. `ready` is told of it before it runs its first line.
     static func spawn(_ command: [String], environment: [String: String], directory: String,
-                      output: Int32, errors: Int32, channel: Int32? = nil) throws -> Started {
+                      output: Int32, errors: Int32, channel: Int32? = nil, ready: ((Started) -> Void)? = nil) throws -> Started {
         guard let program = command.first, program.hasPrefix("/") else { throw Fault.spawn(command.first ?? "", ENOENT) }
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT
-                                                     | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+                                                     | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+                                                     | (ready == nil ? 0 : POSIX_SPAWN_START_SUSPENDED)))
         var none = sigset_t(), all = sigset_t()
         sigemptyset(&none)
         sigfillset(&all)
@@ -106,7 +107,12 @@ enum BenchProcess {
         running.withLock { _ = $0.insert(pid) }
         // Kept open until what carries the mark has ended: while it is, no other file has its inode.
         self.marks.withLock { $0[mark] = file }
-        return Started(pid: pid, entry: ProcessTree.entry(pid), mark: mark)
+        let started = Started(pid: pid, entry: ProcessTree.entry(pid), mark: mark)
+        if let ready {
+            ready(started)
+            kill(pid, SIGCONT)
+        }
+        return started
     }
 
     /// The sessions the benchmark has started and not yet seen end.

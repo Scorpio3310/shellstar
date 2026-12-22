@@ -13,6 +13,8 @@ struct NetOrigin: Sendable, Equatable {
     /// It runs below the harness's gateway, which runs the tools of all its chats, and that gateway has this chat's proxy in
     /// its own environment: it hands it on to every chat's commands, so this one may be another chat's.
     var shared = false
+    /// It is no program of the harness's, but one that the app runs for the chat (`ChatNetwork.admit`).
+    var guest: UUID? = nil
 }
 
 /// Finds the program behind a connection among a chat's processes, and names the programs above it.
@@ -32,7 +34,9 @@ enum NetChain {
 
     /// The chat's process whose TCP socket goes from `port` to the proxy, or one that carries the chat's mark in the
     /// environment it was started with. Nil for any other program, or one that has gone.
-    static func client(port: Int, proxyPort: Int, leader: ProcessEntry, mark: String, tool: String) -> NetOrigin? {
+    /// `guests`: what the app itself runs for the chat, in the chat's sandbox. Of each only its tree counts, and only while its
+    /// first program lives.
+    static func client(port: Int, proxyPort: Int, leader: ProcessEntry, guests: [ChatNetwork.Guest] = [], mark: String, tool: String) -> NetOrigin? {
         let table = ProcessTree.table()
         guard !table.contains(where: { $0.pid == leader.pid && $0.started != leader.started }) else { return nil }
         let members = ProcessTree.members(of: leader.pid, in: table)
@@ -41,6 +45,14 @@ enum NetChain {
         }
         if let owner = members.first(where: { owns($0.pid) }) {
             return origin(owner.pid, leader: leader.pid, table: table, tool: tool)
+        }
+        for guest in guests where table.contains(where: { $0.pid == guest.entry.pid && $0.started == guest.entry.started }) {
+            guard let owner = ProcessTree.members(of: guest.entry.pid, in: table).first(where: { owns($0.pid) }) else { continue }
+            var found = origin(owner.pid, leader: guest.entry.pid, table: table, tool: tool, harness: true)
+            // Its first program is the command itself where the shell became it, and has no name of its own in the tree.
+            found.command = guest.name
+            found.guest = guest.id
+            return found
         }
         // A process that left the chat's tree, such as a server that went to the background, still has the chat's
         // variables. Only the chat's own proxy is in them. But a program can start another with any variables it likes,

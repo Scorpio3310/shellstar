@@ -33,6 +33,8 @@ struct NetQuestion: View {
     let allow: (_ scope: Scope, _ shares: Bool) -> Void
     let close: () -> Void
     @State var moment = Moment.asks
+    /// The choice that Return takes. Tab and the arrows change it.
+    @State private var pick: Scope?
     /// Since when this moment is there.
     @State private var since = ContinuousClock.now
 
@@ -43,11 +45,10 @@ struct NetQuestion: View {
             switch moment {
             case .asks:
                 VStack(spacing: 6) {
-                    if !projectOnly {
-                        Button { press { moment = .tries(.chat) } } label: { Text("Allow for This Chat").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                    }
-                    if let project {
-                        Button { press { moment = .tries(.always) } } label: { Text("Always in \(project)").lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity) }
+                    ForEach(scopes, id: \.self) { scope in
+                        let button = Button { moment = .tries(scope) } label: { Text(title(scope)).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity) }
+                        // The one that Return presses.
+                        if scope == picked { button.buttonStyle(.borderedProminent) } else { button }
                     }
                 }
             case .tries:
@@ -58,14 +59,14 @@ struct NetQuestion: View {
                 .frame(minHeight: 24)
             case .shares(let scope):
                 HStack(spacing: 6) {
-                    wide("Cancel", close).keyboardShortcut(.cancelAction)
+                    wide("Cancel", close)
                     wide("Allow Anyway") { done(scope, shares: true) }
                 }
             case .fails(let scope, _):
                 VStack(spacing: 6) {
-                    wide("Try Again") { moment = .tries(scope) }.keyboardShortcut(.defaultAction)
+                    wide("Try Again") { moment = .tries(scope) }
                     HStack(spacing: 6) {
-                        wide("Cancel", close).keyboardShortcut(.cancelAction)
+                        wide("Cancel", close)
                         wide("Allow Anyway") { done(scope, shares: true) }
                     }
                 }
@@ -73,7 +74,7 @@ struct NetQuestion: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(14).frame(width: 268, alignment: .leading)
-        .background(TakesKeys { enter() })
+        .background(QuestionKeys(key: key))
         // Ends with the view: closing the question leaves nothing behind.
         .task(id: moment) {
             guard case .tries(let scope) = moment else { return }
@@ -94,23 +95,27 @@ struct NetQuestion: View {
             }
         }
     }
-    /// Return, where macOS doesn't take it to the default button by itself.
-    private func enter() {
-        switch moment {
-        case .asks: press { moment = .tries(projectOnly ? .always : .chat) }
-        case .fails(let scope, _): press { moment = .tries(scope) }
-        case .tries, .shares: break
+    private var scopes: [Scope] { (projectOnly ? [] : [.chat]) + (project == nil ? [] : [.always]) }
+    private var picked: Scope? { pick ?? scopes.first }
+    private func title(_ scope: Scope) -> String { scope == .chat ? "Allow for This Chat" : "Always in \(project ?? "")" }
+    /// A key that came while the question is up and nothing was typed since. True: it was for the question.
+    private func key(_ event: NSEvent) -> Bool {
+        guard Self.meant(event, after: .now - since) else { return event.isARepeat }
+        switch (moment, QuestionKeys.Key(event)) {
+        case (_, nil): return false
+        case (.asks, .enter): if let picked { moment = .tries(picked) }
+        case (.asks, .next): pick = scopes.first { $0 != picked } ?? picked
+        case (.fails(let scope, _), .enter): moment = .tries(scope)
+        // Nothing here is chosen for the person, and it isn't the composer's either.
+        case (.tries, _), (.shares, _), (.fails, .next): break
         }
+        return true
     }
+    /// Whether a key is one for this question. One that was on its way to the message being written as the question opened stays
+    /// that one's, and one that is still held down from there answers nothing.
+    static func meant(_ event: NSEvent, after time: Duration) -> Bool { time >= .milliseconds(800) && !event.isARepeat }
     private func wide(_ title: String, _ act: @escaping () -> Void) -> some View {
-        Button { press(act) } label: { Text(title).frame(maxWidth: .infinity) }
-    }
-    private func press(_ act: () -> Void) { if Self.meant(NSApp.currentEvent, after: .now - since) { act() } }
-    /// Whether a press is one for this question. The keys come to it as it opens, and one that was on its way to the message being
-    /// written, or is still held down from there, answers nothing. A click is always meant.
-    static func meant(_ event: NSEvent?, after time: Duration) -> Bool {
-        guard let event, event.type == .keyDown || event.type == .keyUp else { return true }
-        return time >= .milliseconds(800) && !(event.type == .keyDown && event.isARepeat)
+        Button(action: act) { Text(title).frame(maxWidth: .infinity) }
     }
     private func done(_ scope: Scope, shares: Bool) {
         allow(scope, shares)
@@ -136,37 +141,49 @@ extension NetworkWords {
     }
 }
 
-/// Gives the keys to the popover it stands in. One without a text field leaves them with the window behind it, so that Return
-/// would go to the message being written there.
-private struct TakesKeys: NSViewRepresentable {
-    let enter: () -> Void
-    func makeNSView(context: Context) -> Taker { Taker() }
-    func updateNSView(_ view: Taker, context: Context) { view.enter = enter }
-    final class Taker: NSView {
-        var enter: () -> Void = {}
-        // Without a view that takes keys a popover has none to give them to.
-        override var acceptsFirstResponder: Bool { true }
-        override func keyDown(with event: NSEvent) {
-            if [36, 76].contains(event.keyCode), event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) { enter() } else { super.keyDown(with: event) }
-        }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard window != nil else { return }
-            // Once it is up, which takes macOS a moment. One that can't be seen, as in the checks, takes none, and neither does one
-            // over a window that has lost the keys meanwhile.
-            Task { [weak self] in
-                for _ in 0 ..< 40 {
-                    guard let window = self?.window else { return }
-                    if window.isVisible, let under = window.parent {
-                        if under.isKeyWindow {
-                            window.makeFirstResponder(self)
-                            window.makeKey()
-                        }
-                        return
-                    }
-                    try? await Task.sleep(for: .milliseconds(25))
-                }
+/// The keys that answer a question in a popover. macOS leaves them with the window behind it, where the composer has them, so the
+/// app hands them on before that one gets them, as it does with Escape (`PopoverEscape`). Once something else is typed the keys
+/// are the composer's again: the Return after it sends what was written there, and allows nothing.
+struct QuestionKeys: NSViewRepresentable {
+    enum Key {
+        case enter, next
+        init?(_ event: NSEvent) {
+            switch event.keyCode {
+            case 36, 76: self = .enter
+            case 48, 125, 126: self = .next
+            default: return nil
             }
         }
+    }
+    let key: (NSEvent) -> Bool
+    func makeNSView(context: Context) -> Watcher { Watcher(key) }
+    func updateNSView(_ view: Watcher, context: Context) { view.key = key }
+
+    final class Watcher: NSView {
+        var key: (NSEvent) -> Bool
+        var typed = false
+        init(_ key: @escaping (NSEvent) -> Bool) {
+            self.key = key
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            QuestionKeys.up.removeAll { $0.view == nil || $0.view === self }
+            if window != nil { QuestionKeys.up.append(Place(view: self)) }
+        }
+    }
+    private struct Place { weak var view: Watcher? }
+    private static var up: [Place] = []
+
+    /// Takes a key that came to a window with a question over it, or in it.
+    static func takes(_ event: NSEvent, in source: NSWindow?) -> Bool {
+        guard let asks = up.last(where: { place in
+            guard let window = place.view?.window else { return false }
+            let (seen, over) = PopoverEscape.look(window)
+            return seen && (source === window || over != nil && source === over)
+        })?.view, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        if Key(event) == nil || event.modifierFlags.contains(.shift) { asks.typed = true }
+        return !asks.typed && asks.key(event)
     }
 }

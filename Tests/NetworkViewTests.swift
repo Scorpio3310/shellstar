@@ -401,13 +401,41 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         check(now.rows.map(\.id) == before.map(\.id) && now.new > 500 && now.rows.map { $0.latest.first?.allowance } == before.map { $0.latest.first?.allowance } && still.kept?.line == "3 attempts were stopped.",
               "Hundreds of new sites neither move the row that is asked about nor change what it asks: \(now.new) wait")
 
-        // A key on its way to the composer.
-        func key(_ code: UInt16, repeats: Bool = false) -> NSEvent? {
-            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: repeats, keyCode: code)
+        // The keys of a question, which come to the window behind it.
+        func key(_ code: UInt16, _ letter: String = "\r", repeats: Bool = false, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: repeats, keyCode: code)!
         }
-        let click = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
-        check(!NetQuestion.meant(key(36), after: .milliseconds(100)) && !NetQuestion.meant(key(49), after: .milliseconds(700)) && NetQuestion.meant(key(36), after: .seconds(1)) && !NetQuestion.meant(key(36, repeats: true), after: .seconds(9))
-              && NetQuestion.meant(click, after: .zero) && NetQuestion.meant(nil, after: .zero), "A Return that was meant for the composer, or is held down from there, allows nothing; a click does")
+        let look = PopoverEscape.look, behind = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        behind.isReleasedWhenClosed = false
+        defer { PopoverEscape.look = look; behind.close() }
+        PopoverEscape.look = { ($0 === window, $0 === window ? behind : nil) }
+        /// A question with these keys, each with the time before it: what was let through, and whether each key was the question's.
+        func keys(_ keys: [(Duration, NSEvent)], in source: NSWindow? = nil) async throws -> (allowed: [String], taken: [Bool]) {
+            var allowed: [String] = [], taken: [Bool] = []
+            window.contentView = NSHostingView(rootView: NetQuestion(site: "a.example", whom: NetAllowance.both("a.example"), harness: "Claude Code", project: "coffee-store", tryOut: { _ in .fine },
+                                                                     allow: { allowed.append("\($0) \($1)") }, close: {}))
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            for (wait, event) in keys {
+                try await Task.sleep(for: wait)
+                taken.append(QuestionKeys.takes(event, in: source ?? behind))
+            }
+            try await settle(window)
+            return (allowed, taken)
+        }
+        let enter = key(36), moment = Duration.milliseconds(900), soon = Duration.milliseconds(50)
+        let early = try await keys([(soon, enter)])
+        check(early.allowed.isEmpty && early.taken == [false], "A Return that was meant for the composer as the question opened stays the composer's: \(early)")
+        let held = try await keys([(soon, key(36, repeats: true)), (moment, key(36, repeats: true))])
+        check(held.allowed.isEmpty && held.taken == [true, true], "One that is held down allows nothing and sends nothing: \(held)")
+        let answer = try await keys([(moment, enter)]), other = try await keys([(moment, key(48, "\t")), (soon, enter)]), back = try await keys([(moment, key(125, "")), (soon, key(126, "")), (soon, enter)])
+        check(answer.allowed == ["chat false"] && answer.taken == [true] && other.allowed == ["always false"] && back.allowed == ["chat false"], "A moment later Return allows it for the chat, and after Tab or an arrow for the project: \(answer), \(other), \(back)")
+        let wrote = try await keys([(moment, key(7, "x")), (moment, enter)]), shortcut = try await keys([(moment, key(8, "c", .command)), (soon, enter)])
+        check(wrote.allowed.isEmpty && wrote.taken == [false, false] && shortcut.taken == [false, true], "Whoever goes on writing sends the message with Return, and allows nothing: \(wrote)")
+        let elsewhere = try await keys([(moment, enter)], in: NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true))
+        check(elsewhere.taken == [false] && elsewhere.allowed.isEmpty, "A key in another window isn't its own")
+        window.contentView = nil
+        check(!QuestionKeys.takes(enter, in: behind), "and with the question gone Return is everybody's again")
     }
 
     /// A chat that tried 500 sites: a card shows the first few and the rest as asked for, and stays quick with all of them.

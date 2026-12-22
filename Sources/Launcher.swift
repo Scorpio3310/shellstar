@@ -551,6 +551,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self, let main = self.window, let source = event.window else { return event }
             // Escape is the innermost popover's before it is a terminal's, a field's or the window's.
             if PopoverEscape.takes(event, in: source) { return nil }
+            // And Return is a question's that stands over the window, unless one went on writing.
+            if QuestionKeys.takes(event, in: source) { return nil }
             if source === main, main.attachedSheet == nil,
                self.state.terminals.intercept(event, responder: main.firstResponder) { return nil }
             // What is written goes to the field on show, not to the list beside it.

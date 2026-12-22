@@ -571,7 +571,9 @@ extension Tests {
     /// "You changed this after the chat": the copies that Undo keeps of a turn say it.
     @MainActor private static func gitAfterUndo(_ temp: URL) async throws {
         let lab = try GitLab(temp, "after undo"), shop = lab.repository("shop"), keeper = UndoKeeper(lab.root.appendingPathComponent("Undo"), limits: UndoLimits(), tools: UndoFuzz.tools(lab.root))
-        let state = PickerState(store: Store(lab.root.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
+        let store = Store(lab.root.appendingPathComponent("settings"))
+        try store.record(shop, time: 1_700_000_000, limit: 10)
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
                                 engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }) })
         state.git = GitDesk(work: lab.work)
         let fake = FakeChatEngine(), conversation = ChatSessionController(harness: "claude", folder: shop, model: large, session: nil, copies: keeper) { _ in fake }
@@ -622,6 +624,19 @@ extension Tests {
         let lines = conversation.turns.flatMap(\.items).filter { if case .notice(let note) = $0.content { note.git != nil } else { false } }
         check(lines.count == 2 && lines.last?.id == conversation.gitLine, "Only the last line has a next step: \(lines.map(\.id)) \(conversation.gitLine ?? "")")
         check(Set(third.own.map(\.shown)) == ["a.txt", "b.txt"] && third.others.map(\.shown).contains("new.txt"), "What was undone is not: \(third.own.map(\.shown))")
+
+        // The project's folder is moved away, and the person comes back to the app.
+        let card = ChatChangesCard(state: state, conversation: conversation, turn: conversation.turns[0].id, files: conversation.standing, busy: false)
+        state.reload()
+        await lab.until { !state.projects.isEmpty }
+        check(card.reviews, "A turn's card has Review")
+        try fm.moveItem(atPath: shop, toPath: shop + "-away")
+        // A look that is under way still sees the folder as it was, so it is asked for again.
+        await lab.until { state.reload(); return !state.available(shop) }
+        check(!card.reviews && !card.files.isEmpty, "Not in a folder that is gone, where nothing can be taken back")
+        try fm.moveItem(atPath: shop + "-away", toPath: shop)
+        await lab.until { state.reload(); return state.available(shop) }
+        check(card.reviews, "And again with the folder back")
         await conversation.end()
         state.terminals.endAll()
     }

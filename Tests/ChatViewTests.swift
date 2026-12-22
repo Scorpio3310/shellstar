@@ -289,6 +289,9 @@ extension Tests {
               && ChatApprovalWords.allowing(both, harness: "codex") == [.session, .once] && ChatApprovalWords.more(both, harness: "codex") == [.always]
               && ChatApprovalWords.allowing(ChatApproval(tool: nil, kind: .edit, summary: "Edit a", options: [.once, .deny]), harness: "claude") == [.once],
               "Claude Code's card offers the rule it would keep and Allow Once, Codex's this chat and Allow Once, and the other goes in the menu")
+        let others = ["codex", "opencode", "hermes", "pi", "vibe", "copilot", "qwen", "omp", "goose"]
+        check(others.allSatisfy { ChatApprovalWords.allowing(both, harness: $0) == [.session, .once] && ChatApprovalWords.more(both, harness: $0) == [.always] },
+              "Of two answers that are remembered, the wider one never stands out")
         let edit = ChatApproval(tool: nil, kind: .edit, summary: "Edit a", options: [.once, .session, .deny])
         let session = ChatApproval(tool: nil, kind: .execute, summary: "Run ls", options: [.once, .session, .deny])
         check(ChatApprovalWords.allowing(edit, harness: "claude") == [.session, .once] && ChatApprovalWords.more(edit, harness: "claude").isEmpty

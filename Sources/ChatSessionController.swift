@@ -99,6 +99,10 @@ final class ChatSessionController {
     /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the next
     /// reply begins, or the turn after it has ended.
     private(set) var notice: String?
+    /// Why the chat did not do what the person last asked of it, for the line under the chat. It goes with its reason: once
+    /// the chat does what is asked next, its harness starts, as when the folder is trusted, or the turn it was in the way
+    /// of is over.
+    private(set) var refusal: String?
     @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = ""
@@ -494,6 +498,16 @@ final class ChatSessionController {
         transcript.apply(.title(title))
         if let named = transcript.title { heard(.title(named)) }
     }
+    /// Does what the person asks of the chat, and says under it why where it does not. Returns whether it did.
+    @discardableResult func asked(_ work: () async throws -> Void) async -> Bool {
+        do { try await work() } catch {
+            refuse(chatWords(error))
+            return false
+        }
+        refusal = nil
+        return true
+    }
+    func refuse(_ words: String) { refusal = words }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
     /// The shell that starts the harness takes its time over the person's startup files (`slow`), or is done with them:
@@ -543,6 +557,7 @@ final class ChatSessionController {
             return
         }
         folderTrust = nil
+        refusal = nil
         runs += 1
         opening = false
         // A message the last run had has the conversation written down.
@@ -920,6 +935,7 @@ final class ChatSessionController {
         case .turnEnded(let stop, let usage):
             if let usage { report(usage, request: false) }
             if !replaying, notice != nil { notice = nil }
+            if !replaying, refusal != nil { refusal = nil }
             if !replaying { turnOver(stop) }
         case .ended:
             over(run)
@@ -946,6 +962,7 @@ final class ChatSessionController {
             thought = [:]
             thinkingSince = [:]
             notice = nil
+            refusal = nil
             if harness == "claude" { recorded = false }
             if let id, KeptChat.named(id), id != session {
                 session = id

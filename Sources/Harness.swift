@@ -41,8 +41,8 @@ struct Harness: Identifiable, Equatable, Sendable {
     var compact = ""
     /// What stands before the first message of a new conversation, for a program that takes one as it starts and stays
     /// open: "--", or an option that ends in "=", which has the message in the same word. Either keeps a message that
-    /// begins with a dash from being read as an option. Empty when it takes none. Each was tried with
-    /// Tests/FirstMessage/first.sh.
+    /// begins with a dash from being read as an option. Empty when it takes none, and for OpenClaw, whose
+    /// page has no field: the --message of its help was not seen to work. Each was tried with Tests/FirstMessage/first.sh.
     var first = ""
     /// Whether `omlx-cli launch` sets it up. One that oMLX has no integration for is started with the app's own
     /// recipe on oMLX too, through the app's helper, as on every other engine (see `EngineRun`).
@@ -67,7 +67,7 @@ struct Harness: Identifiable, Equatable, Sendable {
                 install: "curl -fsSL https://opencode.ai/install | bash", update: ["opencode", "upgrade"], package: "opencode-ai",
                 compact: "/compact", first: "--prompt="),
         Harness(id: "openclaw", name: "OpenClaw", install: "npm install -g openclaw",
-                update: ["openclaw", "update"], package: "openclaw", first: "--message="),
+                update: ["openclaw", "update"], package: "openclaw"),
         // Its --resume takes a session's id or title and shows no list, and changes into the folder the session was
         // recorded in. The list is `hermes sessions`, another command than the `hermes chat` that oMLX starts. Its
         // --continue takes the newest session of the folder's git repository, which may be another folder's.

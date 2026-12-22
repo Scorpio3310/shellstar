@@ -175,7 +175,7 @@ extension Tests {
         }
         let housekeeping: [(harness: String, program: String, op: String, paths: [String])] = [
             ("claude", "claude.exe", "file-write-create", ["Library/Caches/claude-cli-nodejs", "Library/Caches/claude-cli-nodejs/-Users-a-Sites-shop/mcp-logs-shellstar", ".claude.json.lock", ".claude.json.tmp.89008.cf6ebebba83f"]),
-            ("claude", "2.1.353", "file-write-create", ["Library/Caches/claude-cli-nodejs"]),
+            ("claude", "2.1.353", "file-write-create", ["Library/Caches/claude-cli-nodejs"]), ("claude", "claude.exe", "file-read-data", [""]),
             ("copilot", "copilot", "file-read-data", ["Library/Application Support/Microsoft/DeveloperTools/deviceid"]),
             ("opencode", "opencode.exe", "file-read-data", ["", ".opencode", ".claude", ".config"]),
             ("qwen", "node", "file-read-data", [".npm-global"]),
@@ -189,7 +189,7 @@ extension Tests {
         }
         check(told("opencode", "opencode.exe", "file-read-data", "/Users/a/.claude/settings.json") && told("opencode", "opencode.exe", "file-read-data", "/Users/a/Documents")
               && told("omp", "omp", "file-read-data", "/Users/a/Documents") && told("omp", "omp", "file-write-create", "/Users/a/Sites") && told("omp", "omp", "file-read-data", "/Users/a/Sites/other")
-              && told("claude", "claude.exe", "file-write-create", "/Users/a/Library/Caches/claude-cli") && told("claude", "claude.exe", "file-write-create", "/Users/a/.claude.json.lock.txt")
+              && told("claude", "claude.exe", "file-write-create", "/Users/a/Library/Caches/claude-cli") && told("claude", "claude.exe", "file-read-data", "/Users/a/Documents") && told("claude", "claude.exe", "file-write-create", "/Users/a/.claude.json.lock.txt")
               && told("qwen", "node", "file-read-data", "/Users/a/.npm-global/lib") && told("copilot", "copilot", "file-read-data", "/Users/a/Library/Application Support/Microsoft"),
               "Any other place is told of, whoever asked: beside these, above them and in them")
         check(told("codex", "codex", "file-write-create", "/Users/a/Library/Caches/claude-cli-nodejs"), "and each harness has only its own")

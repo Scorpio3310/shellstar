@@ -1141,8 +1141,9 @@ extension Fence {
             hide: ["projects/", "history.jsonl", "file-history/", "paste-cache/", "backups/", "debug/", "plans/", "tasks/", "sessions/",
                    "session-env/", "shell-snapshots/"].map { ".claude/" + $0 },
             write: [".claude/projects/{slug}/"], quiet: ["Applications/"],
-            // What its MCP servers log, and the lock and the new copy beside its settings, which stay as they are.
-            asks: ["Library/Caches/claude-cli-nodejs/", ".claude.json.lock", #"^\.claude\.json\.tmp\.[0-9a-f.]+"#], programs: ["claude", "claude.exe"]),
+            // What its MCP servers log, the lock and the new copy beside its settings, which stay as they are, and a look at
+            // the home folder some seconds after a turn.
+            asks: ["Library/Caches/claude-cli-nodejs/", "", ".claude.json.lock", #"^\.claude\.json\.tmp\.[0-9a-f.]+"#], programs: ["claude", "claude.exe"]),
         "codex": FenceHarness(
             read: [".codex/"], hide: ["history.jsonl", "memories/", "shell_snapshots/", "log/", "archived_sessions/"].map { ".codex/" + $0 },
             write: [".codex/sessions/", #"^\.codex/[a-z_]+_[0-9]+\.sqlite"# + journal, ".codex/installation_id", ".codex/thread-writer-locks/"],

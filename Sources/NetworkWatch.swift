@@ -65,7 +65,7 @@ enum NetworkWiring {
     final class Shared: Sendable {
         struct State {
             var blocked: Set<UUID> = []
-            var allowed: [UUID: Set<NetAllowance>] = [:]
+            var allowed: [UUID: [String: SitePass]] = [:]
             var rules: [UUID: NetRules] = [:]
             var history: NetworkHistory?
             /// The chats whose proxy runs, by their network.
@@ -128,7 +128,7 @@ enum NetworkWiring {
             }
             for network in live { network.cut() }
         }
-        hub.allowances?(hub.allowed)
+        hub.allowances?(hub.listed.mapValues(\.passes))
         hub.gates = { [shared] rules in
             let live = shared.state.withLock { state -> [ChatNetwork] in
                 state.rules = rules
@@ -161,7 +161,7 @@ enum NetworkWiring {
         return NetworkWiring.Setup(
             report: { shared.send($0) },
             blocked: { chat in shared.state.withLock { $0.blocked.contains(chat) } },
-            allowed: { chat, asked in shared.state.withLock { $0.allowed[chat]?.contains(asked) == true } },
+            allowed: { chat, asked in shared.state.withLock { $0.allowed[chat]?[asked.site]?.covers(asked) == true } },
             rules: { chat in shared.state.withLock { $0.rules[chat] ?? NetRules() } },
             held: { LocalNetworkAsk.holds($0, $1) },
             began: { [weak hub] network in

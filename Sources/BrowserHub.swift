@@ -122,6 +122,14 @@ struct BrowserDoing: Sendable, Equatable {
     }
     /// What holds the pages of those chats.
     @ObservationIgnored var fences: [UUID: BrowserWall] = [:]
+    /// The sites that the person let through beside Block Internet, for each chat. They rest while that is off. Set by the window.
+    var passes: [UUID: Set<String>] = [:] {
+        didSet {
+            for chat in Set(passes.keys).union(oldValue.keys) where passes[chat] != oldValue[chat] && offline.contains(chat) { reachChanged(chat) }
+        }
+    }
+    /// What holds the pages of the chats with such sites, while Block Internet is on (`wall(of:)`).
+    @ObservationIgnored var doors: [UUID: BrowserWall] = [:]
     /// The rules that hold those pages, the same for every chat.
     @ObservationIgnored lazy var wall = BrowserWall(folder: filesFolder?.appendingPathComponent("rules", isDirectory: true)
         ?? fm.temporaryDirectory.appendingPathComponent("shellstar-rules-\(getpid())", isDirectory: true))
@@ -629,7 +637,7 @@ struct BrowserDoing: Sendable, Equatable {
         let project = record.tab.project
         // Block Internet comes before the person's own choice as well: it was theirs too.
         if barred(record.chat, url) {
-            refuse(record, url, barring(record.chat))
+            refuse(record, url, barring(record.chat, url))
             return false
         }
         // The person drives: what they open is their choice.
@@ -693,7 +701,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// so that the person's time to answer does not count against the page's time to load.
     private func clear(_ url: URL, _ record: Record, _ say: Speech) async throws {
         let site = Self.site(url)
-        if barred(record.chat, url) { throw Stop(.blocked, refuse(record, url, barring(record.chat)).words(say, own: true), logged: true) }
+        if barred(record.chat, url) { throw Stop(.blocked, refuse(record, url, barring(record.chat, url)).words(say, own: true), logged: true) }
         if Self.web(url), record.visit == site { return }
         switch verdict(url, record.tab.project, in: record.chat) {
         case .allow: return
@@ -714,8 +722,10 @@ struct BrowserDoing: Sendable, Equatable {
         let chat = record.chat
         var refusal = Refusal(serial: serial, url: url, site: Self.web(url) ? Self.site(url) : Self.display(url), reason: reason,
                               project: record.tab.project, patience: patience, tab: record.name)
-        if reason == .site, case .site(let shut) = bar(chat, url) { refusal.shut = shut }
+        if reason == .site, case .site(let shut) = bar(chat, url) ?? blockedHere(chat, url) { refusal.shut = shut }
         (refusal.near, refusal.device) = (near.contains(chat), BrowserWall.device(url))
+        let allowed = hosts(chat)
+        (refusal.some, refusal.unsecured) = (!allowed.isEmpty, url.host(percentEncoded: false).map { allowed.contains($0.lowercased()) } == true)
         // A closed chat keeps nothing.
         guard reason != .closed else { return refusal }
         var list = refusals[chat] ?? []
@@ -1064,7 +1074,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         if !offline.contains(chat.id), let sites = shut[chat.id], !sites.isEmpty { lines.append(BrowserWall.agent(sites)) }
         if offline.contains(chat.id) {
-            lines.append(BrowserWall.agent(near: near.contains(chat.id)))
+            lines.append(offlineWords(chat.id))
         } else if anySite.contains(chat.id) {
             lines.append("The person allowed any site for this chat: sites beyond this Mac open without asking until the chat closes.")
         } else if policy.anySite {
@@ -2365,7 +2375,7 @@ struct BrowserDoing: Sendable, Equatable {
     private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech, sight: String? = nil) -> Error {
         switch error as? BrowserError {
         // Not the server's doing.
-        case .navigation(let words)? where words.contains("only the person can") || words.contains("over a secure connection here") || words == LocalNetworkAsk.words:
+        case .navigation(let words)? where words.contains("only the person can") || words.contains("over a secure connection here") || words.contains("with the tool that made it") || words == LocalNetworkAsk.words:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)).")
         case .navigation(let words)?:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)). If it is the project's dev server, check that it runs (start it in the terminal) and that the port is right.")
@@ -2673,6 +2683,8 @@ extension BrowserHub {
         var shut: String? = nil
         /// Whether Local Network was on beside Block Internet, and whether this is a device there.
         var near = false, device = false
+        /// Whether sites are let through beside it, and whether this is one of them, asked for without a secure connection or at another port.
+        var some = false, unsecured = false
 
         /// For the agent: `own` when it asked for the page itself, else the page went there on its own.
         func words(_ say: Speech, own: Bool) -> String {
@@ -2701,6 +2713,14 @@ extension BrowserHub {
                 if device, !near {
                     return own ? "\(site) is a device on the local network, and Local Network is off for this chat. It was not opened, and the person was not asked. Go on without it, or say in the chat that you need it: they can switch Local Network on, on the chat's Network page."
                                : "The page tried to open \(site), a device on the local network, and Local Network is off for this chat. It stayed where it was."
+                }
+                if unsecured {
+                    return own ? "\(site) is allowed for this chat beside Block Internet, but only over https:// and at port 443. It was not opened."
+                               : "The page tried to open \(site), which is allowed for this chat only over https:// and at port 443. It stayed where it was."
+                }
+                if some {
+                    return own ? "Block Internet is on for this chat, so its browser opens only this Mac (localhost, 127.0.0.1)\(near ? ", the local network" : "") and the sites the person allowed. \(site) was not opened, and the person was not asked. Go on without it, or say in the chat that you need it."
+                               : "The page tried to open \(site), and Block Internet is on for this chat. It stayed where it was."
                 }
                 let reach = BrowserWall.reason(near: near)
                 return own ? "\(reach.dropLast())\(near ? "" : " (localhost, 127.0.0.1)"). \(site) was not opened, and the person was not asked. Go on without it, or say in the chat that you need it."
@@ -2852,7 +2872,8 @@ extension BrowserHub {
             if height <= viewHeight + 1 { return "The whole page fits on the screen." }
             if y + viewHeight >= height - 2 { return "This is the bottom of the page." }
             if y <= 1 { return "This is the top of the page." }
-            return "Now about \(Int((y / (height - viewHeight) * 100).rounded()))% down the page."
+            let share = (y / (height - viewHeight) * 100).rounded()
+            return "Now about \(share.isFinite ? Int(min(max(share, 0), 100)) : 0)% down the page."
         }
     }
     /// How the replies name the tools: as MCP tools, or as the command line's words.
@@ -2920,7 +2941,7 @@ extension BrowserHub {
     /// A word alone, `settings`, as a page of the server on this Mac whose page is open. Nil for anything that has a dot,
     /// a port or a path, for this Mac's own names, and while the page is another site's.
     nonisolated static func path(_ text: String, on current: URL) -> URL? {
-        guard web(current), let host = current.host()?.lowercased(), host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".localhost"),
+        guard web(current), let host = current.host()?.lowercased(), BrowserTab.here(host),
               text.range(of: #"^[A-Za-z][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil, text.lowercased() != "localhost" else { return nil }
         return URL(string: "/" + text, relativeTo: current)?.absoluteURL
     }

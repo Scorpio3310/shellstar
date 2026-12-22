@@ -100,6 +100,9 @@ enum NetHello: Equatable {
     case more
     /// TLS, with the name in its hello. Nil when it has none.
     case tls(String?)
+    /// The same with a second hello in it that is encrypted (ECH). A provider that can open it goes by the name in there, which nobody
+    /// here sees. Browsers send one that says nothing, too, and nobody but the server can tell the two apart.
+    case hidden(String?)
     /// Plain HTTP, with the name it asks for.
     case http(String?)
     /// Something else, which names no site.
@@ -149,7 +152,7 @@ enum NetHello: Equatable {
         guard skip(34), skip(number(1)), skip(number(2)), skip(number(1)) else { return .broken }
         if at == hello.count { return .tls(nil) }
         guard let size = number(2), at + size == hello.count else { return .broken }
-        var name: String?
+        var name: String?, hidden = false
         while at < hello.count {
             guard let kind = number(2), let length = number(2), hello.count >= at + length else { return .broken }
             let end = at + length
@@ -158,9 +161,11 @@ enum NetHello: Equatable {
                       let said = site(hello[at ..< end]) else { return .broken }
                 name = said
             }
+            // Encrypted Client Hello, and the draft before it that hid the name alone.
+            if kind == 0xFE0D || kind == 0xFFCE { hidden = true }
             at = end
         }
-        return .tls(name)
+        return hidden ? .hidden(name) : .tls(name)
     }
 
     /// The first line says whether it is HTTP. A server passes over empty lines before it.
@@ -181,7 +186,7 @@ enum NetHello: Equatable {
             line_ = stop + 1
             if field.isEmpty { done = true; break }
             // A field that goes on in the next line, or has a space before its colon, is read in different ways.
-            guard let colon = field.firstIndex(of: 0x3A), let start = field.first, start != 0x20, start != 0x09, field[colon - 1] != 0x20, field[colon - 1] != 0x09 else { return .broken }
+            guard let colon = field.firstIndex(of: 0x3A), colon > field.startIndex, let start = field.first, start != 0x20, start != 0x09, field[colon - 1] != 0x20, field[colon - 1] != 0x09 else { return .broken }
             if String(decoding: field[..<colon], as: UTF8.self).lowercased() == "host" { names.insert(authority(String(decoding: field[(colon + 1)...], as: UTF8.self))) }
         }
         guard done else { return .more }

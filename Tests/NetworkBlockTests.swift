@@ -132,6 +132,8 @@ extension Tests {
             let left = await reached(all, in: both)
             check(left.isEmpty, "and with Block Internet beside it: \(left.prefix(8))")
         }
+        let mark = "Library/Keychains"
+        check(chat.contains(mark) && program.contains(mark) && !sites.contains(mark), "Only a chat with Block Internet can't write where the keychains are: with some sites blocked its harness can renew its sign-in")
         let others = await reached([80, 443, 3000, 5173, 5432, 8000, 8080], in: chat)
         check(others.count == 28, "Every other port of this Mac is open to it: \(others.count) of 28")
 
@@ -256,9 +258,9 @@ extension Tests {
                                cause: .command("docker"), outcome: .blocked, detail: why, service: .docker))
         }
         let rows = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code")
-        check(rows.count == 1 && rows.first?.who == .here && rows.first?.name == "Docker" && rows.first?.line == why + " · 2 times" && rows.first?.amount == "Stopped"
+        check(rows.count == 1 && rows.first?.part == .stopped && rows.first?.name == "Docker" && rows.first?.line == why + " · 2 times" && rows.first?.amount == nil
               && hub.summary(chat).blocked == 0 && hub.latest(chat).compactMap(hub.canBlock).isEmpty,
-              "The page lists it under This Mac with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line, $0.amount] })")
+              "The page lists it among what was stopped, with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line] })")
         // A chat kept to its folder has them shut too, by the same word, and only on this Mac: another computer's port 22 is git's.
         let fence = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: [22: .ssh], run: run.uuidString))
         check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote ip \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && fence.contains(run.uuidString + ".docker\") (remote unix-socket")
@@ -443,6 +445,9 @@ extension Tests {
               "A tool without a name that can be one tells nothing; one with neither address nor command tells only its name")
         check(!HookReport(tool: HookTool(phase: .pre, name: "Bash")).empty, "A report of a tool alone is sent")
         let wired = HookWiring.claude().flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let blockedToo = HookWiring.claude(blocked: true).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(wired?["skipWebFetchPreflight"] == nil && blockedToo?["skipWebFetchPreflight"] as? Bool == true && Set([false, true].flatMap { kept in [false, true].map { HookWiring.claudeName(kept: kept, blocked: $0) } }).count == 4,
+              "A blocked chat's WebFetch asks for the site alone, in settings of its own")
         let hooks = wired?["hooks"] as? [String: Any]
         let pre = ((hooks?["PreToolUse"] as? [[String: Any]])?.first)
         let command = ((pre?["hooks"] as? [[String: Any]])?.first)?["command"] as? String

@@ -1145,6 +1145,9 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // Parts of it alone, and the browser's wall.
+        // SHELLSTAR_TEST_ONLY=keychainrecord is the check of the app's record against another program's, which starts itself with a HOME of its own.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychainrecord" { try await keychainRecord(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "localnames" { try await localNames(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkwatch" { try await networkWatch(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkplaces" { try await networkPlaces(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkpage" { try await networkViews(temp); return }

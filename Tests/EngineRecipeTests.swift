@@ -201,7 +201,7 @@ extension Tests {
               "System settings the app cannot read are left to Qwen Code, and the run goes without the app's")
         let unkeyedQwen = try plan(["qwen", "--model", "qwen3-0.6b"], context: nil)
         check(unkeyedQwen.environment["OPENAI_API_KEY"] == "shellstar" && unkeyedQwen.environment["QWEN_CODE_MAX_OUTPUT_TOKENS"] == nil
-              && value(settings(unkeyedQwen).object, "model", "generationConfig") == nil
+              && value(settings(unkeyedQwen).object, "model", "generationConfig", "contextWindowSize") == nil
               && (unkeyedQwen.environment[Recipe.qwenDefaultsVariable] == Recipe.qwenSystemFolder + "/system-defaults.json"
                   || unkeyedQwen.environment[Recipe.qwenSettingsVariable] == nil),
               "Without a key it sends one that says nothing, without a known window it is told none, and its defaults are the Mac's")

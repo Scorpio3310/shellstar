@@ -226,7 +226,7 @@ enum AcpHarness {
 
     /// The same, without what the row's verb says already: Qwen Code's tool before a colon ("ReadFile: notes.txt",
     /// "WriteFile: Writing to notes.txt") and a command's purpose after it in brackets, as its input has it; Goose's
-    /// tool before a middle dot ("shell · ls").
+    /// tool before a middle dot ("shell · ls"). OpenCode asks for a file outside the project by its folder's name.
     static func title(_ text: String, harness: String, tool: String?, input: AcpJSON?) -> String? {
         guard var line = title(text) else { return nil }
         switch harness {
@@ -240,6 +240,8 @@ enum AcpHarness {
                line.hasSuffix(" (\(purpose))") {
                 line = String(line.dropLast(purpose.count + 3))
             }
+        case "opencode":
+            if let file = input?["filepath"]?.string, let folder = input?["parentDir"]?.string, line == folder { line = file }
         case "goose":
             if let tool, !tool.isEmpty, line.hasPrefix(tool + " · "), line.count > tool.count + 3 {
                 line = String(line.dropFirst(tool.count + 3))

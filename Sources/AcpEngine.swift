@@ -364,7 +364,9 @@ actor AcpEngine: ChatEngine {
         // What the agent asks from now on may be about this message.
         stopped = nil
         messages += 1
-        emit(.user(id: "\(tag)-\(messages)", message))
+        var shown = message
+        for index in shown.attachments.indices { shown.attachments[index].words = nil }
+        emit(.user(id: "\(tag)-\(messages)", shown))
         let id = nextID
         nextID += 1
         prompts[id] = turn
@@ -1448,23 +1450,29 @@ actor AcpEngine: ChatEngine {
     // MARK: Words
 
     /// The person's message as the prompt's content, from the parts every harness's input is made of (`ChatInputPart`):
-    /// the words, with a line for each element pointed at and the path of each picture the model can't see, its pictures
-    /// where the agent takes them, and its files as links, which every agent takes.
+    /// the words, with a line for each element pointed at, the path of each picture the model can't see and what is in its
+    /// files, and its pictures where the agent takes them. A file that is too long for that, or no text, is its path in the
+    /// words. None goes as a link: some agents put all that it leads to into the request, however long, and others drop it
+    /// without a word (`ChatFileWords`).
     static func prompt(_ message: ChatUserMessage, agent: Acp.Agent) throws -> [AcpJSON] {
-        func link(_ path: String) -> AcpJSON {
-            let url = URL(fileURLWithPath: path)
-            return .object(["type": .string("resource_link"), "uri": .string(url.absoluteString), "name": .string(url.lastPathComponent)])
-        }
-        let blocks: [AcpJSON] = try message.parts.map { part in
+        var said = "", named: [String] = [], blocks: [AcpJSON] = []
+        for part in message.parts {
             switch part {
-            case .text(let text): return .object(["type": .string("text"), "text": .string(text)])
+            case .text(let text): said = text
             case .image(let path):
-                guard agent.images, let picture = try ChatPicture.read(path) else { return link(path) }
-                return .object(["type": .string("image"), "mimeType": .string(picture.mediaType),
-                                "data": .string(picture.data.base64EncodedString()), "uri": .string(URL(fileURLWithPath: path).absoluteString)])
-            case .file(let path): return link(path)
+                if agent.images, let picture = try ChatPicture.read(path) {
+                    blocks.append(.object(["type": .string("image"), "mimeType": .string(picture.mediaType),
+                                           "data": .string(picture.data.base64EncodedString()), "uri": .string(URL(fileURLWithPath: path).absoluteString)]))
+                } else {
+                    named.append(path)
+                }
+            case .file(let path): named.append(path)
             }
         }
+        // After the files whose text is in the words, if there are any: the same list goes on.
+        let files = named.map { ChatFileWords.section($0, nil) }.joined(separator: "\n")
+        if !files.isEmpty { said += (said.isEmpty ? "" : message.attachments.contains { $0.words != nil } ? "\n" : "\n\n") + files }
+        if !said.isEmpty { blocks.insert(.object(["type": .string("text"), "text": .string(said)]), at: 0) }
         guard !blocks.isEmpty else { throw ChatEngineError.refused("The message is empty.") }
         return blocks
     }

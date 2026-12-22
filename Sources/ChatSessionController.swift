@@ -696,7 +696,7 @@ final class ChatSessionController {
         let files = untold, servers = endedServers
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
-            let given = Self.seen(try await brought(attachments), by: sight)
+            let given = Self.seen(await filled(try await brought(attachments)), by: sight)
             try await pictured {
                 // What was undone until now: an undo made while the picture is taken is told with the next message.
                 let undone = undo.untold

@@ -164,7 +164,8 @@ actor ServerMeter {
         return result == 0 ? (info.ri_phys_footprint, info.ri_resident_size) : nil
     }
 
-    /// The bytes of each mapped file that a program has in memory, without the pages it wrote to, which its footprint has.
+    /// The bytes that are in memory of each file a program has mapped, without the pages it wrote to, which its footprint has.
+    /// They are all of the file's pages that memory holds, where `vmmap` counts those that the program itself has touched.
     /// Its own code and its libraries are left out, which are no model, and which other programs may have mapped as well.
     static func mapped(_ pid: pid_t) -> Mapped {
         var files: Mapped = [:], code: Set<String> = [], address: UInt64 = 0, info = proc_regionwithpathinfo()
@@ -180,7 +181,9 @@ actor ServerMeter {
             let name = "\(file.vst_dev) \(file.vst_ino)"
             if region.pri_protection & UInt32(VM_PROT_EXECUTE) != 0 { code.insert(name) }
             guard region.pri_pages_resident > region.pri_pages_dirtied else { continue }
-            files[name, default: 0] += Int(region.pri_pages_resident - region.pri_pages_dirtied) * page
+            // One file mapped twice has its pages in memory once.
+            let whole = (Int(clamping: file.vst_size) + page - 1) / page * page
+            files[name] = min(whole, files[name, default: 0] + Int(region.pri_pages_resident - region.pri_pages_dirtied) * page)
         }
         return files.filter { !code.contains($0.key) }
     }

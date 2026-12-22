@@ -34,6 +34,7 @@ extension Tests {
         chatConversationCards()
         chatConversationCounts()
         try await chatConversationEnds()
+        try await chatConversationRests()
         chatConversationToolTabs()
         try await chatConversationRevertNote()
         chatConversationRewindAgrees()
@@ -1055,8 +1056,8 @@ extension Tests {
             conversation.jumping = ChatQueuedMessage(text: "Now this")
             conversation.queued = [ChatQueuedMessage(text: "Later that")]
         }
-        check(jumped.jumping == nil && jumped.queued.isEmpty && jumped.draft == "Now this\n\nLater that",
-              "A message sent with Send Now comes back when the program goes, before the queue: \(jumped.draft)")
+        check(jumped.jumping == nil && jumped.queued.isEmpty && jumped.draft == "First\n\nNow this\n\nLater that",
+              "A message sent with Send Now comes back when the program goes, before the queue and after the one it was to follow: \(jumped.draft)")
         let crashed = try await ends("It crashed") { $0.queued = [ChatQueuedMessage(text: "Second")] }
         check(crashed.draft == "First\n\nSecond", "After a crash the unanswered message comes back with the queue behind it: \(crashed.draft)")
         let written = try await ends("It crashed") { conversation in
@@ -1064,6 +1065,51 @@ extension Tests {
             conversation.draft = "Being written"
         }
         check(written.draft == "Second\n\nBeing written", "but not into what the person writes: \(written.draft)")
+    }
+
+    /// Messages that waited when the app quit, or when the chat went to its terminal, wait for the person: the queue says
+    /// so, nothing sends them, and Send keeps their order (live checks of 22 December).
+    private static func chatConversationRests() async throws {
+        func restored(_ engine: FakeChatEngine, draft: String = "") async throws -> ChatSessionController {
+            let before = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
+            before.queued = [ChatQueuedMessage(text: "First"), ChatQueuedMessage(text: "Second")]
+            before.draft = draft
+            let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+            KeptComposer(before)?.restore(into: conversation)
+            return conversation
+        }
+        func sent(_ engine: FakeChatEngine) async -> [String] { await engine.asked.filter { $0.hasPrefix("send") } }
+        check(ChatQueuedRow.resting(1) == "Not sent yet" && ChatQueuedRow.resting(3) == "3 not sent yet", "The queue says that its messages are not sent yet")
+
+        // With nothing running, and once the program runs, as after the terminal and back.
+        let engine = FakeChatEngine(), conversation = try await restored(engine, draft: "Third")
+        check(conversation.resting && conversation.queued.count == 2, "After a quit the queue waits for the person")
+        conversation.begin()
+        _ = await waitFor { conversation.status == .idle }
+        try? await Task.sleep(for: .milliseconds(100))
+        let early = await sent(engine)
+        check(conversation.resting && early.isEmpty, "also once the harness runs, and nothing goes by itself: \(early)")
+        try await conversation.submit()
+        check(await waitFor { await sent(engine) == ["send First\n\nSecond\n\nThird"] } && conversation.queued.isEmpty && conversation.draft.isEmpty,
+              "A message sent then goes behind them, in one with them: \(await sent(engine))")
+        await conversation.end()
+
+        let other = FakeChatEngine(), second = try await restored(other)
+        second.sendResting()
+        check(await waitFor { await sent(other) == ["send First\n\nSecond"] } && !second.resting && second.queued.isEmpty,
+              "Send starts the harness and sends them in their order: \(await sent(other))")
+        await second.end()
+
+        // One of them sent alone takes none of the others along.
+        let third = FakeChatEngine(), alone = try await restored(third)
+        if let last = alone.queued.last { try await alone.sendNow(last.id) }
+        _ = await waitFor { alone.status == .working }
+        await third.say(.turnEnded(.endTurn, usage: nil))
+        _ = await waitFor { alone.status == .idle }
+        try? await Task.sleep(for: .milliseconds(100))
+        let went = await sent(third)
+        check(went == ["send Second"] && alone.queued.map(\.text) == ["First"] && alone.resting, "Send Now on one leaves the other where it waits: \(went)")
+        await alone.end()
     }
 
     /// The approval card's keys: ⌘↩ allows once, never for good; Esc denies once, never for good; and once a note is

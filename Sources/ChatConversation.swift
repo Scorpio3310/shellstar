@@ -1035,6 +1035,9 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     /// What the person wrote to do instead of a call they refused: it goes once the turn has ended, also when the
     /// refusal ended it, as Pi's may.
     var instead = false
+    /// It waited in a composer that a quit or a move to the terminal closed: it goes when the person says so, and not by
+    /// itself (see `ChatSessionController.resting`).
+    var kept = false
 }
 
 /// The key that answers a card's button, if any (see `ChatApprovalWords.key`).
@@ -1263,6 +1266,11 @@ extension ChatSessionController {
     /// the conversation back to before that one (see `edit`).
     func submit() async throws {
         guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
+        // Behind the messages that were kept, in their order: one that goes alone would overtake them.
+        if resting, editing == nil {
+            queue()
+            return sendResting()
+        }
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
@@ -1379,7 +1387,8 @@ extension ChatSessionController {
         line?.leave()
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
-        guard !queued.isEmpty else { return }
+        // What was kept from before waits for the person's word, also after a turn.
+        guard !queued.allSatisfy(\.kept) else { return }
         if stop == .cancelled {
             // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
             let instead = queued.filter(\.instead)

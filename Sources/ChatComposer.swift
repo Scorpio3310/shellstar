@@ -61,6 +61,13 @@ struct ChatComposer: View {
             Group {
                 if let held {
                     ChatHeldLine(held: held)
+                } else if conversation.resting {
+                    HStack(spacing: 8) {
+                        Text(ChatQueuedRow.resting(queued.count))
+                        Button("Send") { conversation.sendResting() }.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                            .foregroundStyle(Color.primary)
+                            .help(queued.count == 1 ? "Sends the message below" : "Sends the messages below, in their order")
+                    }
                 } else {
                     Text(ChatQueuedRow.header(queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
                 }
@@ -589,6 +596,8 @@ struct ChatQueuedRow: View {
     /// A row's height with the text at its size.
     private var height: CGFloat { max(Self.height, type.step + 16) }
 
+    /// The line over messages that were kept, which nothing sends by itself: "3 not sent yet".
+    static func resting(_ count: Int) -> String { count == 1 ? "Not sent yet" : "\(count) not sent yet" }
     /// The line over the queue: "2 queued · sent when Claude Code finishes".
     static func header(_ count: Int, harness: String, starting: Bool = false) -> String {
         "\(count) queued · sent when \(harness) " + (starting ? "has started" : "finishes")

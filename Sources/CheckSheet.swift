@@ -87,35 +87,6 @@ final class CheckEditor {
     }
 }
 
-/// The project page's row, under Keep to This Folder.
-struct ProjectCheckRow: View {
-    let check: ProjectCheck?
-    var edit: @MainActor () -> Void = {}
-
-    static let title = "Check After Each Turn"
-
-    var body: some View {
-        LabeledContent {
-            HStack(spacing: 8) {
-                Text(value).font(shown ? .body.monospaced() : .body).lineLimit(1).truncationMode(.tail).help(check?.command ?? "")
-                Button(check == nil ? "Add…" : "Edit…", action: edit).controlSize(.small).padding(.vertical, -2)
-                    .help("A command, such as npm test, that says after each turn whether the project still works")
-            }
-        } label: {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Self.title)
-                    if let check, check.on, check.tries > 0 {
-                        Text("Sends failures back by itself").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-            } icon: { Image(systemName: "checkmark.seal") }
-        }
-    }
-    private var shown: Bool { check?.on == true }
-    private var value: String { check.map { $0.on ? $0.command : "Off" } ?? "None" }
-}
-
 /// The sheet Check After Each Turn: the command, how long it may take, and whether its failures go back by themselves.
 struct CheckSheet: View {
     @Bindable var editor: CheckEditor
@@ -125,12 +96,12 @@ struct CheckSheet: View {
     var cancel: @MainActor () -> Void = {}
     var save: @MainActor (ProjectCheck) -> Void = { _ in }
 
-    static let width: CGFloat = 540
+    static let title = "Check After Each Turn", width: CGFloat = 540
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text(ProjectCheckRow.title).font(.title2.bold())
+                Text(Self.title).font(.title2.bold())
                 Spacer()
                 Text(project).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
             }
@@ -148,7 +119,7 @@ struct CheckSheet: View {
             Divider()
             HStack(spacing: 8) {
                 if editor.saved != nil || !editor.empty {
-                    Button("Remove", action: remove).disabled(editor.saved == nil).help("The project has no check from then on")
+                    Button("Remove", action: remove).disabled(editor.saved?.on != true).help("The project has no check from then on")
                 }
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)

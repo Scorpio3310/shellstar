@@ -1095,6 +1095,8 @@ final class PickerState {
         loadChats()
         readClaudeSettings()
         inspect()
+        // Files may have changed, or a folder gone, while the person was in another app.
+        if let chat = terminals.shown { lookAtGit([chat]) }
         measure()
     }
     private func look() {
@@ -1722,16 +1724,19 @@ final class PickerState {
         UserDefaults.standard.set(style.rawValue, forKey: Appearance.key)
         onAppearanceChange?(style)
     }
-    func edit(_ project: Project, remove: Bool) {
+    /// `trashed`: its folder went to the Trash, so there is nothing that putting it back in the list would bring back.
+    func edit(_ project: Project, remove: Bool, trashed: Bool = false) {
         let index = projects.filter(\.pinned).firstIndex(of: project) ?? -1, asked = touched
         enqueue { [self] in
             do {
                 try await save { try $0.edit(project.path, operation: remove ? "remove" : "toggle") }
                 if remove {
                     staged.removeAll { $0.path == project.path }
-                    removed = (project,index)
-                    notice = Self.removedNotice
-                    offerUndo()
+                    if trashed { notice = "The folder of \(project.name) is in the Trash." } else {
+                        removed = (project,index)
+                        notice = Self.removedNotice
+                        offerUndo()
+                    }
                 } else if touched == asked { path = project.path; notice = "" }
                 reload()
             } catch { notice = explain(error, "Could not update project history.") }
@@ -3287,6 +3292,7 @@ final class PickerState {
         terminals.show(chat, focus: focus)
         // The line under the chat is about this one now.
         if chatFacts[chat.id] == nil { Task { await observe() } }
+        lookAtGit([chat])
         touched &+= 1
         if projects.contains(where: { $0.path == chat.folder }) { path = chat.folder }
         notice = ""

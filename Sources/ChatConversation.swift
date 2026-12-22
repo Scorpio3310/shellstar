@@ -483,6 +483,8 @@ struct ChatToolSummary: Equatable, Sendable {
         switch call.status {
         case .pending, .running: return nil
         case .cancelled: return ChatToolSummary(text: "Stopped", tone: .plain)
+        case .runsOn: return ChatToolSummary(text: "Still running", tone: .plain)
+        case .ranOn: return ChatToolSummary(text: "Was still running", tone: .plain)
         case .done, .failed: break
         }
         let failed = call.status == .failed
@@ -542,7 +544,7 @@ enum ChatToolWords {
         switch step.call.status {
         case .pending, .running:
             return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
-        case .done, .failed, .cancelled:
+        case .done, .failed, .cancelled, .runsOn, .ranOn:
             let first = step.call.output.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
             return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
         }
@@ -999,7 +1001,7 @@ enum ChatApprovalWords {
         switch call.status {
         case .done: "Plan accepted"
         case .failed: "Kept planning"
-        case .pending, .running: "Plan"
+        case .pending, .running, .runsOn, .ranOn: "Plan"
         case .cancelled: "Plan not answered"
         }
     }

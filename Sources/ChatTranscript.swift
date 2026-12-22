@@ -72,6 +72,10 @@ struct ChatTranscript: Equatable, Sendable {
             guard parent == nil else { return }
             let stop: ChatTurn.Stop = error.map { .error($0) } ?? .cancelled
             if openTurn != nil { close(stop) }
+            // What ran on went with its program, which ends what it started. One that ended by itself may have left it.
+            for turn in turns.indices {
+                for item in turns[turn].items.indices { turns[turn].items[item].content.changeTool { if $0.status == .runsOn { $0.status = error == nil ? .cancelled : .ranOn } } }
+            }
             session.status = .ended(error: error)
         case .turnStarted(let id):
             guard parent == nil, openTurn?.id != id else { return }

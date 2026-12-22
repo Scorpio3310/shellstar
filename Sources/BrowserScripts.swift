@@ -210,6 +210,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func setValue(_ tab: BrowserTab, ref: String, text: String) async throws {
         try await setValue(evaluator(tab), ref: ref, text: text)
     }
+    /// Whether a field holds exactly this text.
+    static func holds(_ tab: BrowserTab, ref: String, text: String) async throws -> Bool {
+        try await call(evaluator(tab), "holds", Arguments(ref: ref, text: text), as: Bool.self)
+    }
     /// Chooses an option by value or label, and says the label chosen.
     static func select(_ tab: BrowserTab, ref: String, value: String) async throws -> String {
         try await select(evaluator(tab), ref: ref, value: value)
@@ -221,6 +225,11 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     /// Whether the page shows this text now.
     static func contains(_ tab: BrowserTab, text: String) async throws -> Bool { try await contains(evaluator(tab), text: text) }
+    /// Whether the page shows a text, an element or both, as soon as it does or after `limit`: for `wait`. Throws
+    /// `staleRef` for a ref the page no longer has.
+    static func comes(_ tab: BrowserTab, text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+        try await comes(evaluator(tab), text: text, ref: ref, within: limit)
+    }
     /// The element that has the focus.
     static func focused(_ tab: BrowserTab) async throws -> PageElement? { try await focused(evaluator(tab)) }
     /// One element as a snapshot shows it now, such as a field's value after `fill`.
@@ -288,6 +297,9 @@ struct PageTarget: Codable, Sendable, Equatable {
     }
     static func contains(_ evaluate: Evaluate, text: String) async throws -> Bool {
         try await call(evaluate, "contains", Arguments(text: text), as: Bool.self)
+    }
+    static func comes(_ evaluate: Evaluate, text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+        try await call(evaluate, "comes", Arguments(ref: ref, text: text, limit: Int(limit / .milliseconds(1))), as: Bool.self)
     }
     static func focused(_ evaluate: Evaluate) async throws -> PageElement? {
         try await answer(evaluate, "focused", Arguments(), as: PageElement.self)

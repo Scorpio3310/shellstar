@@ -1,0 +1,429 @@
+import AppKit
+import Foundation
+import Network
+import WebKit
+
+// What the browser waits for, and what it does not: a page out of view that runs while the agent works in it, answers to
+// a click that come in every way pages have, waits that end when the page changes, and long text.
+/// A server that answers each word it gets over a WebSocket a little later.
+private final class WaitsSocket: Sendable {
+    private let listener: NWListener
+    var port: Int { Int(listener.port?.rawValue ?? 0) }
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            Self.answer(connection)
+        }
+        listener.start(queue: .global())
+        ready.wait()
+    }
+    func stop() { listener.cancel() }
+    private static func answer(_ connection: NWConnection) {
+        connection.receiveMessage { data, _, _, error in
+            guard let data, !data.isEmpty, error == nil else { connection.cancel(); return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
+                let words = NWConnection.ContentContext(identifier: "words", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+                connection.send(content: Data("Answered".utf8), contentContext: words, completion: .idempotent)
+            }
+            answer(connection)
+        }
+    }
+}
+
+extension Tests {
+    static func browserWaits(_ temp: URL) async throws {
+        try await waitsInView(temp)
+        try await waitsForSteps(temp)
+        try await waitsForWords(temp)
+        try await waitsForHands(temp)
+        try await waitsForLongText(temp)
+    }
+
+    /// What a page has counted since it was last asked: whether it is in view, its frames, and what its transition did.
+    private static func pace(_ tab: BrowserTab) async -> (state: String, frames: Int) {
+        let words = await engineValue(tab, "document.visibilityState + ' ' + frames").split(separator: " ")
+        _ = try? await tab.evaluate("frames = 0", in: .page)
+        return (words.first.map(String.init) ?? "", words.last.flatMap { Int($0) } ?? -1)
+    }
+
+    /// Whether an expression of the page's comes to a value, in ten seconds.
+    static func waitsFor(_ tab: BrowserTab, _ expression: String, _ wanted: String) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if await engineValue(tab, expression) == wanted { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    /// A page in a window never shown, or behind another, runs as one in view for as long as the agent works in it.
+    static func waitsInView(_ temp: URL) async throws {
+        let server = try EngineServer()
+        defer { server.stop() }
+        server.put("/moves", title: "Moves", """
+            <div id="box" style="width:20px;height:20px;background:red;opacity:1;transition:opacity .15s"></div><p id="out"></p>
+            <script>
+            var frames = 0; const frame = () => { frames++; requestAnimationFrame(frame) }; frame();
+            const box = document.getElementById('box');
+            box.ontransitionend = () => { document.getElementById('out').textContent = 'Faded' };
+            </script>
+            """)
+        let tab = BrowserTab(chat: UUID(), project: temp.path, store: .nonPersistent())
+        defer { tab.close() }
+        try await tab.open(server.url("/moves"))
+        _ = await pace(tab)
+        try await Task.sleep(for: .milliseconds(400))
+        let alone = await pace(tab)
+        check(!tab.attended && alone.state == "hidden" && alone.frames == 0, "A page nobody sees and no agent works in draws nothing: \(alone)")
+        await tab.attend()
+        let there = await pace(tab)
+        check(there.state == "visible" && there.frames >= 1, "With the agent at work it counts as in view, and has drawn itself by the time the agent looks: \(there)")
+        _ = try await tab.evaluate("document.getElementById('box').style.opacity = 0", in: .page)
+        check(await waitsFor(tab, "document.getElementById('out').textContent", "Faded"), "Its transitions come to their end")
+        let shown = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? [])
+            .filter { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == getpid() }
+        check(tab.webView.window?.isVisible == true && NSApp.keyWindow !== tab.webView.window && shown.isEmpty,
+              "Its window says so to WebKit and is still not on the screen: \(shown.count)")
+
+        // A command that begins before the rest is over keeps the page in view.
+        tab.unattend(after: .milliseconds(200))
+        await tab.attend()
+        try await Task.sleep(for: .milliseconds(500))
+        check(tab.attended, "The next command in time keeps it so")
+        await tab.attend()
+        tab.unattend(after: .milliseconds(50))
+        try await Task.sleep(for: .milliseconds(300))
+        check(tab.attended, "One of two commands that ends takes nothing away from the other")
+        tab.unattend(after: .milliseconds(50))
+        check(await until(.seconds(10)) { !tab.attended }, "It ends a while after the agent's last command")
+        check(await waitsFor(tab, "document.visibilityState", "hidden") && tab.webView.window?.isVisible == false,
+              "The page is out of view again")
+        _ = await pace(tab)
+        try await Task.sleep(for: .milliseconds(400))
+        let after = await pace(tab)
+        check(after.frames == 0, "And costs nothing: \(after)")
+        await tab.attend()
+        tab.unattend(after: .milliseconds(50))
+        tab.close()
+        check(tab.webView.window?.isVisible != true, "A closed tab is in view for nobody")
+
+        // Through the hub: the commands that read a page or work in it, and no other.
+        let without: Set<BrowserCommand> = [.status, .show, .tabs, .console, .network, .clearData]
+        check(BrowserCommand.allCases.allSatisfy { BrowserHub.attends($0) != without.contains($0) }, "Only what looks at the page brings it into view")
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/moves", title: "Moves", "<button onclick=\"requestAnimationFrame(() => requestAnimationFrame(() => out.textContent = 'Drawn'))\">Go</button><p id=\"out\" role=\"status\"></p>")
+        let opened = await bench.open("/moves")
+        check(bench.hub.tabs[bench.chat.id]?.attended == true, "An open leaves the page in view for the agent's next command")
+        let reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, #"button "Go""#)))
+        check(reply.text.contains("Drawn"), "What a page draws two frames after a click is in the click's reply: \(reply.text)")
+    }
+
+    /// What pages do after a click, in the ways they do it: the click's reply has it, and there is an end to the waiting.
+    static func waitsForSteps(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        let server = bench.server, json = "application/json"
+        server.put("/quick", EngineServer.Page(type: json, body: "{}", delay: 0.06))
+        server.put("/slow", EngineServer.Page(type: json, body: "{}", delay: 0.4))
+        server.put("/slower", EngineServer.Page(type: json, body: "{}", delay: 1.2))
+        server.put("/late", EngineServer.Page(body: "<!doctype html><title>Late</title><h1>Done</h1>", delay: 0.5))
+        server.put("/part.js", EngineServer.Page(type: "text/javascript", body: "export const show = () => done()", delay: 0.2))
+        server.put("/styled.css", EngineServer.Page(type: "text/css", body: "p{color:red}", delay: 0.2))
+        func page(_ code: String, _ before: String = "") {
+            server.put("/scene", title: "Scene", """
+                <button onclick="go()">Go</button><p id="out"></p><div id="box" style="width:10px;height:10px;opacity:1;transition:opacity .2s;background:red"></div>
+                <script>const out = document.getElementById('out'), box = document.getElementById('box'); window.done = () => { out.textContent = 'Done' }
+                let asked = 0; setInterval(() => { if (asked && Date.now() - asked > 100) { asked = 0; window.slowly() } }, 20); \(before)
+                function go() { \(code) }</script>
+                """)
+        }
+        func click() async -> BrowserReply {
+            let opened = await bench.open("/scene")
+            return await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, #"button "Go""#)))
+        }
+        // Those that give the app no sign are looked for a second time, by the clock: a Mac under load gets three tries.
+        let ways: [(String, String, Bool)] = [
+            ("at once", "done()", false),
+            ("in a promise", "Promise.resolve().then(() => 0).then(done)", false),
+            ("in a message, as React does", "const c = new MessageChannel(); c.port1.onmessage = done; c.port2.postMessage(0)", false),
+            ("two frames later", "requestAnimationFrame(() => requestAnimationFrame(done))", false),
+            ("when the page is idle", "(window.requestIdleCallback || setTimeout)(done)", false),
+            ("after 0 ms", "setTimeout(done, 0)", false),
+            ("after 100 ms", "setTimeout(done, 100)", false),
+            ("after 250 ms", "setTimeout(done, 250)", false),
+            ("after 400 ms", "setTimeout(done, 400)", false),
+            ("after three timers, one by the other", "setTimeout(() => setTimeout(() => setTimeout(done, 90), 90), 90)", false),
+            ("after a fetch of 60 ms", "fetch('/quick').then(done)", false),
+            ("after a fetch of 400 ms", "fetch('/slow').then(done)", false),
+            ("after a fetch of 1,200 ms", "out.textContent = 'Loading'; fetch('/slower').then(done)", false),
+            ("after three fetches in a row", "out.textContent = 'Loading'; fetch('/slow').then(() => fetch('/slow')).then(() => fetch('/quick')).then(done)", false),
+            ("after a timer, then a fetch, as a search does", "setTimeout(() => fetch('/quick').then(done), 300)", false),
+            ("after a fetch, then a timer", "out.textContent = 'Loading'; fetch('/slow').then(() => setTimeout(done, 150))", false),
+            ("after an XHR", "const x = new XMLHttpRequest(); x.open('GET', '/quick'); x.onload = done; x.send()", false),
+            ("from a module loaded for it", "out.textContent = 'Loading'; import('/part.js?' + Math.random()).then((m) => m.show())", false),
+            ("once a style sheet has come", "out.textContent = 'Loading'; const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/styled.css?' + Math.random(); l.onload = done; document.head.append(l)", false),
+            ("once a transition has ended", "out.textContent = 'Fading'; box.style.opacity = 0; box.ontransitionend = done", false),
+            ("on another page", "location.href = '/late'", false),
+            ("on another page, after 150 ms", "setTimeout(() => location.href = '/late', 150)", false),
+            ("on another page, after a fetch", "fetch('/quick').then(() => location.href = '/late')", false),
+            ("from a worker", "out.textContent = 'Working'; const w = new Worker(URL.createObjectURL(new Blob(['onmessage = () => setTimeout(() => postMessage(0), 150)']))); w.onmessage = done; w.postMessage(0)", false),
+            ("with no sign before it, as a server's push", "window.slowly = done; asked = Date.now()", true),
+            ("beside a clock that ticks", "done(); setInterval(() => out.dataset.time = Date.now(), 50)", false),
+            ("beside an animation without end", "done(); const turn = () => { box.style.width = (Date.now() % 100) + 'px'; requestAnimationFrame(turn) }; turn()", false),
+            ("beside a spinner", "done(); box.animate([{ transform: 'none' }, { transform: 'rotate(360deg)' }], { duration: 400, iterations: Infinity })", false),
+        ]
+        for (name, code, timed) in ways {
+            page(code)
+            var reply = await click()
+            for _ in 0 ..< 2 where timed && !reply.text.contains("Done") { reply = await click() }
+            check(reply.ok && reply.text.contains("Done") && !reply.text.contains("still"), "What comes of a click \(name) is in the click's reply: \(reply.text)")
+        }
+        page("")
+        var reply = await click()
+        check(reply.text.contains("Nothing changed") && !reply.text.contains("still"), "A click that does nothing is said to have done nothing: \(reply.text)")
+
+        // A page that asks its server for the same thing on and on is not at work for the step.
+        page("done()", "setInterval(() => fetch('/quick?' + Date.now()), 100);")
+        reply = await click()
+        check(reply.text.contains("Done") && !reply.text.contains("still"), "A page that polls does not hold up the reply: \(reply.text)")
+        check(bench.hub.tabs[bench.chat.id]?.restless == false, "And counts as at rest")
+        // One that never comes to rest: the waiting ends, and the reply says that the page goes on.
+        page("done(); let n = 0; const on = () => fetch('/none/' + (++n)).then(on, on); on()")
+        reply = await click()
+        check(reply.ok && reply.text.contains("Done") && reply.text.contains("The page is still working: wait for what you expect"),
+              "A page that never comes to rest is answered for all the same, and the reply says so: \(reply.text)")
+        check(bench.hub.tabs[bench.chat.id]?.restless == true, "It counts as not at rest")
+        page("done()")
+        reply = await click()
+        check(reply.text.contains("Done") && !reply.text.contains("still") && bench.hub.tabs[bench.chat.id]?.restless == false,
+              "The next page starts afresh: \(reply.text)")
+        // It says itself that it is busy: a little longer for that.
+        page("window.slowly = () => { box.removeAttribute('aria-busy'); done() }; box.textContent = 'x'; box.setAttribute('aria-busy', 'true'); asked = Date.now() + 400")
+        reply = await click()
+        for _ in 0 ..< 2 where !reply.text.contains("Done") { reply = await click() }
+        check(reply.text.contains("Done") && !reply.text.contains("Still busy"), "A page that says it is busy is looked at again until it is done: \(reply.text)")
+        // A button that is disabled while it saves, by a clock of the page's own.
+        page("const save = document.querySelector('button'); save.disabled = true; window.slowly = () => { save.disabled = false; done() }; asked = Date.now() + 200")
+        reply = await click()
+        for _ in 0 ..< 2 where !reply.text.contains("Done") { reply = await click() }
+        check(reply.text.contains("Done") && !reply.text.contains("still"), "A button that goes disabled for as long as it saves is looked at again: \(reply.text)")
+        check(BrowserHub.unnumbered(#"progressbar "Upload" 40%"#) == BrowserHub.unnumbered(#"progressbar "Upload" 45%"#), "A bar that moves on is the same bar")
+        check(["Tab", "Shift+Tab", "ArrowDown", "Meta+a", "PageDown", "End"].allSatisfy(BrowserHub.moves)
+              && !["Enter", "Escape", "Space", "a", "Meta+Enter", "Backspace"].contains(where: BrowserHub.moves), "Keys that only move need not change anything")
+
+        // A page that talks to its server over a WebSocket, and shows something else at once.
+        let socket = try WaitsSocket()
+        defer { socket.stop() }
+        server.put("/socket", title: "Socket", """
+            <button onclick="out.textContent = 'Asking'; socket.send('ask')">Go</button><p id="out"></p><p id="line"></p>
+            <script>const out = document.getElementById('out'), socket = new WebSocket('ws://127.0.0.1:\(socket.port)/');
+            socket.onopen = () => { document.getElementById('line').textContent = 'Connected' }; socket.onmessage = (event) => { out.textContent = event.data }</script>
+            """)
+        let line = await bench.open("/socket")
+        reply = await bench.send(.wait, BrowserArguments(text: "Connected", timeout: 10))
+        check(reply.ok, "The page has its socket: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(line, #"button "Go""#)))
+        check(reply.text.contains("New text: Answered"), "What a server answers over a WebSocket is in the click's reply: \(reply.text)")
+
+        // The page's own functions do as they did.
+        server.put("/hooks", title: "Hooks", "<p>Hooks</p>")
+        await bench.open("/hooks")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+        let kept = try await tab.evaluate("""
+            const got = [];
+            const id = setTimeout(function (a, b) { got.push(a + b, this === window) }, 1, 2, 3);
+            const gone = setTimeout(() => got.push('cancelled'), 1); clearTimeout(gone); clearTimeout(undefined);
+            setTimeout("window.fromText = 'text'", 1);
+            await new Promise((done) => setTimeout(done, 60));
+            const x = new XMLHttpRequest(); x.open('GET', '/quick', false); x.send();
+            return [typeof id, ...got, window.fromText, x.status, (await fetch(new Request('/quick'))).status].join(' ');
+            """, in: .page) as? String
+        check(kept == "number 5 true text 200 200", "Timers and requests work for the page as they did: \(kept ?? "nil")")
+    }
+
+    /// `wait` and `wait_for` hear of a text or an element from the page itself, as it comes.
+    static func waitsForWords(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/words", title: "Words", """
+            <button onclick="setTimeout(flash, 700)">Go</button><p id="out"></p><p id="box" style="display:none"><a href="/after">Onward</a></p>
+            <script>
+            const out = document.getElementById('out'), box = document.getElementById('box');
+            // Shows for a moment only: whoever looks now and then misses it more often than not.
+            const flash = () => { out.textContent = 'Now or never'; setTimeout(() => { out.textContent = '' }, 90) };
+            </script>
+            """)
+        bench.server.put("/after", title: "After", "<p id='p'></p><script>setTimeout(() => { document.getElementById('p').textContent = 'Arrived' }, 400)</script>")
+        var opened = await bench.open("/words")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+        var seen = 0
+        for _ in 0 ..< 6 {
+            _ = try await tab.evaluate("setTimeout(flash, 400)", in: .page)
+            if await bench.send(.wait, BrowserArguments(text: "Now or never", timeout: 3)).ok { seen += 1 }
+        }
+        check(seen >= 5, "wait is told of a text by the page, also of one that shows for a moment: \(seen) of 6")
+        _ = try await tab.evaluate("setInterval(() => { out.dataset.time = Date.now() }, 5); setTimeout(() => { out.textContent = 'Beside the clock' }, 300)", in: .page)
+        var reply = await bench.send(.wait, BrowserArguments(text: "beside the CLOCK", timeout: 10))
+        check(reply.ok && reply.text.contains("The page shows the text"), "A page that changes all the time is waited on too: \(reply.text)")
+        reply = await bench.send(.wait, BrowserArguments(text: "Never at all", timeout: 0.6))
+        check(!reply.ok && reply.error == .timeout && reply.text.contains("does not show the text"), "A text that never comes runs out of time: \(reply.text)")
+
+        // An element that is there and not shown yet.
+        _ = try await tab.evaluate("box.style.display = 'block'", in: .page)
+        opened = await bench.send(.snapshot).text
+        let onward = AnswersBench.ref(opened, #"link "Onward""#)
+        _ = try await tab.evaluate("box.style.display = 'none'; setTimeout(() => { box.style.display = 'block' }, 300)", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(ref: onward, timeout: 10))
+        check(reply.ok && reply.text.contains("The page shows \(onward)"), "wait hears of an element that shows: \(reply.text)")
+        _ = try await tab.evaluate("setTimeout(() => box.remove(), 200); box.style.display = 'none'", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(ref: onward, timeout: 10))
+        check(reply.error == .staleRef, "One that goes for good ends the wait: \(reply.text)")
+
+        // Another page comes in between, and its text and address are waited for as well.
+        _ = try await tab.evaluate("setTimeout(() => { location.href = '/after' }, 200)", in: .page)
+        reply = await bench.send(.wait, BrowserArguments(url: "/after", text: "Arrived", timeout: 10))
+        check(reply.ok && reply.text.contains("Arrived"), "A wait goes on over to the next page: \(reply.text)")
+        opened = await bench.open("/words")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, #"button "Go""#), waitFor: "Now or never"))
+        check(reply.ok && reply.text.contains("The page shows the text \"Now or never\" (after"), "wait_for hears of it the same way: \(reply.text)")
+    }
+
+    /// The click's events, with the press shown beside them, and a scroll where nothing can scroll.
+    static func waitsForHands(_ temp: URL) async throws {
+        let server = try EngineServer()
+        defer { server.stop() }
+        server.put("/hands", title: "Hands", """
+            <button id="go" style="margin:60px">Go</button><div id="log"></div>
+            <script>
+            window.log = []; window.wheels = 0;
+            for (const kind of ['mousemove', 'mousedown', 'mouseup', 'click']) addEventListener(kind, (event) => log.push(kind + (event.isTrusted ? '' : '?')), true);
+            // What a press begins is there before the button comes up, as a menu that opens on it needs.
+            addEventListener('mousedown', () => Promise.resolve().then(() => log.push('pressed')));
+            addEventListener('wheel', () => wheels++);
+            </script>
+            """)
+        let tab = BrowserTab(chat: UUID(), project: temp.path, store: .nonPersistent())
+        defer { tab.close() }
+        let pointer = EnginePointer()
+        tab.pointer = pointer
+        try await tab.open(server.url("/hands"))
+        for round in 1 ... 3 {
+            pointer.events = []
+            _ = try await tab.evaluate("log.length = 0", in: .page)
+            await tab.click(at: try await enginePoint(tab, "#go"))
+            let log = await engineValue(tab, "log.join(' ')")
+            check(log.hasSuffix("mousedown pressed mouseup click") && !log.contains("?"),
+                  "Click \(round) comes to the page in a hand's order, each part once the page has the one before: \(log)")
+            check(pointer.events.count == 3 && pointer.events[0].hasPrefix("glide") && pointer.events[1...] == ["press", "rest"],
+                  "The pointer glides there and shows the press: \(pointer.events)")
+        }
+        // The page fits: the wheel goes to it all the same, as a map would want, and nobody waits for it to move.
+        func room() async -> Bool? {
+            (try? await tab.evaluate(BrowserTab.roomScript, arguments: ["x": 200, "y": 300, "dx": 0, "dy": 300], in: BrowserTab.engineWorld)) as? Bool
+        }
+        let none = await room()
+        check(none == false, "Nothing there has room to scroll")
+        await tab.scroll(by: CGVector(dx: 0, dy: 300))
+        check(await waitsFor(tab, "wheels > 0", "true"), "A page with nothing to scroll still gets the wheel")
+        check(await engineValue(tab, "scrollY") == "0", "And does not move")
+        _ = try await tab.evaluate("document.getElementById('log').innerHTML = '<div style=\"height:400px;overflow:auto\"><p style=\"height:2000px\">Long</p></div>'", in: .page)
+        let some = await room()
+        check(some == true, "A box under the point has")
+        await tab.scroll(by: CGVector(dx: 0, dy: 300), at: CGPoint(x: 200, y: 300))
+        check(await waitsFor(tab, "document.querySelector('#log > div').scrollTop > 0", "true"), "And is scrolled")
+    }
+
+    /// A long text goes in whole between its first characters and its last, and the page hears of it as of any entry.
+    static func waitsForLongText(_ temp: URL) async throws {
+        let long = String(repeating: "All work and no play makes a long text. ", count: 5) + "Čez cesto 🙂 gre."
+        let parts = BrowserTab.typed(long)
+        check(parts.count == 3 && parts[0] == .keys("All work and") && parts[2] == .keys("."), "Its first twelve characters and its last go by key: \(parts.count)")
+        let whole = parts.map { switch $0 { case .keys(let some), .whole(let some): some } }.joined()
+        check(whole == long && BrowserTab.typed("Short\ntext") == [.keys("Short\ntext")], "Nothing of it is lost, and a short text goes by key alone")
+        check(BrowserTab.typed(String(repeating: "x", count: 40) + "\n" + String(repeating: "y", count: 40)).dropFirst(2).first == .keys("\n"),
+              "A line break goes by key, wherever it is")
+        check(BrowserTab.typed(String(repeating: "x", count: 1300)).count == 5, "A very long one goes in pieces, so that the person can step in")
+
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/entry", title: "Entry", """
+            <label>Line <input id="line"></label> <label>Secret <input id="secret" type="password"></label>
+            <label>State <input id="state"></label> <label>Short <input id="short" maxlength="100"></label>
+            <label>Area <textarea id="area" rows="5" cols="60"></textarea></label>
+            <div id="rich" role="textbox" aria-label="Rich" contenteditable="true"></div>
+            <div id="stern" role="textbox" aria-label="Stern" contenteditable="true"></div>
+            <script>
+            window.log = []; window.keys = 0;
+            for (const kind of ['beforeinput', 'input', 'change']) {
+              document.getElementById('line').addEventListener(kind, (event) => log.push(kind + (event.isTrusted ? '' : '?') + (event.inputType ? ':' + event.inputType : '')));
+            }
+            addEventListener('keydown', () => keys++, true);
+            // As React keeps a field: it knows the value it set last, hears an input only when the value is another, and
+            // writes its state back into the field.
+            const field = document.getElementById('state'), own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+            let known = '';
+            Object.defineProperty(field, 'value', { configurable: true, get() { return own.get.call(this) }, set(value) { known = String(value); own.set.call(this, value) } });
+            window.state = '';
+            document.addEventListener('input', (event) => {
+              if (event.target !== field || own.get.call(field) === known) return;
+              state = known = own.get.call(field);
+              Promise.resolve().then(() => { field.value = state });
+            });
+            // An editor that takes one character at a time.
+            document.getElementById('stern').addEventListener('beforeinput', (event) => { if (event.data && Array.from(event.data).length > 1) event.preventDefault() });
+            window.struck = '';
+            </script>
+            """)
+        let opened = await bench.open("/entry")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+        func fill(_ name: String, _ text: String) async -> BrowserReply {
+            await bench.send(.fill, BrowserArguments(ref: AnswersBench.ref(opened, "textbox \"\(name)\""), text: text))
+        }
+        func held(_ id: String) async -> String { await engineValue(tab, "document.getElementById('\(id)').value") }
+
+        var reply = await fill("Line", long)
+        check(reply.ok && reply.text.contains("Filled") && !reply.text.contains("something else"), "A long text fills a one-line field: \(reply.text.prefix(200))")
+        check(await held("line") == long, "And is all there, letters no key has and emoji too")
+        let struck = Int(await engineValue(tab, "keys")) ?? 0
+        check(struck >= 13 && struck < 40, "By a few keys, not by one for each character: \(struck)")
+        _ = await bench.send(.press, BrowserArguments(key: "Tab"))
+        let log = await engineValue(tab, "Array.from(new Set(log)).join(' ')"), count = Int(await engineValue(tab, "log.filter((each) => each === 'change').length")) ?? 0
+        check(log == "beforeinput:insertText input:insertText change" && count == 1,
+              "The page gets the events of a real entry, trusted ones, and one change as the field is left: \(log), \(count)")
+
+        reply = await fill("State", long)
+        check(await engineValue(tab, "state") == long, "A field that a framework keeps, as React does, has the text in its state")
+        check(await held("state") == long && reply.ok && !reply.text.contains("something else"), "And shows it")
+        reply = await fill("Secret", long)
+        let secret = await bench.send(.snapshot)
+        check(await held("secret") == long, "A password field takes it too")
+        let shown = secret.text.components(separatedBy: "\n").first { $0.contains("textbox \"Secret\"") } ?? "none"
+        check(reply.ok && !reply.text.contains("All work") && shown.contains("••••") && !shown.contains("All"), "And its text is shown nowhere: \(shown)")
+        reply = await fill("Short", long)
+        check(await held("short") == String(long.prefix(100)) && reply.text.contains("something else"), "A field keeps its own limit, and the reply says that it holds something else")
+
+        let letter = "Dear Ada,\n\n" + long + "\nYours\n" + String(repeating: "P.S. ", count: 20)
+        reply = await fill("Area", letter)
+        check(await held("area") == letter, "A letter keeps its lines in a text area")
+        reply = await fill("Rich", letter)
+        check(await engineValue(tab, "document.getElementById('rich').innerText.split('\\n').map((line) => line.replace(/\\u00a0/g, ' ').trim()).filter(Boolean).join('|')")
+              == letter.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "|"), "And in an editor: \(reply.text.prefix(120))")
+        reply = await fill("Stern", long)
+        let stern = await engineValue(tab, "document.getElementById('stern').innerText.replace(/\\u00a0/g, ' ')")
+        check(stern == long, "An editor that takes no text whole gets it by key: \(stern)")
+
+        // Nothing there takes text: a page that listens to the keys themselves gets each one.
+        _ = try await tab.evaluate("document.activeElement.blur(); addEventListener('keydown', (event) => { struck += event.key })", in: .page)
+        let plain = String(repeating: "wasd", count: 20)
+        _ = await bench.send(.type, BrowserArguments(text: plain))
+        let heard = await engineValue(tab, "struck")
+        check(heard == plain, "A page that listens to keys hears every one of a long text: \(heard)")
+    }
+}

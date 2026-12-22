@@ -345,8 +345,10 @@ extension Tests {
             field("Province", "Trieste"), field("I agree", "true"), field("News", "false"), field("Large", "true"), field("Password", "orange-42"),
             field("Country", "Italy"), field("Born", "1990-04-01"), field("Email", "ana@example.test"),
         ]))
-        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
+        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: see whether what is not filled is wanted, then click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
               && reply.text.contains("textbox \"Password\" = \"••••\""), "A form is filled in one call, and a password is not repeated: \(reply.text)")
+        check(reply.text.contains("\nNot filled: textbox \"Postcode\" [e") && reply.text.components(separatedBy: "Not filled: ")[1].hasPrefix("textbox \"Postcode\" ["),
+              "What no field was given for is named, and a box that was turned off is not: \(reply.text)")
         let order = try await value("order.join()"), sent = try await value("o.textContent")
         check(order.hasPrefix("email,password,country,born,terms,news,plan") && order.hasSuffix("province") && sent.isEmpty,
               "Its fields are filled in the order they stand on the page, one that comes with another's value after it, and nothing is sent: \(order) \(sent)")
@@ -376,12 +378,23 @@ extension Tests {
         let country = try await value("f.country.value")
         check(!reply.ok && country == "Austria" && reply.text.contains("is a select, so it was not clicked. Choose in it with browser_fill"),
               "A select is not clicked open, where no reply could show its list: \(reply.text)")
+        // A box that is off is named, inside the page's markers, and stays off.
+        await bench.open("/form")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "a@example.test"), field("Password", "x"), field("Postcode", "1000")]))
+        let ticked = try await value("f.terms.checked"), named = reply.text.range(of: ", checkbox \"I agree\" ["), shut = reply.text.range(of: "</untrusted-content>")
+        check(ticked == "false" && named != nil && shut != nil && named!.lowerBound < shut!.lowerBound && reply.text.contains("\nNot filled: combobox \"Country\" = \"Austria\" [e"),
+              "The terms, and the option nobody chose, are named when a form is filled without them, and not accepted for the agent: \(ticked) \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("I agree", "true"), field("Postcode", "1000"), field("Password", "x"), field("Email", "a@example.test"),
+                                                                 field("Country", "Austria"), field("Born", "1990-04-01")]))
+        check(reply.text.hasPrefix("Filled 6 fields. The form is not sent: click its button to send it.\n") && !reply.text.contains("Not filled"), "And nothing is said when nothing is left: \(reply.text)")
         // One field filled alone: that the others can go in one call is said once a page, outside the page's text.
         await bench.open("/form")
         reply = await bench.send(.fill, BrowserArguments(ref: "Email", text: "a@example.test"))
-        check(reply.text.hasSuffix("</untrusted-content>\n3 more fields are empty. browser_fill fills them in one call with fields: {\"name of a field\": \"its text\", …}."), "The rest of a form in one call: \(reply.text)")
+        check(reply.text.contains("\nNot filled yet: textbox \"Password\" [e") && reply.text.contains(", combobox \"Country\" = \"Austria\" [e") && reply.text.contains(", checkbox \"I agree\" [e")
+              && reply.text.hasSuffix("</untrusted-content>\nbrowser_fill fills several in one call, boxes too, with fields: {\"name of a field\": \"its text\", \"name of a box\": true}."),
+              "What else the form has is named after its first field, and that the rest goes in one call: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Password", text: "x"))
-        check(!reply.text.contains("more fields"), "Once a page is enough: \(reply.text)")
+        check(!reply.text.contains("Not filled") && !reply.text.contains("one call"), "Once a page is enough: \(reply.text)")
         // The person takes over partway: the rest of the form is left.
         bench.hub.takeOver(bench.chat.id)
         reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "d@example.test")]))
@@ -461,6 +474,10 @@ extension Tests {
             "<h2>\(name)</h2>" + (0 ..< 16).map { "<p>\(name) \($0) \(filler)</p>" }.joined() + (name == "Refunds" ? "<p>It takes 9 working days and goes back to the card.</p>" : "")
         }.joined()
         bench.server.put("/docs", title: "Docs", "<a href='/'>Home</a><h1>Docs</h1>" + parts)
+        await bench.open("/docs")
+        text = await bench.send(.snapshot).text
+        check(!text.contains("## Refunds") && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it."),
+              "A snapshot of a long page's controls says that it has text: \(text)")
         text = await bench.open("/docs")
         check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support"].allSatisfy(text.contains)
               && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it.") && text.count < BrowserHub.sightBudget + 200,

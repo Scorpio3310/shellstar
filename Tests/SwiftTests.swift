@@ -163,22 +163,24 @@ struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
-        guard result else {
-            // A failed check stops the program where it stands, and nothing that was set up to run at the end
-            // runs. What the checks started must not stay behind: every process below this one, and the folders.
-            let own = getpid(), table = ProcessTree.table()
-            var below: Set<pid_t> = [own], grew = true
-            while grew {
-                grew = false
-                for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
-            }
-            for pid in below where pid != own { kill(pid, SIGKILL) }
-            for folder in scratch { try? FileManager.default.removeItem(at: folder) }
-            // What passed before it is still on its way to the log.
-            fflush(stdout)
-            fatalError("FAILED: \(label)")
-        }
+        guard result else { halt(label) }
         print("PASS  \(label)")
+        ScreenGuard.passed(label)
+    }
+    /// A failed check stops the program where it stands, and nothing that was set up to run at the end runs. What the
+    /// checks started must not stay behind: every process below this one, and the folders.
+    static func halt(_ label: String) -> Never {
+        let own = getpid(), table = ProcessTree.table()
+        var below: Set<pid_t> = [own], grew = true
+        while grew {
+            grew = false
+            for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
+        }
+        for pid in below where pid != own { kill(pid, SIGKILL) }
+        for folder in scratch { try? FileManager.default.removeItem(at: folder) }
+        // What passed before it is still on its way to the log.
+        fflush(stdout)
+        fatalError("FAILED: \(label)")
     }
     /// The folder a process is in.
     static func place(of pid: pid_t) -> String? {
@@ -282,6 +284,8 @@ struct Tests {
             print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
             exit(0)
         }
+        // Before any check: none of them comes to the screen.
+        ScreenGuard.set()
         // Tests/BrowserHarness/run.sh, in a virtual machine: a real harness with the browser. Before the checks' own
         // variables: the harness reads the throwaway home that the script made.
         if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-wire" {
@@ -1093,6 +1097,12 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrashes" { try await gitCrashes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
+        // SHELLSTAR_TEST_ONLY=screen runs the checks of what keeps the checks from the screen alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "screen" {
+            if ProcessInfo.processInfo.environment["SHELLSTAR_SCREEN_PROBE"] != nil { return screenProbe() }
+            try await screenGuard()
+            return
+        }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
         // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
@@ -1968,6 +1978,7 @@ struct Tests {
         try await gitWork(temp)
         try await gitSheets(temp)
         try await looseChats(temp)
+        try await screenGuard()
         try await projectPage(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)

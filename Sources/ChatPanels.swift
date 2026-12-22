@@ -593,15 +593,25 @@ struct ChatModelPanel: View {
     var body: some View {
         let models = ChatModelMenu.models(state, chat, conversation)
         ChatPanelCard(symbol: "cube", title: "Model") {
-            Text(state.engine.name)
+            Text((chat.engine ?? state.engine).name)
         } content: {
-            if models.isEmpty { ChatPanelNote(text: "\(state.engine.name) lists no models.") }
+            // As the composer's menu: the chat's own model until its engine has said what it has.
+            if let words = ChatModelMenu.unlisted(state, chat, models) {
+                if !conversation.model.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark").frame(width: 14)
+                        Text(conversation.model).font(.callout).lineLimit(1).truncationMode(.middle)
+                    }
+                    .padding(.vertical, 4)
+                }
+                ChatPanelNote(text: words)
+            }
             ForEach(models) { model in
                 Button { choose(model.id) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark").opacity(model.id == conversation.model ? 1 : 0).frame(width: 14)
                         Text(model.id).font(.callout).lineLimit(1).truncationMode(.middle)
-                        ChatModelBadges(badges: ModelProfile.of(model.id, in: state.catalog).badges.filter { $0.symbol != nil })
+                        ChatModelBadges(badges: ModelProfile.of(model.id, in: state.catalog(of: chat)).badges.filter { $0.symbol != nil })
                         Spacer(minLength: 8)
                         Text(ChatModelMenu.note(model, conversation)).font(.caption).foregroundStyle(ChatInk.secondary)
                     }

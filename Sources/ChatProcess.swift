@@ -277,12 +277,15 @@ enum TerminalNote {
         return body.isEmpty ? TerminalText.plain(title, limit: limit) : body
     }
     /// OSC 99, as kitty defines it: `metadata ; text`. A notification comes in parts. The title and
-    /// the body are text, and a part is the title unless it says otherwise. Encoded text is left alone.
-    static func kitty(_ payload: [UInt8]) -> String {
-        guard let cut = payload.firstIndex(of: 0x3B) else { return "" }
+    /// the body are text, and a part is the title unless it says otherwise. Encoded text is left alone, and is empty here.
+    /// Nil for what is no notification: a part without text, and the other parts, such as the question whether a terminal
+    /// shows notifications at all, which OpenCode asks as it starts.
+    static func kitty(_ payload: [UInt8]) -> String? {
+        guard let cut = payload.firstIndex(of: 0x3B) else { return nil }
         let fields = String(decoding: payload[..<cut], as: UTF8.self).split(separator: ":")
         let part = fields.first { $0.hasPrefix("p=") } ?? "p=title"
-        guard ["p=title", "p=body"].contains(part), !fields.contains("e=1") else { return "" }
+        guard ["p=title", "p=body"].contains(part), cut + 1 < payload.endIndex else { return nil }
+        guard !fields.contains("e=1") else { return "" }
         return TerminalText.plain(String(decoding: payload[(cut + 1)...].prefix(4096), as: UTF8.self), limit: limit)
     }
 }
@@ -425,6 +428,23 @@ enum TerminalKeys {
     /// gets `ESC [13u` for it, and the bytes that do reach a program also come from pastes and the terminal's replies.
     static func submits(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, composing: Bool) -> Bool {
         [36, 76].contains(keyCode) && !composing && modifiers.intersection([.shift, .control, .option, .command]).isEmpty
+    }
+}
+
+/// The keys that SwiftTerm keeps for itself, or that need more than being passed on.
+extension TerminalKeys {
+    /// ⌥⌘O. SwiftTerm makes Option its Meta key with it and shows nothing of that: on a Slovenian keyboard and many
+    /// others @ [ ] { } \ | could not be typed any more, until the same keys were pressed again. The chat keeps it.
+    static func switchesOption(_ characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.isSuperset(of: [.option, .command]) && characters?.lowercased() == "o"
+    }
+    /// Ctrl+Tab, with Shift or without.
+    static func tabs(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        keyCode == 48 && modifiers.intersection([.control, .option, .command]) == .control
+    }
+    /// Ctrl+Z, by its letter: Z is elsewhere on a QWERTZ keyboard.
+    static func suspends(_ characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.intersection([.shift, .control, .option, .command]) == .control && characters?.lowercased() == "z"
     }
 }
 

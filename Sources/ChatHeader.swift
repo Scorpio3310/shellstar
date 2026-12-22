@@ -573,10 +573,8 @@ struct ChatSurfacePicker: View {
     }
 
     private var choice: Binding<ChatSurface> {
-        Binding(get: { chat.surface }, set: { next in
-            guard next != chat.surface else { return }
-            Task { await state.move(chat, to: next) }
-        })
+        // While a move waits for the reply's end, either side takes it back.
+        Binding(get: { chat.surface }, set: { state.requestMove(chat, to: $0) })
     }
 
     var body: some View {
@@ -592,13 +590,15 @@ struct ChatSurfacePicker: View {
                 Text("Terminal").tag(ChatSurface.terminal)
             }
             .pickerStyle(.segmented)
+            .accessibilityHint(chat.movesLater ? "The chat moves when the reply ends" : "")
         }
     }
 
     private func segment(_ title: String, _ surface: ChatSurface) -> some View {
-        let chosen = chat.surface == surface
+        let chosen = chat.surface == surface, waits = chat.movesLater && !chosen
         return Button { choice.wrappedValue = surface } label: {
-            Group {
+            HStack(spacing: 4) {
+                if waits { Image(systemName: "clock").imageScale(.small).accessibilityHidden(true) }
                 if compact {
                     Image(systemName: surface == .chat ? "bubble.left.and.text.bubble.right" : "apple.terminal")
                         .accessibilityLabel(title)
@@ -615,7 +615,8 @@ struct ChatSurfacePicker: View {
         }
         .buttonStyle(.plain)
         // View › Show in Chat View and Show in Terminal move it too, with the key said for the mode it is not in.
-        .help((surface == .chat ? "Chat: go on with this conversation in the Chat view"
+        .help(chat.movesLater ? "The chat moves when the reply ends. Press again to stay (⌘J)"
+              : (surface == .chat ? "Chat: go on with this conversation in the Chat view"
                : "Terminal: go on with this conversation in \(chat.harness.name)'s terminal") + (chosen ? "" : " (⌘J)"))
     }
 }

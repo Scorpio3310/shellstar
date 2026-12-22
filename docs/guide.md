@@ -181,7 +181,7 @@ A local model sometimes goes in circles: it runs the same failing command again 
 
 A bar over the chat's terminal, or a notice over the composer in the Chat view, says what it found and offers:
 
-- **Interrupt**, which stops the turn and leaves the harness running. In a terminal it presses the harness's own key for that, Escape. It is not offered for Hermes Agent and Goose, which stop a turn there only with Ctrl+C, and that can end them;
+- **Interrupt**, which stops the turn and leaves the harness running. In a terminal it presses the harness's own key for that, Escape. It is not offered for Hermes Agent and Goose, which stop a turn there only with Ctrl+C, and that can end them. In Codex's terminal a command that has started goes on as a background terminal: `/stop` ends it, and with it the servers that Codex runs there;
 - **Interrupt and Ask Why**, which then waits until the harness takes input again and sends the model a fixed message: "You ran `npm run test:contrast` 5 times and it failed the same way each time. Stop, tell me what blocks you, and propose another approach before you go on." It is offered for Claude Code, Codex, OpenCode, Pi, Oh My Pi and Qwen Code, which say when the stopped turn is over, and not for a long reply, which has no step to ask about, nor in the Chat view, where you can ask yourself;
 - **Resume with Another Model…**, as for a chat that stopped.
 

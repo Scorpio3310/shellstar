@@ -1082,6 +1082,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=kin runs the checks of whose a program is once its parent has gone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "kin" { try await processKin(temp); return }
         // SHELLSTAR_TEST_ONLY=filemask runs the checks of who may read what the app and its programs make.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "filemask" { try await fileMask(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
@@ -1979,6 +1981,7 @@ struct Tests {
         try await harnessLosses(temp)
         try await instructions(temp)
         try await fileMask(temp)
+        try await processKin(temp)
         try await security(temp)
         try harnessTables(temp)
         try await fence(temp)
@@ -6648,6 +6651,17 @@ extension Tests {
         check(await until { screen(other).contains("it\\'s.txt") }, "The dropped paths arrive in the terminal")
         other.view.send(txt: "\n")
         check(await until { screen(other).contains(#"did:/tmp/My\ File\ \(1\).png /tmp/it\'s.txt"#) }, "They are typed as quoted paths with a space after each")
+        // One that is kept to its folder can't read the person's file: it gets a copy, and the window says so.
+        let desktop = root.appendingPathComponent("desktop"), aside = root.appendingPathComponent("aside").path, mode = other.chatMode
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        try Data("beans".utf8).write(to: desktop.appendingPathComponent("beans.txt"))
+        other.chatMode.keptTo = { KeptFiles(readable: [$0.folder], into: aside, tells: false, aside: true) }
+        check(other.drop([desktop.appendingPathComponent("beans.txt")]) && !FileManager.default.fileExists(atPath: other.folder + "/beans.txt"), "A file from elsewhere is taken in a chat that is kept to its folder")
+        check(await until { picker.notice == "beans.txt goes as a copy: the chat can't change your file." } && FileManager.default.fileExists(atPath: aside + "/beans.txt"),
+              "It goes as a copy that the chat can read: \(picker.notice)")
+        check(await until { screen(other).contains("beans.txt") }, "whose path is typed")
+        other.chatMode = mode
+        picker.notice = ""
 
         picker.show(other)
         picker.perform(.biggerText)

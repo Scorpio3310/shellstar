@@ -357,8 +357,7 @@ enum Recipe {
         }
         // A cloud provider chosen in the chat's environment would win over the address.
         return EngineRun.Plan(program: "claude", arguments: words, environment: values,
-                              removed: ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]
-                                  + (asking ? ["ANTHROPIC_AUTH_TOKEN"] : []))
+                              removed: ClaudeSettings.providers + (asking ? ["ANTHROPIC_AUTH_TOKEN"] : []))
     }
 
     /// Oh My Pi, which learns of a provider from its models.yml or from an extension, as Pi does. The extension is the

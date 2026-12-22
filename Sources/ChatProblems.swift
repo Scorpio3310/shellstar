@@ -25,6 +25,8 @@ enum ChatProblem: Equatable, Sendable {
     /// The harness is not signed in to its own service, in its words (see `signsIn`): the turn, or the program's start,
     /// failed for that. Its terminal is where it signs in.
     case signIn(String)
+    /// The Chat view can't follow the harness: it said too much that the app does not know (see ChatUnread.swift).
+    case unread(ChatUnfollowed)
 
     /// The problem a turn's end says, if any.
     static func of(_ stop: ChatTurn.Stop?) -> ChatProblem? {
@@ -84,6 +86,7 @@ enum ChatProblem: Equatable, Sendable {
         case .stopped: "\(name) stopped. The next message starts it again."
         case .setup(let problem): problem.title
         case .signIn: "\(name) needs you to sign in"
+        case .unread: ChatUnfollowed.title(name, version: nil)
         }
     }
 
@@ -105,7 +108,7 @@ enum ChatProblem: Equatable, Sendable {
         case .failed(let words): words
         case .tooLarge(let words), .exited(let words), .signIn(let words): words
         case .setup(let problem): problem.words
-        case .cut, .refused, .stopped: nil
+        case .cut, .refused, .stopped, .unread: nil
         }
     }
 
@@ -115,7 +118,7 @@ enum ChatProblem: Equatable, Sendable {
         case .cut: "text.append"
         case .refused: "hand.raised"
         case .stopped: "stop.circle"
-        case .failed, .exited, .tooLarge: "xmark.octagon.fill"
+        case .failed, .exited, .tooLarge, .unread: "xmark.octagon.fill"
         case .setup: "exclamationmark.triangle.fill"
         case .signIn: "person.crop.circle.badge.exclamationmark"
         }
@@ -126,7 +129,7 @@ enum ChatProblem: Equatable, Sendable {
     /// A problem to put right, in red, or a stop to know of.
     var serious: Bool {
         switch self {
-        case .failed, .tooLarge, .exited, .setup: true
+        case .failed, .tooLarge, .exited, .setup, .unread: true
         case .cut, .refused, .stopped, .signIn: false
         }
     }
@@ -156,7 +159,10 @@ extension ChatBlock {
     /// with no turn open has a card of its own at the end. One that went with no error says so in a line, after a
     /// conversation that has something in it.
     /// A run that its setup kept from starting (`setup`) has the card of that instead, with no Restart.
-    static func ending(_ placed: [Placed], phase: ChatSessionController.Phase, setup: ChatSetupProblem? = nil) -> [Placed] {
+    /// So has one whose harness the Chat view lost (`unfollowed`), also while its program runs.
+    static func ending(_ placed: [Placed], phase: ChatSessionController.Phase, setup: ChatSetupProblem? = nil,
+                       unfollowed: ChatUnfollowed? = nil) -> [Placed] {
+        if let unfollowed { return placed + [Placed(block: .problem(turn: ChatProblem.program, .unread(unfollowed)), turn: ChatProblem.program)] }
         guard case .ended(let said) = phase else { return placed }
         if let setup, said == setup.words {
             return placed + [Placed(block: .problem(turn: ChatProblem.program, .setup(setup)), turn: ChatProblem.program)]
@@ -187,6 +193,13 @@ extension ChatSessionController {
         return nil
     }
 
+    /// Whether the conversation ends in the card of a failure: of its newest turn, or of its program. No notice stands over
+    /// the composer then.
+    var endsInFailure: Bool {
+        guard transcript.openTurn == nil else { return false }
+        if case .ended(_?) = phase { return true }
+        return ChatProblem.of(turns.last?.stop) != nil
+    }
     /// Whether `turn` is the newest and nothing runs or waits: what its card sends goes on from it.
     func newest(_ turn: String) -> Bool { turns.last?.id == turn && transcript.openTurn == nil && queued.isEmpty }
 
@@ -242,8 +255,14 @@ struct ChatProblemCard: View {
         case .failed: return newest && conversation.prompt(of: turn) != nil
         case .cut, .tooLarge, .signIn: return newest
         case .refused, .stopped, .setup: return false
-        case .exited: return true
+        case .exited, .unread: return true
         }
+    }
+
+    /// The harness's version is the app's to know, not the problem's.
+    private var title: String {
+        if case .unread = problem { return ChatUnfollowed.title(chat.harness.name, version: state.installedVersions[chat.tool]) }
+        return problem.title(chat.harness.name)
     }
 
     private var card: some View {
@@ -253,7 +272,7 @@ struct ChatProblemCard: View {
                     .foregroundStyle(problem.serious ? AnyShapeStyle(.red) : AnyShapeStyle(ChatInk.secondary))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(problem.title(chat.harness.name)).fontWeight(.semibold)
+                    Text(title).fontWeight(.semibold)
                     if let advice { Text(advice).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
             }
@@ -270,6 +289,10 @@ struct ChatProblemCard: View {
                 if let words = problem.words, !words.isEmpty {
                     Button("Copy Error") { ChatCopy.put(words) }
                 }
+                if case .unread(let found) = problem {
+                    Button("Copy Details") { ChatCopy.put(state.details(of: found.unread, loss: found.loss, harness: chat.harness)) }
+                        .help("The versions and the names of what was not understood, and nothing of the conversation")
+                }
                 Spacer(minLength: 8)
                 actions
             }
@@ -281,7 +304,7 @@ struct ChatProblemCard: View {
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(problem.title(chat.harness.name))
+        .accessibilityLabel(title)
     }
 
     /// What can be done, in a sentence.
@@ -299,6 +322,7 @@ struct ChatProblemCard: View {
         case .exited: return "Restart it to go on here, or open the conversation in \(name)’s terminal."
         // The app's own words, as prose rather than a program's output, and how to put it right.
         case .setup(let setup): return setup.words + " " + setup.advice
+        case .unread: return ChatUnfollowed.words(name, begun: conversation.turns.contains { $0.stop != nil && $0.stop != .cancelled || $0.items.count > 1 })
         }
     }
 
@@ -341,6 +365,11 @@ struct ChatProblemCard: View {
         case .exited:
             Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
             Button("Restart") { conversation.begin() }
+                .buttonStyle(.borderedProminent)
+        case .unread:
+            Button(SoftwareUpdate.menuTitle) { NSApp.sendAction(#selector(AppDelegate.checkForUpdates(_:)), to: nil, from: nil) }
+                .help("Asks GitHub for a newer \(appName)")
+            Button("Open in Terminal") { Task { await state.goOnInTerminal(chat) } }
                 .buttonStyle(.borderedProminent)
         }
     }

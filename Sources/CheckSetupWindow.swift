@@ -239,6 +239,7 @@ struct CheckActionButton: View {
         case .loadAndTest: "Loads the model, then sends it the tool-call test"
         case .test: "Sends the model one short request with a test tool"
         case .update(let id): "Runs \(Harness.named(id).name)'s own update in the window, after asking"
+        case .tryChat(let id): "New \(Harness.named(id).name) chats begin in the Chat view again"
         case .window(let size): "Starts this project's chats with a \(Catalog.size(size)) window, in its launch options"
         case .launchOptions: "Shows this project's launch options in the window"
         case .reveal(let path): "Shows \(shortened(path)) in Finder"

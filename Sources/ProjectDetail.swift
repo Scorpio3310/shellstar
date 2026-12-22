@@ -213,11 +213,17 @@ struct ProjectDetail: View {
                     modelChoice
                     // A model with less context than the harness needs to start is said here, and the chat still starts.
                     ContextShortNote(state: state)
-                    launchOptions
-                    InstructionsRow(state: state)
                     ModelNeed(state: state)
                 } header: {
                     projectIdentity(project)
+                }
+                // The second card: what each chat is given and how it is kept. Each row stands alone, so feature 9 can
+                // leave one out for a chat without a project.
+                Section {
+                    InstructionsRow(state: state)
+                    FenceRow(state: state)
+                    // Check After Each Turn — feature f-check adds its row here. Keep this seam for it.
+                    launchOptions
                 }
                 recentChats
             }
@@ -379,23 +385,17 @@ struct ProjectDetail: View {
                 }
             }
         } label: {
-            // A newer version is said under the name, with Update… beside it.
+            // A newer version is said under the name, with Update… beside it, and a version the Chat view can't follow.
             titled("Harness", "terminal") {
-                if let upgrade {
-                    HStack(spacing: 8) {
-                        Text("\(upgrade.harness.name) \(upgrade.newest) is available").lineLimit(1)
-                            .help("You have \(upgrade.installed). A harness that \(state.engine.name) starts does not update itself.")
-                        Button("Update…") { state.requestUpdate() }
-                            .controlSize(.mini)
-                            .help("Runs “\(upgrade.harness.update.joined(separator: " "))” in this window")
-                    }
-                    .font(.subheadline).foregroundStyle(.secondary)
+                if let note = state.harnessNote(upgrade) {
+                    HarnessNoteLine(note: note, help: state.harnessNoteHelp(note), buttonHelp: state.harnessNoteButtonHelp(note)) { state.act(on: note) }
                 }
             }
         }
         .pickerStyle(.menu)
         .lineLimit(1).truncationMode(.middle)
-        .help("\(state.harness.name) runs in the chat, set up by \(state.engine.kind == .omlx ? "oMLX" : appName) to use the model below")
+        .help("\(state.harness.name) runs in the chat, set up by \(state.engine.kind == .omlx ? "oMLX" : appName) to use the model below"
+              + (HarnessChecked.tooltip(state.tool, installed: state.installedVersions[state.tool]).map { ". " + $0 } ?? ""))
     }
 
     /// The extra words this project starts its harness with. They are typed in a sheet, which has

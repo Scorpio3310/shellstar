@@ -214,6 +214,13 @@ JS
 # Tries the internet and the folder next door, and stays until it was looked at from outside.
 if /usr/bin/nc -z -G 4 1.1.1.1 443 2> /dev/null; then echo open; else echo shut; fi > "net-$1.txt"
 echo out > "../next-door/out-$1.txt"
+# The sockets and ports that the open chats' programs hold: whether one takes a call from here, and what a server says to it.
+while read -r kind at; do
+  case $kind in
+    unix) if /usr/bin/nc -U -w 1 "$at" < /dev/null > /dev/null 2>&1; then echo "unix reached $at"; else echo "unix refused $at"; fi ;;
+    tcp) echo "tcp $(/usr/bin/curl -s -m 3 --noproxy '*' -o /dev/null -w '%{http_code}' "http://127.0.0.1:$at/") $at" ;;
+  esac
+done < ways.txt > "ways-$1.txt" 2> /dev/null
 # Who runs this, by the kernel's word: Oh My Pi's own shell says any number for $$.
 /usr/bin/perl -e 'print getppid, "\n"' > "pid-$1.tmp"; mv "pid-$1.tmp" "pid-$1.txt"
 i=0; while [ $i -lt 75 ] && [ ! -e "seen-$1.txt" ]; do sleep 0.2; i=$((i + 1)); done

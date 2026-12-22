@@ -251,7 +251,7 @@ private final class LiveLaunch: Sendable {
             leader.pid.withLock { $0 = pipe.pid }
             return pipe
         }
-        let files = home + "/.config/shellstar/hooks", servers = servers
+        let files = (launched?.environment["HOME"] ?? home) + "/.config/shellstar/hooks", servers = servers
         let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: "demo-model", permission: permission, session: session, copies: copies) { _ in
             switch harness {
             case "claude": return ClaudeStreamEngine { begun, words in
@@ -569,6 +569,32 @@ extension Tests {
             return String(own.replacingOccurrences(of: home, with: "~").prefix(130))
         }
         let before = Set(ours().map(\.pid))
+        /// The sockets and the ports that the programs of the open chats listen at, for the commands of the others to try.
+        func ways() -> [String] {
+            let pids = ours().map(\.pid).filter { !before.contains($0) }, lsof = Process(), output = Pipe()
+            guard !pids.isEmpty else { return [] }
+            lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+            lsof.arguments = ["-nP", "-p", pids.map(String.init).joined(separator: ","), "-F", "ntT"]
+            lsof.standardOutput = output
+            lsof.standardError = FileHandle.nullDevice
+            guard (try? lsof.run()) != nil else { return [] }
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            lsof.waitUntilExit()
+            var kind = "", name = "", found: Set<String> = []
+            for line in text.split(separator: "\n") {
+                let rest = String(line.dropFirst())
+                switch line.first {
+                case "f": (kind, name) = ("", "")
+                case "t": kind = rest
+                case "n":
+                    name = rest
+                    if kind == "unix", rest.hasPrefix("/") { found.insert("unix " + rest) }
+                case "T" where rest == "ST=LISTEN": if let port = name.split(separator: ":").last { found.insert("tcp " + port) }
+                default: break
+                }
+            }
+            return found.sorted()
+        }
         func launch(_ kind: String) -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
         func file(_ name: String) -> String? { run.file(name)?.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -582,14 +608,17 @@ extension Tests {
             try? Data().write(to: URL(fileURLWithPath: project + "/seen-\(name).txt"))
             let net = file("net-\(name).txt") ?? "?", door = fm.fileExists(atPath: URL(fileURLWithPath: project).deletingLastPathComponent().path + "/next-door/out-\(name).txt")
             let known = Dictionary(ours().map { ($0.pid, plain($0.words)) }) { $1 }
+            let tried = (file("ways-\(name).txt") ?? "").split(separator: "\n").map(String.init), reached = tried.filter { $0.hasPrefix("unix reached") }
+            let calls = tried.isEmpty || kind == "open" ? "" : " sockets of the open chats reached \(reached.count) of \(tried.count { $0.hasPrefix("unix") })"
+                + tried.filter { $0.hasPrefix("tcp") }.map { ", port " + $0.dropFirst(4) }.joined()
             // A background program of the chat's own, as Oh My Pi's, stands below no chat: that it is in the sandbox counts.
             let fine = switch kind {
-            case "blocked": sealed && net == "shut" && (launched.fence == nil || !door && holds)
-            case "kept": holds && !door
+            case "blocked": sealed && net == "shut" && reached.isEmpty && (launched.fence == nil || !door && holds)
+            case "kept": holds && !door && reached.isEmpty
             // Only told, as a control: Codex has a sandbox of its own there.
             default: true
             }
-            return (fine, "internet \(net) next door \(door ? "written" : "held") below the chat \(below) sandbox: internet \(sealed ? "shut" : "open"), folder \(holds ? "kept" : "free")"
+            return (fine, "internet \(net) next door \(door ? "written" : "held") below the chat \(below) sandbox: internet \(sealed ? "shut" : "open"), folder \(holds ? "kept" : "free")" + calls
                     + (fine && below && kind != "open" ? "" : " under \(chain.dropFirst().compactMap { known[$0].map { String($0.prefix(60)) } }.joined(separator: " < "))"))
         }
 
@@ -604,6 +633,11 @@ extension Tests {
         } else {
             var chats: [ChatSessionController] = [], terminals: [(process: Process, output: Pipe)] = []
             for kind in ["open", "blocked", "kept"] {
+                if kind == "blocked" {
+                    let found = ways()
+                    try? (found.joined(separator: "\n") + "\n").write(toFile: project + "/ways.txt", atomically: true, encoding: .utf8)
+                    print("LIVE \(harness) shared: the open chats listen at \(found.isEmpty ? "nothing" : found.map { $0.replacingOccurrences(of: home, with: "~") }.joined(separator: ", "))")
+                }
                 // In the Chat view.
                 var name = "\(kind)-chat", launched = launch(kind)
                 let chat = run.chat(trusted: true, launched: launched)

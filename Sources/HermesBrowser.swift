@@ -1,15 +1,15 @@
 import Foundation
 import Synchronization
 
-/// The browser for Hermes Agent, which is told of it in another way than every other harness. Its own source
-/// gives two reasons:
+/// The browser for Hermes Agent in its terminal, which is told of it in another way than every other harness. (In the Chat
+/// view its session gets the server itself, with the chat's pass: `BrowserWiring.Session`.) Its own source gives two reasons:
 /// - It takes no MCP server for one run: it reads its servers from its `config.yaml` alone. A skill it is asked
 ///   to load at the start (`-s`) has to be in its own skills folder, and a session whose only such skill is
 ///   missing or turned off is refused.
 /// - Its chat is a client. The agent and its tools run in a gateway of Hermes's own, which macOS starts apart
 ///   from the chat (launchd is its parent), so the app cannot tell from a command's process which chat it is for.
 ///
-/// What Hermes does hand from the chat that starts a session to that session's commands is `PATH`. So:
+/// What Hermes does hand from the terminal that starts a session to that session's commands is `PATH`. So:
 /// - The skill goes into Hermes's own skills folder once, when the person turns on
 ///   Settings › Browser for Agents › Browser Skill for Hermes Agent, and goes again when they turn it off. Hermes
 ///   lists it with its other skills, and loads it when a page is to be seen. It is not loaded with `-s`, so that a
@@ -69,16 +69,26 @@ enum HermesBrowser {
             return [:]
         }
         let path = base["PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        return ["PATH": pass.folder + ":" + path, pathVariable: pass.folder]
+        let folders = self.folders(pass)
+        // Best effort: without it the browser works in this chat, and not once its conversation is resumed in another.
+        _ = BrowserWiring.save(Data(script(helper: setup.helper, socket: setup.socket, pass: nil).utf8), as: name, in: shared(pass), mode: 0o700)
+        return ["PATH": folders + ":" + path, pathVariable: pass.folder]
+    }
+    /// What goes in front of `PATH`: the chat's folder, and one of every chat's, whose script carries no pass. Hermes keeps a
+    /// session's `PATH` as it was when the session began. In a chat that resumes it later the first folder has gone, and
+    /// the command is found in the second: which chat it is of, the session says that Hermes names to it.
+    static func folders(_ pass: Pass) -> String { pass.folder + ":" + shared(pass) }
+    private static func shared(_ pass: Pass) -> String {
+        ((pass.folder as NSString).deletingLastPathComponent as NSString).appendingPathComponent("session")
     }
 
     /// The `shellstar-browser` command a Hermes chat's commands find first on `PATH`: the helper, with the socket and
     /// the pass, which the gateway does not hand on from the chat.
-    static func script(helper: String, socket: String, pass: String) -> String {
+    static func script(helper: String, socket: String, pass: String?) -> String {
         "#!/bin/sh\n"
-            + "# Shellstar's browser for one Hermes Agent chat. It goes when the chat ends.\n"
+            + "# Shellstar's browser for " + (pass == nil ? "a conversation of Hermes Agent's that goes on in another chat.\n" : "one Hermes Agent chat. It goes when the chat ends.\n")
             + "export \(BrowserWire.socketVariable)=\(quoted(socket))\n"
-            + "export \(BrowserWire.passVariable)=\(quoted(pass))\n"
+            + (pass.map { "export \(BrowserWire.passVariable)=\(quoted($0))\n" } ?? "")
             + "exec \(quoted(helper)) \"$@\"\n"
     }
     /// A word for `sh` in single quotes, which keep every character but the single quote as it is.
@@ -284,6 +294,7 @@ enum HermesBrowser {
 
             - Run the commands with the `terminal` tool. A command that opens a site beyond this Mac waits up to 2 minutes for the person to allow it: give it a `timeout` of 210.
             - Your own browser tools, such as `browser_exec`, drive another browser, which the person does not see. Use `\(name)` for the pages the person should see, and your own browser only when the person asks for it.
+            - Where `tool_search` lists tools such as `browser_open` from `shellstar_browser`, use those: they are these commands, for this chat.
             - `\(name)` is there in chats that Shellstar started. If the terminal does not find it, this chat is not one of them: use your own browser tools instead.
 
             """

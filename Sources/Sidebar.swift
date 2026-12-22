@@ -20,6 +20,8 @@ struct SidebarGroup: Identifiable {
     let shown: [OpenChat]
     /// Folded by the person, and nothing is being searched for.
     let folded: Bool
+    /// The chats without a project: always first, with a symbol of their own and no pin.
+    var loose: Bool { LooseChats.is(project.path) }
     var id: String { project.path }
     /// How many of its chats the folded row leaves out. Its row says the number.
     var hidden: Int { folded ? chats.count - shown.count : 0 }
@@ -111,19 +113,21 @@ enum SidebarWords {
     /// The chat's own title, without its program's mark: nil while it has none, and the row says what kind of chat it is.
     @MainActor static func own(_ chat: OpenChat) -> String? {
         for own in [chat.title, chat.topic] where !own.isEmpty && !OpenChat.namesOnly(chat.name, own) {
-            let text = String(unmarked(own, harness: chat.tool).drop(while: mark))
+            let text = String(unmarked(own, harness: chat.tool, project: chat.name).drop(while: mark))
             if !text.isEmpty && !namesProgram(chat, text) && !untitled(text, harness: chat.tool) { return text }
         }
         return nil
     }
     /// A title without what its program leads every title with: OpenCode's terminal says "OC | " before its
     /// conversation's. Codex says "[ ! ] Action Required" before it while it asks, with the sign blinking: the row's mark
-    /// says that.
-    static func unmarked(_ title: String, harness: String) -> Substring {
+    /// says that. After it Codex says the project's name, "Create file | shop", which the row is under already.
+    static func unmarked(_ title: String, harness: String, project: String = "") -> Substring {
         switch harness {
-        case "opencode": title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
-        case "codex": title.prefixMatch(of: /\[ . \] Action Required(?: \| )?/).map { title[$0.range.upperBound...] } ?? Substring(title)
-        default: Substring(title)
+        case "opencode": return title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+        case "codex":
+            let text = title.prefixMatch(of: /\[ . \] Action Required(?: \| )?/).map { title[$0.range.upperBound...] } ?? Substring(title)
+            return !project.isEmpty && text.hasSuffix(" | " + project) ? text.dropLast(project.count + 3) : text
+        default: return Substring(title)
         }
     }
     /// The name a harness gives a conversation until it has one: OpenCode's "New session - " and the time it began.
@@ -272,7 +276,10 @@ extension PickerState {
             if !listed.contains(place) && under[place] == nil { unlisted.append(Project(path: place)) }
             under[place, default: []].append(chat)
         }
-        let order = projects.filter(\.pinned) + ranked(projects.filter { !$0.pinned } + unlisted)
+        // The chats without a project first, above the pinned projects, once there are any.
+        let loose = (projects + unlisted).filter { LooseChats.is($0.path) }, first = Set(loose.map(\.path))
+        let order = loose + projects.filter { $0.pinned && !first.contains($0.path) }
+            + ranked((projects.filter { !$0.pinned } + unlisted).filter { !first.contains($0.path) })
         let unlistedPaths = Set(unlisted.map(\.path))
         // The project page that is shown. A project stays in the list while it is selected, whatever else would leave it out.
         let selectedPath = shownID == nil ? path : nil
@@ -301,7 +308,7 @@ extension PickerState {
             // Of the others without chats, the newest few. The one selected counts among them, so that selecting
             // another row never brings one in or takes one out.
             if worktree && chats.isEmpty { continue }
-            if chats.isEmpty && !project.pinned && !stays.contains(project.path) {
+            if chats.isEmpty && !project.pinned && !stays.contains(project.path) && !first.contains(project.path) {
                 idle += 1
                 if idle > Self.idleProjects && project.path != selectedPath { continue }
             }
@@ -377,7 +384,7 @@ extension PickerState {
     /// nothing to do, and the key goes on to the list.
     func step(left: Bool, every: Bool) -> Bool {
         let rows = sidebarRows
-        guard let current = sidebarSelection, let row = rows.first(where: { $0.id == current }) else { return false }
+        guard inside.chosen == nil, let current = sidebarSelection, let row = rows.first(where: { $0.id == current }) else { return false }
         if every {
             let any = rows.contains { !$0.group.chats.isEmpty && ($0.group.folded != left) }
             fold(row.group.project.path, left, every: true)

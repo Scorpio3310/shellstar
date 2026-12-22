@@ -79,6 +79,14 @@ struct QuickShortcut: Equatable, Hashable, Sendable {
         105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
     ]
 
+    /// The sign that these keys type, which they no longer do as a shortcut: ⌥ with a letter, on many keyboards the only
+    /// way to @ or [. Nil when they type none.
+    @MainActor func types(_ layout: KeyboardLayout = .current) -> String? {
+        guard modifiers == .option || modifiers == [.option, .shift] else { return nil }
+        let sign = layout.character(code, held: optionKey | (modifiers.contains(.shift) ? shiftKey : 0))
+        return sign.allSatisfy(\.isWhitespace) ? nil : sign
+    }
+
     // MARK: Taken already
 
     /// Shortcuts that macOS keeps for itself and does not list among those of System Settings.
@@ -190,22 +198,6 @@ enum ShortcutFault: Equatable {
         case .refused: "macOS did not give this shortcut to \(appName). Choose another."
         case .unsaved: "Could not save your preference."
         }
-    }
-}
-
-extension Store {
-    /// The shortcut for a new chat, `shortcut` in the settings folder. No file, or one the app could not have written, is none.
-    var shortcut: QuickShortcut? {
-        (try? String(contentsOf: file("shortcut"), encoding: .utf8)).flatMap { QuickShortcut(written: $0) }
-    }
-    func setShortcut(_ shortcut: QuickShortcut?) throws {
-        let place = file("shortcut")
-        guard let shortcut else {
-            if fm.fileExists(atPath: place.path) { try fm.removeItem(at: place) }
-            return
-        }
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try Data((shortcut.written + "\n").utf8).write(to: place, options: .atomic)
     }
 }
 
@@ -370,7 +362,14 @@ extension Store {
     }
     /// What the row says under its title.
     var detail: String {
-        fault?.words ?? (recording ? "Esc keeps it as it is. Delete sets it to None." : ShortcutRow.text.detail)
+        if let fault { return fault.words }
+        if recording { return "Esc keeps it as it is. Delete sets it to None." }
+        _ = layouts
+        let layout = port.layout()
+        if live, let shortcut, let sign = shortcut.types(layout) {
+            return "\(shortcut.label(layout)) types \(sign) on this keyboard. As the shortcut it no longer does, in any app."
+        }
+        return ShortcutRow.text.detail
     }
 
     // MARK: Recording

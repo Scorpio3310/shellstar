@@ -647,6 +647,19 @@ extension Tests {
         await press(up)
         await press(tab)
         check(conversation.draft == "/" + rows[rows.count - 1] + " ", "Up from the first goes round to the last: \(conversation.draft)")
+        // A draft that waited in the field, as after a move to the terminal and back, goes on at its end: AppKit chooses all
+        // of it as the field gets the keys, and the next letter took its place.
+        window.makeFirstResponder(nil)
+        await typed("Half a thought")
+        let keys = ChatComposerKeys.writing
+        ChatComposerKeys.writing = { window.firstResponder as? NSTextView }
+        composer.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(editable(composer).first ?? field)
+        let after = NSRange(location: 14, length: 0)
+        let placed = await commandSoon { (window.firstResponder as? NSTextView)?.selectedRange() == after }
+        check(placed, "The cursor stands after the draft: \(String(describing: (window.firstResponder as? NSTextView)?.selectedRange()))")
+        ChatComposerKeys.writing = keys
+
         // While an input method composes, the arrows, Tab and Return are its own (review of 21 December: Low 10).
         let usual = ChatComposerKeys.writing
         ChatComposerKeys.writing = { window.firstResponder as? NSTextView }

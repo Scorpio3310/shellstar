@@ -1,5 +1,4 @@
 import AppKit
-import ObjectiveC
 
 // How a chat without a project starts, and how one goes on in a project. Both go the way of a project: its folder is
 // selected, its engine says what it has, and the chat starts there.
@@ -43,15 +42,6 @@ struct LooseWords: Equatable, Sendable {
 }
 
 extension PickerState {
-    private nonisolated(unsafe) static var deskKey: UInt8 = 0
-    /// The window's desk for the chats without a project.
-    var loose: LooseDesk {
-        if let desk = objc_getAssociatedObject(self, &Self.deskKey) as? LooseDesk { return desk }
-        let desk = LooseDesk()
-        objc_setAssociatedObject(self, &Self.deskKey, desk, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return desk
-    }
-
     // MARK: Starting
 
     /// File › New Chat Without a Project, New Chat in the menu bar, and Just Chat.
@@ -225,13 +215,11 @@ extension PickerState {
         }
         // A chat kept off the internet goes on so, whatever new chats start with.
         var switches = network.newChat
-        let own = network.switches(of: chat.id)
+        let own = network.next(chat.id)
         switches.blocked = switches.blocked || own.blocked
         switches.quiet = switches.quiet || own.quiet
-        if switches.blocked {
-            if let refusal = model.offlineRefusal { return back(refusal) }
-            if let problem = await NetworkBlock.ready() { return back(problem) }
-        }
+        if switches.blocked, let refusal = model.offlineRefusal { return back(refusal) }
+        if let problem = await startProblem(runs.id, switches, engine, [model.id]) { return back(problem) }
         let names = files.map(\.name), from = chat.folder
         let copied: LooseCopy.Outcome
         do { copied = try await Task.detached { try LooseCopy.copy(names, from: from, to: project) }.value }

@@ -310,6 +310,7 @@ struct SettingsRow: View {
             }
         case "restore-chats":
             toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+        case ShortcutRow.text.id: ShortcutRow(keeper: state.shortcut)
         default:
             toggle(Binding(get: { state.menuBar }, set: state.setMenuBar))
         }
@@ -358,6 +359,11 @@ struct SettingsRow: View {
             }
         case "stuck-chats":
             toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
+        case "undo-copies":
+            UndoCopiesLine(text: text, keeps: Binding(get: { state.undoKept }, set: state.setUndoKept), size: state.undoSize, delete: state.deleteUndoCopies)
+                .task { await state.measureUndo() }
+        case "search-inside-chats":
+            ChatSearchSetting(search: state.inside, text: text) { state.settingsSay($0) }
         case "network-watch":
             toggle(networkBinding(\.watch))
         case "network-history":
@@ -614,7 +620,7 @@ struct ResetControl: View {
 
     static let question = "Reset Settings to Their Defaults?"
     static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first, and so does Update Channel. "
-        + "Among them, Block Internet and Quiet are off again for new chats. "
+        + "Among them, Block Internet and Skip Statistics and Updates are off again for new chats, and so is Search Inside Chats, whose index is deleted. "
         + "Your projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, the website data of each project, allowed sites and open chats stay as they are."
 
     var body: some View {

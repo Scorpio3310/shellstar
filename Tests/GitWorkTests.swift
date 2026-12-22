@@ -20,6 +20,8 @@ struct GitLab: Sendable {
         for folder in ["home", "bin", "trash"] { try fm.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
         try settings.write(toFile: home + "/.gitconfig", atomically: true, encoding: .utf8)
     }
+    /// One that another program of the checks has made.
+    init(root: URL) { (self.root, git) = (root, Git.tool()!) }
     var environment: [String: String] {
         // What the app may have been started with, and must not hand to git.
         ["HOME": home, "PATH": bin + ":/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "LANG": "en_US.UTF-8",
@@ -82,7 +84,7 @@ struct GitLab: Sendable {
     }
     func hook(_ name: String, _ text: String, in path: String) { program(text, path + "/.git/hooks/" + name) }
     /// Waits for something that is sure to come, however busy the Mac is.
-    func until(_ holds: () -> Bool) async { while !holds() { try? await Task.sleep(for: .milliseconds(20)) } }
+    nonisolated(nonsending) func until(_ holds: () -> Bool) async { while !holds() { try? await Task.sleep(for: .milliseconds(20)) } }
 
     /// All there is in a folder: every file with its mode and its bytes. Of git's own, without the objects and the log,
     /// which only ever grow: those are asked for by name.
@@ -539,7 +541,7 @@ extension Tests {
     // MARK: Trying a merge
 
     /// A repository with a worktree on `fix` that has one commit more: `a.txt` changed and `new/n.txt` new.
-    private static func pair(_ lab: GitLab, _ name: String = "shop") -> (shop: String, tree: String) {
+    static func pair(_ lab: GitLab, _ name: String = "shop") -> (shop: String, tree: String) {
         let shop = lab.repository(name), tree = lab.worktree("fix", of: shop)
         lab.write("one\n2\n3\n4\n5\n6\n7\n8\n9\n", tree + "/a.txt"); lab.write("n\n", tree + "/new/n.txt")
         lab.git("add", ".", in: tree); lab.git("commit", "-qm", "Fix", in: tree)

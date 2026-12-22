@@ -15,7 +15,10 @@ struct PickerView: View {
     @Environment(\.networkHub) private var networkHub
 
     private var selection: Binding<String?> {
-        Binding(get: { state.sidebarSelection }, set: { tag in
+        Binding(get: { state.listSelection }, set: { tag in
+            // A row of In Chats is only chosen here: the click that opens it is the row's own.
+            if let hit = state.inside.hits.first(where: { $0.tag == tag }) { state.inside.chosen = hit.id; return }
+            state.inside.chosen = nil
             if let chat = state.terminals.chats.first(where: { SidebarRow.tag($0.id) == tag }) {
                 // A click on a chat is to use it, so the keyboard goes with it.
                 state.show(chat, focus: [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type))
@@ -44,6 +47,11 @@ struct PickerView: View {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
                 else { ProjectDetail(state: state) }
             }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let refusal = state.loose.refusal {
+                        LooseChatsBanner(refusal: refusal) { state.loose.refusal = nil }.padding(.horizontal, 20).padding(.vertical, 8)
+                    }
+                }
                 // Both of these stand before the width: after it, macOS lets the sidebar be dragged into the detail area.
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { detail = $0 }
                 // Over a chat the bar draws the name itself: it opens a menu, and its line has a lock. See `HeaderTitle`.
@@ -79,14 +87,18 @@ struct PickerView: View {
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
-        .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewed = nil } })) {
+        // Commit… in it opens its own sheet once this one has gone.
+        .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewed = nil } }), onDismiss: { state.git.dismissed() }) {
             if let reviewing { ChatReviewSheet(state: state, conversation: reviewing) }
         }
+        .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
+        .modifier(BlockConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
+        .gitDesk(state.git)
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
         // Shown again, by the person or by `SidebarRoom`, the sidebar is the person's to hide.
         .onChange(of: state.columns) { _, columns in if columns != .detailOnly { sidebarGaveWay = false } }
@@ -100,10 +112,10 @@ struct PickerView: View {
 
     /// The conversation that Review shows. Nil once its chat is closed or in the terminal.
     private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == reviewed }?.conversation }
-    /// What a look at the branch and the changes follows: which chat is shown, its replies, and the window in use.
+    /// What a look at the branch and the changes follows: which chat is shown, its replies, the window in use, and a commit.
     private var placeKey: String {
         guard let chat = state.terminals.shown else { return "" }
-        return "\(chat.id) \(chat.replying) \(active)"
+        return "\(chat.id) \(chat.replying) \(active) \(state.git.open)"
     }
     private func headerRoom(_ chat: OpenChat) -> some View {
         // The name and what stands beside it change what there is to lay out.

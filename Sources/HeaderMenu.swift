@@ -10,8 +10,9 @@ struct HeaderMenu: View {
     @Environment(\.networkHub) private var networkStandIn
 
     var body: some View {
-        let hub = networkStandIn ?? state.network, project = Project(path: chat.folder), there = state.available(chat.folder)
-        Section("\(chat.harness.name) in \(shortened(chat.folder))") {
+        let hub = networkStandIn ?? state.network, project = Project(path: chat.folder), there = state.available(chat.folder), loose = LooseChats.is(chat.folder)
+        // The folder of the chats without a project is deep in the Library, and says nothing here.
+        Section(loose ? chat.harness.name : "\(chat.harness.name) in \(shortened(chat.folder))") {
             // The Chat view's own panel, over the composer. A terminal is named by its program.
             if let conversation = chat.conversation {
                 Button("Rename Chat…") { conversation.requestedPanel = .rename }
@@ -20,23 +21,27 @@ struct HeaderMenu: View {
         Section {
             KeepAwakeToggle(state: state, chat: chat).labelStyle(.titleOnly)
             if chat.mode != .update {
-                let blocked = hub.blocked.contains(chat.id), quiet = hub.quiet.contains(chat.id), why = Self.waits(chat)
-                // Switching starts the chat's program again, which would end a reply.
-                Toggle(isOn: Binding(get: { blocked }, set: { hub.change(chat.id, blocked: $0, quiet: quiet) })) {
+                // What is asked for: a switch waits for the end of a reply, or asks (see `PickerState.switchNetwork`).
+                let wanted = hub.wanted(chat.id)
+                Toggle(isOn: Binding(get: { wanted.blocked }, set: { hub.change(chat.id, blocked: $0, quiet: wanted.quiet) })) {
                     Text("Block Internet")
-                    if let why { Text(why) }
+                    if hub.waiting[chat.id] != nil, wanted.blocked != hub.blocked.contains(chat.id) { Text("When the reply ends") }
                 }
-                .disabled(why != nil)
                 FenceToggle(state: state, chat: chat, on: state.keeping(chat).on())
             }
         }
         Section {
+            let git = state.gitChat(chat)
             if let conversation = chat.conversation {
                 Button("Review Changes…", action: review).disabled(conversation.standing.isEmpty)
+                if state.git.offer(git) == nil { Divider() }
             }
-        }
-        Section {
-            Button(Command.showInFinder.title) { state.reveal(project) }.disabled(!there)
+            GitMenuItems(desk: state.git, chat: git).labelStyle(.titleOnly)
+            if loose {
+                Button(GoOnButton.title) { state.askGoOn(chat) }.disabled(state.goOnRefusal(chat) != nil)
+                Divider()
+            }
+            Button(Command.showInFinder.title) { if loose { state.revealLoose() } else { state.reveal(project) } }.disabled(!there)
             Button(state.title(.editor)) { state.openInEditor(project) }.disabled(!there || state.editor == nil)
             Button("Copy Path") { Self.copy(chat.folder) }
         }
@@ -45,8 +50,6 @@ struct HeaderMenu: View {
         }
     }
 
-    /// Why Block Internet can't be switched now. Nil when it can.
-    static func waits(_ chat: OpenChat) -> String? { chat.replying ? "Once the reply has ended" : nil }
     static func copy(_ path: String, to board: NSPasteboard = .general) {
         board.clearContents()
         board.setString(path, forType: .string)

@@ -477,7 +477,6 @@ extension Tests {
         check(["Keep Mac Awake", "Block Internet", "Show in Finder", "Copy Path", "Close Chat"].allSatisfy { name in offers.contains { $0.text.hasPrefix(name) } }
               && offers.contains { $0.text.hasPrefix("Keep to This Folder") } && !offers.contains { $0.text.hasPrefix("Rename") || $0.text.hasPrefix("Review") },
               "The menu under a terminal chat's name: Keep Mac Awake, Block Internet, Keep to This Folder, Show in Finder, Copy Path and Close Chat · \(offers.map(\.text))")
-        check(HeaderMenu.waits(chat) == nil, "Block Internet can be switched while no reply is written")
         let board = NSPasteboard(name: NSPasteboard.Name("header-check-\(UUID().uuidString)"))
         HeaderMenu.copy(folder, to: board)
         check(board.string(forType: .string) == folder, "Copy Path copies the folder's whole path")

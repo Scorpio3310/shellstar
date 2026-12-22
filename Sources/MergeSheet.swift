@@ -198,7 +198,7 @@ struct MergeSheet: View {
         }
     }
     /// The names of files, with their folders only where two would be called the same.
-    static func names(_ paths: [GitPath]) -> String {
+    nonisolated static func names(_ paths: [GitPath]) -> String {
         let shown = paths.prefix(6), short = Set(shown.map(\.name))
         let names = shown.map { short.count == shown.count ? GitPath.shown($0.name) : $0.shown }
         return paths.count > names.count ? names.joined(separator: ", ") + " and \(paths.count - names.count) more" : ChatRevert.list(names)

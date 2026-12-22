@@ -2114,12 +2114,15 @@ extension Tests {
         let listed = Shared<[Chat]>([]), held = Shared(false)
         let store = Store(base.appendingPathComponent("settings"))
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        // Chats at work on one engine have it asked whether it is (`ChatTurns`): it says nothing.
+        var services = inert
+        services.activity = { _ in nil }
         // Claude Code's list, which a check holds back to see what the page shows while it is read.
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in
             let limit = Date().addingTimeInterval(10)
             while held.get(), Date() < limit { usleep(5_000) }
             return listed.get()
-        }, fetch: { _, _ in result }, services: inert, setup: setup)
+        }, fetch: { _, _ in result }, services: services, setup: setup)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         state.terminals.chatMode.engine = { chat, _ in FakeChatEngine(harness: chat.tool) }
         state.catalog = result
@@ -2243,7 +2246,9 @@ extension Tests {
         // A chat from last time kept for its draft alone: Mistral Vibe keeps no conversation before the first message, and
         // refuses to go on with one ("Session not found"). The next message begins one. Where something was said, or it
         // can't be told, the chat goes on as before.
-        let begun = Shared<[String?]>([]), make = state.terminals.chatMode.engine
+        let begun = Shared<[String?]>([]), make = state.terminals.chatMode.engine, turns = state.terminals.turns.on
+        // These chats have nothing to do with each other: none waits for another's turn.
+        state.terminals.turns.on = { _ in false }
         state.terminals.chatMode.engine = { chat, start in begun.set(begun.get() + [start.resume]); return FakeChatEngine(harness: chat.tool) }
         func sent(_ harness: String, _ session: String, _ there: ViewChatPresence) async -> (chat: ChatSessionController?, held: String?) {
             state.stillThere = { _ in there }
@@ -2268,6 +2273,7 @@ extension Tests {
         _ = await sent("copilot", known, .gone)
         check(begun.get() == [nil, nil, known, known], "One that can't be told of, or that something was said in, goes on with its own: \(begun.get())")
         state.terminals.chatMode.engine = make
+        state.terminals.turns.on = turns
 
         // What each harness's records say of a conversation: there, not there, or not to be told.
         let homes = base.appendingPathComponent("homes")

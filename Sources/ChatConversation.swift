@@ -62,12 +62,15 @@ enum ChatBlock: Identifiable, Equatable {
 
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
+    /// `undoable` are the turns that can be undone, which have the card whatever their harness said of them.
     /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
     /// is not as it was is gone through again. `work` says how the work of a turn that is over shows.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil,
-                       work: (String) -> ChatWork.Shown = { _ in .whole }) -> [Placed] {
-        kept?.match(folder, reverted, turns)
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], undoable: Set<String> = [],
+                       kept: Kept? = nil, work: (String) -> ChatWork.Shown = { _ in .whole }) -> [Placed] {
+        kept?.match(folder, reverted, undoable, turns)
         var placed: [Placed] = []
+        // The parts of the changes so far, counted only once something was taken back (see `ChatRevert.keyed`).
+        var parts: [String: Int] = [:]
         /// A turn's first block stands from the end of the turn before it.
         func add(_ own: [Placed]) {
             let first = placed.count, before = placed.last.map { ChatRhythm.part($0.block) }
@@ -76,14 +79,18 @@ enum ChatBlock: Identifiable, Equatable {
         }
         for turn in turns {
             // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
-            if let known = kept?.turns[turn.id], known.turn == turn { add(known.shown(work(turn.id))); continue }
+            if let known = kept?.turns[turn.id], known.turn == turn {
+                add(known.shown(work(turn.id)))
+                parts = known.parts
+                continue
+            }
             var blocks: [ChatBlock] = []
-            of(turn, folder: folder, reverted: reverted, into: &blocks)
+            of(turn, folder: folder, reverted: reverted, undoable: undoable.contains(turn.id), parts: &parts, into: &blocks)
             let own = ChatRhythm.placed(blocks, turn: turn.id)
             kept?.made += 1
             // The turn that runs is another one at every word, and its work stays as it is.
             if turn.open, turn.id == turns.last?.id { add(own); continue }
-            let made = Kept.Made(turn: turn, placed: own)
+            let made = Kept.Made(turn: turn, placed: own, parts: parts)
             kept?.turns[turn.id] = made
             add(made.shown(work(turn.id)))
         }
@@ -95,11 +102,14 @@ enum ChatBlock: Identifiable, Equatable {
         fileprivate final class Made {
             let turn: ChatTurn
             let placed: [Placed]
+            /// The parts of the changes up to its end.
+            let parts: [String: Int]
             private lazy var work = ChatWork.folded(placed)
 
-            init(turn: ChatTurn, placed: [Placed]) {
+            init(turn: ChatTurn, placed: [Placed], parts: [String: Int]) {
                 self.turn = turn
                 self.placed = placed
+                self.parts = parts
             }
             func shown(_ shown: ChatWork.Shown) -> [Placed] {
                 switch shown {
@@ -110,12 +120,15 @@ enum ChatBlock: Identifiable, Equatable {
             }
         }
         fileprivate var turns: [String: Made] = [:]
-        private var folder: String?, reverted: Set<String> = []
+        private var folder: String?, reverted: Set<String> = [], undoable: Set<String> = []
         /// How many times a turn was gone through, for the checks.
         fileprivate(set) var made = 0
 
-        /// Drops what was made for another folder, with other parts taken back, or of turns that are gone.
-        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ now: [ChatTurn]) {
+        /// Drops what was made for another folder, with other parts taken back, or of turns that are gone, and of a turn
+        /// that can be undone since, or no longer: that is known only a moment after its end.
+        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ undoable: Set<String>, _ now: [ChatTurn]) {
+            for id in undoable.symmetricDifference(self.undoable) { turns[id] = nil }
+            self.undoable = undoable
             if folder != self.folder || reverted != self.reverted {
                 turns = [:]
                 self.folder = folder
@@ -130,7 +143,8 @@ enum ChatBlock: Identifiable, Equatable {
     /// Claude Code's call that puts a plan to the person, whose input holds the plan.
     static let proposing = "ExitPlanMode"
 
-    private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, into blocks: inout [ChatBlock]) {
+    private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool,
+                           parts: inout [String: Int], into blocks: inout [ChatBlock]) {
         // What is thought between two calls goes with the next one, once there is one; the calls stay one group.
         var group: [ChatItem] = [], thoughts: [ChatItem] = [], stepped = false
         func close() {
@@ -165,6 +179,8 @@ enum ChatBlock: Identifiable, Equatable {
                   case .tool(let call)? = turn.items.last(where: { $0.id == tool })?.content, ChatApprovalWords.shows(call, of: approval) else { continue }
             told.insert(tool)
         }
+        // What the person committed or merged came after the turn, so it stands under the turn's card.
+        var steps: [ChatBlock] = []
         for item in turn.items where !told.contains(item.id) {
             if item.parent != nil {
                 // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
@@ -207,6 +223,7 @@ enum ChatBlock: Identifiable, Equatable {
                 // A plan that changes is shown once, where it is now.
                 blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
                 close(); blocks.append(.plan(item, todos))
+            case .notice(let note) where note.git != nil: steps.append(.notice(item, note))
             case .notice(let note):
                 flush(); blocks.append(.notice(item, note))
             case .compaction(let compaction):
@@ -218,10 +235,12 @@ enum ChatBlock: Identifiable, Equatable {
         flush()
         let files = folder.map { ChatChanges.of(turn, in: $0) } ?? ChatChanges.of(turn)
         // A file taken back in Review is no longer what the turn changed; a card left with none goes.
-        let left = ChatRevert.remaining(files, reverted: reverted)
-        if turn.stop != nil, !left.isEmpty {
+        // The same change made again in a later turn is another one, and stays.
+        let left = ChatRevert.remaining(files, reverted: reverted, seen: &parts)
+        if turn.stop != nil, undoable || !left.isEmpty {
             blocks.append(.changes(turn: turn.id, left))
         }
+        blocks += steps
         // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).
         if turn.stop != nil, let words = ChatCopy.reply(turn) ?? (turn.stop == .cancelled ? "" : nil) {
             blocks.append(.footer(turn: turn.id, words: words))
@@ -479,12 +498,22 @@ struct ChatToolSummary: Equatable, Sendable {
     static func tests(_ output: String) -> ChatToolSummary? {
         let tail = output.split(separator: "\n").suffix(40).joined(separator: "\n")
         func count(_ word: String) -> Int? {
-            guard let found = tail.ranges(of: try! Regex("([0-9]+) \(word)")).last else { return nil }
-            return Int(tail[found].prefix(while: \.isNumber))
+            counts(of: word, in: tail).last.flatMap { Int(tail[$0].prefix(while: \.isNumber)) }
         }
         if let failed = count("failed"), failed > 0 { return ChatToolSummary(text: "\(failed) failed", tone: .bad) }
         if let passed = count("passed"), passed > 0 { return ChatToolSummary(text: "\(passed) passed", tone: .good) }
         return nil
+    }
+
+    /// Where a test runner says how many: "12 failed", for `word` "failed". The word is looked for first, and then the
+    /// digits before it. The other way round, each digit of a long number began a look of its own to the number's end:
+    /// 8,000 digits in a tool's output kept the app busy for over four seconds.
+    static func counts(of word: String, in text: String) -> [Range<String.Index>] {
+        text.ranges(of: " " + word).compactMap { found in
+            var start = found.lowerBound
+            while start > text.startIndex, case let before = text.index(before: start), ("0" ... "9").contains(text[before]) { start = before }
+            return start < found.lowerBound ? start ..< found.upperBound : nil
+        }
     }
 
     static func lineCount(_ text: String) -> Int {
@@ -560,7 +589,9 @@ enum ChatToolWords {
     }
 
     /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name) != nil }
+    static func prose(_ call: ChatToolCall) -> Bool {
+        call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name, input: call.arguments) != nil
+    }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -1039,6 +1070,9 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     /// What the person wrote to do instead of a call they refused: it goes once the turn has ended, also when the
     /// refusal ended it, as Pi's may.
     var instead = false
+    /// It waited in a composer that a quit or a move to the terminal closed: it goes when the person says so, and not by
+    /// itself (see `ChatSessionController.resting`).
+    var kept = false
 }
 
 /// The key that answers a card's button, if any (see `ChatApprovalWords.key`).
@@ -1189,10 +1223,17 @@ enum ChatProgress {
     /// What the open turn does now, in a word.
     static func doing(_ turn: ChatTurn?) -> String {
         guard let turn else { return "Starting" }
+        // What waits for the person says so first, a subagent's too, whose card is in the column.
+        let waits = turn.items.contains { item in
+            switch item.content {
+            case .approval(let approval): approval.pending
+            case .question(let question): question.pending
+            default: false
+            }
+        }
+        if waits { return "Waiting for you" }
         for item in turn.items.reversed() where item.parent == nil {
             switch item.content {
-            case .approval(let approval) where approval.pending: return "Waiting for you"
-            case .question(let question) where question.pending: return "Waiting for you"
             case .thinking(let thinking) where thinking.streaming: return "Thinking"
             case .assistant(let text) where text.streaming: return "Writing"
             case .tool(let call) where call.status == .running || call.status == .pending:
@@ -1266,6 +1307,11 @@ extension ChatSessionController {
     /// the conversation back to before that one (see `edit`).
     func submit() async throws {
         guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
+        // Behind the messages that were kept, in their order: one that goes alone would overtake them.
+        if resting, editing == nil {
+            queue()
+            return sendResting()
+        }
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
@@ -1382,7 +1428,8 @@ extension ChatSessionController {
         line?.leave()
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
-        guard !queued.isEmpty else { return }
+        // What was kept from before waits for the person's word, also after a turn.
+        guard !queued.allSatisfy(\.kept) else { return }
         if stop == .cancelled {
             // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
             let instead = queued.filter(\.instead)

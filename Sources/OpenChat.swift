@@ -46,6 +46,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private(set) var spoke = Date.distantPast
     /// The chat moves to its other mode once the reply that is being written has ended (see `PickerState.requestMove`).
     var movesLater = false
+    /// It starts again by itself, with switches that waited for its reply's end, while the person is elsewhere: they stay there.
+    @ObservationIgnored var aside = false
     /// What waits for that end.
     @ObservationIgnored var leaving: Task<Void, Never>?
     /// Another chat of its harness has started in its folder since this run began, or ran there as it did: the folder's
@@ -111,6 +113,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     var browserPass: HermesBrowser.Pass? { shellPass ?? piped?.browserPass }
     @ObservationIgnored private var shellPass: HermesBrowser.Pass?
+    /// The pass this conversation had in the Chat view, once it goes on in the terminal. Hermes's gateway keeps the MCP
+    /// server that the conversation got there, and that server says this pass for as long as the gateway runs.
+    var formerPass: String? { viewPass.flatMap { $0.session == session ? $0.code : nil } }
+    @ObservationIgnored private var viewPass: (session: String, code: String)?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
     var network: ChatNetwork? { shellNetwork ?? piped?.network }
     @ObservationIgnored private var shellNetwork: ChatNetwork?
@@ -150,7 +156,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
     /// A file whose path the person clicked in the terminal (see `OpenChats.opensFile`).
-    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?) -> Bool = { _, _, _ in false }
     /// The person pressed Return in the chat's terminal, which sends what they wrote to the program. Only the key
     /// counts: SwiftTerm hands what is typed and pasted to the program directly, past `TerminalGate`, which sees only
     /// the terminal's own replies and mouse reports.
@@ -227,11 +233,16 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard !over, KeptChat.named(id), session != id else { return }
         session = id
     }
+    /// Which conversation it was, told only as its program quit.
+    func learned(session id: String) {
+        guard over, session == nil, KeptChat.named(id) else { return }
+        session = id
+    }
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
                       attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil,
-                      engine: (any Engine)? = nil) -> OpenChat {
+                      engine: (any Engine)? = nil, session: String? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, engine: engine,
                             font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
@@ -240,6 +251,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.call = call
         chat.activity = activity
         chat.trouble = trouble
+        chat.session = session
         return chat
     }
 
@@ -357,9 +369,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard let self else { return false }
             return self.devServer(self, url, .link)
         }
-        gate?.opensFile = { [weak self] link, runs in
+        gate?.opensFile = { [weak self] link in
             guard let self, let found = ChatTerminal.file(link, folder: self.folder) else { return false }
-            return self.opensFile(self, found.url, found.line, runs)
+            return self.opensFile(self, found.url, found.line)
         }
         gate?.printed = { [weak self] view, start, end in
             guard let self, view === self.view else { return }
@@ -585,6 +597,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if next == .terminal { heldComposer = KeptComposer(controller)?.words }
         conversation = nil
         controller.leave()
+        if let id = controller.session, let pass = piped?.browserPass { viewPass = (id, pass.code) }
         endPipeRun()
         if let id = controller.session, KeptChat.named(id) { session = id }
         activity = nil
@@ -598,7 +611,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Starts the program in Chat mode again on the same conversation, once the one that runs has gone: after Block
     /// Internet or Quiet was switched, which its next engine is made with, or on another model, which the chat runs on
     /// from then on. A chat whose program does not run takes them with its next message.
-    func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil) async {
+    /// `keepsQueue`: no reply was cut off, and what is queued goes on after the start.
+    func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil, keepsQueue: Bool = false) async {
         guard let controller = conversation else { return }
         stay()
         if let next {
@@ -606,7 +620,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             if let runs { engine = runs }
         }
         // The chat may be closed meanwhile, or moved to its terminal: nothing starts then.
-        await controller.restart(model: next) { [weak self] in self?.conversation !== controller }
+        await controller.restart(model: next, keepsQueue: keepsQueue) { [weak self] in self?.conversation !== controller }
     }
     /// How the run in Chat mode goes, said as the terminal and the hooks say it for a chat in its terminal.
     private func heard(_ update: ChatSessionController.Update) {

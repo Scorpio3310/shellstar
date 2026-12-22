@@ -92,6 +92,14 @@ extension Tests {
                    chat.subtracting(acp), "`ChatSurface.harnesses` without the ACP agents")
         walk.cases("Whether a chat's conversation is still there", "Sources/Store.swift", from: "static func of(_ record: ViewChat",
                    to: "default:", chat, "`ChatSurface.harnesses`")
+        // Search Inside Chats reads the same records for its index: a harness has them in files, or in a database of its own.
+        let databases: Set = ["codex", "opencode", "hermes", "goose"], kept = "Sources/ChatIndexRecords.swift"
+        let files = Histories.readable.subtracting(databases), rest = "`Histories.readable` without those that keep a database"
+        walk.cases("Search Inside Chats' files", kept, from: "private static func list(", to: "default:", files, rest)
+        walk.cases("Search Inside Chats' titles", kept, from: "private static func said(", to: "default:", files, rest)
+        walk.cases("Search Inside Chats' databases", kept, from: "private static func rows(", to: "default:", databases, "the harnesses that keep a database")
+        // Codex keeps the list in its database, and a conversation in a file.
+        walk.cases("Whether a chat that was found is still there", kept, from: "static func look(", to: "default:", files.union(["codex"]), rest + ", and Codex")
         walk.cases("Who else writes a conversation", "Sources/ChatWriters.swift", from: "static func outside(", to: "default:",
                    chat.subtracting(acp), "`ChatSurface.harnesses` without the ACP agents")
         walk.table("The programs of an ACP agent", "Sources/ChatWriters.swift", of: acp) { ChatWriters.acpProgram($0) }
@@ -229,17 +237,17 @@ extension Tests {
         // The browser for agents.
         let quietly = Dictionary(uniqueKeysWithValues: walk.ids.map { ($0, toldOfTheBrowser($0, root)) })
         let browsing = Set(quietly.filter { !$0.value.isEmpty }.keys)
-        let later = "not told of the browser in this version"
-        walk.table("The browser for agents", "Sources/BrowserWiring.swift", none: ["openclaw": later, "qwen": later, "omp": later, "goose": later]) {
+        walk.table("The browser for agents", "Sources/BrowserWiring.swift", none: ["openclaw": "its agent runs in a gateway of its own, with the servers of its own settings"]) {
             browsing.contains($0)
         }
+        walk.same("The browser with a session", "Sources/BrowserWiring.swift", BrowserWiring.sessions.subtracting(ChatSurface.harnesses), [], "`ChatSurface.harnesses`")
         walk.same("The browser's empty pane", "Sources/BrowserPane.swift",
                   Set(walk.ids.filter { !BrowserPane.emptyLine(Harness.named($0), hermesSkill: true).contains("cannot use the browser") }),
                   browsing, "`BrowserWiring.environment`")
         let unasked = Set(browsing.filter { id in id != HermesBrowser.tool && toldOfTheBrowser(id, root, unasked: true) != quietly[id] })
         // OpenCode asks only where the person's own rules say so, so Settings leaves it out.
         walk.same("Use Browser Tools Without Asking", "Sources/BrowserPolicy.swift", named(BrowserSettings.askingHarnesses.joined(separator: ", ")),
-                  unasked.subtracting(["opencode"]), "`BrowserWiring.environment` with `unasked`")
+                  unasked.subtracting(["opencode"]).union(BrowserWiring.answered), "`BrowserWiring.environment` with `unasked`, and `answered`")
 
         // The network.
         walk.table("Quiet", "Sources/NetworkQuiet.swift", names: Set(NetworkQuiet.values.keys).union(NetworkQuiet.words.keys)) {
@@ -278,8 +286,10 @@ extension Tests {
                   "`ProjectInstructions.personalHarnesses`")
 
         // `goose acp` and its like are commands of their own, which would end at a word for the terminal.
+        // The browser's are left out of a chat whose session gets the browser itself (see `BrowserWiring.session`).
         for id in walk.ids where chatWords(id).first == "acp" {
-            let words = [given[id]?[HookWire.wordsVariable], quietly[id]?[BrowserWire.wordsVariable], NetworkQuiet.words[id]?.first].compactMap { $0 }
+            let browser = BrowserWiring.sessions.contains(id) ? nil : quietly[id]?[BrowserWire.wordsVariable]
+            let words = [given[id]?[HookWire.wordsVariable], browser, NetworkQuiet.words[id]?.first].compactMap { $0 }
             walk.expect(words.isEmpty, id, "Words for the Chat view", "Sources/AcpHarness.swift", "`\(id) acp` is given its terminal's words: \(words)")
         }
 
@@ -400,6 +410,12 @@ extension Tests {
         walk.table("Its home in a run", "Sources/BenchSandbox.swift", of: supported, names: homes.keys) { id in
             let values = BenchSandbox.environment(cell).merging(BenchHarness.named(id)?.folders(home: cell.home, user: "/Users/someone") ?? [:]) { $1 }
             return homes[id].flatMap { values[$0] }?.hasPrefix(cell.home.path) == true
+        }
+
+        // A task of the person's own has its answer in the chat it was kept from: no run may read any harness's records.
+        walk.table("Records out of a run's reach", "Sources/BenchOwn.swift", names: OwnPlaces.records.keys,
+                   missing: "has no place in `OwnPlaces.records`, so a run could read its chats, where the answer to a task of the person's own is") {
+            OwnPlaces.records[$0]?.isEmpty == false
         }
 
         // Started on every engine, and named to it as its launch names it.
@@ -527,7 +543,7 @@ extension Tests {
         walk.sentence("Guide: checked in the Chat view", guide, from: "- The Chat view was checked with", to: ", and the terminal with", ChatSurface.harnesses, "`ChatSurface.harnesses`")
         walk.sentence("Guide: other engines", guide, from: "the app sets up each harness itself:", to: ", each from", all.subtracting(refused), recipes)
         walk.sentence("Guide: not on other engines", guide, from: "each from what the server answers.", to: "can be set up only", refused, recipes)
-        walk.sentence("Guide: the browser", guide, from: "a skill for the `shellstar-browser` command.", to: "get nothing yet", untold, "`BrowserWiring`")
+        walk.sentence("Guide: the browser", guide, from: "go on working beside it. Only", to: "has no browser yet", untold, "`BrowserWiring`")
         walk.sentence("Guide: the benchmark", guide, from: "\nClaude Code, Codex", to: "take part", Set(BenchHarness.supported.map(\.id)),
                       "`BenchHarness.supported`")
         walk.sentence("Guide: not on npm", guide, from: "\n- Hermes", to: "are not on npm", Set(known.filter { $0.package.isEmpty }.map(\.id)),

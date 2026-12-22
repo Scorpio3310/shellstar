@@ -36,6 +36,8 @@ struct PageElement: Codable, Sendable, Equatable {
 /// A row of a table, an item of a list or a card, with the controls in it but the one that was looked for.
 struct PageRow: Codable, Sendable, Equatable {
     var text: String
+    /// Its line in the list of a long table, which gives way to the row itself once it was looked for.
+    var listed: String? = nil
     /// The text between its controls, as a snapshot with `all` has it.
     var lines: [String] = []
     var controls: [PageElement]
@@ -54,7 +56,9 @@ struct PageFold: Codable, Sendable, Equatable {
     var at: Int
     var text: Int
     var rows: Int
-    var line: String { "… \(rows) more rows of this table: find a word of one to get it with its controls" }
+    /// What can be done in each row: `button "Edit"`, `button "Delete"`.
+    var acts: [String]? = nil
+    var line: String { "… \(rows) more rows of this table" + (acts.map { $0.isEmpty ? "" : ". In each row: " + $0.joined(separator: ", ") } ?? "") }
 }
 
 struct PageSnapshot: Codable, Sendable, Equatable {
@@ -96,8 +100,9 @@ struct PageSnapshot: Codable, Sendable, Equatable {
         for (index, element) in elements.enumerated() {
             rows(before: index)
             while next < context.count, places[next] <= index { lines.append(context[next]); next += 1 }
-            // Without the text around them, controls of one name are told apart by what stands beside them.
-            lines.append(context.isEmpty ? element.placedLine : element.line)
+            // Controls of one name are told apart by what stands beside them, with the text around them too: a small model
+            // takes the first Delete it sees for the one it looks for.
+            lines.append(element.placedLine)
         }
         rows(before: elements.count)
         lines += context[next...]

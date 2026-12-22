@@ -470,7 +470,7 @@ struct ProjectDetail: View {
         let shown = Array(state.chats.prefix(Self.recentLimit))
         return Section {
             if state.chats.isEmpty {
-                Text("No earlier chats in this folder.").foregroundStyle(.secondary)
+                Text(state.readingChats ? "Reading the chats…" : "No earlier chats in this folder.").foregroundStyle(.secondary)
             }
             ForEach(shown, id: \.key) { chat in
                 let harness = state.harness(chat.harness), blocker = state.blocker(chat)

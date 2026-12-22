@@ -1162,6 +1162,27 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(50))
         check(await searchUntil { terminals.shown === chat } && terminals.chats.count == 1, "search: opened again it is the same chat")
 
+        // The work of a turn that is over is folded: a place in it opens the turn, and one outside leaves it closed.
+        let steps = (0 ..< 5).map { SearchWorld.Line.tool(input: "ls \($0)", output: "x") }
+        try world.claude(7, [.person("Mend it"), .model("First the midwayword.")] + steps + [.edit(world.shop + "/src/mend.ts"), .model("It is mended now.")], time: 1_797_300_000)
+        state.reopen(Chat(id: SearchWorld.id(7), title: "Mend it", time: Date(timeIntervalSince1970: 1_797_300_000), harness: "claude"))
+        guard let mended = terminals.shown, mended !== chat, let rest = mended.conversation, await searchUntil({ rest.loaded && !rest.turns.isEmpty }) else {
+            return check(false, "search: a chat with work in it")
+        }
+        let said = ChatPiece.pieces(of: rest.turns, folder: world.shop)
+        func open(_ words: String) -> (words: String, opened: Bool) {
+            rest.folds = ChatFolds()
+            guard let piece = said.firstIndex(where: { $0.text.hasPrefix(words) }), let turn = rest.turns.last?.id else { return ("no such piece", false) }
+            let at = said[..<piece].filter { $0.who != .files }.count
+            let found = rest.open(at: ChatSpot(block: said[piece].place, at: at, text: ChatSpot.start(of: said[piece].text)), matches: [])
+            let block = ChatBlock.placed(rest.turns, folder: world.shop).first { $0.id == found?.block }
+            return (block.map { ChatPiece.texts($0.block).joined() } ?? "", rest.folds.shows(ChatWork.id(turn), standard: false))
+        }
+        check(open("First the midwayword.") == ("First the midwayword.", true) && open("It is mended") == ("It is mended now.", false),
+              "search: a place in the folded work of a turn opens it: \(open("First the midwayword.")), \(open("It is mended"))")
+        terminals.close(mended)
+        terminals.show(chat)
+
         // A chat that is gone.
         guard let lost = inside.hits.last else { return check(false, "search: a last row") }
         try fm.removeItem(at: places.claude.appendingPathComponent(Sessions.folderName(world.shop)).appendingPathComponent(lost.session + ".jsonl"))

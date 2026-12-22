@@ -23,16 +23,17 @@ enum ChatSyntax {
     /// A block's code in colour for a text view, read on from where it was as more of the block comes: a line that is
     /// over, and every comment and string begun before its end, keeps its colours whatever comes after it.
     struct Ink {
-        private var code = "", language: String?
+        private var code = "", language: String?, size: CGFloat = 0
         /// Where the first line begins whose colours may still change, in bytes and as a text view counts.
         private var bytes = 0, units = 0
 
         /// The block's end in colour, and where in the block it goes. What is before it is as it was.
-        @MainActor mutating func take(_ new: String, language: String?) -> (place: Int, text: NSMutableAttributedString) {
-            if language != self.language || !Self.goesOn(code, new) { (bytes, units) = (0, 0) }
-            (code, self.language) = (new, language)
+        /// At another `size` all of it is made again.
+        @MainActor mutating func take(_ new: String, language: String?, size: CGFloat = ChatType.standard.code) -> (place: Int, text: NSMutableAttributedString) {
+            if language != self.language || size != self.size || !Self.goesOn(code, new) { (bytes, units) = (0, 0) }
+            (code, self.language, self.size) = (new, language, size)
             let place = units, end = String(new[new.utf8.index(new.startIndex, offsetBy: bytes)...])
-            let text = NSMutableAttributedString(string: end, attributes: ChatSyntax.plain)
+            let text = NSMutableAttributedString(string: end, attributes: ChatSyntax.plain(size))
             let read = Array(end.utf8.prefix(max(0, ChatSyntax.most - bytes)))
             var settled = 0, at = 0, unit = 0
             // A text view counts in UTF-16.
@@ -69,12 +70,16 @@ enum ChatSyntax {
     }
 
     /// Code without a colour of its own. Its lines are left to right, whatever a comment is written in.
-    @MainActor private static let plain: [NSAttributedString.Key: Any] = {
+    @MainActor private static func plain(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
+        [.font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: lines]
+    }
+    /// One for all: a paragraph with a style of its own would be another one at every word (see `ChatShownText`).
+    @MainActor private static let lines: NSParagraphStyle = {
         let lines = NSMutableParagraphStyle()
         lines.lineSpacing = 2
         lines.alignment = .left
         lines.baseWritingDirection = .leftToRight
-        return [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: lines]
+        return lines
     }()
 
     /// A line of a diff of the file at `path`.

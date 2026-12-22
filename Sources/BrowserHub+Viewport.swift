@@ -4,7 +4,9 @@ import Foundation
 extension BrowserHub {
     /// `resize`: a device by name, a width and height, or `fit`. Works before any page is open.
     func resize(_ arguments: BrowserArguments, _ chat: OpenChat, _ record: Record?, _ say: Speech) async throws -> Outcome {
-        let wanted = try Self.viewport(arguments)
+        // A width alone keeps the height the page has.
+        let current = Int((record?.page.viewport.height ?? BrowserTab.standardSize.height).rounded())
+        let wanted = try Self.viewport(arguments, height: current)
         let fresh = groups[chat.id]?.order.isEmpty ?? true
         let record = record ?? agentTab(chat)
         let tab = record.tab, page = record.page
@@ -26,7 +28,7 @@ extension BrowserHub {
         tab.resize(wanted)
         // The page lays itself out again, and may change what it shows: give its own code a moment.
         let text = await finish(record, mark, settle: Self.short,
-                                done: Self.laidOut(wanted, page, already: false, hidden: hidden), say: say)
+                                done: Self.laidOut(wanted, page, already: false, hidden: hidden), measure: true, say: say)
         return Outcome(text, step: summary, record: record)
     }
 
@@ -38,14 +40,14 @@ extension BrowserHub {
     }
 
     /// The size the agent asked for: a device, else a width and a height, else words that say how to ask.
-    nonisolated static func viewport(_ arguments: BrowserArguments) throws -> BrowserViewport {
+    nonisolated static func viewport(_ arguments: BrowserArguments, height: Int? = nil) throws -> BrowserViewport {
         if let device = word(arguments.device) {
             guard let named = BrowserViewport.named(device) else {
                 throw Stop(.badRequest, "\(quoted(device, 30)) is not a size the browser knows. \(sizesHelp)")
             }
             return named
         }
-        switch (arguments.width, arguments.height) {
+        switch (arguments.width, arguments.height ?? arguments.width.flatMap { _ in height }) {
         case let (width?, height?):
             guard let sized = BrowserViewport.sized(width: width, height: height) else {
                 throw Stop(.badRequest, "\(width) × \(height) cannot be laid out: width and height are each from \(limits) CSS pixels. \(sizesHelp)")

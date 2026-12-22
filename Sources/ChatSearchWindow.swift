@@ -78,6 +78,16 @@ extension ChatSessionController {
         find.query = words
         find.open()
     }
+    /// The block a search found the words in, and the find bar's match there. The column folds the work of a turn that is
+    /// over, and the find bar opens it for its own match only: a place in it without one, as a file that was changed, is
+    /// opened here.
+    func open(at spot: ChatSpot, matches: [ChatFindMatch]) -> (block: String, match: Int?)? {
+        func column(_ work: ChatWork.Shown) -> [ChatBlock.Placed] { ChatBlock.placed(turns, folder: folder, reverted: reverted, kept: blocks) { _ in work } }
+        let every = column(.whole)
+        guard let found = ChatFinding.spot(spot, in: every.map(\.block), matches: matches) else { return nil }
+        if let turn = every.first(where: { $0.id == found.block })?.turn, !column(.folded).contains(where: { $0.id == found.block }) { folds.unfold(turn) }
+        return found
+    }
 }
 
 /// Under a conversation that a search opened: it is there to be read, and nothing runs.

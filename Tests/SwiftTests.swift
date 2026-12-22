@@ -1813,7 +1813,7 @@ struct Tests {
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the seventeen that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the eighteen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)

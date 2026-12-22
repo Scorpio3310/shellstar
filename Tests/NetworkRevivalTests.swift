@@ -193,6 +193,8 @@ extension Tests {
         let next = await start { send(kept) }
         check(next.hasSuffix(":chat:blocked"), "and again after its program has ended: \(next), \(how(kept))")
         await over(kept)
+        // On a busy Mac both programs can have come and gone before its turns are read.
+        check(await until(.seconds(30), { kept.conversation?.loaded == true && kept.conversation?.turns.isEmpty == false }), "Its earlier turns are there: \(how(kept))")
         let summary = await start { state.newChatFromSummary(kept); await state.settled() }
         check(summary.hasSuffix(":chat:blocked"), "So does a new chat from its summary: \(summary), \(how(state.terminals.chats.last ?? kept))")
         await crash(state)

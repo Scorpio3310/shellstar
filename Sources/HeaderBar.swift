@@ -82,7 +82,7 @@ enum HeaderFact: Equatable, CaseIterable, Identifiable {
 
 /// How the bar's room is shared. Kept Awake becomes its sign first, then Internet Blocked, then Prompts Leave This Mac.
 /// Chat | Terminal stays in words, and then the name is cut. Only where not even a short name would be left, with the
-/// engine's capsule in the narrowest window, Chat | Terminal goes to its signs.
+/// engine's capsule in the narrowest window, Chat | Terminal goes to its signs, and then the capsule's words are shortened.
 struct HeaderPlan: Equatable {
     /// The most the name and its line may take.
     var title: CGFloat
@@ -90,11 +90,12 @@ struct HeaderPlan: Equatable {
     var said: Int
     /// Chat | Terminal is drawn in signs.
     var compact = false
+    /// The most the engine's capsule may take.
+    var capsule: CGFloat = 0
 
-    /// The gap macOS leaves between two of the bar's items, and before what follows the name.
-    static let gap: CGFloat = 8
-    /// The side pane's button.
-    static let pane: CGFloat = 36
+    /// The gap macOS leaves before the facts and after them, and before what follows the name; the one between two items on
+    /// glass; and the side pane's button. macOS 26 draws the glass wider than macOS 27.
+    static let gap: CGFloat = HeaderRoom.wide ? 9 : 8, between: CGFloat = HeaderRoom.wide ? 16 : 8, pane: CGFloat = HeaderRoom.wide ? 39 : 36
     /// A name is not cut to less than this for Chat | Terminal's words.
     static let least: CGFloat = 104
     /// A name longer than this doesn't take the facts their words: it is cut.
@@ -103,19 +104,22 @@ struct HeaderPlan: Equatable {
     static let spare: CGFloat = 12
 
     /// `room`: from where the name starts to the last item's end. `wanted`: what the name and its line would take.
-    /// `capsule`: the engine's, 0 without one. `offered`: the chat has Chat | Terminal. `waits`: with the clock of a move.
-    static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: CGFloat, offered: Bool, waits: Bool = false) -> HeaderPlan {
+    /// `capsule`: the engine's, 0 without one, and the least it can do with. `offered`: the chat has Chat | Terminal.
+    /// `waits`: with the clock of a move.
+    static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: (whole: CGFloat, least: CGFloat) = (0, 0), offered: Bool,
+                   waits: Bool = false) -> HeaderPlan {
         func left(_ said: Int, _ compact: Bool) -> CGFloat {
             var taken = pane + gap + spare
-            if offered { taken += (compact ? ChatSurfacePicker.compactWidth : ChatSurfacePicker.width) + (waits ? ChatSurfacePicker.clock : 0) + gap }
-            if capsule > 0 { taken += capsule + gap }
+            if offered { taken += (compact ? ChatSurfacePicker.compactWidth : ChatSurfacePicker.width) + (waits ? ChatSurfacePicker.clock : 0) + between }
+            if capsule.whole > 0 { taken += capsule.whole + between }
             if !facts.isEmpty { taken += HeaderFacts.width(facts, said: said) + gap }
             return (room - taken).rounded(.down)
         }
         let asks = min(wanted, enough)
         let said = (0 ... facts.count).last { left($0, false) >= asks } ?? 0
         let compact = offered && left(said, false) < least
-        return HeaderPlan(title: max(min(left(said, compact), wanted), 40), said: said, compact: compact)
+        let free = left(said, compact), given = max(min(capsule.whole, capsule.whole - (least - free)), capsule.least)
+        return HeaderPlan(title: max(min(free + capsule.whole - given, wanted), 40), said: said, compact: compact, capsule: given)
     }
 }
 
@@ -142,10 +146,11 @@ struct HeaderToolbar: ToolbarContent {
     @ToolbarContentBuilder private var items: some ToolbarContent {
         let name = SidebarWords.title(chat), line = state.headerLine(chat)
         let facts = HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen)
+        let engine = ChatHeader.Facts(state)
         let plan = HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(name, line), facts: facts,
-                                 capsule: capsule ? EngineCapsule.width(ChatHeader.Facts(state)) : 0, offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater)
+                                 capsule: capsule ? (EngineCapsule.width(engine), EngineCapsule.least(engine)) : (0, 0), offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater)
         ToolbarItem(placement: .navigation) {
-            HeaderTitle(name: name, line: line, help: "\(chat.harness.name) in \(shortened(chat.folder))", width: plan.title) {
+            HeaderTitle(name: name, line: line, help: HeaderMenu.place(chat), width: plan.title) {
                 HeaderMenu(state: state, chat: chat, review: review)
             }
         }
@@ -156,7 +161,7 @@ struct HeaderToolbar: ToolbarContent {
                 .sharedBackgroundVisibility(.hidden)
         }
         if capsule {
-            ToolbarItem(placement: .primaryAction) { EngineCapsule(state: state) }
+            ToolbarItem(placement: .primaryAction) { EngineCapsule(state: state, most: plan.capsule) }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         if ChatSurfacePicker.offered(chat) {
@@ -277,8 +282,10 @@ struct HeaderFacts: View {
                     .frame(minHeight: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(help(fact))
+                // On macOS 26 the tooltip of one of several buttons in an item doesn't reach VoiceOver, so its value says it.
                 .accessibilityLabel(fact.words)
+                .accessibilityValue(HeaderRoom.wide ? help(fact) : "")
+                .help(help(fact))
             }
         }
         .padding(.trailing, Self.end)
@@ -325,10 +332,10 @@ struct SidePaneButton: View {
                     .overlay(alignment: .topTrailing) { BrowserBusyDot(chat: chat, hub: browsers, seen: pane.page == .browser).offset(x: 5, y: -4) }
             }
         }
-        .help(pane.help(harness: chat.harness.name))
         // VoiceOver reads it as a switch, with the page as its value.
         .accessibilityAddTraits(.isToggle)
         .accessibilityValue(pane.page?.rawValue ?? "Closed")
+        .help(pane.help(harness: chat.harness.name))
         .background(ToolbarMarker(kind: .tools))
     }
 }

@@ -87,7 +87,17 @@ actor CodexAppServerEngine: ChatEngine {
     private var nextPolicy: Policy?
     /// What the thread has now, as it was opened or as the last `turn/start` left it.
     private var threadPolicy: Policy?
-    private var nextEffort: String?
+    private var nextEffort: Effort?
+    private enum Effort: Equatable {
+        case level(String)
+        /// Codex's own, which it doesn't name.
+        case own
+    }
+    /// The level the chat asked for, which a new thread is to have too.
+    private var askedEffort: String?
+    private var threadModel: String?
+    /// What Codex says of its effort, for `effortStanding`: the thread's, and the one of the person's Codex settings.
+    private let stands = Mutex(ChatEffort.Standing(returns: true))
     /// The turn that runs, once the server has named it.
     private var turn: String?
     /// Turns that have ended, which what comes late of them does not open again.
@@ -244,7 +254,8 @@ actor CodexAppServerEngine: ChatEngine {
         folder = start.folder
         permission = start.permission
         model = start.model.isEmpty ? nil : start.model
-        nextEffort = start.effort.flatMap { efforts.contains($0) ? $0 : nil }
+        askedEffort = start.effort.flatMap { efforts.contains($0) ? $0 : nil }
+        nextEffort = askedEffort.map(Effort.level)
         let connection: Connection
         do { connection = try connect(start, Self.words) } catch {
             finish(error: Self.describe(error))
@@ -282,6 +293,8 @@ actor CodexAppServerEngine: ChatEngine {
             default: throw ChatEngineError.unread(.shape)
             }
             if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+            // A thread gone on with says the effort it was last at, not the one of Codex's settings.
+            if start.resume != nil { learnEffort() }
             offerCommands()
         } catch {
             // Why, before the program goes: its end is then no longer news.
@@ -324,7 +337,13 @@ actor CodexAppServerEngine: ChatEngine {
         }
         let reply: CodexAppServer.Reply
         do {
-            reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message) + more, model: model, effort: effort,
+            var level: String?, back: CodexAppServer.CollaborationMode?
+            switch effort {
+            case .level(let next): level = next
+            case .own: back = (model ?? self.model ?? threadModel).map(CodexAppServer.CollaborationMode.init)
+            case nil: break
+            }
+            reply = try await request(.turnStart(.init(threadId: thread, input: Self.input(message) + more, model: model, effort: level, collaborationMode: back,
                                                        approvalPolicy: policy?.approval,
                                                        sandboxPolicy: kept ? .external : policy.map { .init($0.sandbox) },
                                                        clientUserMessageId: id)), carrying: id)
@@ -451,10 +470,27 @@ actor CodexAppServerEngine: ChatEngine {
     }
 
     /// From the next turn on, as the model.
-    func setEffort(_ effort: String) async throws {
+    func setEffort(_ effort: String?) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
-        guard efforts.contains(effort) else { throw ChatEngineError.unsupported("think at “\(effort)”") }
-        nextEffort = effort
+        if let effort, !efforts.contains(effort), effort != effortStanding.now { throw ChatEngineError.unsupported("think at “\(effort)”") }
+        let next = effort ?? effortStanding.own
+        askedEffort = effort
+        nextEffort = next.map(Effort.level) ?? .own
+        stands.withLock { $0.now = next }
+    }
+    nonisolated var effortStanding: ChatEffort.Standing { stands.withLock { $0 } }
+
+    /// The effort of the person's Codex settings, which a new thread has. Nothing else of them is read.
+    private func learnEffort() {
+        Task {
+            guard case .unknown(let read)? = try? await request(.call("config/read", .object(["includeLayers": .bool(false), "cwd": .string(folder)]))) else { return }
+            let own = read["config"]?["model_reasoning_effort"]?.string.flatMap { ChatHistory.plain($0) ? $0 : nil }
+            guard let own, stands.withLock({ stands in
+                defer { stands.own = own }
+                return stands.own != own
+            }) else { return }
+            emit(.session(id: nil, model: nil, permission: nil))
+        }
     }
 
     /// From the next turn on: `turn/start` carries it, and Codex keeps it for the turns after.
@@ -560,6 +596,7 @@ actor CodexAppServerEngine: ChatEngine {
         }
         clearing = true
         defer { clearing = false }
+        nextEffort = askedEffort.map(Effort.level)
         let reply = try await request(.threadStart(.init(model: nextModel ?? model, cwd: folder, approvalPolicy: policy.approval, sandbox: policy.sandbox)))
         switch reply {
         case .threadStart: break
@@ -819,7 +856,8 @@ actor CodexAppServerEngine: ChatEngine {
             guard let settled = correlator.settle(incoming) else { return }
             // A thread or a turn opens here, before the lines that come after its response, whatever waits for it.
             switch settled.reply {
-            case .threadStart(let opened), .threadResume(let opened): open(opened)
+            case .threadStart(let opened): open(opened, new: true)
+            case .threadResume(let opened): open(opened, new: false)
             case .turnStart(let started): placed(started.turn.id, by: settled.id)
             case .failed: steering[settled.id] = nil
             default:
@@ -1130,7 +1168,7 @@ actor CodexAppServerEngine: ChatEngine {
     }
 
     /// The thread as `thread/start` or `thread/resume` opened it, and the turns it has had.
-    private func open(_ opened: CodexAppServer.ThreadOpened) {
+    private func open(_ opened: CodexAppServer.ThreadOpened, new: Bool) {
         if clearing {
             clearing = false
             closed = []
@@ -1139,6 +1177,12 @@ actor CodexAppServerEngine: ChatEngine {
             emit(.cleared(session: opened.thread.id))
         }
         thread = opened.thread.id
+        threadModel = opened.model ?? opened.thread.model ?? threadModel
+        let level = opened.reasoningEffort.flatMap { ChatHistory.plain($0) ? $0 : nil }
+        stands.withLock { stands in
+            if new { stands.own = level }
+            if case .level(let next)? = nextEffort { stands.now = next } else { stands.now = level }
+        }
         threadPolicy = Self.policy(approval: opened.approvalPolicy, sandbox: opened.sandbox) ?? threadPolicy
         let now = Self.policy(approval: opened.approvalPolicy, sandbox: opened.sandbox).map { said in
             // In the fence every mode has the same sandbox, none: the mode is told by when Codex asks.

@@ -174,7 +174,7 @@ struct ModelProfile: Equatable, Sendable {
 
     // MARK: What the composer shows
 
-    /// A mark beside the model's name in the composer and the model menu.
+    /// A mark beside the model's name in the composer. The model menu says it in words (`words`).
     struct Badge: Equatable, Sendable, Identifiable {
         enum Kind: String, Equatable, Sendable { case vision, blind, thinking, tools, window }
         var kind: Kind
@@ -207,6 +207,13 @@ struct ModelProfile: Equatable, Sendable {
             marks.append(Badge(kind: .window, symbol: nil, text: StatusItem.window(context), help: "Context window of \(context.formatted(.number.locale(Locale(identifier: "en_US")))) tokens"))
         }
         return marks
+    }
+
+    /// What it can do, in words, for the line under its name: "sees pictures, thinks, calls tools". What nothing says is left
+    /// out, and one known not to see pictures says that.
+    var words: String {
+        [vision.value == true ? "sees pictures" : nil, reasons ? "thinks" : nil, tools.value == true ? "calls tools" : nil,
+         vision.value == false ? "can’t see pictures" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 
     /// What sending pictures to this model comes to.

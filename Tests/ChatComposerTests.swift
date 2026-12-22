@@ -55,6 +55,12 @@ extension Tests {
               && room(471, "Accept Edits") == .whole && room(471, long, "lock.fill") == .narrow
               && room(651, long, "lock.fill") == .whole && ChatComposerFoot.Room.of(371, mode: 0, short: 0) == .whole,
               "The foot gives up the mode's name first, sooner for a long one, then the button's word")
+        // An effort beside the model's name takes its width off the rest: the name is no shorter for it before the mode is.
+        let low = ChatMenuLabel.width(after: "Medium")
+        check(low > 40 && ChatMenuLabel.width(after: nil) == 0
+              && ChatComposerFoot.Room.of(471, mode: ChatMenuLabel.width("Accept Edits"), short: ChatMenuLabel.width(nil), effort: low) == .narrow
+              && ChatComposerFoot.Room.of(471 + low, mode: ChatMenuLabel.width("Accept Edits"), short: ChatMenuLabel.width(nil), effort: low) == .whole,
+              "The foot keeps room for the effort: \(low)")
         let words = [ChatComposerSend.queue, .deny, .revise].compactMap(\.word)
         let longest = words.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: ChatMenuLabel.size)]).width }.max() ?? 0
         check(26 + 8 + longest + 7 + 26 <= ChatComposerFoot.Room.ending, "The room kept for Stop and Send holds the longest word: \(longest)")

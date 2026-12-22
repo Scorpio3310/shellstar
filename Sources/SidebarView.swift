@@ -37,6 +37,11 @@ struct SidebarList: View {
                     case .chat(let chat, let group):
                         SidebarChatRow(chat: chat, named: state.namesHarness(chat, in: group), chosen: row.id == chosen,
                                        since: state.terminals.waits.since[chat.id], result: results[chat.id]) { state.requestClose(chat) }
+                            // The list says nothing of a click on the row that is chosen already: that leads to what the chat asks.
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(TapGesture().onEnded {
+                                if row.id == chosen, chat.conversation?.question != nil, state.closeRequest == nil { state.show(chat, focus: true) }
+                            })
                             .environment(\.sidebarLit, lit && row.id == chosen)
                             .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit))
                             .tag(row.id)

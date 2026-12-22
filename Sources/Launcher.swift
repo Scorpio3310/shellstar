@@ -119,6 +119,7 @@ struct Launcher {
             FileMask.close()
             let app = NSApplication.shared
             NetworkBook.vault = NetworkKeychain()
+            ChatEffort.Owns.shared.defaults = .standard
             let delegate = AppDelegate(forceWindow: args.first == "--window")
             app.delegate = delegate
             withExtendedLifetime(delegate) { app.run() }

@@ -82,6 +82,11 @@ actor ClaudeStreamEngine: ChatEngine {
     private var models: [ClaudeStreamModel] = []
     /// The efforts of the model the chat uses, which `efforts` says outside the actor.
     private let levels = Mutex<[String]>([])
+    /// What Claude Code says of its effort, for `effortStanding`, and the level the chat asked for.
+    private let stands = Mutex(ChatEffort.Standing(returns: true))
+    private var askedEffort: String?
+    /// How often the effort was asked about: only the last answer counts.
+    private var effortAsks = 0
     /// The commands `initialize` listed, and the skills and command names the last `system/init` said.
     private var listed: [ClaudeStreamJSON] = []
     private var skillNames: [String] = [], slashNames: [String] = []
@@ -215,6 +220,7 @@ actor ClaudeStreamEngine: ChatEngine {
         guard link == nil else { throw ChatEngineError.unsupported("start a chat that runs already") }
         let made = try connect(start, Self.words(start))
         begun = start
+        askedEffort = start.effort.flatMap { $0.isEmpty ? nil : $0 }
         link = made
         do { try await made.ready() } catch {
             finish(error: stopping ? nil : (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
@@ -392,7 +398,10 @@ actor ClaudeStreamEngine: ChatEngine {
         _ = try await request(.setModel(model))
         self.model = model
         offer(model)
+        // Another model has a level of its own.
+        stands.withLock { $0 = ChatEffort.Standing(now: askedEffort, returns: true) }
         say(.session(id: nil, model: model, permission: nil))
+        learnEffort()
     }
 
     /// The efforts `initialize` says the model takes: Claude Code's levels, low to max, for its own models and for any
@@ -400,10 +409,42 @@ actor ClaudeStreamEngine: ChatEngine {
     /// will. None until Claude Code has answered `initialize`, and none for a model it says takes no effort.
     nonisolated var efforts: [String] { levels.withLock { $0 } }
 
+    nonisolated var effortStanding: ChatEffort.Standing { stands.withLock { $0 } }
+
+    /// Whether ultracode is on beside the effort, however it was turned on: Claude Code is asked, since `/effort ultracode`
+    /// typed in the chat and a settings file turn it on too. False for a Claude Code that doesn't say, and for one before
+    /// 2.1.284, where ultracode is a level of its own: said again with another, it would keep that one from being taken.
+    private func ultracode() async -> Bool {
+        let applied = try? await request(.settings, patience: min(patience, .seconds(3)))?["applied"]
+        return applied?["ultracode"]?.bool == true && applied?["ultracodeAvailable"]?.bool == true
+    }
+
     /// From the next request to the model on (the `apply_flag_settings` request, which `--effort` is at the start).
-    func setEffort(_ effort: String) async throws {
-        guard efforts.contains(effort) else { throw ChatEngineError.unsupported("think at “\(effort)” with this model") }
-        _ = try await request(.effort(effort))
+    func setEffort(_ effort: String?) async throws {
+        if let effort, !efforts.contains(effort) { throw ChatEngineError.unsupported("think at “\(effort)” with this model") }
+        let ultracode = await ultracode()
+        _ = try await request(.effort(effort, ultracode: ultracode))
+        askedEffort = effort
+        stands.withLock { $0.now = effort ?? $0.own }
+        learnEffort()
+    }
+
+    /// Asks Claude Code which effort the next request goes with: its own until the chat asked for one, by its settings and
+    /// the model. A Claude Code that doesn't know the question says nothing, and the menu has a Default then.
+    private func learnEffort() {
+        effortAsks += 1
+        let asked = askedEffort, ask = effortAsks
+        Task {
+            guard let applied = try? await request(.settings)?["applied"], ask == effortAsks else { return }
+            let level = applied["effort"]?.string.flatMap { ChatHistory.plain($0) ? $0 : nil }
+            let news = stands.withLock { stands in
+                let before = stands
+                stands.now = level
+                if asked == nil { stands.own = level }
+                return stands != before
+            }
+            if news { say(.session(id: nil, model: nil, permission: nil)) }
+        }
     }
 
     /// Makes `efforts` the model's, as `initialize` named it.
@@ -828,7 +869,12 @@ actor ClaudeStreamEngine: ChatEngine {
         call.title = title
         calls[id] = call
         item(.toolInput(id: id, input.text), parent: call.parent)
-        let diffs = ClaudeStreamTools.diffs(call.name, input: input), places = ClaudeStreamTools.locations(call.name, input: input)
+        // Looked at as the call comes, before it can have run. A link that leads nowhere is there too.
+        let diffs = ClaudeStreamTools.diffs(call.name, input: input) { path in
+            guard path.hasPrefix("/") else { return true }
+            var there = stat()
+            return lstat(path, &there) == 0 || errno != ENOENT
+        }, places = ClaudeStreamTools.locations(call.name, input: input)
         let update = ChatToolUpdate(title: renamed ? title : nil, diffs: diffs.isEmpty ? nil : diffs, locations: places.isEmpty ? nil : places)
         if update != ChatToolUpdate() { item(.toolUpdated(id: id, update), parent: call.parent) }
     }
@@ -958,6 +1004,7 @@ actor ClaudeStreamEngine: ChatEngine {
             listed = answer?["commands"]?.array ?? []
             offerCommands()
             say(.session(id: begun?.resume ?? begun?.named, model: nil, permission: nil))
+            if !efforts.isEmpty { learnEffort() }
         // A Claude Code that is not signed in says so again as the turn's error, which has a card of its own.
         case (.initialize, .error(let words)) where ChatProblem.signsIn(words):
             say(.notice(id: nil, ChatNote(level: .warning, text: "Claude Code did not take the chat's first request: \(words)")))
@@ -1357,8 +1404,8 @@ enum ClaudeStreamTools {
     }
 
     /// An edit's change as its input says it, before Claude Code has made it. A file that is written may be there
-    /// already, so it is not said to be new.
-    static func diffs(_ name: String, input: ClaudeStreamJSON) -> [DiffModel] {
+    /// already, so it is said to be new only where `existed` says that nothing was there as the call began.
+    static func diffs(_ name: String, input: ClaudeStreamJSON, existed: (String) -> Bool = { _ in true }) -> [DiffModel] {
         guard let path = input["file_path"]?.string else { return [] }
         switch name {
         case "Edit":
@@ -1374,7 +1421,7 @@ enum ClaudeStreamTools {
         case "Write":
             guard let content = input["content"]?.string else { return [] }
             var model = DiffModel.writing(content, path: path)
-            model.created = false
+            model.created = !existed(path)
             return [model]
         default:
             return []

@@ -244,6 +244,29 @@ extension Tests {
         check(first?["params"]?["effort"]?.string == "medium", "Codex: the effort a chat began with goes on its first turn/start: \(script.log.last ?? "")")
         sending.cancel()
         await engine.stop()
+        // Codex says the effort of the person's settings, or none. Back to its own goes as the thread's mode without one, as an
+        // effort left out or null changes nothing.
+        for own in [nil, "high"] as [String?] {
+            let steps = try CodexScript.handshake().map { step -> CodexScript.Step in
+                guard case .server(let line) = step, let own else { return step }
+                return .server(line.replacingOccurrences(of: #""reasoningEffort":null"#, with: #""reasoningEffort":"\#(own)""#))
+            }
+            let script = CodexScript(steps), engine = CodexAppServerEngine(messages: "message") { _, _ in script.connection }
+            try await engine.start(ChatStart(folder: recordedCodexProject, model: "demo-model", permission: .ask))
+            check(engine.effortStanding == .init(now: own, own: own, returns: true), "Codex: a new thread is at Codex's own effort, \(own ?? "which it doesn't say"): \(engine.effortStanding)")
+            try await engine.setEffort("low")
+            check(engine.effortStanding == .init(now: "low", own: own, returns: true), "Codex: then at the one chosen")
+            try await engine.setEffort(nil)
+            check(engine.effortStanding == .init(now: own, own: own, returns: true), "Codex: and at its own again")
+            let sending = Task { try await engine.send(ChatUserMessage(text: "Hello")) }
+            let end = clock.now + .seconds(3)
+            while !script.log.contains(where: { $0.contains(#""method":"turn/start""#) }), clock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+            let sent = script.log.first { $0.contains(#""method":"turn/start""#) }.flatMap(recordedValue)?["params"], settings = sent?["collaborationMode"]?["settings"]
+            check(own == nil ? sent?["effort"] == nil && sent?["collaborationMode"]?["mode"]?.string == "default" && settings?["reasoning_effort"] == .null && settings?["model"]?.string == "demo-model"
+                  : sent?["effort"]?.string == own && sent?["collaborationMode"] == nil, "Codex: the next turn goes with its own: \(script.log.last ?? "")")
+            sending.cancel()
+            await engine.stop()
+        }
     }
 
     /// A session in Ask (untrusted, workspace-write): commands and patches answered every way the person can.

@@ -727,6 +727,9 @@ struct CheckProbes: Sendable {
         let answered = Catalog.answered(health) && health != .auth && health != .invalid && health != .localOnly
         let catalog = answered ? await probes.catalog(engine, tool) : Catalog(state: health, engine: engine.name)
         guard !Task.isCancelled, round == self.round else { return }
+        // Of an endpoint that has not answered yet nobody knows which harnesses can use it: that is no word against one.
+        let known: any Engine
+        if !answered, var silent = engine as? EndpointEngine, silent.settings.wires.isEmpty { silent.silent = true; known = silent } else { known = engine }
         // The harnesses' files are read off the main thread, as the project's details read Claude Code's.
         let folder = subject.project ? subject.path : nil
         let (overrides, files, memory) = await Task.detached { (probes.claudeSettings(folder), probes.files(folder), probes.memory()) }.value
@@ -734,7 +737,7 @@ struct CheckProbes: Sendable {
         let loads = engine.has(.loadUnload)
         let model = catalog.model(subject.model)
         let route = ToolProbe.route(for: tool, kind: engine.kind, wires: engine.target?.wires ?? .all)
-        let startable = engine.kind == .omlx && harness.integrated || EngineRun.refusal(tool, on: engine) == nil
+        let startable = engine.kind == .omlx && harness.integrated || EngineRun.refusal(tool, on: known) == nil
 
         let fenced = await probes.fence()
         guard !Task.isCancelled, round == self.round else { return }
@@ -804,7 +807,7 @@ struct CheckProbes: Sendable {
             }
             let note = !["claude", "codex", "opencode"].contains(item.id) || !settings.isEmpty ? ""
                 : item.id == "claude" ? "No settings file sends its chats elsewhere." : "No settings file of its own changes where its chats go."
-            let row = Checks.harness(item, installed: state.installedVersions[item.id], newest: state.newestVersions[item.id], engine: engine,
+            let row = Checks.harness(item, installed: state.installedVersions[item.id], newest: state.newestVersions[item.id], engine: known,
                                      settings: note, project: subject.project || state.selected != nil,
                                      held: state.unreadHarnesses.holds(item.id, installed: state.installedVersions[item.id]))
             guard item.id == tool || row.verdict != .passed || !settings.isEmpty else { continue }

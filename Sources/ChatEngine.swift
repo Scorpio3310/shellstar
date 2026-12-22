@@ -83,8 +83,11 @@ protocol ChatEngine: AnyObject, Sendable {
     /// The reasoning efforts the model takes here, in the harness's own words, least first. Empty when it takes none.
     /// It can change when the program has started (`ChatEvent.session`) and when the model changes.
     var efforts: [String] { get }
-    /// The reasoning effort for the next turns, one of `efforts`.
-    func setEffort(_ effort: String) async throws
+    /// What stands of the effort now, as the harness says it (see `ChatEffort.Standing`). It changes with `efforts`, and
+    /// where the harness changes it by itself.
+    var effortStanding: ChatEffort.Standing { get }
+    /// The reasoning effort for the next turns, one of `efforts`. Nil goes back to the harness's own.
+    func setEffort(_ effort: String?) async throws
     /// Ends the program and everything it started, as closing a chat in the window does.
     func stop() async
     /// The run's hooks that wait for the person's trust before the harness runs them, as Codex asks "Hooks need review"
@@ -143,7 +146,8 @@ protocol ChatEngine: AnyObject, Sendable {
 extension ChatEngine {
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
-    func setEffort(_ effort: String) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
+    nonisolated var effortStanding: ChatEffort.Standing { .init() }
+    func setEffort(_ effort: String?) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
     func startsAgain(for permission: ChatPermission) async -> Bool { false }
     func end(command id: String) async -> Bool { false }
     /// An engine that says nothing of its harness's commands offers none: the `/` menu has the app's own then.

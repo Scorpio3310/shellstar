@@ -22,6 +22,8 @@ struct ProjectRuns: Equatable {
         var about = ""
         var installs = false
         var grey: Bool { refusal != nil || installs }
+        /// The note as it is drawn: that a model can't see pictures goes before its window, in words, as a sign says it to few.
+        var line: String { [blind && refusal == nil ? "no pictures" : nil, note.isEmpty ? nil : note].compactMap { $0 }.joined(separator: " · ") }
     }
     struct Group: Equatable, Identifiable {
         var title: String
@@ -123,7 +125,7 @@ struct ProjectRunsPanel: View {
     /// Before something else opens over the window: a sheet can't hang on a popover that closes.
     let close: () -> Void
     private var spot: ProjectRuns.Spot? { state.drafts.spot }
-    static let width: CGFloat = 520, row: CGFloat = 26
+    static let width: CGFloat = 560, row: CGFloat = 26
 
     var body: some View {
         let runs = ProjectRuns(state)
@@ -288,10 +290,9 @@ private struct ProjectRunsRow: View {
             HStack(spacing: 6) {
                 Text(row.name).lineLimit(1).truncationMode(.middle).foregroundStyle(row.grey ? ChatInk.secondary : .primary)
                 if row.loaded { Circle().fill(.green).frame(width: 6, height: 6) }
-                if row.blind { Image(systemName: "eye.slash").font(.system(size: 11)).foregroundStyle(ChatInk.secondary) }
                 if row.cloud { Image(systemName: "cloud").font(.system(size: 11)).foregroundStyle(ChatInk.secondary) }
                 Spacer(minLength: 4)
-                if !row.note.isEmpty { Text(row.note).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).lineLimit(1).layoutPriority(1) }
+                if !row.line.isEmpty { Text(row.line).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).lineLimit(1).layoutPriority(1) }
                 if row.chosen { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)) }
             }
             .padding(.horizontal, 8).frame(height: ProjectRunsPanel.row)

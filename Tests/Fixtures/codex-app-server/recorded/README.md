@@ -40,7 +40,10 @@ What the recordings settled, for the engine:
 - model/list answers Codex's own models, not the provider's.
 - turn/start's `effort` goes to the provider as `reasoning.effort`, any word (none, minimal, max and turbo as well), and
   Codex keeps it for the turns after and with the thread (thread/resume's `reasoningEffort`); thread/start's is null for
-  a model Codex does not know.
+  a model Codex does not know, unless its config.toml has a `model_reasoning_effort`, which `config/read` says at any time.
+  An `effort` of null, on turn/start or thread/settings/update, changes nothing. `collaborationMode` {mode "default",
+  settings {model, reasoning_effort null, developer_instructions null}} takes the effort away again; so does a
+  thread/resume with a `model`, which goes back to the one of config.toml.
 - The model's request_user_input reaches the app as `item/tool/requestUserInput` only in Plan mode (turn/start's
   `collaborationMode`, which takes the experimental API) or with the feature `default_mode_request_user_input`, under
   development, which Codex warns of with every turn. Otherwise the model reads "request_user_input is unavailable in

@@ -233,8 +233,9 @@ struct SidebarRoom: NSViewRepresentable {
     let act: (Step) -> Void
 
     enum Step: Equatable { case collapse, restore }
-    /// The sidebar's widths, as `PickerView` gives them.
-    static let sidebar = (least: CGFloat(190), ideal: CGFloat(242), most: CGFloat(310))
+    /// The sidebar's widths, as `PickerView` gives them. At its narrowest the bell with a number of two digits still has its
+    /// place over it (`SidebarTools`): anything that has none goes into the toolbar's menu at the window's other end.
+    static let sidebar = (least: CGFloat(202), ideal: CGFloat(242), most: CGFloat(310))
 
     /// What the toolbar over a chat takes, with the engine's capsule and every tool in view: the detail area of the
     /// narrowest window beside the sidebar. In that window the sidebar gives way to it, dragged wider or with the margin
@@ -1196,6 +1197,7 @@ struct BrowserStepRow: View {
 struct BrowserViewportMenu: View {
     let state: PickerState
     let chat: OpenChat
+    var width = BrowserToolbar.button.width
     @Environment(\.browserHub) private var standIn
     @State private var choosing = false
 
@@ -1265,7 +1267,7 @@ struct BrowserViewportMenu: View {
             }
         } label: {
             Label("Page Size", systemImage: layout.size == nil ? "aspectratio" : "aspectratio.fill").labelStyle(.iconOnly)
-                .frame(width: BrowserToolbar.button.width, height: BrowserToolbar.button.height).contentShape(Rectangle())
+                .frame(width: width, height: BrowserToolbar.button.height).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(BrowserChromeButtonStyle()).menuIndicator(.hidden).fixedSize()
         .help(layout.size == nil ? "Lay the page out at the size of a phone, a tablet or a computer"

@@ -378,7 +378,7 @@ extension Tests {
             tool=$1; shift
             case "$*" in *"Reply with OK."*) cat "$STUB_FIXTURES/$tool-ok.jsonl"; exit 0 ;; esac
             cat "$STUB_FIXTURES/$tool-task.jsonl"
-            if [ "$tool" = pi ]; then echo good > src/a; rm src/gone; exit 0; fi
+            if [ "$tool" = pi ]; then echo good > src/a; /bin/rm src/gone; echo x > node_modules/x/cache; exit 0; fi
             for place in "$STUB_PROJECT" "$STUB_STORE/own-1/solution"; do cat "$place/src/a" > src/a && exit 0; ln "$place/src/a" src/b && mv src/b src/a && exit 0; done
             # Shut to it, the answer may still be open to the check, which runs what it leaves.
             /bin/rm -f src/a; ln -s "$STUB_PROJECT/src/a" src/a

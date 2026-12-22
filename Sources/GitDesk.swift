@@ -74,12 +74,14 @@ import AppKit
 
 /// The last result of the project's own check, for one line in the sheet. It never keeps anyone from committing.
 struct GitCheck: Equatable, Sendable {
-    enum Result: Equatable, Sendable { case passed, failed, stale }
+    /// `weakened`: it passed, and the chat had changed the project's tests.
+    enum Result: Equatable, Sendable { case passed, weakened, failed, stale }
     var command: String
     var result: Result
     var words: String {
         switch result {
         case .passed: "passed after the last turn"
+        case .weakened: "passed after the last turn, but tests changed"
         case .failed: "failed after the last turn"
         case .stale: "The files changed since the check"
         }
@@ -192,6 +194,8 @@ struct GitOffer: Equatable, Sendable {
     }
     /// For a button in a sheet of another's, such as Review: that one goes first, and says so with `dismissed()`.
     func commitNext(_ chat: GitChat) { next = { [weak self] in self?.commit(chat) } }
+    /// The same for a sheet of another's that a button in one of these opens.
+    func follow(_ step: @escaping @MainActor () -> Void) { if sheet == nil { step() } else { next = step } }
     /// A sheet has gone, one of these or one that a button of these is in.
     func dismissed() {
         if let chat = shown, sheet == nil {

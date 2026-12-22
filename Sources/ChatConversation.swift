@@ -19,6 +19,8 @@ enum ChatBlock: Identifiable, Equatable {
     case compaction(ChatItem, ChatCompaction)
     /// What a finished turn changed, file by file.
     case changes(turn: String, [DiffModel])
+    /// The project's check of a turn that has no card with its changes.
+    case check(turn: String)
     /// A plan the model put to the person that has no card of its own: Claude Code's ExitPlanMode as its records
     /// have it, with the call, whose end says how it was answered.
     case proposal(ChatItem, plan: String, ChatToolCall)
@@ -39,6 +41,7 @@ enum ChatBlock: Identifiable, Equatable {
              .planned(let item, _): item.id
         case .tools(let items): "tools:" + (items.first?.id ?? "")
         case .changes(let turn, _): "changes:" + turn
+        case .check(let turn): "check:" + turn
         case .footer(let turn, _): "footer:" + turn
         case .problem(let turn, _): "problem:" + turn
         case .work(let turn, _): ChatWork.id(turn)
@@ -62,12 +65,13 @@ enum ChatBlock: Identifiable, Equatable {
 
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
-    /// `undoable` are the turns that can be undone, which have the card whatever their harness said of them.
+    /// `undoable` are the turns that can be undone, which have the card whatever their harness said of them, and `checked`
+    /// the ones that the project's check ran after.
     /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
     /// is not as it was is gone through again. `work` says how the work of a turn that is over shows.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], undoable: Set<String> = [],
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], undoable: Set<String> = [], checked: Set<String> = [],
                        kept: Kept? = nil, work: (String) -> ChatWork.Shown = { _ in .whole }) -> [Placed] {
-        kept?.match(folder, reverted, undoable, turns)
+        kept?.match(folder, reverted, undoable, checked, turns)
         var placed: [Placed] = []
         // The parts of the changes so far, counted only once something was taken back (see `ChatRevert.keyed`).
         var parts: [String: Int] = [:]
@@ -85,7 +89,7 @@ enum ChatBlock: Identifiable, Equatable {
                 continue
             }
             var blocks: [ChatBlock] = []
-            of(turn, folder: folder, reverted: reverted, undoable: undoable.contains(turn.id), parts: &parts, into: &blocks)
+            of(turn, folder: folder, reverted: reverted, undoable: undoable.contains(turn.id), checked: checked.contains(turn.id), parts: &parts, into: &blocks)
             let own = ChatRhythm.placed(blocks, turn: turn.id)
             kept?.made += 1
             // The turn that runs is another one at every word, and its work stays as it is.
@@ -120,15 +124,16 @@ enum ChatBlock: Identifiable, Equatable {
             }
         }
         fileprivate var turns: [String: Made] = [:]
-        private var folder: String?, reverted: Set<String> = [], undoable: Set<String> = []
+        private var folder: String?, reverted: Set<String> = [], undoable: Set<String> = [], checked: Set<String> = []
         /// How many times a turn was gone through, for the checks.
         fileprivate(set) var made = 0
 
         /// Drops what was made for another folder, with other parts taken back, or of turns that are gone, and of a turn
-        /// that can be undone since, or no longer: that is known only a moment after its end.
-        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ undoable: Set<String>, _ now: [ChatTurn]) {
-            for id in undoable.symmetricDifference(self.undoable) { turns[id] = nil }
+        /// that can be undone since, or no longer, or has its check: that is known only a moment after its end.
+        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ undoable: Set<String>, _ checked: Set<String>, _ now: [ChatTurn]) {
+            for id in undoable.symmetricDifference(self.undoable).union(checked.symmetricDifference(self.checked)) { turns[id] = nil }
             self.undoable = undoable
+            self.checked = checked
             if folder != self.folder || reverted != self.reverted {
                 turns = [:]
                 self.folder = folder
@@ -143,7 +148,7 @@ enum ChatBlock: Identifiable, Equatable {
     /// Claude Code's call that puts a plan to the person, whose input holds the plan.
     static let proposing = "ExitPlanMode"
 
-    private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool,
+    private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool, checked: Bool,
                            parts: inout [String: Int], into blocks: inout [ChatBlock]) {
         // What is thought between two calls goes with the next one, once there is one; the calls stay one group.
         var group: [ChatItem] = [], thoughts: [ChatItem] = [], stepped = false
@@ -239,6 +244,8 @@ enum ChatBlock: Identifiable, Equatable {
         let left = ChatRevert.remaining(files, reverted: reverted, seen: &parts)
         if turn.stop != nil, undoable || !left.isEmpty {
             blocks.append(.changes(turn: turn.id, left))
+        } else if turn.stop != nil, checked {
+            blocks.append(.check(turn: turn.id))
         }
         blocks += steps
         // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).
@@ -357,7 +364,7 @@ enum ChatRhythm {
         case .thinking, .tools, .proposal, .notice, .work: .step
         case .approval(_, let approval): approval.pending ? .card : .step
         case .question(_, let question): question.pending ? .card : .step
-        case .plan, .planned, .changes, .problem, .compaction: .card
+        case .plan, .planned, .changes, .check, .problem, .compaction: .card
         case .footer: .foot
         }
     }
@@ -1073,6 +1080,8 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     /// It waited in a composer that a quit or a move to the terminal closed: it goes when the person says so, and not by
     /// itself (see `ChatSessionController.resting`).
     var kept = false
+    /// The app's own: a failure of the project's check that goes back (`CheckMessage`).
+    var returned: Bool { CheckMessage.isOne(text) }
 }
 
 /// The key that answers a card's button, if any (see `ChatApprovalWords.key`).
@@ -1423,7 +1432,11 @@ extension ChatSessionController {
         attachments = []
     }
     /// Takes a queued message back: it is not sent.
-    func unqueue(_ id: UUID) { queued.removeAll { $0.id == id } }
+    func unqueue(_ id: UUID) {
+        let returned = queued.contains { $0.id == id && $0.returned }
+        queued.removeAll { $0.id == id }
+        if returned { checker?.withdrawn() }
+    }
 
     /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
     /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
@@ -1450,7 +1463,9 @@ extension ChatSessionController {
     /// Gives every queued message back to the composer, before what it holds now.
     func unqueue() {
         guard !queued.isEmpty else { return }
-        let words = queued.map(\.text) + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
+        // A failure that the check was to send back is not the person's to go on with.
+        if queued.contains(where: \.returned) { checker?.withdrawn() }
+        let words = queued.filter { !$0.returned }.map(\.text) + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
         draft = words.filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = queued.flatMap(\.attachments) + attachments.filter { file in !queued.contains { $0.attachments.contains(file) } }
         queued = []

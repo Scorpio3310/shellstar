@@ -163,22 +163,24 @@ struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
-        guard result else {
-            // A failed check stops the program where it stands, and nothing that was set up to run at the end
-            // runs. What the checks started must not stay behind: every process below this one, and the folders.
-            let own = getpid(), table = ProcessTree.table()
-            var below: Set<pid_t> = [own], grew = true
-            while grew {
-                grew = false
-                for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
-            }
-            for pid in below where pid != own { kill(pid, SIGKILL) }
-            for folder in scratch { try? FileManager.default.removeItem(at: folder) }
-            // What passed before it is still on its way to the log.
-            fflush(stdout)
-            fatalError("FAILED: \(label)")
-        }
+        guard result else { halt(label) }
         print("PASS  \(label)")
+        ScreenGuard.passed(label)
+    }
+    /// A failed check stops the program where it stands, and nothing that was set up to run at the end runs. What the
+    /// checks started must not stay behind: every process below this one, and the folders.
+    static func halt(_ label: String) -> Never {
+        let own = getpid(), table = ProcessTree.table()
+        var below: Set<pid_t> = [own], grew = true
+        while grew {
+            grew = false
+            for entry in table where below.contains(entry.parent) && below.insert(entry.pid).inserted { grew = true }
+        }
+        for pid in below where pid != own { kill(pid, SIGKILL) }
+        for folder in scratch { try? FileManager.default.removeItem(at: folder) }
+        // What passed before it is still on its way to the log.
+        fflush(stdout)
+        fatalError("FAILED: \(label)")
     }
     /// The folder a process is in.
     static func place(of pid: pid_t) -> String? {
@@ -282,6 +284,8 @@ struct Tests {
             print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
             exit(0)
         }
+        // Before any check: none of them comes to the screen.
+        ScreenGuard.set()
         // Tests/BrowserHarness/run.sh, in a virtual machine: a real harness with the browser. Before the checks' own
         // variables: the harness reads the throwaway home that the script made.
         if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-wire" {
@@ -601,7 +605,7 @@ struct Tests {
                 // Chat | Terminal has the room the toolbar has, as in a window in use: in words, before the chat's tools, and no
                 // capsule in the middle while the engine runs.
                 let room = ToolbarRoom.room(width: window.frame.width, title: reading.title, span: span, engine: reading.engine)
-                let unlabeled = toolbar.items.dropFirst(3).filter { $0.label.isEmpty && $0.view != nil && $0.itemIdentifier != .flexibleSpace }
+                let unlabeled = toolbar.items.filter { $0.label.isEmpty && besideSidebar($0) }
                 let tools = toolbar.items.firstIndex { $0.label == "Keep Mac Awake" }
                 check(ChatSurfacePicker.fit(chat, room: room) == .words && unlabeled.count == 1 && reading.engine == 0
                       && unlabeled.allSatisfy { toolbar.visibleItems?.contains($0) == true }
@@ -658,11 +662,14 @@ struct Tests {
                     let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds)!
                     // Off screen the selection comes out as a black block that hides its row. For the pictures of
                     // open chats and Settings the row is drawn unselected, over the grey that a selection has in a window.
-                    let selected = rowsMatter && list.selectedRow >= 0
+                    // The main window's sidebar draws the ground of its row itself.
+                    let own = list.selectionHighlightStyle == .none
+                    let selected = rowsMatter && list.selectedRow >= 0 && !own
                         ? list.rowView(atRow: list.selectedRow, makeIfNecessary: false) : nil
                     selected?.isSelected = false
                     appearance?.performAsCurrentDrawingAppearance {
                         list.cacheDisplay(in: list.bounds, to: rows)
+                        if own, rowsMatter, name.hasSuffix("Dark") { relight(rows) }
                         if let selected, let under = NSGraphicsContext(bitmapImageRep: rows) {
                             // In a dark window the list's text is lit by the material behind it. Off screen there is
                             // none and the text comes out black on black, so what has no colour is turned around.
@@ -1093,6 +1100,12 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrashes" { try await gitCrashes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
+        // SHELLSTAR_TEST_ONLY=screen runs the checks of what keeps the checks from the screen alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "screen" {
+            if ProcessInfo.processInfo.environment["SHELLSTAR_SCREEN_PROBE"] != nil { return screenProbe() }
+            try await screenGuard()
+            return
+        }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
         // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
@@ -1788,21 +1801,21 @@ struct Tests {
         check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
-        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, or the chat into a project: \(chatMenu)")
+        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
               && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Three commands move between open chats, three are about the chat that is shown, two go on finding in it and four
+        // Three commands move between open chats, four are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree, .runCheck]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the fifteen that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the sixteen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1968,6 +1981,7 @@ struct Tests {
         try await gitWork(temp)
         try await gitSheets(temp)
         try await looseChats(temp)
+        try await screenGuard()
         try await projectPage(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
@@ -8151,6 +8165,12 @@ extension Tests {
         }
     }
 
+    /// A toolbar's item that has a view and stands beside the sidebar: not the sidebar's own button, nor the bell and New Chat.
+    static func besideSidebar(_ item: NSToolbarItem) -> Bool {
+        guard let view = item.view, item.itemIdentifier != .flexibleSpace, !item.itemIdentifier.rawValue.localizedCaseInsensitiveContains("sidebar") else { return false }
+        return !ToolbarMarker.marks(view, .sidebar)
+    }
+
     /// Held by a picture's views alone, so that it is gone when they are.
     @MainActor final class PictureViews {
         struct Holder: ViewModifier {
@@ -8160,61 +8180,75 @@ extension Tests {
         var holder: Holder { Holder(views: self) }
     }
 
-    /// The sidebar with many projects and chats, as the mock S1e-many has it: eight projects, nineteen chats. Folded, with
-    /// the pointer over a project; and open, with what needs the person below the fold and the capsule that says so.
+    /// The sidebar as the owner chose it ("A, the tree put right", 22 December 2026), with the data of that picture: eight
+    /// projects and nineteen chats, three at work, four that need the person. Open, folded with the pointer over a
+    /// project, a project chosen, at its narrowest and widest with long names, before there is a project, and scrolled.
     static func renderSidebar(_ dir: URL, _ suffix: String, render: (AnyView, String, CGSize, () -> Bool) throws -> Void) throws {
         let sites = dir.appendingPathComponent("Sites")
-        let names = ["shellstar", "coffee-store", "api-gateway", "docs-site", "mobile-app", "studio-site", "design-system", "brand-assets"]
+        let names = ["shellstar", "coffee-store", "api-gateway", "docs-site", "mobile-app", "design-system", "studio-site", "brand-assets"]
         for name in names { try fm.createDirectory(at: sites.appendingPathComponent(name), withIntermediateDirectories: true) }
-        let worktree = sites.appendingPathComponent("coffee-store-worktrees/checkout-flow")
-        try fakeWorktree(worktree, of: sites.appendingPathComponent("coffee-store"), branch: "checkout-flow")
-        let state = PickerState(store: Store(dir.appendingPathComponent("settings")), handoff: { _ in fatalError("Unexpected launch during render") },
-                                chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") }, services: inert)
-        state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        let worktree = sites.appendingPathComponent("coffee-store-worktrees/cart-tests")
+        try fakeWorktree(worktree, of: sites.appendingPathComponent("coffee-store"), branch: "cart-tests")
+        func fresh(_ name: String, _ projects: [Project]) throws -> PickerState {
+            let state = PickerState(store: Store(dir.appendingPathComponent(name)), handoff: { _ in fatalError("Unexpected launch during render") },
+                                    chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") }, services: inert)
+            state.catalog = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+            state.projects = projects
+            state.arranged = true
+            state.placed = projects.map(\.path)
+            state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+            return state
+        }
+        /// A chat has waited for this many minutes, once the chats have been looked at.
+        func waited(_ state: PickerState, _ minutes: [(OpenChat, Int)]) {
+            let end = Date(timeIntervalSinceNow: 5)
+            while state.terminals.waits.since.count < state.calling.count && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            for (chat, time) in minutes { state.terminals.waits.since[chat.id] = Date(timeIntervalSinceNow: -Double(time) * 60 - 20) }
+        }
         // Two pinned, then by the last chat started; the worktree's own folder is remembered too, and not listed.
-        state.projects = names.enumerated().map { Project(path: sites.appendingPathComponent($0.element).path, time: 1000 - $0.offset, pinned: $0.offset < 2) }
-            + [Project(path: worktree.path, time: 10)]
-        state.arranged = true
-        state.placed = state.projects.map(\.path)
+        let state = try fresh("settings", names.enumerated().map { Project(path: sites.appendingPathComponent($0.element).path, time: 1000 - $0.offset, pinned: $0.offset < 2) }
+            + [Project(path: worktree.path, time: 10)])
+        state.uses[sites.appendingPathComponent("mobile-app").path] = "codex"
         func at(_ name: String) -> String { sites.appendingPathComponent(name).path }
         let terminals = state.terminals
-        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
-        let login = pretend(at("shellstar"), "Fix the login redirect loop", "claude", .work)
-        login.keepsAwake = true
+        let toolbar = pretend(at("shellstar"), "Fix the toolbar on resize", "claude", .work)
+        toolbar.keepsAwake = true
+        let folding = pretend(at("shellstar"), "Add sidebar folding", "claude", .wait("approve Bash: swift test --filter Sidebar"))
+        let expired = pretend(at("coffee-store"), "An expired code still takes money off", "claude", .wait("approve Bash: npm install"))
+        let cart = pretend(worktree.path, "Write tests for the cart", "pi", .work)
+        let dark = pretend(at("coffee-store"), "Add dark mode to the settings page", "codex", .stopped)
+        let contrast = pretend(at("design-system"), "Fix button contrast in dark mode", "claude", .wait("approve Bash: npm run test:contrast"))
         // Oldest first: the sidebar lists each project's newest chat on top.
         let chats = [
-            pretend(at("shellstar"), "Update the changelog", "codex", .done), pretend(at("shellstar"), "Write release notes", "claude", .done),
-            pretend(at("shellstar"), "Fix pin glyph size", "claude", .done), pretend(at("shellstar"), "Bump TerminalKit", "codex", .run),
-            pretend(at("shellstar"), "Explain the build script", "claude", .done), pretend(at("shellstar"), "Network tab tests", "opencode", .run),
-            login, pretend(at("shellstar"), "Add sidebar folding", "claude", .wait("approve Bash: swift test --filter Sidebar")),
-            pretend(at("coffee-store"), "Cart badge count", "codex", .run), pretend(at("coffee-store"), "Stripe webhook retry", "claude", .done),
-            pretend(worktree.path, "Add input validation", "opencode", .run),
-            pretend(at("api-gateway"), "Fix CORS headers", "claude", .run), pretend(at("api-gateway"), "Add OpenAPI docs", "codex", .done),
-            pretend(at("api-gateway"), "Rate limit per key", "claude", .work),
-            pretend(at("docs-site"), "Fix broken links", "opencode", .run), pretend(at("docs-site"), "Rebuild search index", "claude", .done),
-            pretend(at("mobile-app"), "Push token refresh", "codex", .done),
-            pretend(at("design-system"), "Refactor the button styles", "codex", .stopped),
-            pretend(at("design-system"), "Fix button contrast in dark mode", "claude", .wait("approve Bash: npm run test:contrast")),
+            pretend(at("shellstar"), "Write release notes", "claude", .run), pretend(at("shellstar"), "Explain the release script", "claude", .run),
+            pretend(at("shellstar"), "Bump TerminalKit", "codex", .done), pretend(at("shellstar"), "Network tab tests", "opencode", .run), toolbar, folding,
+            pretend(at("coffee-store"), "Move the prices to cents", "claude", .run), dark, cart, expired,
+            pretend(at("api-gateway"), "Fix CORS headers", "claude", .run), pretend(at("api-gateway"), "Add OpenAPI docs", "codex", .run),
+            pretend(at("api-gateway"), "Rate limit per key", "claude", .run),
+            pretend(at("docs-site"), "Fix broken links", "opencode", .work), pretend(at("docs-site"), "Rebuild the search index", "claude", .done),
+            pretend(at("mobile-app"), "Dark launch screen", "codex", .run), pretend(at("mobile-app"), "Push token refresh", "codex", .run),
+            pretend(at("design-system"), "Update the button docs", "pi", .run), contrast,
         ]
         for chat in chats { terminals.add(chat) }
-        state.show(login)
+        state.show(cart)
         let groups = state.sidebar
-        check(groups.map(\.project.name) == names && groups.map(\.chats.count) == [8, 3, 3, 2, 1, 0, 2, 0]
-              && groups[1].chats.first.map(SidebarWords.title) == "Add input validation" && SidebarWords.title(chats[7]) == "Add sidebar folding"
-              && SidebarWords.line(chats[17]) == "Stopped (exit code 1)" && SidebarWords.line(chats[18]) == "Approve Bash: npm run test:contrast",
-              "Many chats under their projects, the worktree's under its repository, newest first · " + suffix)
-        let size = CGSize(width: LauncherLayout.chat.width, height: 760)
+        check(groups.map(\.project.name) == names && groups.map(\.chats.count) == [6, 4, 3, 2, 2, 2, 0, 0]
+              && groups[1].chats.map(SidebarWords.title) == ["An expired code still takes money off", "Write tests for the cart", "Add dark mode to the settings page",
+                                                             "Move the prices to cents"]
+              && SidebarWords.ask(expired) == "Run npm install?" && SidebarWords.ask(dark) == "Stopped (exit code 1)" && state.calling.count == 4,
+              "Many chats under their projects, the worktree's under its repository, newest first; four need the person · " + suffix)
+        waited(state, [(folding, 4), (expired, 2), (dark, 9), (contrast, 21)])
         /// Draws the window once `ready` holds in it, and says whether it did. The app has one window, with one list that
         /// says which rows are in view. A closed picture's list is there a moment longer and said it too: the next one
         /// then took the row it had to scroll to for one in view, and stayed where it was. So each is gone before the next.
-        func draw(_ pointer: String?, _ name: String, _ size: CGSize, ready: @escaping () -> Bool = { true }) throws -> Bool {
+        func draw(_ state: PickerState, _ pointer: String?, _ name: String, _ size: CGSize, wide: CGFloat? = nil, ready: @escaping () -> Bool = { true }) throws -> Bool {
             weak var views: PictureViews?
             var held = false
             state.sidebarSpan = nil
             try autoreleasepool {
                 let kept = PictureViews()
                 views = kept
-                let root = PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder()))
+                let root = PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())).environment(\.sidebarWidth, wide)
                     .environment(\.sidebarPointer, pointer).environment(\.browserPaintsGlass, true).modifier(kept.holder)
                 try render(AnyView(root), name + "-" + suffix, size) { held = held || ready(); return held }
             }
@@ -8223,31 +8257,43 @@ extension Tests {
             check(views == nil, "A picture's window is gone with its list before the next is drawn · " + name + "-" + suffix)
             return held
         }
-        // Folded: shellstar keeps its waiting chat and the one shown, coffee-store and docs-site keep nothing; each says how
-        // many it leaves out. The pointer is over coffee-store.
-        for name in ["shellstar", "coffee-store", "docs-site"] { state.fold(at(name), true) }
-        let folded = state.sidebar
-        check(folded[0].shown.map(SidebarWords.title) == ["Add sidebar folding", "Fix the login redirect loop"] && folded[0].hidden == 6
-              && folded[1].shown.isEmpty && folded[1].hidden == 3 && folded[3].hidden == 2 && folded[6].shown.count == 2,
-              "Folded projects keep what waits or stopped and the chat shown, and count the rest · " + suffix)
-        _ = try draw(at("coffee-store"), "Sidebar-Folded", size)
+        let size = CGSize(width: LauncherLayout.chat.width, height: 760)
+        _ = try draw(state, nil, "Sidebar-Many", size)
+        // The last chat shown: the list scrolls down to it.
+        state.show(contrast)
+        let row = state.sidebarRows.firstIndex { $0.id == SidebarRow.tag(contrast.id) } ?? 0
+        check(try draw(state, nil, "Sidebar-Top", LauncherLayout.chat) { state.sidebarInView?.contains(row) == true && (state.sidebarInView?.lowerBound ?? 0) > 0 },
+              "The list scrolls to a chat shown further down · " + suffix)
+        state.show(cart)
+        // Folded, each project keeps what needs the person and the chat shown, and says what goes on in the rest. The
+        // pointer is over api-gateway.
+        for name in names where name != "api-gateway" { state.fold(at(name), true) }
+        let shut = state.sidebar
+        check(shut[0].shown.map(\.id) == [folding.id] && shut[0].hidden == 5 && shut[0].hiddenMoods == [.working, .done] && shut[1].shown.count == 3
+              && shut[1].hidden == 1 && shut[1].hiddenMoods.isEmpty && shut[2].hiddenMoods.isEmpty && shut[3].hiddenMoods == [.working, .done],
+              "Folded projects keep what needs the person and the chat shown, and count and sign the rest · " + suffix)
+        _ = try draw(state, at("api-gateway"), "Sidebar-Folded", size)
         state.fold("", false, every: true)
-        // Open: design-system's chats are below the fold, and the capsule at the bottom says so. The pointer is over api-gateway.
-        // The list measures the rows in view a few times over the moments after it is drawn, as its rows settle, so what
-        // it says is waited for while the window is there.
-        func below() -> PickerState.OutOfView { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below }
-        let many = try draw(at("api-gateway"), "Sidebar-Many", LauncherLayout.chat) {
-            state.sidebarInView?.lowerBound == 0 && below().waiting == 1 && below().stopped == 1 && below().nearest == chats[18].id
-        }
-        check(many, "The list says which rows are in view, and the capsule counts what waits and stopped below them · " + suffix)
-        // The last chat shown: the list scrolls down to it, and a capsule with an arrow up counts shellstar's chat that waits.
-        state.show(chats[17])
-        func above() -> PickerState.OutOfView { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above }
-        let top = try draw(nil, "Sidebar-Top", LauncherLayout.chat) {
-            above().waiting == 1 && above().stopped == 0 && above().nearest == chats[7].id
-        }
-        check(top, "Scrolled to a chat further down, a capsule counts the chat that waits above · " + suffix)
-        for chat in terminals.chats { terminals.close(chat) }
+        state.select(state.projects.first { $0.path == at("coffee-store") }!)
+        _ = try draw(state, nil, "Sidebar-Project", size)
+        state.show(cart)
+        state.columns = .detailOnly
+        _ = try draw(state, nil, "Sidebar-Hidden", CGSize(width: size.width, height: 560))
+        state.columns = .all
+        // Long names, as narrow and as wide as the sidebar goes.
+        let far = ["coffee-store-admin-dashboard-next", "Uporabniški priročnik 2026", "infra"]
+        for name in far { try fm.createDirectory(at: sites.appendingPathComponent(name), withIntermediateDirectories: true) }
+        let long = try fresh("long", far.enumerated().map { Project(path: at($0.element), time: 100 - $0.offset) })
+        let why = pretend(at(far[0]), "Find out why an expired discount code still takes money off the total", "claude", .wait("approve Bash: pnpm turbo run test --filter=checkout"))
+        let backup = pretend(at(far[2]), "Look into the nightly backup that fails", "hermes", .stopped)
+        for chat in [pretend(at(far[0]), "Rename every OrderLineItemDiscountStrategy", "codex", .run), pretend(at(far[0]), "Migrate the whole order history to the new schema", "opencode", .work), why,
+                     pretend(at(far[1]), "Preglej poglavje o vračilih", "claude", .done), backup] { long.terminals.add(chat) }
+        long.show(long.terminals.chats[0])
+        waited(long, [(why, 130), (backup, 185)])
+        _ = try draw(long, nil, "Sidebar-Narrow", CGSize(width: 900, height: 560), wide: SidebarRoom.sidebar.least)
+        _ = try draw(long, nil, "Sidebar-Wide", CGSize(width: 1000, height: 560), wide: SidebarRoom.sidebar.most)
+        _ = try draw(try fresh("none", []), nil, "Sidebar-Start", CGSize(width: 900, height: 560))
+        for state in [state, long] { for chat in state.terminals.chats { state.terminals.close(chat) } }
     }
 }
 
@@ -8480,7 +8526,7 @@ extension Tests {
         let right = await send(124), left = await send(123)
         check(!right && !left, "Left and Right on a project without chats go on to the list")
 
-        // Which rows are in view, for the capsule. Many chats push the one that waits out of view, below.
+        // Which rows are in view, so that a chat that is shown is scrolled to only when it is out of view.
         let many = (0 ..< 30).map { OpenChat.still(folder: at("india"), model: large, phase: .running, title: "Chat \($0)") }
         for chat in many { terminals.add(chat) }
         state.select(project("india"))
@@ -8489,71 +8535,66 @@ extension Tests {
         defer { window.contentViewController = nil; window.close() }
         window.contentView?.layoutSubtreeIfNeeded()
         check(await until(.seconds(5)) { state.sidebarInView != nil }, "The list says which of its rows are in view")
-        let all = state.sidebarRows
-        var edges = PickerState.outOfView(all, inView: state.sidebarInView)
-        check(state.sidebarInView?.lowerBound == 0 && (state.sidebarInView?.count ?? 0) < all.count && !edges.above.any
-              && edges.below.waiting == 1 && edges.below.stopped == 0 && edges.below.nearest == waiting.id,
-              "A chat that waits below the rows in view is counted at the bottom edge")
+        check(state.sidebarInView?.lowerBound == 0 && (state.sidebarInView?.count ?? 0) < state.sidebarRows.count, "The first ones, and not all of them")
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         guard let table = views(window.contentView!.superview ?? window.contentView!).compactMap({ $0 as? NSOutlineView }).first,
               let scroll = table.enclosingScrollView else { fatalError("FAILED: no sidebar list") }
-        // The capsule's click shows that chat, and the list scrolls to it.
         state.show(waiting)
         let index = state.sidebarRows.firstIndex { $0.id == SidebarRow.tag(waiting.id) }!
         check(await until(.seconds(5)) { state.sidebarInView?.contains(index) == true }, "Shown, the chat is scrolled into view")
-        edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView)
-        check(!edges.below.any, "And the capsule is gone")
-        // Scrolled back to the top by hand, the capsule is back.
         func place(_ row: Int) -> CGFloat { table.convert(table.rect(ofRow: row), to: nil).minY }
         scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
         scroll.reflectScrolledClipView(scroll.contentView)
-        window.contentView?.layoutSubtreeIfNeeded()
-        let unbarred = place(3)
         check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == 0 }, "Scrolled by hand, the list says so")
-        edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView)
-        check(edges.below.waiting == 1 && !edges.above.any, "And the capsule is back at the bottom")
-        try? await Task.sleep(for: .milliseconds(300))
-        window.contentView?.layoutSubtreeIfNeeded()
-        check(place(3) == unbarred, "The capsule takes its room in the bar at the bottom and moves no row")
-        // Scrolled down, a chat above that comes to wait brings its capsule.
         scroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: 12).minY - scroll.contentInsets.top))
         scroll.reflectScrolledClipView(scroll.contentView)
-        check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == 12 } && !PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.any,
-              "Scrolled down by hand, nothing above waits")
-        let atFirst = place(16), above = many[29 - 2]
-        above.attention = true
-        above.call = ChatCall(headline: "Claude Code asks for permission", text: "approve Edit")
-        check(await until(.seconds(5)) { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.waiting == 1 },
-              "A chat above that comes to wait is counted as above")
-        try? await Task.sleep(for: .milliseconds(300))
+        check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == 12 }, "Scrolled down by hand as well")
+        // A chat above that comes to need the person moves no row in view: the bell counts it, and nothing comes in the list.
         window.contentView?.layoutSubtreeIfNeeded()
-        check(place(16) == atFirst, "The capsule for chats above comes in the bar at the bottom too, and moves no row under the pointer")
+        let atFirst = place(16), above = many[29 - 2], called = state.calling.count
+        above.attention = true
+        above.call = ChatCall(headline: "Claude Code is waiting for you")
+        check(state.calling.count == called + 1, "A chat out of view that comes to wait is counted by the bell")
         above.attention = false
         above.call = nil
+        try? await Task.sleep(for: .milliseconds(300))
+        window.contentView?.layoutSubtreeIfNeeded()
+        check(place(16) == atFirst, "And seen again, the rows stand where they stood")
+
+        // The row that is chosen is grey, and in the accent colour only while keys move the selection. The list draws none itself.
+        check(table.selectionHighlightStyle == .none, "The list leaves the row that is chosen to the app")
+        let keys = SidebarKeys()
+        keys.attach(table)
+        window.makeFirstResponder(table)
+        check(!keys.lead, "A click gives the list the keyboard, and the row stays grey")
+        keys.moved()
+        check(keys.lead && window.firstResponder === table, "A key moves the selection: the row has the accent colour")
+        keys.pressed(window)
+        check(!keys.lead && window.firstResponder === table, "The next click makes it grey, and the list keeps the keyboard")
+        keys.moved()
+        window.makeFirstResponder(nil)
+        check(!keys.lead, "It is grey as well once the keyboard is elsewhere")
+        keys.moved()
+        check(keys.lead && window.firstResponder === table, "With the keyboard nowhere, a key brings it to the list")
+        window.makeFirstResponder(nil)
+        await send(125)
+        check(window.firstResponder === table, "An arrow in the window does the same")
+        table.selectionHighlightStyle = .regular
+        state.show(many[3])
+        check(await until(.seconds(5)) { table.selectionHighlightStyle == .none },
+              "Should SwiftUI give the list its own selection back, the next update takes it away again")
+
         // Rows that come, go or fold while every row is in view change no frame and scroll nothing: the list counts its
-        // rows in view again, and no capsule says that a chat in view is out of it.
+        // rows in view again.
         func whole() -> Bool { state.sidebarInView == 0 ..< state.sidebarRows.count }
-        func capsule() -> Bool { let edges = PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView); return edges.above.any || edges.below.any }
         for chat in many { terminals.close(chat) }
-        check(await until(.seconds(5)) { whole() } && !capsule(), "With every row in view there is no capsule")
-        let last = state.sidebar.last!.project.path
-        let asks = OpenChat.still(folder: last, model: large, phase: .running, title: "Asks", attention: true,
-                                  call: ChatCall(headline: "Claude Code asks for permission", text: "approve Edit"))
-        // Newest first: the one that waits is the last row of the list.
-        for chat in [asks, OpenChat.still(folder: last, model: large, phase: .running, title: "Under")] { terminals.add(chat) }
-        let counted = await until(.seconds(5)) { whole() }
-        check(state.sidebarRows.last?.id == SidebarRow.tag(asks.id) && counted && !capsule(),
-              "Chats that come under the last project are counted in view, and the one that waits there has no capsule")
+        check(await until(.seconds(5)) { whole() }, "With few rows every one is in view")
         let newer = (0 ..< 3).map { OpenChat.still(folder: at("india"), model: large, phase: .starting, title: "New \($0)") }
         for chat in newer { terminals.add(chat) }
-        check(await until(.seconds(5)) { whole() } && !capsule(), "New chats above them move them down, still in view, and bring no capsule")
+        check(await until(.seconds(5)) { whole() }, "New chats on top move the others down, still in view")
         state.fold(at("india"), true)
-        check(await until(.seconds(5)) { whole() } && !capsule(), "Folding above them moves them up, and they are still in view")
+        check(await until(.seconds(5)) { whole() }, "Folding above them moves them up, and they are still in view")
         state.fold(at("india"), false)
-        let crowd = (0 ..< 30).map { OpenChat.still(folder: at("india"), model: large, phase: .running, title: "Crowd \($0)") }
-        for chat in crowd { terminals.add(chat) }
-        check(await until(.seconds(5)) { PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below.waiting == 2 },
-              "Many new chats above push the chats that wait out of view, and the capsule counts them at once")
         for chat in terminals.chats { terminals.close(chat) }
 
         // A row partly under the search field or the bar at the bottom is in view while a line of it shows: the second line
@@ -8588,23 +8629,40 @@ extension Tests {
         let (topRow, high) = row(top.id)
         scrolled(to: high.maxY - 14 - clip.contentInsets.top)
         let secondLine = await until(.seconds(5)) { state.sidebarInView?.lowerBound == topRow }
-        check(high.height > 30 && secondLine && !PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.any,
-              "With only its second line under the search field, a chat that waits is in view, and no capsule counts it")
+        check(high.height > 30 && secondLine, "With only its second line under the search field, a chat that waits is in view")
         scrolled(to: high.maxY - 5 - clip.contentInsets.top)
-        check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == topRow + 1 }
-              && PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).above.waiting == 1,
-              "With less than a line of it there, it is out of view above")
+        check(await until(.seconds(5)) { state.sidebarInView?.lowerBound == topRow + 1 }, "With less than a line of it there, it is out of view above")
         func bottom() -> CGFloat { clip.contentView.bounds.height - clip.contentInsets.bottom }
         let (lowRow, low) = row(lower.id)
         scrolled(to: low.minY + 14 - bottom())
-        check(await until(.seconds(5)) { state.sidebarInView?.contains(lowRow) == true
-                  && !PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below.any },
+        check(await until(.seconds(5)) { state.sidebarInView?.contains(lowRow) == true },
               "With only its first line over the bar at the bottom, a chat that waits is in view too")
         try? await Task.sleep(for: .milliseconds(300))
         scrolled(to: low.minY + 5 - bottom())
-        check(await until(.seconds(5)) { state.sidebarInView.map { $0.upperBound - 1 } == lowRow - 1
-                  && PickerState.outOfView(state.sidebarRows, inView: state.sidebarInView).below.waiting == 1 },
+        check(await until(.seconds(5)) { state.sidebarInView.map { $0.upperBound - 1 } == lowRow - 1 },
               "And with less than a line of it there, it is out of view below")
+
+        // The bell and New Chat stand over the sidebar, and while it is hidden at the start of the window's bar: one item, in view.
+        func tops() -> [NSToolbarItem] { framed.toolbar?.items.filter { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false } ?? [] }
+        func inBar() -> Bool {
+            framed.contentView?.superview?.layoutSubtreeIfNeeded()
+            let found = tops()
+            return found.count == 1 && found.allSatisfy { framed.toolbar?.visibleItems?.contains($0) == true && $0.view?.window === framed }
+        }
+        func edge() -> CGFloat { tops().first?.view.map { $0.convert($0.bounds, to: nil).maxX } ?? 0 }
+        check(await until(.seconds(5)) { inBar() } && edge() < SidebarRoom.sidebar.ideal && state.callers == 2, "The bell and New Chat are over the sidebar, in one item")
+        // What VoiceOver hears of them: SwiftUI gives the toolbar's item one name, and each button in it must have its own.
+        enhancedAccessibility(true)
+        func heard(_ role: String, _ name: String) -> Bool { elements(framed).contains { $0.role == role && $0.text == name } }
+        check(await until(.seconds(5)) { heard("AXButton", "2 chats need you") && heard("AXPopUpButton", "New Chat") }, "VoiceOver hears how many chats need the person, and New Chat")
+        let asking = list.view(atColumn: 0, row: topRow, makeIfNecessary: true).flatMap { cell in elements(framed, from: cell).first { !$0.text.isEmpty } }
+        check(asking?.role == "AXStaticText" && asking?.text == "Waits on top, Claude Code, Approve Edit" && asking?.value == "Needs attention",
+              "A chat's row says its title, its harness, what it asks and how it is: \(asking?.role ?? "-"), \(asking?.text ?? "-"), \(asking?.value ?? "-")")
+        enhancedAccessibility(false)
+        state.columns = .detailOnly
+        check(await until(.seconds(5)) { inBar() && edge() > 100 }, "With the sidebar hidden they are in the window's bar, and not in its menu: \(tops().count), \(edge())")
+        state.columns = .all
+        check(await until(.seconds(5)) { inBar() && edge() < SidebarRoom.sidebar.ideal }, "Shown again, they are back over it")
         for chat in terminals.chats { terminals.close(chat) }
 
         // Until the conversation has a title, a new chat's row says so, not the name its program gives its terminal.
@@ -8624,6 +8682,7 @@ extension Tests {
         }, "The program's mark goes from a title, and the conversation's own first bracket, quote or slash stays")
 
         try await sidebarWorktree(dir, result)
+        try await sidebarCalls(temp)
     }
 
     /// A worktree made with the app's own Worktree… sheet, by git, from a pinned repository with one commit whose folder
@@ -8697,5 +8756,181 @@ extension Tests {
         state.search = ""
         check(state.recentFolders.map(\.path).contains(tree), "Open Recent lists it, as every folder a chat has started in")
         state.terminals.close(chat)
+    }
+}
+
+extension Tests {
+    /// What the sidebar says of the chats that need the person: the words of a row, since when, the bell over the list and
+    /// where it goes, the harness's name, the signs, and where New Chat begins one.
+    static func sidebarCalls(_ temp: URL) async throws {
+        // A permission is put as the question it is. A question, a stop and what may be stuck keep their own words.
+        let shop = "/Users/you/Sites/coffee-store"
+        let asked = [("approve Bash: npm install", "Run npm install?"), ("Run npm install", "Run npm install?"), ("approve shell: ls -la", "Run ls -la?"),
+                     ("approve Edit: \(shop)/src/cart.ts", "Edit src/cart.ts?"), ("approve Write: /etc/hosts", "Write /etc/hosts?"),
+                     ("approve WebFetch: https://example.com", "Fetch https://example.com?"), ("approve mcp__notes__add: a: b", "Approve mcp__notes__add: a: b"),
+                     ("approve Edit", "Approve Edit"), ("approve Bash: a very long comma…", "Run a very long comma…"), ("Start on the plan", "Start on the plan?")]
+        let said = asked.map { SidebarWords.question($0.0, in: shop) }
+        check(said == asked.map(\.1), "A permission reads as a question, with a file by its place in the project: \(said)")
+        func chat(_ title: String, _ headline: String, _ text: String = "", stopped: Bool = false) -> OpenChat {
+            OpenChat.still(folder: shop, model: large, phase: .running, title: title, attention: true, call: ChatCall(headline: headline, text: text, stopped: stopped))
+        }
+        check(SidebarWords.ask(chat("a", "Claude Code asks for permission", "approve Bash: npm test")) == "Run npm test?"
+              && SidebarWords.ask(chat("b", "Claude Code has a question", "Which port")) == "Which port"
+              && SidebarWords.ask(chat("c", "Claude Code asks for permission")) == "Asks for permission"
+              && SidebarWords.ask(chat("d", "Claude Code stopped", "approve of nothing", stopped: true)) == "Approve of nothing",
+              "Only a permission is turned into a question")
+
+        // For how long: nothing in the first minute.
+        check([0, 59, 60, 3_599, 3_600, 86_399, 86_400, 200_000].map { SidebarAge.words($0) } == [nil, nil, "1 min", "59 min", "1 h", "23 h", "1 d", "2 d"],
+              "How long a chat has waited is said from the first minute on")
+
+        // Since when. A chat that is looked at and left again still waits for the same thing.
+        let terminals = OpenChats()
+        terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let began = Date(timeIntervalSince1970: 1_000), clock = Shared(began)
+        terminals.waits.now = { clock.get() }
+        let first = OpenChat.still(folder: shop, model: large, phase: .running, title: "First", activity: .waiting(ChatCall(text: "approve Edit")))
+        let quiet = OpenChat.still(folder: shop, model: large, phase: .running, title: "Quiet")
+        for chat in [first, quiet] { terminals.add(chat) }
+        check(await until { terminals.waits.since == [first.id: began] }, "A chat that waits is noted with the time, one that does not is not")
+        let later = began + 60
+        clock.set(later)
+        func turns() async { for _ in 0 ..< 20 { await Task.yield() } }
+        first.attention = true
+        first.call = ChatCall(headline: "Claude Code asks for permission", text: "approve Edit")
+        await turns()
+        first.attention = false
+        first.call = nil
+        await turns()
+        check(terminals.waits.since[first.id] == began, "Marked and seen, it has waited since it asked")
+        quiet.attention = true
+        quiet.call = ChatCall.done.said(of: "Claude Code")
+        await turns()
+        check(terminals.waits.since.count == 1, "A turn that finished unseen waits for nobody")
+        quiet.call = ChatStop.call(code: 1, harness: "Claude Code")
+        check(await until { terminals.waits.since[quiet.id] == later }, "One that stopped is noted as it stops")
+        quiet.attention = false
+        quiet.call = nil
+        check(await until { terminals.waits.since[quiet.id] == nil }, "And gone once it needs nobody")
+        terminals.close(first)
+        check(await until { terminals.waits.since.isEmpty }, "So is one that is closed")
+
+        // The bell: how many need the person, and a click goes round them, past one that finished unseen.
+        let dir = temp.appendingPathComponent("sidebar-calls"), sites = dir.appendingPathComponent("Sites"), store = Store(dir.appendingPathComponent("settings"))
+        try fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
+        try store.setChatPlace(.terminal)
+        func at(_ name: String) -> String { sites.appendingPathComponent(name).path }
+        for (i, name) in ["alpha", "bravo", "charlie"].enumerated() {
+            try fm.createDirectory(atPath: at(name), withIntermediateDirectories: true)
+            try store.record(at(name), time: 100 - i, limit: 50)
+        }
+        let worktree = sites.appendingPathComponent("alpha-worktrees/feature")
+        try fakeWorktree(worktree, of: sites.appendingPathComponent("alpha"), branch: "feature")
+        try store.record(worktree.path, time: 95, limit: 50)
+        try store.assign(at("bravo"), harness: "codex")
+        let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        var commands: [[String]] = []
+        let state = PickerState(store: store, handoff: { commands.append($0) }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
+        state.catalog = result
+        state.quit = {}
+        state.reload()
+        await state.settled()
+        state.terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
+        func open(_ folder: String, _ title: String, _ tool: String = "claude", _ call: ChatCall? = nil) -> OpenChat {
+            let chat = OpenChat.still(folder: folder, model: large, tool: tool, phase: .running, title: title, attention: call != nil, call: call)
+            state.terminals.add(chat)
+            return chat
+        }
+        let waits = open(at("charlie"), "Waits", "claude", ChatCall(headline: "Claude Code asks for permission", text: "approve Edit"))
+        let done = open(at("bravo"), "Done", "codex", ChatCall.done.said(of: "Codex"))
+        let stuck = open(at("bravo"), "Stuck", "claude", ChatCall(headline: "Claude Code may be stuck", stuck: true))
+        let failed = open(at("alpha"), "Failed", "pi", ChatStop.call(code: 1, harness: "Pi"))
+        let calm = open(at("alpha"), "Calm"), branch = open(worktree.path, "In a worktree")
+        check(state.calling.map(\.id) == [waits.id, stuck.id, failed.id] && SidebarBell.words(3) == "3 chats need you" && SidebarBell.words(1) == "1 chat needs you",
+              "The bell counts what waits, stopped or may be stuck, and not a turn that finished unseen")
+        check(await until { state.callers == 3 }, "And says the same number")
+        let least = SidebarRoom.sidebar.least, ideal = SidebarRoom.sidebar.ideal
+        check(SidebarTools.shown(0, width: least) == .newChat && SidebarTools.shown(3, width: ideal) == .both && SidebarTools.shown(12, width: ideal) == .both
+              && SidebarTools.shown(3, width: least) == .bell && SidebarTools.shown(12, width: 235) == .bell && SidebarTools.shown(12, width: nil) == .both,
+              "Over a sidebar as wide as it begins there is room for the bell and New Chat, over the narrowest for the bell, and in the window's bar for both")
+        state.show(calm)
+        var visited: [OpenChat.ID?] = []
+        for _ in 0 ..< 4 {
+            state.answerBell()
+            visited.append(state.terminals.shownID)
+        }
+        check(visited == [failed.id, stuck.id, waits.id, failed.id] && state.terminals.takeFocusRequest(),
+              "Its click goes round them in the sidebar's order and gives each the keyboard")
+        check(SidebarMood.needsYou(done) && !SidebarMood.of(done).calls, "Next Chat Needing You has the finished one as well, as before")
+        state.show(calm)
+        state.search = "Calm"
+        state.answerBell()
+        check(state.search.isEmpty && state.terminals.shownID == failed.id, "A search that hides them all is cleared")
+
+        // The harness's name: where it isn't the project's own.
+        let groups = Dictionary(uniqueKeysWithValues: state.sidebar.map { ($0.project.name, $0) })
+        check(!state.namesHarness(calm, in: groups["alpha"]!) && state.namesHarness(failed, in: groups["alpha"]!) && !state.namesHarness(done, in: groups["bravo"]!)
+              && state.namesHarness(stuck, in: groups["bravo"]!) && !state.namesHarness(branch, in: groups["alpha"]!),
+              "A row names the harness only when its project uses another one, a worktree's by its repository's")
+        let stray = SidebarGroup(project: Project(path: at("alpha")), unlisted: true, chats: [calm], shown: [calm], folded: false)
+        check(state.namesHarness(calm, in: stray), "And always in a folder that is not listed, which has no page to say it")
+
+        // New Chat: where the person is, and the other projects in its menu.
+        state.show(branch)
+        check(state.newChatCommand == .newChat && state.newChatPlace?.path == worktree.path && Set(state.newChatPlaces.map(\.name)) == ["alpha", "bravo", "charlie"],
+              "From a chat in a worktree a new one begins there; its menu has the projects, and no worktree's folder: \(state.newChatPlaces.map(\.name))")
+        let bravo = state.projects.first { $0.path == at("bravo") }!
+        state.select(bravo)
+        check(state.newChatPlace?.path == at("bravo") && Set(state.newChatPlaces.map(\.name)) == ["alpha", "charlie"], "From a project's page it begins in that project")
+        let alpha = state.projects.first { $0.path == at("alpha") }!
+        state.select(alpha)
+        state.pickModel(large)
+        await state.settled()
+        state.select(bravo)
+        state.newChat(in: alpha)
+        await state.settled()
+        check(commands.last?.contains(at("alpha")) == true && state.path == at("alpha"), "A project chosen there gets the chat")
+        for chat in state.terminals.chats { state.terminals.close(chat) }
+
+        let loose = OpenChat.still(folder: LooseChats.folder, model: large, phase: .running, title: "Plan a tasting night")
+        state.terminals.add(loose)
+        state.show(loose)
+        check(state.newChatPlace == nil && state.newChatCommand == .looseChat && !state.newChatPlaces.contains { LooseChats.is($0.path) },
+              "From a chat without a project the next one has none either, and their folder is not among the projects")
+        state.terminals.close(loose)
+        let bare = PickerState(store: Store(dir.appendingPathComponent("bare")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
+        check(bare.newChatPlace == nil && bare.newChatCommand == (bare.enabled(.looseChat) ? .looseChat : .openFolder), "Before there is anything, it begins a chat without a project or asks for a folder")
+
+        // A sign only where something goes on, and each state's sign has a shape of its own.
+        func dots(_ mood: SidebarMood) -> Set<Int> {
+            let size = 40, renderer = ImageRenderer(content: SidebarSign(mood: mood).font(.system(size: 24)).frame(width: 40, height: 40))
+            guard let image = renderer.cgImage, let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data = context.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+            return Set((0 ..< size * size).filter { data[$0 * 4 + 3] > 127 })
+        }
+        let loud: [SidebarMood] = [.starting, .held, .done, .stuck, .waiting, .stopped], shapes = loud.map(dots)
+        check([SidebarMood.running, .ended, .dormant].allSatisfy { dots($0).isEmpty } && !shapes.contains { $0.isEmpty }, "A chat with nothing going on has no sign, and every other one has: \([SidebarMood.running, .ended, .dormant].map { dots($0).count }), \(shapes.map(\.count))")
+        check(shapes.indices.allSatisfy { a in shapes.indices.allSatisfy { b in a == b || shapes[a].symmetricDifference(shapes[b]).count > 25 } },
+              "Without their colours the signs still differ")
+        // 3:1 on a light sidebar and on a dark one, and 4.5:1 for the words, on the row that is chosen too.
+        func contrast(_ colour: Color, _ white: CGFloat, dark: Bool) -> Double {
+            var found = 0.0
+            NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                let c = NSColor(colour).usingColorSpace(.sRGB)!
+                func line(_ v: CGFloat) -> Double { v <= 0.03928 ? Double(v) / 12.92 : pow((Double(v) + 0.055) / 1.055, 2.4) }
+                let a = 0.2126 * line(c.redComponent) + 0.7152 * line(c.greenComponent) + 0.0722 * line(c.blueComponent), b = line(white)
+                found = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+            }
+            return found
+        }
+        let signs = [SidebarTone.green, SidebarTone.orange, SidebarTone.red, SidebarTone.blue, SidebarTone.grey]
+        check(signs.allSatisfy { contrast($0, 0.94, dark: false) >= 3 && contrast($0, 0.145, dark: true) >= 3 }, "Every sign has 3:1 on the sidebar")
+        check([SidebarMood.waiting, .stopped].allSatisfy { mood in
+            let plain = SidebarTone.text(mood), chosen = SidebarTone.text(mood, chosen: true)
+            return contrast(plain, 0.94, dark: false) >= 4.5 && contrast(plain, 0.145, dark: true) >= 4.5
+                && contrast(chosen, 0.856, dark: false) >= 4.5 && contrast(chosen, 0.256, dark: true) >= 4.5
+        }, "And the words 4.5:1, on the row that is chosen too")
     }
 }

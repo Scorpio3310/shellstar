@@ -18,6 +18,7 @@ struct ChatCheckLine: View {
     /// It is the newest run and nothing is at work: only then there is something to do about it.
     var acts = true
     var actions = ChatCheckActions()
+    @Environment(\.chatType) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -29,7 +30,7 @@ struct ChatCheckLine: View {
             } else { line }
             if opens, open { opened }
         }
-        .font(.callout)
+        .font(type.stepFont)
         .contextMenu {
             Button("Copy Command") { ChatCopy.put(run.check.command) }
             if !run.output.isEmpty { Button("Copy Output") { ChatCopy.put(run.output) } }
@@ -43,7 +44,7 @@ struct ChatCheckLine: View {
         HStack(alignment: open ? .firstTextBaseline : .center, spacing: 8) {
             Image(systemName: "checkmark.seal").foregroundStyle(ChatInk.secondary).frame(width: 16).accessibilityHidden(true)
             Text(verb).fontWeight(.semibold).fixedSize()
-            Text(run.check.command).font(.system(.callout, design: .monospaced)).foregroundStyle(ChatInk.secondary)
+            Text(run.check.command).font(type.codeFont).foregroundStyle(ChatInk.secondary)
                 .lineLimit(open ? nil : 1).truncationMode(.tail).multilineTextAlignment(.leading)
                 .help(run.check.command)
             if !run.tests.isEmpty, opens {
@@ -116,6 +117,17 @@ struct ChatCheckLine: View {
     }
 }
 
+/// The check's line as the last one of the card with its turn's changes (`ChatTurnCard`).
+struct ChatCheckFoot: View {
+    let line: ChatCheckLine
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider().padding(.leading, 12)
+            line
+        }
+    }
+}
+
 /// The check's line in a card of its own, for a turn that has no card with its changes.
 struct ChatCheckCard: View {
     let run: CheckRun
@@ -133,9 +145,10 @@ struct ChatCheckCard: View {
 struct ChatSentBackLine: View {
     /// Which try it was. Nil for one read back from the records, and for one the person sent on.
     var tries: (number: Int, of: Int)?
+    @Environment(\.chatType) private var type
     var body: some View {
         Label("Sent the failure back" + (tries.map { " · try \($0.number) of \($0.of)" } ?? ""), systemImage: "arrow.turn.down.right")
-            .font(.callout).foregroundStyle(ChatInk.secondary)
+            .font(type.stepFont).foregroundStyle(ChatInk.secondary)
     }
 }
 

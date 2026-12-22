@@ -532,7 +532,8 @@ extension Tests {
         await mac.ready()
         let (started, _) = await mac.start(LooseWords(text: "Plan a tasting night"))
         guard let chat = started, let conversation = chat.conversation, let engine = mac.engines.last else { return check(false, "A chat to go on from") }
-        _ = await soon { conversation.busy }
+        // At work, and with the person's message in it: before that there is nothing to sum up.
+        _ = await soon { conversation.busy && conversation.turns.contains { !$0.items.isEmpty } }
         check(mac.state.goOnRefusal(chat) == "Go On in a Project works when the chat is idle.", "While it works the chat can't go on elsewhere")
         try "the plan".write(toFile: mac.folder + "/tasting-plan.md", atomically: true, encoding: .utf8)
         try "new".write(toFile: mac.folder + "/notes.md", atomically: true, encoding: .utf8)
@@ -952,6 +953,12 @@ extension Tests {
         for chat in mac.state.terminals.chats { mac.state.requestClose(chat); mac.state.confirmClose() }
         mac.state.select(Project(path: mac.path("project-8")))
         check(await soon { mac.state.terminals.chats.isEmpty } && listed() == ["Chats"] + without, "and stays there without an open chat: \(listed())")
+        // Read anew, as at the next start, with the other projects all worked in since.
+        try mac.state.store.record(mac.folder, time: 50, limit: 40)
+        let next = try LooseMac(root, "wired", installed: ["pi"], projects: names)
+        next.state.reload()
+        next.state.select(Project(path: next.path("project-8")))
+        check(next.state.sidebar.map(\.project.name) == ["Chats"] + without, "The next start lists it too, beside as many projects without chats as before: \(next.state.sidebar.map(\.project.name))")
         check(!OpenRecentMenu.items(mac.state).contains { $0.title == "Chats" } && OpenRecentMenu.items(mac.state).count == names.count, "Open Recent has the folders the person opened")
         mac.state.select(Project(path: mac.folder))
         check(!mac.state.can(.pin) && !mac.state.can(.worktreeChat) && mac.state.can(.looseChat) && !mac.state.can(.goOn) && mac.state.can(.newChat), "Its place needs no pin, and it has no worktree")

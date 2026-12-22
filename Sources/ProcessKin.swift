@@ -398,6 +398,8 @@ final class ProcessKin: Sendable {
         let parts = path.split(separator: "/").map(String.init), name = parts.last ?? ""
         let known = Dictionary(Harness.known.flatMap { harness in [(harness.id, harness.id)] }, uniquingKeysWith: { first, _ in first })
         if let id = known[name] { return id }
+        // The terminals that OpenCode's service keeps for all its chats.
+        if name == "opencode-pty" { return "opencode" }
         // Claude Code's file is called after its version.
         if parts.contains("claude"), parts.contains("versions") { return "claude" }
         // A script of the chat's own can be called pi.py: only the command itself counts, or the harness's package.

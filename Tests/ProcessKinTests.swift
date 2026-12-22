@@ -79,7 +79,8 @@ extension Tests {
         let person = ["/Applications/Cursor.app/Contents/MacOS/Cursor", "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper",
                       "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit", "/opt/homebrew/bin/tmux", "/usr/bin/screen", "/opt/homebrew/bin/colima", "/opt/homebrew/bin/qemu-system-aarch64"]
         for path in person { check(ProcessKin.kind(path, [path]) == .person, "One that may hold the person's work is not a chat's to end: \(path)") }
-        let shared = [("/opt/homebrew/bin/omp", ["omp", "daemon"], "omp"), ("/Users/me/.local/share/claude/versions/2.1.353", ["claude"], "claude"),
+        let shared = [("/opt/homebrew/bin/omp", ["omp", "daemon"], "omp"), ("/opt/homebrew/bin/opencode", ["opencode", "serve", "--service"], "opencode"),
+                      ("/opt/homebrew/bin/opencode-pty", ["opencode-pty", "daemon", "--runtime-dir", "/tmp/x"], "opencode"), ("/Users/me/.local/share/claude/versions/2.1.353", ["claude"], "claude"),
                       ("/opt/homebrew/bin/python3.12", ["python3.12", "/Users/me/.local/bin/hermes", "gateway", "run"], "hermes"),
                       ("/opt/homebrew/bin/node", ["node", "/opt/homebrew/lib/node_modules/openclaw/openclaw.mjs", "gateway"], "openclaw")]
         for (path, words, id) in shared { check(ProcessKin.kind(path, words) == .shared(id), "A harness's background program is its other chats' as well: \(words.joined(separator: " "))") }

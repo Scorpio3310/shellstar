@@ -59,11 +59,19 @@ def settle():
 
 
 class Closed(Exception):
-    """The chat is closed from outside, by ending this program."""
+    """The chat is closed from outside, by ending this program, or its own has ended."""
 
 
 def closed(*_):
     raise Closed
+
+
+def press(keys):
+    """Types them. A program that has ended takes none, and what it showed is still told."""
+    try:
+        os.write(fd, keys)
+    except OSError:
+        raise Closed from None
 
 
 signal.signal(signal.SIGTERM, closed)
@@ -87,12 +95,12 @@ try:
         elif kind == "sleep":
             read(float(rest))
         elif kind == "key":
-            os.write(fd, KEYS[rest])
+            press(KEYS[rest])
             read(0.4)
         else:
             # Typed once the program has drawn what it had to: a Return that comes before is taken for a part of the text.
             settle()
-            os.write(fd, step.encode())
+            press(step.encode())
             # A program takes keys that come all at once for a paste, and a Return right after them for a line of it.
             read(1.5)
 except Closed:

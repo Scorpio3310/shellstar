@@ -255,12 +255,12 @@ extension Tests {
         check(StuckWords.title(failing, harness: "Claude Code") == "Claude Code ran the same failing command 5 times"
               && StuckWords.detail(failing).code == "npm run test:contrast"
               && StuckWords.detail(failing).rest == " fails with the same error each time. The model may be going in circles."
-              && StuckWords.line(failing) == "Same failing command 5×"
+              && StuckWords.line(failing) == "Same error 5×"
               && StuckWords.notice(failing) == "The same failing command 5 times: npm run test:contrast",
               "A failing command: the bar, the row and the notification")
-        check(StuckWords.title(tool, harness: "Pi") == "Pi ran the same failing WebFetch step 3 times" && StuckWords.line(tool) == "Same failing step 3×"
+        check(StuckWords.title(tool, harness: "Pi") == "Pi ran the same failing WebFetch step 3 times" && StuckWords.line(tool) == "Same error 3×"
               && StuckWords.title(editing, harness: "Codex") == "Codex's edits to color.json failed 3 times"
-              && StuckWords.line(editing) == "Edits to one file failed 3×" && StuckWords.notice(editing) == "Edits to color.json failed 3 times"
+              && StuckWords.line(editing) == "Edits failed 3×" && StuckWords.notice(editing) == "Edits to color.json failed 3 times"
               && StuckWords.title(repeating, harness: "OpenCode") == "OpenCode repeated the same step 5 times" && StuckWords.line(repeating) == "Same step 5×",
               "Another tool, a file and a repeat")
         check(StuckWords.title(writing, harness: "Claude Code") == "Qwen3.8 has written one reply for 9 minutes"
@@ -444,7 +444,7 @@ extension Tests {
               && badges.last == 1 && MenuBarItem.symbol(chat) == StuckWords.symbol,
               "The third time the chat is marked, counted on the Dock and notified, in the harness's name")
         fail(2)
-        check(notices.count == 1 && chat.stuck?.count == 5 && SidebarWords.line(chat) == "Same failing command 5×" && chat.subtitle == "Same failing command 5×",
+        check(notices.count == 1 && chat.stuck?.count == 5 && SidebarWords.line(chat) == "Same error 5×" && chat.subtitle == "Same error 5×",
               "More of the same says nothing new; the row's line follows the count")
         front = true
         chats.show(chat)
@@ -609,7 +609,7 @@ extension Tests {
         }
         writing.heard(replies: [EngineReply(seconds: 9 * 60 + 12, tokens: 41_200)], at: Date().addingTimeInterval(9 * 60 + 20))
         check(failing.attention && failing.call?.stuck == true && editing.attention && writing.attention && SidebarMood.of(failing) == .stuck
-              && SidebarWords.line(failing) == "Same failing command 5×" && SidebarWords.line(editing) == "Edits to one file failed 3×"
+              && SidebarWords.line(failing) == "Same error 5×" && SidebarWords.line(editing) == "Edits failed 3×"
               && SidebarWords.line(writing) == "One reply for 9 min" && terminals.attention == 3,
               "Three chats that may be going in circles while nobody looked: marked, with what each repeats · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))

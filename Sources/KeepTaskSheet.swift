@@ -293,7 +293,7 @@ struct OwnTrialView: View {
             case .refused(let why):
                 line(.failed, why.title, why.text)
                 if let output = why.output, !output.isEmpty {
-                    ChatOutputView(output: output, failed: true, tail: true, command: nil).frame(maxHeight: 160).padding(.leading, 22)
+                    ChatOutputView(output: output, tail: true, command: nil).frame(maxHeight: 160).padding(.leading, 22)
                 }
                 buttons { Button("Close", action: close).keyboardShortcut(.cancelAction) }
             }

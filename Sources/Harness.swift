@@ -235,9 +235,9 @@ struct Harness: Identifiable, Equatable, Sendable {
             try? output.close()
             try? fm.removeItem(at: file)
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = Array(command.dropFirst())
+        let process = Process(), words = FileMask.handing(command)
+        process.executableURL = URL(fileURLWithPath: words[0])
+        process.arguments = Array(words.dropFirst())
         process.environment = environment
         process.currentDirectoryURL = URL(fileURLWithPath: environment["HOME"].flatMap { folder($0) ? $0 : nil } ?? "/")
         process.standardInput = FileHandle.nullDevice

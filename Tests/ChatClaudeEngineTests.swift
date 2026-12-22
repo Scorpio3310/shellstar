@@ -74,6 +74,10 @@ private final class ClaudeScript: Sendable {
         written.last { $0["type"]?.string == "control_request" && $0["request"]?["subtype"]?.string == subtype }
             .map { ($0["request_id"]?.string ?? "", $0["request"] ?? .null) }
     }
+    /// The ids of all of them, in the order they came.
+    func ids(_ subtype: String) -> [String] {
+        written.filter { $0["type"]?.string == "control_request" && $0["request"]?["subtype"]?.string == subtype }.compactMap { $0["request_id"]?.string }
+    }
     /// The engine's answer to Claude Code's request of this id: its `response`.
     func answer(to id: String) -> ClaudeStreamJSON? {
         written.last { $0["type"]?.string == "control_response" && $0["response"]?["request_id"]?.string == id }?["response"]
@@ -923,10 +927,13 @@ extension Tests {
             let clock = ContinuousClock(), end = clock.now + .seconds(5)
             while engine.efforts.isEmpty, clock.now < end { try? await Task.sleep(for: .milliseconds(2)) }
             let choosing = Task { try await engine.setEffort("low") }
-            if let applied, await script.wait(until: { _ in script.request("get_settings") != nil }) {
-                script.respond(script.request("get_settings")?.id ?? "", with: #"{"effective":{},"applied":\#(applied)}"#)
+            var answered: Set<String> = []
+            while script.request("apply_flag_settings") == nil, clock.now < end {
+                for id in script.ids("get_settings") where answered.insert(id).inserted {
+                    if let applied { script.respond(id, with: #"{"effective":{},"applied":\#(applied)}"#) }
+                }
+                try? await Task.sleep(for: .milliseconds(2))
             }
-            _ = await script.wait { _ in script.request("apply_flag_settings") != nil }
             script.respond(script.request("apply_flag_settings")?.id ?? "")
             try? await choosing.value
             await engine.stop()
@@ -940,6 +947,36 @@ extension Tests {
         let old = try await sent(#"{"model":"x","effort":"xhigh","ultracode":true}"#), silent = try await sent(nil)
         check(off == level && old == level && silent == level,
               "The level goes alone where ultracode is off, is a level itself, or Claude Code doesn't say: \([off, old, silent].map { $0?.text ?? "nothing sent" })")
+
+        // The switch itself. A chat that has it on starts with it, before its first message, and follows what the person types.
+        let script = ClaudeScript(), engine = ClaudeStreamEngine(patience: .seconds(5)) { start, words in script.connect(start, words) }
+        try await engine.start(ChatStart(folder: project, model: small, permission: .ask, resume: "s", ultracode: true))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        let order = script.written.map { $0["request"]?["settings"]?.text ?? $0["request"]?["subtype"]?.string ?? $0["type"]?.string ?? "" }
+        check(order == ["initialize", #"{"ultracode":true}"#, "user"], "A chat that has it on begins with it, before the message: \(order)")
+        /// Answers every question about the settings there is and will be for a while.
+        func settings(_ applied: String, until done: () -> Bool) async -> Bool {
+            var answered: Set<String> = []
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while !done(), clock.now < end {
+                for id in script.ids("get_settings") where answered.insert(id).inserted { script.respond(id, with: #"{"applied":\#(applied)}"#) }
+                for id in script.ids("apply_flag_settings") where answered.insert(id).inserted { script.respond(id) }
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            return done()
+        }
+        check(engine.ultracode == nil, "Until Claude Code has said that it has it, there is no switch")
+        script.respond(script.request("initialize")?.id ?? "", with: #"{"models":[{"value":"default","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}"#)
+        check(await settings(#"{"effort":"high","ultracode":true,"ultracodeAvailable":true}"#) { engine.ultracode == true }, "Then it is as Claude Code says it")
+        script.play([#"{"type":"result","subtype":"success","num_turns":1,"stop_reason":"end_turn"}"#])
+        try await engine.send(ChatUserMessage(text: "/effort ultracode off"))
+        script.play([#"{"type":"result","subtype":"success","num_turns":0}"#])
+        check(await settings(#"{"effort":"high","ultracode":false,"ultracodeAvailable":true}"#) { engine.ultracode == false }, "After the person's own /effort Claude Code is asked again")
+        let turning = Task { try await engine.setUltracode(true) }
+        check(await settings(#"{"effort":"high","ultracode":true,"ultracodeAvailable":true}"#) { engine.ultracode == true }
+              && script.request("apply_flag_settings")?.request["settings"] == .object(["ultracode": .bool(true)]), "The switch sets ultracode and leaves the effort")
+        try await turning.value
+        await engine.stop()
     }
 
     // MARK: What does not fit

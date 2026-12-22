@@ -57,6 +57,16 @@ enum EngineRun {
     /// Claude Code's own default is far more than a small window holds, and it then fails with "Prompt is too long".
     static func output(_ context: Int) -> Int { max(1024, min(context / 4, 32000)) }
 
+    /// How many of a Claude Code workflow's agents work at once on this Mac's engine: one GPU answers them all, and each
+    /// has a prompt of its own to be read and kept. Claude Code itself runs up to 16. `places`: how many requests the engine
+    /// answers at once, where it says. Subagents outside a workflow are not counted: Claude Code has no limit for those that
+    /// holds with ultracode on. The launcher script has the same steps for oMLX (`agents_at_once`).
+    static func agents(memory: UInt64 = ProcessInfo.processInfo.physicalMemory, places: Int? = nil) -> Int {
+        let gigabytes = memory >> 30, most = gigabytes <= 32 ? 1 : gigabytes <= 64 ? 2 : 4
+        return max(1, min(most, places ?? most))
+    }
+    static let agentsVariable = "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS"
+
     /// Why a harness cannot run on an engine. Nil when it can. `benchmark`: for a run of the Harness Benchmark, which
     /// reaches the engine through the benchmark's proxy with a token of the run's (see `Recipe.refusal`).
     static func refusal(_ tool: String, on engine: any Engine, benchmark: Bool = false) -> String? {
@@ -266,6 +276,10 @@ enum EngineRun {
                 var values = environment
                 for key in plan.removed { values[key] = nil }
                 values.merge(plan.environment) { $1 }
+                // A model on another computer, or in Ollama's cloud, is not this Mac's to spare. A benchmark measures the harness as it is.
+                if launch.tool == "claude", !benchmark, engine.local, model?.cloud != true, (values[agentsVariable] ?? "").isEmpty {
+                    values[agentsVariable] = String(agents(places: await engine.places()))
+                }
                 // The recipe writes OpenCode's configuration again: the guarded rules go back in their order.
                 if let rules {
                     guard let written = values[BrowserWiring.opencodeVariable], let kept = OpenCodeRules.restored(written, rules: rules)

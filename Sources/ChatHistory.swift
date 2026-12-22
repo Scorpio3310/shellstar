@@ -195,6 +195,8 @@ enum ClaudeHistory {
         var blocks: [String: Int] = [:]
         /// The tool calls, by their ids, with their names and inputs.
         var calls: [String: (name: String, input: ClaudeStreamJSON)] = [:]
+        /// The calls whose subagent or workflow worked on in the background, until the records say that it ended.
+        var background: [String] = []
         /// The task list, as the task tools said it (see `ClaudeStreamTasks`), and the open turn's id, which its plan is named by.
         var tasks = ClaudeStreamTasks()
         var turn = ""
@@ -240,6 +242,7 @@ enum ClaudeHistory {
                 return
             }
             let text = user.text
+            if text.hasPrefix("<task-notification>"), !background.isEmpty { told(text) }
             if text.hasPrefix("[Request interrupted by user") {
                 placed()
                 close(.cancelled)
@@ -393,7 +396,25 @@ enum ClaudeHistory {
                                                                   locations: [ChatLocation(path: patch.filePath, line: line)])))
             }
             events.append(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError))
+            if !result.isError, ClaudeStreamTools.launched(result.text) { background.append(id) }
             if result.isError, let refused = ClaudeStreamTools.refused(result.text) { events.append(.toolUpdated(id: id, refused)) }
+        }
+
+        /// What Claude Code told the model of a subagent or a workflow that ended: which call's, how, and what a subagent came
+        /// back with.
+        mutating func told(_ text: String) {
+            func part(_ name: String) -> String? {
+                guard let start = text.range(of: "<\(name)>"), let end = text.range(of: "</\(name)>", range: start.upperBound ..< text.endIndex) else { return nil }
+                return String(text[start.upperBound ..< end.lowerBound])
+            }
+            guard let id = part("tool-use-id"), let place = background.firstIndex(of: id) else { return }
+            background.remove(at: place)
+            if calls[id]?.name != "Workflow", let result = part("result"), !result.isEmpty { events.append(.toolOutputDelta(id: id, result)) }
+            switch part("status") {
+            case "failed": events.append(.toolUpdated(id: id, ChatToolUpdate(status: .failed)))
+            case "killed", "stopped": events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+            default: break
+            }
         }
 
         /// The result of a tool the API runs itself, such as web search, which comes in the reply beside its call.
@@ -425,6 +446,8 @@ enum ClaudeHistory {
         /// its reply came, and else as one that was stopped.
         mutating func end() -> [ChatEvent] {
             placed()
+            // Nobody wrote down how these ended: they went with their program, as at a quit.
+            for id in background { events.append(.toolUpdated(id: id, ChatToolUpdate(status: .ranOn))) }
             close(replied ? .endTurn : .cancelled)
             return [.session(id: session, model: model, permission: nil)] + events
         }

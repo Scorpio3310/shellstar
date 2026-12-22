@@ -19,6 +19,19 @@ actor FakeChatEngine: ChatEngine {
     nonisolated var efforts: [String] { offered.withLock { $0 } }
     private let stands: Mutex<ChatEffort.Standing>
     nonisolated var effortStanding: ChatEffort.Standing { stands.withLock { $0 } }
+    /// As Claude Code says it of itself: nil where it doesn't have it. The program begins with it off, unless the start says otherwise.
+    private let ultra = Mutex<Bool?>(nil)
+    nonisolated var ultracode: Bool? { ultra.withLock { $0 } }
+    func setUltracode(_ on: Bool) async throws {
+        guard ultracode != nil else { throw ChatEngineError.unsupported("use Ultracode with this model") }
+        asked.append("ultracode \(on ? "on" : "off")")
+        ultra.withLock { $0 = on }
+    }
+    /// It says of itself what it has, as after a command of the person's.
+    func splits(_ on: Bool?) {
+        ultra.withLock { $0 = on }
+        continuation.yield(.session(id: nil, model: nil, permission: nil))
+    }
     /// The harness's own modes, as an engine that has them says them.
     nonisolated let modes: [ChatModeOption]
     /// The models the harness lists itself, as an ACP agent does.
@@ -51,6 +64,7 @@ actor FakeChatEngine: ChatEngine {
     func start(_ start: ChatStart) async throws {
         asked.append("start \(start.model)")
         starts.append(start)
+        if let on = start.ultracode, ultracode != nil { ultra.withLock { $0 = on } }
         if atStart { offered.withLock { $0 = levels } }
         running = true
         continuation.yield(.session(id: start.resume ?? start.named ?? "11111111-1111-4111-8111-111111111111", model: start.model,

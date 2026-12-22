@@ -79,7 +79,7 @@ struct ChatToolRow: View {
                     Button("Stop") { Task { await conversation.end(command: id) } }
                         .buttonStyle(.plain).font(type.stepFont).foregroundStyle(Color(nsColor: .linkColor)).fixedSize()
                         .frame(minHeight: ChatStep.height(type))
-                        .help("Ends this command and what it started").accessibilityLabel("Stop " + ChatToolWords.title(call, folder: conversation.folder))
+                        .help(call.kind == .execute ? "Ends this command and what it started" : "Ends this and leaves the rest at work").accessibilityLabel("Stop " + ChatToolWords.title(call, folder: conversation.folder))
                 }
             }
             // Under the words of its line, clear of the marks' column.

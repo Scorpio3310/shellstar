@@ -26,6 +26,9 @@ placeholders that keep the shape ("Bundled command 3.", "(removed) Bundled comma
   interrupted before the model said anything (`[late]`, which answers after ten seconds), the run ended there, and the
   conversation resumed with `--resume` and one more message. As it resumed, Claude Code wrote a `<synthetic>` reply
   "No response requested." in place of the one that never came. It says nothing of it on the stream.
+- workflow, agents, workflow-stopped, agent-stopped (Claude Code 2.1.356, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 and
+  CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS=2): a workflow of three agents that each ask to run a command; two subagents
+  and a message sent while they work; a workflow stopped by the interrupt request; one of two subagents stopped by stop_task.
 
 What the recordings settled, for the engine:
 - Nothing comes before the first message but the answer to `initialize`. `system/init` comes with every turn, after
@@ -59,6 +62,12 @@ What the recordings settled, for the engine:
   on; sent with `ultracode: true` it stays on at that level (not in these recordings; seen with 2.1.353, `applied` of
   `get_settings`). 2.1.280 has no `ultracodeAvailable` there, and stays at xhigh when both are sent.
   set_max_thinking_tokens answers success and changes nothing in the request.
+- Subagents run in the background unless told otherwise, workflows always. The call's result comes at once ("Async agent
+  launched …", "Workflow launched in background …"), the turn's `result` while they work, and once one is done Claude Code
+  tells the model in a turn of its own, whose `result` has `origin.kind` "task-notification". Of several that end together
+  all but the last have a `result` with `num_turns` 0. `background_tasks_changed` lists all that is live each time, before
+  `task_started` and after `task_notification`. An agent of a workflow that waits for its place has the state "start" and no
+  `startedAt`. The interrupt request ends them all, with no `result`: `session_state_changed` "idle" is the end.
 - TodoWrite is not among the tools in -p (2.1.353): the model's call of it fails with "No such tool available", and the
   engine shows no plan for it.
 - A new conversation has no transcript until its first message, on pipes and in the terminal alike, though the

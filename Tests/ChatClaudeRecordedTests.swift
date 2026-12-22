@@ -74,6 +74,15 @@ private final class ClaudeRecording: Sendable {
     /// How far the recording has got, in steps.
     var position: Int { state.withLock { $0.next } }
     var mismatches: [String] { state.withLock { $0.mismatches } }
+    /// The tool call that began the recording's task of this id.
+    func call(of task: String) -> String? {
+        state.withLock { state in
+            for case .claude(let line) in state.steps where line.contains("\"task_started\"") && line.contains(task) {
+                return ClaudeStreamJSON.parse(line)?["tool_use_id"]?.string
+            }
+            return nil
+        }
+    }
     var log: [String] { state.withLock { $0.log } }
     /// Every step has been played.
     var done: Bool { state.withLock { $0.next == $0.steps.count } }
@@ -285,6 +294,7 @@ private func replayed(_ name: String, permission: ChatPermission = .ask, resume:
                 try await engine.setPermission(ClaudeStreamPermissionMode(rawValue: request?["mode"]?.string ?? "").permission)
             case "get_context_usage": replay.usages.append(try await engine.contextUsage())
             case "apply_flag_settings": try await engine.setEffort(request?["settings"]?["effortLevel"]?.string ?? "")
+            case "stop_task": _ = await engine.end(command: recording.call(of: request?["task_id"]?.string ?? "") ?? "")
             case let other: throw ChatEngineError.unsupported("replay a \(other ?? "") request")
             }
         case "control_response":
@@ -343,6 +353,9 @@ extension Tests {
         try await chatClaudeRecordedMentions()
         try await chatClaudeRecordedQuestions()
         try await chatClaudeRecordedEffort()
+        try await chatClaudeRecordedCrew()
+        chatClaudeCrew()
+        try await chatClaudeCrewLulls()
         try chatClaudeRecordedUnanswered()
         chatClaudeNewConversation()
     }
@@ -466,6 +479,119 @@ extension Tests {
               && ClaudeStreamModel.find("small-model[1m]", in: models)?.value == "haiku" && ClaudeStreamModel.find("other", in: models)?.value == "default"
               && ClaudeStreamModel.find("other", in: []) == nil,
               "A model is found by its alias, the model it stands for, that without [1m], and the default's otherwise")
+    }
+
+    /// Subagents and workflows work on in the background after the reply that began them (recorded with 2.1.356): the turn is
+    /// open until they are done and Claude Code has spoken of them, and says meanwhile how they are.
+    static func chatClaudeRecordedCrew() async throws {
+        func words(_ replay: Replay) -> [String] {
+            replay.log.events.compactMap { event in
+                switch event {
+                case .crew(let crew): crew?.words ?? "–"
+                case .turnStarted: "began"
+                case .turnEnded(let stop, _): "ended \(stop)"
+                default: nil
+                }
+            }
+        }
+        let workflow = try await replayed("workflow"), told = words(workflow)
+        check(workflow.mismatches.isEmpty && workflow.done, "The engine answers a workflow's agents as the app did: \(workflow.mismatches.prefix(2))")
+        check(told == ["began", "1 agent at work, 2 waiting", "2 agents at work, 1 waiting", "2 agents at work, 1 done", "1 agent at work, 2 done", "3 agents done", "–", "ended endTurn"],
+              "A turn is open until its workflow is done, and says how many agents work, wait and are done: \(told)")
+        let run = workflow.chat.recordedCalls.first { $0.name == "Workflow" }
+        check(run?.status == .done && run?.title == "Canned fan-out" && run?.output == "", "Its call is done when it is, without the note to the model: \(run.map { "\($0.status) \($0.title) \($0.output)" } ?? "none")")
+        let asks = workflow.chat.turns.flatMap(\.items).filter { if case .approval = $0.content { true } else { false } }
+        check(asks.count == 4 && asks.dropFirst().allSatisfy { $0.parent == "toolu_1" } && asks[0].parent == nil,
+              "What a workflow's agents ask is asked under its call: \(asks.map { $0.parent ?? "-" })")
+        let cards = asks.compactMap { if case .approval(let approval) = $0.content { approval } else { nil } }
+        check(cards.map(\.starts) == [true, false, false, false] && cards[0].summary == "Run a workflow: Canned fan-out" && cards[1].summary == "Run touch made.txt",
+              "The card says what the workflow is for, and an agent's what it wants to run: \(cards.map(\.summary))")
+        check(workflow.chat.turns.count == 1 && workflow.chat.turns[0].usage?.output == 60, "One turn, with what all of it took: \(workflow.chat.turns.map { $0.usage?.output ?? 0 })")
+
+        let agents = try await replayed("agents"), said = words(agents)
+        check(agents.mismatches.isEmpty && agents.done, "A message sent while agents work goes to Claude Code: \(agents.mismatches.prefix(2))")
+        check(said == ["began", "2 agents at work", "–", "2 agents at work", "1 agent at work, 1 done", "2 agents done", "–", "ended endTurn"],
+              "The turn takes the message in, and goes on until the agents are done: \(said)")
+        check(agents.chat.recordedCalls.map(\.output) == ["done AGENT 0", "done AGENT 1"] && agents.chat.recordedCalls.allSatisfy { $0.status == .done },
+              "A subagent's row has what it came back with: \(agents.chat.recordedCalls.map(\.output))")
+
+        let stopped = try await replayed("workflow-stopped"), left = words(stopped)
+        check(stopped.mismatches.isEmpty && stopped.done && stopped.skipped.isEmpty, "Stop is sent while only agents work: \(stopped.mismatches.prefix(2)) \(stopped.skipped)")
+        check(left == ["began", "1 agent at work, 3 waiting", "ended cancelled"] && stopped.chat.session.status == .ended(error: nil)
+              && stopped.chat.recordedCalls.map(\.status) == [.cancelled], "Stop ends the agents, and the turn with them: \(left) \(stopped.chat.recordedCalls.map(\.status))")
+
+        let one = try await replayed("agent-stopped"), rest = words(one)
+        check(one.mismatches.isEmpty && one.done, "One agent is stopped by itself: \(one.mismatches.prefix(2))")
+        check(rest == ["began", "2 agents at work", "1 agent at work", "–", "1 agent at work", "1 agent done", "–", "ended endTurn"]
+              && one.chat.recordedCalls.map(\.status) == [.done, .cancelled], "The turn goes on with the others: \(rest) \(one.chat.recordedCalls.map(\.status))")
+    }
+
+    /// What of the background a turn waits for, line by line.
+    static func chatClaudeCrew() {
+        func line(_ text: String) -> ClaudeStreamJSON { ClaudeStreamJSON.parse(text) ?? .null }
+        var crew = ClaudeCrew()
+        _ = crew.take("task_started", line(#"{"task_id":"b","task_type":"local_bash","tool_use_id":"server"}"#))
+        _ = crew.take("task_started", line(#"{"task_id":"w","task_type":"local_agent","tool_use_id":"own","ambient":true}"#))
+        _ = crew.take("background_tasks_changed", line(#"{"tasks":[{"task_id":"b","task_type":"local_bash"},{"task_id":"w","task_type":"local_agent","ambient":true}]}"#))
+        check(crew.isEmpty && !crew.works("server") && !crew.works("own"), "A server in the background holds no turn, and nor does what Claude Code runs for itself")
+        _ = crew.take("background_tasks_changed", line(#"{"tasks":[{"task_id":"a","task_type":"local_agent"},{"task_id":"b","task_type":"local_bash"}]}"#))
+        check(crew.roll == ChatCrew(working: 1) && crew.call(of: "a") == nil, "An agent counts from when it is listed, also before the line that says who began it")
+        _ = crew.take("task_started", line(#"{"task_id":"a","task_type":"local_agent","tool_use_id":"one"}"#))
+        _ = crew.take("task_notification", line(#"{"task_id":"a","status":"failed","summary":"No model"}"#))
+        let ended = crew.take("background_tasks_changed", line(#"{"tasks":[]}"#))
+        check(ended.map(\.call) == ["one"] && ended.first?.end == .failed && ended.first?.says == "No model" && crew.isEmpty && crew.roll == ChatCrew(failed: 1),
+              "One that failed is counted as failed, and its call says why")
+        crew.begin()
+        check(crew.roll == ChatCrew(), "A new turn counts from nothing")
+        check(ClaudeCrew.about(#"export const meta = { name: "audit", description: 'Audit every route\'s checks', phases: [{ title: 'Look' }] }"#) == "Audit every route's checks"
+              && ClaudeCrew.about(#"export const meta = { "name": "audit", phases: [{ title: 'Look', description: 'At all' }] }; agent('description: "x"')"#) == "audit"
+              && ClaudeCrew.about("export const meta = { name: 'audit' }") == "audit" && ClaudeCrew.about("agent('go')") == nil,
+              "A workflow goes by what its script says it is for, or by its name")
+        check([ChatCrew(), ChatCrew(working: 5, done: 2), ChatCrew(working: 1, waiting: 9, done: 3), ChatCrew(waiting: 2), ChatCrew(done: 1, failed: 1)].map(\.words)
+              == ["Starting its agents", "5 agents at work, 2 done", "1 agent at work, 9 waiting, 3 done", "2 agents waiting", "1 agent done, 1 failed"],
+              "The line says how the agents are, and no nought")
+        // What the transcript keeps of them: Claude Code tells the model of each that ended, as a message that nobody typed.
+        func use(_ id: String, _ name: String, _ input: String) -> String {
+            #"{"type":"assistant","message":{"id":"m-\#(id)","role":"assistant","content":[{"type":"tool_use","id":"\#(id)","name":"\#(name)","input":\#(input)}]}}"#
+        }
+        func launched(_ id: String, _ words: String) -> String { #"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"\#(id)","content":"\#(words)"}]}}"# }
+        func told(_ id: String, _ status: String, _ result: String) -> String {
+            #"{"type":"user","promptSource":"system","message":{"role":"user","content":"<task-notification>\n<tool-use-id>\#(id)</tool-use-id>\n<status>\#(status)</status>\n<result>\#(result)</result>\n</task-notification>"}}"#
+        }
+        let records = [#"{"type":"user","uuid":"u1","promptSource":"sdk","message":{"role":"user","content":"Look at all of it"}}"#,
+                       use("one", "Agent", #"{"description":"Look at a"}"#), launched("one", "Async agent launched successfully. (internal)"),
+                       use("two", "Agent", #"{"description":"Look at b"}"#), launched("two", "Async agent launched successfully. (internal)"),
+                       use("run", "Workflow", #"{"script":"export const meta = { name: 'audit' }"}"#), launched("run", "Workflow launched in background. Task ID: w"),
+                       use("last", "Workflow", #"{"script":"export const meta = { name: 'again' }"}"#), launched("last", "Workflow launched in background. Task ID: x"),
+                       told("one", "completed", "All good"), told("two", "killed", ""), told("run", "completed", "3")]
+        let read = ChatHistory.of(ClaudeHistory.events(records.map { $0[...] }, folder: recordedProject), harness: "claude", folder: recordedProject)
+        let rows = read.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+        check(read.turns.count == 1 && rows.map(\.status) == [.done, .cancelled, .done, .ranOn] && rows.map(\.output) == ["All good", "", "", ""] && rows.map(\.title) == ["Look at a", "Look at b", "audit", "again"],
+              "Read again after a quit, each has how it ended, and one that went with its program was still running: \(rows.map { "\($0.title) \($0.status) \($0.output)" })")
+        check(ChatTurnPhase.of(doing: "Working", engine: nil, waiting: 40, crew: ChatCrew(working: 5, done: 2)).words == "5 agents at work, 2 done"
+              && ChatTurnPhase.of(doing: "Waiting for you", engine: nil, waiting: nil, crew: ChatCrew(working: 5)).words == "Waiting for you"
+              && ChatPhaseLine.words(.other("5 agents at work, 2 done"), turn: nil, left: nil, elapsed: 725) == "5 agents at work, 2 done · 12:05",
+              "What waits for the person says so before the agents do")
+    }
+
+    /// Agents that end while Claude Code says nothing more, neither a reply nor that it is idle, do not hold the chat for ever.
+    static func chatClaudeCrewLulls() async throws {
+        let steps = try ClaudeRecording.steps("workflow")
+        // The recording up to the end of the workflow, and nothing after it.
+        let last = steps.lastIndex { if case .claude(let line) = $0 { line.contains("\"background_tasks_changed\"") } else { false } } ?? 0
+        let recording = ClaudeRecording(Array(steps[...last]), effort: "high")
+        let engine = ClaudeStreamEngine(patience: .seconds(5), grace: .milliseconds(80)) { start, words in recording.connect(start, words) }
+        let log = RecordedLog(engine)
+        try await engine.start(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "[wf 3] do<touch made.txt> go"))
+        let clock = ContinuousClock(), end = clock.now + .seconds(5)
+        while clock.now < end, !recording.done || log.chat.session.status != .idle {
+            await log.settle(.milliseconds(10))
+            for item in log.chat.turns.last?.items ?? [] { if case .approval(let approval) = item.content, approval.pending { try? await engine.respond(to: item.id, with: .once) } }
+        }
+        check(recording.done && log.chat.session.status == .idle && log.chat.turns.map(\.stop) == [.endTurn],
+              "A turn whose agents are done ends also when Claude Code says nothing more: \(log.chat.session.status) \(log.chat.turns.map { $0.stop.map { "\($0)" } ?? "open" })")
+        await engine.stop()
     }
 
     /// A session of plain turns: thinking, the model changed, /context, /cost and /compact as messages.

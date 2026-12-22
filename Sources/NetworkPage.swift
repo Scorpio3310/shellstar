@@ -17,10 +17,14 @@ struct NetworkAnswer: Equatable {
 
     /// `place`: where the chat's model runs when that is not on this Mac, also before anything went there. `allowed`: the
     /// sites the person lets through although the rest is blocked.
-    init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = []) {
+    /// `shut`: how many sites the person blocked while the rest is open. `lan`: the local network is open while the internet is not.
+    init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], shut: Int = 0, lan: Bool = false) {
+        let reached = summary.hosts - summary.near
         let stopped = summary.blocked == 0 ? nil : summary.blocked == 1 ? "1 attempt was stopped." : "\(summary.blocked) attempts were stopped."
         let bytes = NetBytes.both(sent: summary.sent, received: summary.received)
         func sites(_ count: Int) -> String { count == 1 ? "1 site was reached" : "\(count) sites were reached" }
+        let devices = summary.near == 0 ? nil : summary.near == 1 ? "1 device on your network too." : "\(summary.near) devices on your network too."
+        let held = shut == 0 ? nil : shut == 1 ? "1 site is blocked." : "\(shut) sites are blocked."
         func said(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " ") }
         if let place = summary.modelHost ?? place {
             title = "Your prompts leave this Mac"
@@ -31,21 +35,25 @@ struct NetworkAnswer: Equatable {
             title = allowed.count == 1 ? "Only \(allowed[0]) can be reached" : "Only \(allowed.count) sites can be reached"
             line = said("You allowed \(allowed.count == 1 ? "it" : "them") until this chat is closed.", stopped)
         } else if blocked {
-            title = "Nothing leaves this Mac"
+            title = lan ? "Nothing goes to the internet" : "Nothing leaves this Mac"
             // What was reached before the chat was blocked stays in the list.
-            let before = summary.hosts > 0 ? sites(summary.hosts) + " before." : nil
+            let before = reached > 0 ? sites(reached) + " before." : nil
             line = !watched ? "What the chat tries is not listed, as it runs without a proxy of its own."
-                : stopped == nil && before == nil ? "The chat reaches only this Mac and the model on it." : said(stopped, before)
+                : stopped == nil && before == nil ? (lan ? "The chat reaches only this Mac, the model on it and your network." : "The chat reaches only this Mac and the model on it.")
+                : said(stopped, before)
         } else if !watched || problem != nil {
             title = "Not watched"
             line = "What this chat sends can’t be shown" + (problem.map { ": " + Self.sentence($0) } ?? ". Watch Network Traffic in Settings › Chats counts for new chats.")
             looks = true
-        } else if summary.hosts > 0 {
-            title = sites(summary.hosts)
-            line = bytes + ". " + (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac.")
+        } else if reached > 0 {
+            title = sites(reached)
+            line = said(bytes + ".", devices, held ?? (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac."))
+        } else if summary.near > 0 {
+            title = "Only your network was reached"
+            line = said(summary.near == 1 ? "1 device," : "\(summary.near) devices,", bytes + ".", held)
         } else {
             title = "Nothing has left this Mac"
-            line = summary.modelSent + summary.modelReceived > 0 ? "Only the model on it was reached." : "Nothing has been reached yet."
+            line = held ?? (summary.modelSent + summary.modelReceived > 0 ? "Only the model on it was reached." : "Nothing has been reached yet.")
         }
     }
     private static func sentence(_ text: String) -> String { text.hasSuffix(".") ? text : text + "." }
@@ -55,10 +63,13 @@ struct NetworkAnswer: Equatable {
 
 /// Who made a connection, as the page groups them.
 enum NetWho: Int, CaseIterable, Sendable {
-    case command, tool, harness, model
+    case command, tool, harness, near, here, model
 
-    init(_ cause: NetCause) {
-        self = switch cause.kind {
+    init(_ flow: NetFlow) {
+        // Where it went says more than who asked, of what is close by.
+        if flow.cause != .model, !flow.online { self = .here; return }
+        if flow.near { self = .near; return }
+        self = switch flow.cause.kind {
         case .command: .command
         case .tool, .mcp: .tool
         case .harness, .unknown: .harness
@@ -70,6 +81,8 @@ enum NetWho: Int, CaseIterable, Sendable {
         case .command: "Commands the agent ran"
         case .tool: "Tools"
         case .harness: harness + " itself"
+        case .near: "Your network"
+        case .here: "This Mac"
         case .model: "The model"
         }
     }
@@ -91,17 +104,19 @@ struct NetPlace: Identifiable, Equatable {
     var received: Int64 = 0
     /// The newest of them, at most `kept`, the newest first.
     var latest: [NetFlow] = []
+    /// What the person let through that nothing has asked for since: the row stands for the choice alone.
+    var pass: NetAllowance? = nil
     var id: String { "\(who.rawValue) \(name) \(why)" }
     static let kept = 8
 
     /// A chat's connections, the oldest first, as rows: a site that is new comes to the top of its group, and the rows that
-    /// are there keep their order, so that nothing moves under the pointer. `all`: what stayed on this Mac too, such as a
-    /// dev server; the model is always there.
+    /// are there keep their order, so that nothing moves under the pointer. What stayed on this Mac, such as a dev server or a
+    /// database, is there too, in a group of its own.
     static func list(_ flows: [NetFlow], harness: String) -> [NetPlace] {
         struct Key: Hashable { var who: NetWho; var name: String; var why: String }
         var at: [Key: Int] = [:], places: [NetPlace] = []
-        for flow in flows where flow.online || flow.cause == .model {
-            let who = NetWho(flow.cause), name = name(flow), why = why(flow, harness: harness)
+        for flow in flows {
+            let who = NetWho(flow), name = name(flow), why = why(flow, who: who, harness: harness)
             let key = Key(who: who, name: name, why: why), index: Int
             if let known = at[key] { index = known } else {
                 index = places.count
@@ -128,8 +143,11 @@ struct NetPlace: Identifiable, Equatable {
         guard let host = flow.host else { return flow.address }
         return [80, 443].contains(flow.port) || flow.modelElsewhere ? host : ChatNetwork.joined(host, flow.port)
     }
-    static func why(_ flow: NetFlow, harness: String) -> String {
+    static func why(_ flow: NetFlow, who: NetWho? = nil, harness: String) -> String {
         switch flow.cause {
+        // Under these headings nothing else says who asked.
+        case .harness(nil) where who == .near || who == .here, .unknown where who == .near || who == .here:
+            flow.chain.count > 1 ? flow.process : harness + " itself"
         case .model: flow.online ? "Your prompts and the replies" : "Your prompts and the replies stay here"
         case .harness(let what?): NetCause.said(what)
         // Its own program, or one that it started: which one is all that is known.
@@ -141,8 +159,8 @@ struct NetPlace: Identifiable, Equatable {
     }
 
     /// At the row's end: how much went each way, or that nothing did.
-    func amount(allowed: Bool) -> String {
-        if stopped == count { return allowed ? "Allowed" : "Stopped" }
+    var amount: String {
+        if stopped == count { return "Stopped" }
         if stopped + unanswered == count { return "No answer" }
         return NetBytes.both(sent: sent, received: received)
     }
@@ -153,17 +171,27 @@ struct NetPlace: Identifiable, Equatable {
         if stopped > 0, stopped < count { parts.append("\(stopped) stopped") }
         return parts.joined(separator: " · ")
     }
-    /// The row in words, for VoiceOver.
-    func spoken(allowed: Bool) -> String {
-        let amount = stopped + unanswered == count ? amount(allowed: allowed).lowercased() : NetBytes.spoken(sent: sent, received: received)
-        return ([ChatMarks.shown(name)] + [line, amount]).joined(separator: ", ")
-    }
+    /// The amount in words, for VoiceOver.
+    var spoken: String { stopped + unanswered == count ? amount.lowercased() : NetBytes.spoken(sent: sent, received: received) }
 }
 
 // MARK: The switches' words
 
-enum NetworkWords {
+@MainActor enum NetworkWords {
     static let skip = "Skip Statistics and Updates"
+    /// Under Local Network. `blocked`: the internet is, so that only what goes through the chat's proxy gets there.
+    static func lan(on: Bool, blocked: Bool) -> String {
+        on ? "Devices on your network can be reached" + (blocked ? ", by programs that use a proxy" : "") + ". One may pass on what it gets."
+            : "Devices on your network can’t be reached."
+    }
+    static let lanHelp = "Other computers, phones, printers and storage on your network, by number or by their .local names. " + restarts
+    /// Under the switches while a site is blocked and the rest is open.
+    static let proxied = "While sites are blocked, programs that can’t use a proxy, such as ssh, have no internet."
+    /// The question before the first site is blocked, which starts the chat again.
+    static func block(_ site: String, harness: String) -> (title: String, text: String) {
+        ("Block \(site) for this chat?", "Nothing in this chat gets to \(site) or a name under it. Another site can still show what is on it. "
+            + "\(harness) starts again for it, once it isn’t replying, and from then on programs that can’t use a proxy, such as ssh, have no internet in this chat.")
+    }
     /// Under Block Internet: what being on or off means, or why it can't help.
     static func block(on: Bool, wait: NetworkWait?, place: String?, allowed: Int, harness: String) -> String {
         if let wait { return waits(wait) }
@@ -203,7 +231,8 @@ struct NetworkPage: View {
     @State private var opened: Set<String> = []
     @State private var whole: Set<NetWho> = []
     /// The site that the person is asked about.
-    @State private var asking: NetAllowance?
+    @State private var asking: Ask?
+    enum Ask: Equatable { case allow(NetAllowance), block(String) }
     @State private var fencing = false
     /// A group shows this many rows, and the rest at a click.
     static let most = 5
@@ -213,10 +242,11 @@ struct NetworkPage: View {
     var body: some View {
         let hub = standIn ?? state.network, id = chat.id
         let summary = hub.summary(id), blocked = hub.blocked.contains(id), unwatched = hub.unwatched.contains(id)
-        let allowed = hub.allowedHosts(id), passes = hub.allowed[id] ?? [], place = summary.modelHost ?? state.modelElsewhere(chat)
+        let allowed = hub.allowedHosts(id), passes = hub.allowed[id] ?? [], shut = hub.sites[id] ?? [], place = summary.modelHost ?? state.modelElsewhere(chat)
         let answer = NetworkAnswer(summary, blocked: blocked, watched: !unwatched, problem: unwatched && hub.policy.watch ? hub.reasons[id] ?? hub.problem : nil,
-                                   place: place, allowed: blocked ? allowed : [])
-        let places = Dictionary(grouping: NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name), by: \.who)
+                                   place: place, allowed: blocked ? allowed : [], shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true)
+        let rules = NetRules(passes: blocked ? passes : [], shut: blocked ? [] : shut)
+        let places = Dictionary(grouping: rules.first(NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name)), by: \.who)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -228,8 +258,8 @@ struct NetworkPage: View {
                 .padding(.horizontal, Self.margin).padding(.bottom, 14)
                 switches(hub, place: place, allowed: allowed.count)
                     .padding(.horizontal, Self.margin - 4).padding(.bottom, 16)
-                ForEach(place == nil ? NetWho.allCases : [.model, .command, .tool, .harness], id: \.self) { who in
-                    if let rows = places[who], !rows.isEmpty { group(who, rows, hub: hub, passes: passes) }
+                ForEach(place == nil ? NetWho.allCases : [.model] + NetWho.allCases.dropLast(), id: \.self) { who in
+                    if let rows = places[who], !rows.isEmpty { group(who, rows, hub: hub, rules: rules) }
                 }
                 foot(hub)
             }
@@ -239,12 +269,21 @@ struct NetworkPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Network")
-        .alert(asking.map { NetworkWords.allow($0, harness: chat.harness.name).title } ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-               presenting: asking) { allowance in
-            Button("Allow") { hub.allow(id, allowance) }
+        .alert(asking.map { words($0).title } ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { asked in
+            switch asked {
+            case .allow(let allowance): Button("Allow") { hub.allow(id, allowance) }
+            case .block(let site): Button("Block") { hub.block(id, site: site) }
+            }
             Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
-        } message: { Text(NetworkWords.allow($0, harness: chat.harness.name).text) }
+        } message: { Text(words($0).text) }
         .sheet(isPresented: $fencing) { FenceSheet(state: state, path: chat.folder, tool: chat.tool) }
+    }
+
+    private func words(_ asked: Ask) -> (title: String, text: String) {
+        switch asked {
+        case .allow(let allowance): NetworkWords.allow(allowance, harness: chat.harness.name)
+        case .block(let site): NetworkWords.block(site, harness: chat.harness.name)
+        }
     }
 
     // MARK: The switches
@@ -260,6 +299,10 @@ struct NetworkPage: View {
             // One that can only be switched off can't be switched on: the model could not be reached.
             .disabled(place != nil && !wanted.blocked)
             Divider().padding(.leading, 12)
+            if let lan = hub.lan(id) {
+                control("Local Network", NetworkWords.lan(on: lan, blocked: runs.blocked), help: NetworkWords.lanHelp, on: lan, waits: false) { hub.setLAN(id, $0) }
+                Divider().padding(.leading, 12)
+            }
             control(NetworkWords.skip,
                     NetworkWords.skip(on: runs.quiet, wait: wanted.quiet == runs.quiet ? nil : wait, blocked: wanted.blocked && place == nil, harness: chat.tool, name: chat.harness.name),
                     help: NetworkWords.skipHelp, on: wanted.quiet, waits: wanted.quiet != runs.quiet) {
@@ -269,7 +312,7 @@ struct NetworkPage: View {
                 Divider().padding(.leading, 12)
                 kept
             }
-            if let gap = NetworkHub.gap(of: chat.tool) {
+            if let gap = !runs.blocked && hub.sites[id]?.isEmpty == false ? NetworkWords.proxied : NetworkHub.gap(of: chat.tool) {
                 Divider().padding(.leading, 12)
                 Text(gap).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 12).padding(.vertical, 8)
@@ -322,16 +365,15 @@ struct NetworkPage: View {
 
     // MARK: The rows
 
-    @ViewBuilder private func group(_ who: NetWho, _ rows: [NetPlace], hub: NetworkHub, passes: Set<NetAllowance>) -> some View {
+    @ViewBuilder private func group(_ who: NetWho, _ rows: [NetPlace], hub: NetworkHub, rules: NetRules) -> some View {
         let folded = rows.count > Self.most + 1 && !whole.contains(who)
         Text(who.title(chat.harness.name)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ChatInk.secondary)
             .padding(.horizontal, Self.margin).padding(.bottom, 2)
             .accessibilityAddTraits(.isHeader)
         ForEach(folded ? Array(rows.prefix(Self.most)) : rows) { place in
-            NetPlaceRow(place: place, open: opened.contains(place.id), offer: place.latest.lazy.compactMap(hub.offer).first,
-                        pass: place.latest.lazy.compactMap(\.allowance).first(where: passes.contains),
-                        toggle: { if opened.remove(place.id) == nil { opened.insert(place.id) } }, ask: { asking = $0 },
-                        takeBack: { hub.disallow(chat.id, $0) })
+            NetPlaceRow(place: place, open: opened.contains(place.id), rule: rules.of(place),
+                        offer: place.latest.lazy.compactMap(hub.offer).first, blockable: place.latest.lazy.compactMap(hub.canBlock).first,
+                        toggle: { if opened.remove(place.id) == nil { opened.insert(place.id) } }) { act($0, hub) }
         }
         if folded {
             Button("Show \(rows.count - Self.most) More") { whole.insert(who) }
@@ -339,6 +381,17 @@ struct NetworkPage: View {
                 .padding(.horizontal, Self.margin).padding(.vertical, 5)
         }
         Color.clear.frame(height: 12)
+    }
+
+    private func act(_ step: NetPlaceRow.Step, _ hub: NetworkHub) {
+        let id = chat.id
+        switch step {
+        case .allow(let allowance): asking = .allow(allowance)
+        case .takeBack(let allowance): hub.disallow(id, allowance)
+        // Only the first one costs a start and the programs that can't use a proxy.
+        case .block(let site): if hub.sites[id]?.isEmpty == false { hub.block(id, site: site) } else { asking = .block(site) }
+        case .unblock(let site): hub.unblock(id, site: site)
+        }
     }
 
     private func foot(_ hub: NetworkHub) -> some View {
@@ -356,19 +409,68 @@ struct NetworkPage: View {
     }
 }
 
-/// One site for one reason. The row is a button that opens and closes what is known of its connections.
+/// What the person chose for single sites of a chat: let through while the internet is blocked, or blocked while it is open.
+struct NetRules: Equatable {
+    var passes: Set<NetAllowance> = []
+    var shut: Set<String> = []
+
+    enum Rule: Equatable { case allowed(NetAllowance), blocked(String) }
+    /// The choice that a row is under. A blocked site takes the names under it with it.
+    func of(_ place: NetPlace) -> Rule? {
+        if let pass = place.latest.lazy.compactMap(\.allowance).first(where: passes.contains) { return .allowed(pass) }
+        guard !shut.isEmpty, let host = (place.latest.first?.host ?? place.name) as String?, let name = NetAllowance.name(host) else { return nil }
+        return shut.first { name == $0 || name.hasSuffix("." + $0) }.map(Rule.blocked)
+    }
+    /// The rows with the chosen ones at the top of their groups, and a row for a choice that has none, so that nothing the
+    /// person chose is out of sight.
+    func first(_ places: [NetPlace]) -> [NetPlace] {
+        guard !passes.isEmpty || !shut.isEmpty else { return places }
+        let ruled = places.map { ($0, of($0)) }
+        let seen = ruled.compactMap(\.1)
+        let bare = passes.filter { !seen.contains(.allowed($0)) }.sorted { $0.host < $1.host }.map {
+            NetPlace(who: $0.commands ? .command : .tool, name: $0.host, why: "Allowed by you", latest: [], pass: $0)
+        } + shut.filter { !seen.contains(.blocked($0)) }.sorted().map { NetPlace(who: .command, name: $0, why: "Blocked by you") }
+        return bare + ruled.filter { $0.1 != nil }.map(\.0) + ruled.filter { $0.1 == nil }.map(\.0)
+    }
+}
+
+/// One site for one reason. The row is a button that opens and closes what is known of its connections; its menu has the
+/// same choices as the open row.
 struct NetPlaceRow: View {
+    enum Step { case allow(NetAllowance), takeBack(NetAllowance), block(String), unblock(String) }
     let place: NetPlace
     let open: Bool
-    /// What the person can let through of it. Nil when that isn't offered.
+    /// What the person chose for it.
+    let rule: NetRules.Rule?
+    /// What the person can let through of it, or block. Nil where that isn't offered.
     let offer: NetAllowance?
-    /// What the person let through of it.
-    let pass: NetAllowance?
+    var blockable: String? = nil
     let toggle: () -> Void
-    let ask: (NetAllowance) -> Void
-    let takeBack: (NetAllowance) -> Void
-    private var allowed: Bool { pass != nil }
+    let act: (Step) -> Void
     @State private var hovering = false
+
+    /// The one choice there is for the row now: its words, what it does, and what to know of it.
+    private var choice: (title: String, step: Step, note: String?)? {
+        switch rule ?? place.pass.map(NetRules.Rule.allowed) {
+        case .allowed(let pass): ("Block Again", .takeBack(pass), nil)
+        case .blocked(let site): ("Unblock \(site)", .unblock(site), "Another site can still show what is on it.")
+        case nil:
+            if let offer { ("Allow for This Chat…", .allow(offer), "Anything the chat can read could be sent there.") }
+            else { blockable.map { ("Block for This Chat…", .block($0), nil) } }
+        }
+    }
+    private var amount: String {
+        switch rule ?? place.pass.map(NetRules.Rule.allowed) {
+        case .allowed: place.count == place.stopped ? "Allowed" : place.amount
+        case .blocked: "Blocked"
+        case nil: place.amount
+        }
+    }
+    /// Why, and beside an amount that says the rest, that it is there at the person's word.
+    private var line: String {
+        if case .allowed? = rule, place.count > place.stopped { return place.line + " · allowed" }
+        return place.line
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -377,22 +479,32 @@ struct NetPlaceRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(ChatMarks.shown(place.name)).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
-                        Text(place.amount(allowed: allowed)).font(.system(size: 12)).monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
+                        Text(amount).font(.system(size: 12)).monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
                     }
                     if place.name != "On this Mac" {
-                        Text(ChatMarks.shown(place.line)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary).lineLimit(1)
+                        Text(ChatMarks.shown(line)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary).lineLimit(1)
                     }
                 }
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(place.spoken(allowed: allowed))
+            .accessibilityLabel([ChatMarks.shown(place.name), line, rule == nil ? place.spoken : amount.lowercased()].joined(separator: ", "))
             .accessibilityValue(open ? "Open" : "")
             .accessibilityHint(open ? "Hides the details" : "Shows its connections")
             if open {
-                NetPlaceDetails(place: place, offer: allowed ? nil : offer, pass: pass, ask: ask, takeBack: takeBack)
-                    .padding(.horizontal, 8).padding(.top, 2).padding(.bottom, 9)
+                VStack(alignment: .leading, spacing: 7) {
+                    NetPlaceDetails(place: place)
+                    if let choice {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Button(choice.title) { act(choice.step) }.controlSize(.small).fixedSize()
+                            if let note = choice.note {
+                                Text(note).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 8).padding(.top, 2).padding(.bottom, 9)
             }
         }
         .background {
@@ -401,6 +513,10 @@ struct NetPlaceRow: View {
         .padding(.horizontal, NetworkPage.margin - 8)
         .onHover { hovering = $0 }
         .contextMenu {
+            if let choice {
+                Button(choice.title) { act(choice.step) }
+                Divider()
+            }
             Button("Copy Host") { Self.copy(place.latest.first?.host ?? place.name) }
             if let address = place.latest.first?.address { Button("Copy Address") { Self.copy(address) } }
         }
@@ -412,13 +528,9 @@ struct NetPlaceRow: View {
 }
 
 /// An open row: the programs from the harness down to the one that connected, the command or the address a tool read, and
-/// the newest connections: when, where, how much and how each ended. Under it, for one that was stopped, Allow for This Chat.
+/// the newest connections: when, where, how much and how each ended.
 struct NetPlaceDetails: View {
     let place: NetPlace
-    let offer: NetAllowance?
-    let pass: NetAllowance?
-    let ask: (NetAllowance) -> Void
-    let takeBack: (NetAllowance) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -438,13 +550,8 @@ struct NetPlaceDetails: View {
                     if place.count > place.latest.count { Text("and \(place.count - place.latest.count) before") }
                 }
                 .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary)
-            }
-            if let offer {
-                Button("Allow for This Chat…") { ask(offer) }.controlSize(.small).padding(.top, 2)
-                    .help("Lets this chat reach \(offer.host) although the internet is blocked. It asks first.")
-            } else if let pass {
-                Button("Stop Again") { takeBack(pass) }.controlSize(.small).padding(.top, 2)
-                    .help("Blocks \(pass.host) again and ends its open connections")
+            } else {
+                Text("Nothing has asked for it yet.").font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

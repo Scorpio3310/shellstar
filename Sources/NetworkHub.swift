@@ -45,6 +45,12 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     var online: Bool { !NetFlow.local(host ?? address) }
     /// To the chat's model, on another computer.
     var modelElsewhere: Bool { cause == .model && online }
+    /// To a device on this Mac's own network, by its number or its `.local` name. A site whose name leads there is not told
+    /// from others here: only what was asked for is looked at.
+    var near: Bool {
+        guard online, !modelElsewhere, let asked = (host ?? NetworkHistory.hostOnly(address)).lowercased() as String? else { return false }
+        return asked.hasSuffix(".local") || ChatNetwork.numeric(NetEngine.bare(asked)) && !NetAddress.global(asked)
+    }
     /// It ends at the engine on this Mac, which passes it on (see `NetworkHub.modelPlace`).
     var passedOn: Bool { modelElsewhere && NetFlow.local(address) }
     /// It went around the chat's proxy. One to the engine on this Mac was never to go through it.
@@ -133,6 +139,8 @@ enum NetOutcome: Sendable, Equatable, Codable {
 struct NetSummary: Sendable, Equatable {
     /// Hosts reached that are not on this Mac.
     var hosts = 0
+    /// Of those, the devices on this Mac's own network.
+    var near = 0
     var sent: Int64 = 0
     var received: Int64 = 0
     /// Attempts Block Internet stopped.
@@ -262,7 +270,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     func summary(_ chat: UUID) -> NetSummary {
         var result = NetSummary()
-        var hosts = Set<String>()
+        var hosts = Set<String>(), near = Set<String>()
         lazy var still = modelPlace.map { $0(chat) != nil } ?? true
         for flow in flows[chat] ?? [] {
             if flow.outcome == .blocked { result.blocked += 1; continue }
@@ -276,12 +284,13 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
                 }
             }
             guard flow.online else { continue }
-            hosts.insert(flow.name)
+            if hosts.insert(flow.name).inserted, flow.near { near.insert(flow.name) }
             result.sent += flow.sent
             result.received += flow.received
             if flow.direct { result.direct += 1 }
         }
         result.hosts = hosts.count
+        result.near = near.count
         return result
     }
 

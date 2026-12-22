@@ -77,6 +77,8 @@ FENCE_FAILED=0
 SHARES_UNSAID=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
+# Why the harness cannot search in this chat, in a sentence of the app's (search_path). Empty when it can.
+SEARCH_LACKS=""
 # The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
 # it. Also only in its window.
 INSTRUCTION_WORDS=()
@@ -723,7 +725,7 @@ net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
     # whatever the shell files say.
     if ((NET_BLOCKED)) && [ -n "${SHELLSTAR_BLOCK_SETS:-}" ]; then
       NET_FENCE+=(/usr/bin/env)
-      while IFS= read -r line; do case $line in TMPDIR=/*|XDG_STATE_HOME=/*) NET_FENCE+=("$line") ;; esac; done <<< "$SHELLSTAR_BLOCK_SETS"
+      while IFS= read -r line; do case $line in TMPDIR=/*|XDG_STATE_HOME=/*|JUPYTER_RUNTIME_DIR=/*) NET_FENCE+=("$line") ;; esac; done <<< "$SHELLSTAR_BLOCK_SETS"
     fi
   fi
   # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.
@@ -919,6 +921,23 @@ around_proxy() {
     fi
     export "$name=$list"
   done
+}
+
+# OpenCode 1 searches with ripgrep: with the one on the PATH, else with one that it fetches itself, which it cannot in a
+# chat that is kept off the internet or to its folder. SHELLSTAR_SEARCH is the app's word for such a chat: the folder of a
+# ripgrep that this Mac has where that OpenCode does not look, which goes to the end of the PATH when there is none on it, or
+# the sentence that says what is missing. The PATH is the person's own by now, which the app does not know.
+search_path() {  # → PATH or SEARCH_LACKS
+  local word=${SHELLSTAR_SEARCH:-}
+  SEARCH_LACKS=""
+  unset SHELLSTAR_SEARCH
+  [ -n "$word" ] && ((EMBEDDED)) || return 0
+  [ -z "$(PATH=$(whole_paths "$PATH") type -P rg)" ] || return 0
+  if [[ $word == /* ]]; then
+    [ ! -x "$word/rg" ] || export PATH="${PATH:+$PATH:}$word"
+  elif ((PIPED)); then printf 'shellstar-note: %s\n' "$word" >&2
+  else SEARCH_LACKS=$word
+  fi
 }
 
 # Puts the chat's proxy into the environment the harness starts with. Run in the subshell that becomes the harness.
@@ -1877,7 +1896,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ask_yn "Start this chat here, where it can change whatever you can?" n || return 1
   fi
   while :; do
-    note=""
+    note=$SEARCH_LACKS
     ((ASKS_QUIET && !EMBEDDED)) && note="Skip Statistics and Updates is only for chats in the Shellstar window. This one starts without it."
     # A harness that has no such way begins a new chat, and says so.
     if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="${note:+$note }$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
@@ -2443,6 +2462,7 @@ main() {
   browser_opener
   browser_path
   network_words
+  search_path
   if ((!PIPED)) && { [ ! -t 0 ] || [ ! -t 1 ]; }; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
   # From here on every way out, signals included, puts the terminal back as it was.

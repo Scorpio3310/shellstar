@@ -946,8 +946,14 @@ struct ChatModeMenu: View {
         .fixedSize()
         .accessibilityLabel("Mode")
         .accessibilityValue(current.title)
-        .help(conversation.keeping.held() ? "Kept to \(URL(fileURLWithPath: conversation.folder).lastPathComponent)"
-              : "How far \(state.harness(conversation.harness).name) may go without asking")
+        .help(help)
+    }
+
+    private var help: String {
+        let folder = URL(fileURLWithPath: conversation.folder).lastPathComponent, loose = conversation.keeping.loose()
+        if conversation.keeping.held() { return "Kept to \(folder)" }
+        return loose > 0 ? "No lock: \(FenceWords.loose(loose)) to \(folder)"
+            : "How far \(state.harness(conversation.harness).name) may go without asking"
     }
 
     private func choose(_ permission: ChatPermission) {

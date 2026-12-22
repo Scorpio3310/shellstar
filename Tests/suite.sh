@@ -151,7 +151,7 @@ verify() {  # TASK_DIR DEST → status, score, groups, resolution, tampered, sai
   limit=$(field "$task/task.json" verify | /usr/bin/python3 -c 'import json,sys; print(max(1, json.load(sys.stdin)["timeout"] * 9 // 10))')
   began=$(now)
   # What the programs started so far have worked, by the shell's own count; read again after the tests.
-  times > "$work/times-before"
+  times > "$dest.times-before"
   set +e
   if (( channel )); then
     # The channel is a file beside the copy, which the sandbox lets no test write to by its name.
@@ -166,11 +166,11 @@ verify() {  # TASK_DIR DEST → status, score, groups, resolution, tampered, sai
   fi
   set -e
   seconds=$(/usr/bin/python3 -c 'import sys; print("%.1f" % (float(sys.argv[2]) - float(sys.argv[1])))' "$began" "$(now)")
-  times > "$work/times-after"
+  times > "$dest.times-after"
   worked=$(/usr/bin/python3 -c '
 import re, sys
 def children(path): return sum(int(m) * 60 + float(s) for m, s in re.findall(r"(\d+)m([\d.]+)s", open(path).read().splitlines()[1]))
-print("%.1f" % (children(sys.argv[2]) - children(sys.argv[1])))' "$work/times-before" "$work/times-after")
+print("%.1f" % (children(sys.argv[2]) - children(sys.argv[1])))' "$dest.times-before" "$dest.times-after")
   score=$(printf '%s\n' "$said" | grep -E '^SCORE: [0-9]+/[0-9]+$' || true)
   groups=$(printf '%s\n' "$said" | grep -E '^GROUP [a-z]+: [0-9]+/[0-9]+$' || true)
   resolution=$(printf '%s\n' "$said" | sed -n 's/^RESOLUTION //p')

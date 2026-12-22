@@ -5846,6 +5846,8 @@ extension Tests {
         """#)
         func open(_ folder: URL, _ model: String = large, _ mode: ChatMode = .new) throws -> OpenChat {
             let chat = terminals.open(try ChatLaunch.make(mode: mode, path: folder.path, model: model, setup: setup), mode: mode, model: model)
+            // As the window does with one it launches.
+            picker.network.set(chat.id, NetSwitches())
             chat.begin()
             return chat
         }
@@ -7032,7 +7034,9 @@ extension Tests {
         var windows: [NSWindow] = [], questions: [String] = [], answer = false
         delegate.front = { window, _ in windows.append(window) }
         delegate.confirm = { questions.append($0); return answer }
+        typedSwitches(true)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        check(typedChanges.isEmpty, "The app turns off what macOS changes in typed text, for all its fields: \(typedChanges)")
         // The window of the checks is never on a screen, so it has no room to make.
         desk.terminals.makeRoom = {}
         desk.terminals.effects = terminals.effects

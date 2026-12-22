@@ -29,6 +29,7 @@ extension AcpHistory {
                 guard let info else { return }
                 if info["role"] as? String == "user" { built.prompt(typed.joined(separator: "\n")) }
                 if let model = info["modelID"] as? String, !model.isEmpty { built.model = model }
+                if let finish = info["finish"] as? String { built.finished(cut: finish == "length") }
                 if (info["error"] as? [String: Any])?["name"] as? String == "MessageAbortedError" { built.stopped() }
                 let time = info["time"] as? [String: Any]
                 built.at(epoch: time?["created"] as? Double)
@@ -105,6 +106,7 @@ extension AcpHistory {
                     if info?["synthetic"] as? Bool != true { built.prompt(info?["text"] as? String ?? "") }
                 case "assistant":
                     if let model = (info?["model"] as? [String: Any])?["id"] as? String, !model.isEmpty { built.model = model }
+                    if let finish = info?["finish"] as? String { built.finished(cut: finish == "length") }
                     for piece in info?["content"] as? [[String: Any]] ?? [] { add(piece) }
                 case "idle":
                     // As the running chat has it, which version 2 also ends so when the person refuses a call.

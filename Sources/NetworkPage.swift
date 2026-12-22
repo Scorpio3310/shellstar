@@ -91,6 +91,7 @@ enum NetWho: Int, CaseIterable, Sendable {
     case command, tool, harness, near, here, model
 
     init(_ flow: NetFlow) {
+        if flow.service != nil { self = .here; return }
         // Where it went says more than who asked, of what is close by.
         if flow.cause != .model, !flow.online { self = .here; return }
         if flow.near { self = .near; return }
@@ -164,12 +165,15 @@ struct NetPlace: Identifiable, Equatable {
         return places.reversed()
     }
     static func name(_ flow: NetFlow) -> String {
+        if let service = flow.service { return service.name }
         guard !(flow.cause == .model && !flow.online) else { return "On this Mac" }
         guard let host = flow.host else { return flow.address }
         return [80, 443].contains(flow.port) || flow.modelElsewhere ? host : ChatNetwork.joined(host, flow.port)
     }
     static func why(_ flow: NetFlow, who: NetWho? = nil, harness: String) -> String {
-        switch flow.cause {
+        // A service that is shut says so at once: else its row reads as if Docker, say, were broken.
+        if flow.service != nil, let detail = flow.detail { return detail }
+        return switch flow.cause {
         // Under these headings nothing else says who asked.
         case .harness(nil) where who == .near || who == .here, .unknown where who == .near || who == .here:
             flow.chain.count > 1 ? flow.process : harness + " itself"
@@ -253,15 +257,15 @@ struct NetworkPage: View {
     @Environment(\.networkHub) private var standIn
     /// The rows and the groups that are open.
     @State private var opened: Set<String>
-    @State private var whole: Set<NetWho> = []
+    @State private var more: [NetWho: Int] = [:]
     /// The site that the person is asked about.
     @State private var asking: Ask?
     enum Ask: Equatable { case allow(NetAllowance), block(String) }
     /// The ports of the servers that end when the chat starts again for it.
     @State private var ending: [Int] = []
     @State private var fencing = false
-    /// A group shows this many rows, and the rest at a click.
-    static let most = 5
+    /// A group shows this many rows, and at each click so many more: a chat can have reached thousands of places.
+    static let most = 5, page = 100
     /// The page's margins: its text stands in line with the pane's tabs.
     static let margin: CGFloat = 16
 
@@ -283,7 +287,7 @@ struct NetworkPage: View {
         let rules = NetChoices(passes: blocked ? passes : [], shut: blocked ? [] : shut)
         let places = Dictionary(grouping: rules.first(NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name)), by: \.who)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(ChatMarks.shown(answer.title)).font(.title2.weight(.semibold)).foregroundStyle(answer.looks ? AnyShapeStyle(NetTone.orange) : AnyShapeStyle(.primary))
                         .accessibilityAddTraits(.isHeader)
@@ -419,7 +423,7 @@ struct NetworkPage: View {
     /// Keep to This Folder while the chat runs with it: where it was kept out of so far, and the way to its sheet.
     private var kept: some View {
         let places = Set((chat.conversation?.keptOut ?? [:]).values.joined().map(\.path)).count
-        let line = places == 0 ? "On." : "On. Kept out of \(places) place\(places == 1 ? "" : "s")."
+        let line = FenceWords.page(places: places, loose: state.unkept(chat).count)
         return Button { fencing = true } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -441,17 +445,17 @@ struct NetworkPage: View {
     // MARK: The rows
 
     @ViewBuilder private func group(_ who: NetWho, _ rows: [NetPlace], hub: NetworkHub, rules: NetChoices) -> some View {
-        let folded = rows.count > Self.most + 1 && !whole.contains(who)
+        let shown = Self.most + more[who, default: 0], folded = rows.count > shown + 1
         Text(who.title(chat.harness.name)).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ChatInk.secondary)
             .padding(.horizontal, Self.margin).padding(.bottom, 2)
             .accessibilityAddTraits(.isHeader)
-        ForEach(folded ? Array(rows.prefix(Self.most)) : rows) { place in
+        ForEach(folded ? Array(rows.prefix(shown)) : rows) { place in
             NetPlaceRow(place: place, open: opened.contains(place.id), rule: rules.of(place), always: always(rules.of(place), hub), asks: state.startsAgain(chat, on: hub),
                         offer: place.latest.lazy.compactMap(hub.offer).first, blockable: place.latest.lazy.compactMap(hub.canBlock).first,
                         toggle: { if opened.remove(place.id) == nil { opened.insert(place.id) } }) { act($0, hub) }
         }
         if folded {
-            Button("Show \(rows.count - Self.most) More") { whole.insert(who) }
+            Button("Show \(min(Self.page, rows.count - shown)) More") { more[who, default: 0] += Self.page }
                 .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
                 .padding(.horizontal, Self.margin).padding(.vertical, 5)
         }
@@ -604,8 +608,10 @@ struct NetPlaceRow: View {
                 ForEach(all, id: \.title) { choice in Button(choice.title) { act(choice.step) } }
                 Divider()
             }
-            Button("Copy Host") { Self.copy(place.latest.first?.host ?? place.name) }
-            if let address = place.latest.first?.address { Button("Copy Address") { Self.copy(address) } }
+            if place.latest.first?.service == nil {
+                Button("Copy Host") { Self.copy(place.latest.first?.host ?? place.name) }
+                if let address = place.latest.first?.address { Button("Copy Address") { Self.copy(address) } }
+            }
         }
     }
     private static func copy(_ text: String) {
@@ -626,8 +632,8 @@ struct NetPlaceDetails: View {
                     Text(flow.chain.joined(separator: " › ")).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(ChatInk.secondary)
                         .accessibilityLabel("Programs: " + flow.chain.joined(separator: ", then "))
                 }
-                if let detail = flow.detail, !detail.isEmpty, detail != place.why {
-                    Text(ChatMarks.shown(detail)).font(.system(size: 12, design: flow.cause.kind == .command || flow.cause.kind == .tool ? .monospaced : .default))
+                if let detail = flow.detail, !detail.isEmpty, detail != place.why || flow.service != nil {
+                    Text(ChatMarks.shown(detail)).font(.system(size: 12, design: flow.service != nil ? .default : flow.cause.kind == .command || flow.cause.kind == .tool ? .monospaced : .default))
                         .lineLimit(6).textSelection(.enabled)
                 }
                 // The whole name, which the row may cut in the middle.

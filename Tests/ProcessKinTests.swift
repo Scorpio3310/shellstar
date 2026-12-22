@@ -130,7 +130,7 @@ extension Tests {
             if kind != .own { netted.append(one.name); continue }
             check(ProcessTree.members(of: leader.pid, in: table).contains(entry) || kin.owns(entry, leader: leader, in: table), "\(one.name): the watch and the chat's proxy count it as the chat's")
             let origin = NetChain.origin(entry.pid, leader: leader.pid, table: table, tool: "claude")
-            check(origin.chain.count > 1 && origin.chain.first == "claude", "\(one.name): and its connections as those of a command, not of the harness itself: \(origin.chain)")
+            check(origin.chain.count > 1 && origin.chain.first == "claude" && (origin.command != nil || !["python", "node"].contains(one.name)), "\(one.name): and its connections as those of a command, not of the harness itself: \(origin.chain)")
         }
         // How they were looked for before: by the mark in the environment, which macOS does not show of its own programs, and
         // leaving out whatever is in an app's folder, as macOS's own python3 is.

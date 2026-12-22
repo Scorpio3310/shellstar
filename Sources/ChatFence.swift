@@ -45,6 +45,8 @@ final class FenceRun: Sendable {
     @ObservationIgnored private let pause: Duration
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private(set) var over = false
+    /// The programs from before this run whose notice the person has put away (`PickerState.unkept`).
+    var putAway: Set<NetStray.ID> = []
     /// The run is over, for what listens for its refusals.
     @ObservationIgnored var ended: () -> Void = {}
 
@@ -93,8 +95,10 @@ final class FenceRun: Sendable {
 struct ChatKeeping {
     /// Whether the chat is kept to its folder: the run that goes on, else the next one.
     var on: @MainActor () -> Bool = { false }
-    /// The last look at the run that goes on, for the lock.
+    /// The last look at the run that goes on, for the lock: all of the chat is kept (`PickerState.locked`).
     var held: @MainActor () -> Bool = { false }
+    /// How many programs of the chat still run outside the fence, from before it.
+    var loose: @MainActor () -> Int = { 0 }
     /// A look now, before an answer that is not asked.
     var look: @MainActor () -> Bool = { false }
     @discardableResult @MainActor func proves() -> Bool { look() }
@@ -113,17 +117,34 @@ struct ChatKeeping {
     private var stop: (@Sendable () -> Void)?
     /// The runs that are listened for, by their names, with what each was refused and nobody has asked for yet.
     private var runs: [String: (harness: String, found: [Fence.Refusal])] = [:]
+    /// The runs whose refused services are told of (`LocalServices`), and whom.
+    private var services: [String: @MainActor (LocalServices.Kind, String) -> Void] = [:]
 
     init(read: @escaping Reader = FenceLog.stream) { self.read = read }
 
     func listen(for run: FenceRun) {
         runs[run.name] = (run.harness, [])
+        start()
+    }
+    /// The same for the services that a chat with Block Internet finds shut, by its run's name.
+    func listen(services name: String, _ heard: @escaping @MainActor (LocalServices.Kind, String) -> Void) {
+        services[name] = heard
+        start()
+    }
+    func leave(services name: String) {
+        services[name] = nil
+        rest()
+    }
+    private func start() {
         guard stop == nil else { return }
         stop = read { [weak self] line in Task { @MainActor in self?.take(line) } }
     }
     func leave(_ run: FenceRun) {
         runs[run.name] = nil
-        guard runs.isEmpty else { return }
+        rest()
+    }
+    private func rest() {
+        guard runs.isEmpty, services.isEmpty else { return }
         stop?()
         stop = nil
     }
@@ -137,6 +158,10 @@ struct ChatKeeping {
 
     func take(_ line: Data) {
         guard let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let message = entry["eventMessage"] as? String else { return }
+        for (name, heard) in services {
+            guard let (kind, program) = LocalServices.refused(message, tag: name) else { continue }
+            return heard(kind, program)
+        }
         for (name, run) in runs where message.contains(name) {
             guard run.found.count < Self.most, let refusal = Fence.refusal(from: message, tag: Fence.tag(name), harness: run.harness),
                   !run.found.contains(refusal) else { return }

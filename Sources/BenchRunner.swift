@@ -730,6 +730,7 @@ struct BenchRunner: Sendable {
         let kept = BenchRunner.keep(outside.files)
         defer { BenchRunner.restore(kept) }
         try BenchSandbox.makeFolders(folders)
+        BenchSandbox.bring(harness.id, to: folders)
         try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) },
                                       outside: outside.files, root: root)
             .write(to: folders.profile, atomically: true, encoding: .utf8)

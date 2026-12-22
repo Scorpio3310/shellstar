@@ -85,14 +85,14 @@ enum ReleaseNotes {
     }
 }
 
-/// The notes in a scroll view of their own, as a text that can be selected. Only what is scrolled to is laid out.
+/// The notes in a scroll view of their own, as a text that can be selected.
 struct ReleaseNotesView: View {
     let notes: String
 
     var body: some View {
         let blocks = ReleaseNotes.shown(notes)
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 if blocks.isEmpty { Text("This release has no notes.").foregroundStyle(.secondary) }
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                     switch block {

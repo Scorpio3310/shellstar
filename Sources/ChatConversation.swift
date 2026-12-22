@@ -819,10 +819,10 @@ enum ChatApprovalWords {
     static let most = 5_000
     /// What the input of a command's call may have for the card to show all of it: the command itself, what
     /// `ChatToolWords.circumstances` and `purpose` say, and how long it may take.
-    private static let said: Set<String> = ["command", "description", "cwd", "dangerouslyDisableSandbox", "run_in_background", "timeout"]
+    private static let said: Set<String> = ["command", "code", "description", "cwd", "dangerouslyDisableSandbox", "run_in_background", "timeout"]
     /// Whether the card shows all of the call it asks about: then the call has no line beside it.
     static func shows(_ call: ChatToolCall, of approval: ChatApproval) -> Bool {
-        if approval.kind == .execute, call.kind == .execute, ChatToolWords.command(call) != nil, let input = call.arguments {
+        if approval.kind == .execute || approval.summary == program, call.kind == .execute, ChatToolWords.command(call) != nil, let input = call.arguments {
             return said.isSuperset(of: input.keys)
         }
         return change(call, of: approval) != nil
@@ -846,7 +846,8 @@ enum ChatApprovalWords {
     static let program = "Run a program"
     static func headline(_ approval: ChatApproval) -> String {
         switch approval.kind {
-        case .execute: approval.summary == program ? "Run this program?" : "Run this command?"
+        case _ where approval.summary == program: "Run this program?"
+        case .execute: "Run this command?"
         case .edit: "Make this change?"
         case .read: "Read this file?"
         case .search: "Look through these files?"

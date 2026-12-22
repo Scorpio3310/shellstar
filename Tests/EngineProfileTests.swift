@@ -124,9 +124,9 @@ extension Tests {
         } else { [] }
         check(written.hasPrefix(#"{"permission":{"bash":{"*":"ask","git *":"allow","git push *":"deny","rm *":"deny"},"edit":"allow"},"#
                                 + #""mcp":{"z-server":{"type":"local"},"a-server":{"type":"local"}},"model":"shellstar/Qwen3-VL-8B","#)
-              && members == ["permission", "mcp", "model", "provider"] && providers == ["z-own", "shellstar"]
+              && members == ["permission", "mcp", "model", "provider", "compaction"] && providers == ["z-own", "shellstar"]
               && written.contains(#""limit":{"context":65536,"output":"#),
-              "OpenCode: the recipe puts its provider and model in, and the person's rules and every other key keep their order")
+              "OpenCode: the recipe puts its provider, its model and the room for a reply in, and the person's rules and every other key keep their order")
         let vibe = (try? JSONSerialization.jsonObject(with: Data((try plan("vibe", "gpt-oss-20b").environment["VIBE_MODELS"] ?? "").utf8))) as? [[String: Any]]
         check(vibe?.first?["supports_images"] as? Bool == false, "Mistral Vibe is told whether the model sees")
 

@@ -86,9 +86,11 @@ struct BenchEngine: Sendable {
     /// environment.
     var prepare: @Sendable (_ tool: String, _ model: String, _ window: Int?, _ cell: BenchSandbox.Cell,
                             _ environment: [String: String]) async -> BenchStart = { _, _, _, _, _ in BenchStart() }
-    /// Asks a loaded model for one tool call, outside the runs, and says what came of it and how fast (`ToolProbe`). Nil
-    /// where the engine can't be asked, as in the checks: no question is then asked.
-    var question: (@Sendable (_ model: String) async -> ToolProbe.Answer?)?
+    /// Asks a loaded model for one tool call, outside the runs, and says what came of it (`ToolProbe`). Nil where the
+    /// engine can't be asked, as in the checks: no question is then asked.
+    var question: (@Sendable (_ model: String) async -> ToolProbe.Result)?
+    /// How many tokens a second a loaded model writes, outside the runs (`BenchPace`). Nil as `question`, or untimed.
+    var pace: (@Sendable (_ model: String) async -> Double?)?
     /// Seconds the question may take: a model that thinks first writes up to `ToolProbe.limit` tokens, a slow one for minutes.
     static let questionPatience = 240.0
     /// Files outside the run's folders that a run must not read: oMLX's settings, which hold its key.
@@ -151,9 +153,9 @@ struct BenchEngine: Sendable {
             })
         if made.local, let target = engine.target {
             let route: ToolProbe.Route = target.wires.contains(.chat) ? .chat : target.wires.contains(.messages) ? .messages : .responses
-            made.question = { model in
-                await ToolProbe.ask(ToolProbe.Request(base: target.base, key: target.key, route: route, model: model, patience: BenchEngine.questionPatience))
-            }
+            let asking = BenchEngine.asking(base: target.base, key: target.key, route: route)
+            made.question = asking.question
+            made.pace = asking.pace
         }
         guard !direct, made.local, let port = made.port else { return made }
         let host: String, key: String, extra: Set<BenchProxy.Route>
@@ -169,6 +171,15 @@ struct BenchEngine: Sendable {
             // The app's helper, inside the run, asks the proxy in place of the engine, with the run's token as its key.
             { _ in BenchOutside(environment: [Recipe.keyVariable: proxy.token, proxyVariable: "http://127.0.0.1:\(proxy.port)"]) }
         }
+    }
+
+    /// The two questions the app asks of a loaded model before its runs, at the engine itself.
+    private static func asking(base: String, key: String, route: ToolProbe.Route)
+        -> (question: @Sendable (String) async -> ToolProbe.Result, pace: @Sendable (String) async -> Double?) {
+        @Sendable func request(_ model: String) -> ToolProbe.Request {
+            ToolProbe.Request(base: base, key: key, route: route, model: model, patience: questionPatience)
+        }
+        return ({ await ToolProbe.send(request($0)) }, { await BenchPace.measure(request($0)) })
     }
 
     /// Why the benchmark can't start a harness on an engine other than oMLX, nil when it can: a chat's reason, but for
@@ -223,13 +234,7 @@ struct BenchEngine: Sendable {
                      instructions: CodexInstructions = .shared) -> BenchEngine {
         let found = settings()
         // By the settings it was given, as every other request of the benchmark's to oMLX.
-        var question: (@Sendable (_ model: String) async -> ToolProbe.Answer?)?
-        if let found, ServerLink.loopback(found.host) {
-            let base = found.address, key = found.token
-            question = { model in
-                await ToolProbe.ask(ToolProbe.Request(base: base, key: key, route: .chat, model: model, patience: BenchEngine.questionPatience))
-            }
-        }
+        let asking = found.flatMap { ServerLink.loopback($0.host) ? BenchEngine.asking(base: $0.address, key: $0.token, route: .chat) : nil }
         let made = BenchEngine(
             name: "oMLX",
             port: found?.port,
@@ -264,21 +269,22 @@ struct BenchEngine: Sendable {
                 await BenchEngine.ready(tool, model, engine: OMLXEngine(cli: cli), environment: environment)
                 return BenchStart()
             },
-            question: question)
+            question: asking?.question, pace: asking?.pace)
         guard !direct, let found, ServerLink.loopback(found.host) else { return made }
         // The proxy holds oMLX's key, which also opens its admin routes; a run gets the proxy's token, and never reads
         // oMLX's settings. oMLX's launcher and the app's helper read the run's own in their place, which name the
         // proxy and its token, and ask the proxy for the server's health and the model's window.
-        var proxied = made.proxied(host: found.host, port: found.port, key: found.token, extra: []) { _ in omlxOutside }
+        var proxied = made.proxied(host: found.host, port: found.port, key: found.token, extra: []) { _ in { _ in BenchOutside() } }
         guard let proxy = proxied.proxy else { return proxied }
         proxied.secrets = [LocalSettings.location().file.path, found.base.appendingPathComponent("settings.json").path]
             .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         proxied.launch = { tool, model in
-            // Codex starts with the app's own recipe and a catalog of the app's (see `codexStart`), and Copilot CLI with
-            // the app's recipe (see `copilotStart`).
-            if tool == "codex" || tool == "copilot" { return made.launch(tool, model) == nil ? nil : [tool] }
+            // Codex starts with the app's own recipe and a catalog of the app's (see `codexStart`), and Copilot CLI and
+            // OpenCode with the app's recipe (see `copilotStart` and `opencodeStart`).
+            if ["codex", "copilot", "opencode"].contains(tool) { return made.launch(tool, model) == nil ? nil : [tool] }
             return made.launch(tool, model)
         }
+        proxied.reference = { tool, model in tool == "opencode" ? Recipe.provider + "/" + model : made.reference(tool, model) }
         proxied.prepare = { tool, model, window, cell, environment in
             var start = BenchStart(environment: BenchEngine.omlxRun(cell, port: proxy.port, token: proxy.token))
             let inside = environment.merging(start.environment) { $1 }
@@ -291,6 +297,9 @@ struct BenchEngine: Sendable {
                 let copilot = BenchEngine.copilotStart(model: model, window: window, port: proxy.port, token: proxy.token, environment: inside)
                 start.words = copilot.words
                 start.environment.merge(copilot.environment) { $1 }
+            } else if tool == "opencode" {
+                start.environment.merge(BenchEngine.opencodeStart(model: model, window: window, port: proxy.port, token: proxy.token,
+                                                                  environment: inside).environment) { $1 }
             } else if tool == "openclaw" {
                 let openclaw = BenchEngine.openclawStart(model: model, window: window, cell: cell, base: "http://127.0.0.1:\(proxy.port)",
                                                          key: proxy.token, environment: inside)
@@ -327,6 +336,20 @@ struct BenchEngine: Sendable {
                                           models: [(model, window)], folder: Store().dir, environment: environment,
                                           benchmark: true) else { return BenchStart() }
         return BenchStart(words: plan.arguments, environment: plan.environment)
+    }
+
+    /// OpenCode on oMLX, as a chat on another engine starts it: the app's own recipe, at the proxy, in the configuration
+    /// OpenCode gets inline. oMLX's launcher writes its provider into the person's own `~/.config/opencode/opencode.json`
+    /// and OpenCode then reads that file whole, with their instructions, servers and plugins, which no other harness of a
+    /// run gets of theirs. So a run neither writes it nor reads it. The recipe keeps a quarter of the window for a reply.
+    static func opencodeStart(model: String, window: Int?, port: Int, token: String, environment: [String: String]) -> BenchStart {
+        let target = Recipe.Target(base: "http://127.0.0.1:\(port)", name: "oMLX", key: token)
+        // The model is in the words that follow, and nothing of an inline configuration the app was opened with comes along.
+        let clean = environment.filter { $0.key != BrowserWiring.opencodeVariable }
+        guard let plan = try? Recipe.plan(EngineRun.Launch(tool: "opencode", model: model), target: target, context: window,
+                                          models: [(model, window)], folder: Store().dir, environment: clean,
+                                          benchmark: true) else { return BenchStart() }
+        return BenchStart(environment: plan.environment)
     }
 
     // MARK: OpenClaw
@@ -450,7 +473,8 @@ struct BenchEngine: Sendable {
     }
 
     /// oMLX writes OpenCode's provider into `~/.config/opencode/opencode.json` before it starts it, as it does for a
-    /// chat. OpenCode reads its other settings from the run's own folder, and that file from `OPENCODE_CONFIG`.
+    /// chat. OpenCode reads its other settings from the run's own folder, and that file from `OPENCODE_CONFIG`. Only without
+    /// the proxy, for checks: behind it a run starts OpenCode by the app's recipe (see `opencodeStart`).
     @Sendable static func omlxOutside(_ tool: String) -> BenchOutside {
         guard tool == "opencode" else { return BenchOutside() }
         let file = home + "/.config/opencode/opencode.json"

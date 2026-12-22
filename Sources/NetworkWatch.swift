@@ -32,12 +32,15 @@ enum NetworkWiring {
 
     /// A chat's proxy and the variables that send the chat's programs to it. Nil without a setup, or when no
     /// proxy could be started.
-    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, sealed: Bool = false, run: UUID = UUID()) -> ChatNetwork? {
+    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, sealed: Bool = false, kept: Bool = false, own: Set<Int> = [],
+                     home: String = homeURL.path, run: UUID = UUID()) -> ChatNetwork? {
         guard let setup else { return nil }
         let place = engine.flatMap(NetEngine.of)
+        // As its sandbox has them from this start on.
+        let open = LocalServices.shut(tool: tool, home: home, own: own), closed = LocalServices.shut(tool: tool, home: home, own: own, closed: true)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
-                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, allowed: setup.allowed, rules: setup.rules, held: setup.held,
+                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, kept: kept, shut: { $0 ? closed : open }, allowed: setup.allowed, rules: setup.rules, held: setup.held,
                                                      began: setup.began, ended: setup.ended, apart: setup.apart), run: run)
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")

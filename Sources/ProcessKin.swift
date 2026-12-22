@@ -17,7 +17,7 @@ struct ProcessStray: Hashable, Sendable {
     enum Kind: Hashable, Sendable {
         /// The chat's own: a server, a loop, a build.
         case own
-        /// It may hold somebody's work by now: an app, a terminal's server such as tmux, a virtual machine.
+        /// It may hold somebody's work by now: an app, a terminal's server such as tmux, a virtual machine, or a model.
         case person
         /// A harness's background program, which the harness's other chats use: the harness's id.
         case shared(String)
@@ -41,7 +41,12 @@ final class ProcessKin: Sendable {
     static let shared = ProcessKin()
     /// Whom macOS holds responsible for a program. The checks hand in their own.
     private let responsible: @Sendable (pid_t) -> pid_t?
-    init(responsible: @escaping @Sendable (pid_t) -> pid_t? = { ProcessKin.responsible($0) }) { self.responsible = responsible }
+    /// The ports a program listens at. Nil when macOS does not say.
+    private let ports: @Sendable (pid_t) -> Set<Int>?
+    init(responsible: @escaping @Sendable (pid_t) -> pid_t? = { ProcessKin.responsible($0) }, ports: @escaping @Sendable (pid_t) -> Set<Int>? = { NetSockets.listening($0) }) {
+        self.responsible = responsible
+        self.ports = ports
+    }
 
     private struct Member {
         var entry: ProcessEntry
@@ -190,10 +195,14 @@ final class ProcessKin: Sendable {
         let parent = state.families[chat]?.members[pid]
         for child in Self.children(of: pid) where state.whose[child] == nil {
             guard let entry = ProcessTree.entry(child) else { continue }
-            var under = parent?.under
-            if under == nil, let parent, parent.entry.pid != child, chat != apps { under = Self.apart(parent.entry, runs: state.families[chat]?.runs ?? []) }
-            take(entry, root: parent?.root ?? child, under: under, into: chat, &state)
+            take(entry, root: parent?.root ?? child, under: parent.flatMap { under($0, in: chat, state) }, into: chat, &state)
         }
+    }
+    /// What a program starts that is not the chat's alone, or that starts an engine, is no more the chat's than that one.
+    private func under(_ parent: Member, in chat: UUID, _ state: State) -> ProcessStray.Kind? {
+        if let under = parent.under { return under }
+        guard chat != apps else { return nil }
+        return Self.begins(parent.entry.pid) ? .person : Self.apart(parent.entry, runs: state.families[chat]?.runs ?? [])
     }
     private func take(_ entry: ProcessEntry, root: pid_t, under: ProcessStray.Kind?, into chat: UUID, _ state: inout State) {
         guard entry.pid > 1, entry.pid != state.app, !entry.zombie else { return }
@@ -281,10 +290,26 @@ final class ProcessKin: Sendable {
         guard !found.isEmpty else { return [] }
         // The engine, and what works below it: what serves at an engine's port. By its name alone only one that nobody saw start
         // and whose words say that it serves: any other is named, as the chat may have started it, and with it a harness.
-        var engine = Set(found.filter { stray in
-            stray.kind == .unclear && Self.serves(ProcessTree.executable(of: stray.entry.pid) ?? "", ProcessTree.arguments(of: stray.entry.pid))
-                || !state.engines.isEmpty && NetSockets.tcp(of: stray.entry.pid).contains { $0.tcp && $0.remotePort == 0 && state.engines.contains($0.localPort) }
-        }.map(\.entry.pid))
+        var engine: Set<pid_t> = []
+        for (index, stray) in found.enumerated() {
+            let pid = stray.entry.pid
+            if stray.kind == .unclear, Self.serves(ProcessTree.executable(of: pid) ?? "", ProcessTree.arguments(of: pid)) { engine.insert(pid); continue }
+            guard !state.engines.isEmpty else { continue }
+            if let open = ports(pid) { if !open.isDisjoint(with: state.engines) { engine.insert(pid) } }
+            // It may be an engine: it is named, and not ended.
+            else if stray.kind == .own, ProcessTree.alive(stray.entry) { found[index].kind = .person }
+        }
+        // What works below one that is not the chat's alone goes with it.
+        var kinds = Dictionary(uniqueKeysWithValues: found.map { ($0.entry.pid, $0.kind) }), spread = true
+        while spread {
+            spread = false
+            for (index, stray) in found.enumerated() where stray.kind == .own {
+                guard let above = kinds[stray.entry.parent], above != .own else { continue }
+                found[index].kind = above
+                kinds[stray.entry.pid] = above
+                spread = true
+            }
+        }
         var grew = !engine.isEmpty
         while grew {
             grew = false
@@ -309,7 +334,7 @@ final class ProcessKin: Sendable {
             grew = false
             for entry in table where state.whose[entry.pid] == nil && !entry.zombie {
                 guard let chat = state.whose[entry.parent], let parent = state.families[chat]?.members[entry.parent] else { continue }
-                take(entry, root: parent.root, under: parent.under, into: chat, &state)
+                take(entry, root: parent.root, under: under(parent, in: chat, state), into: chat, &state)
                 grew = true
             }
         }
@@ -382,7 +407,10 @@ final class ProcessKin: Sendable {
     /// Why a program that has left its chat's tree is not the chat's alone. `runs`: only for one that is no longer below one
     /// of these, as the harness itself is in its own chat.
     private static func apart(_ entry: ProcessEntry, runs: [ProcessEntry]) -> ProcessStray.Kind? {
-        guard let kind = kind(ProcessTree.executable(of: entry.pid) ?? "", ProcessTree.arguments(of: entry.pid)) else { return nil }
+        let path = ProcessTree.executable(of: entry.pid) ?? "", words = ProcessTree.arguments(of: entry.pid)
+        guard let kind = kind(path, words) else { return nil }
+        // An engine is nobody's from its start, also while the launcher in a chat still waits below that chat for it to answer.
+        if serves(path, words) { return kind }
         var at = entry, steps = 0
         while !runs.isEmpty, steps < 64 {
             if runs.contains(at) || runs.contains(where: { $0.pid == at.group }) { return nil }
@@ -395,7 +423,7 @@ final class ProcessKin: Sendable {
     /// What a program is by its file and its words, when it is one that others may count on.
     static func kind(_ path: String, _ words: [String]) -> ProcessStray.Kind? {
         if let name = harness(path, words) { return .shared(name) }
-        if app(path) || engine(path, words) { return .person }
+        if app(path) || engine(path, words) || model(path, words) { return .person }
         let name = (path as NSString).lastPathComponent.lowercased()
         return holders.contains(name) || name.hasPrefix("qemu-system-") ? .person : nil
     }
@@ -408,6 +436,32 @@ final class ProcessKin: Sendable {
         let name = (path as NSString).lastPathComponent.lowercased()
         return ["ollama", "omlx", "omlx-cli"].contains(name) || ["/ollama.app/", "/omlx.app/"].contains(where: path.lowercased().contains)
             || words.dropFirst().prefix(2).contains { $0 == "omlx.cli" || ($0 as NSString).lastPathComponent == "omlx" }
+    }
+    /// Whether a program serves a model by its name, as a custom endpoint may be: a chat can have started it, and by now the
+    /// chats' own model runs in it. It can be loading one for minutes before it listens at a port.
+    private static func model(_ path: String, _ words: [String]) -> Bool {
+        (path as NSString).lastPathComponent.lowercased() == "llama-server" || words.dropFirst().prefix(2).contains { ($0 as NSString).lastPathComponent == "mlx_lm.server" }
+    }
+    /// Whether it is the app's own helper that starts an engine, `--run ollama start`: what it starts is an engine from its
+    /// first moment, whatever its file is called.
+    private static func begins(_ pid: pid_t) -> Bool {
+        guard let path = ProcessTree.executable(of: pid), (path as NSString).lastPathComponent == NetChain.helper else { return false }
+        let words = ProcessTree.arguments(of: pid).dropFirst()
+        return words.count == 3 && words.first == "--run" && words.last == "start"
+    }
+    /// The engines among a chat's processes, and what works below them. The launcher in a chat can start one, and until it
+    /// answers it is below that chat; a moment later it is nobody's. Each leads a session of its own (`EngineRun.detach`): one
+    /// that was typed into the chat's terminal ends with it, as anything else there.
+    static func engines(among entries: [ProcessEntry]) -> Set<ProcessEntry> {
+        var found = Set(entries.filter { entry in
+            getsid(entry.pid) == entry.pid && (begins(entry.parent) || serves(ProcessTree.executable(of: entry.pid) ?? "", ProcessTree.arguments(of: entry.pid)))
+        })
+        var numbers = Set(found.map(\.pid)), grew = !found.isEmpty
+        while grew {
+            grew = false
+            for entry in entries where numbers.contains(entry.parent) && numbers.insert(entry.pid).inserted { found.insert(entry); grew = true }
+        }
+        return found
     }
     /// A terminal's server, which the person may be attached to, and virtual machines, whose disk a kill can damage.
     private static let holders: Set<String> = ["tmux", "screen", "zellij", "abduco", "dtach", "colima", "lima", "limactl", "vfkit", "krunkit", "podman", "docker", "orbstack", "orb"]

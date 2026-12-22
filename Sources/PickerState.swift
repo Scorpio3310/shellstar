@@ -131,6 +131,8 @@ struct Services: Sendable {
     /// The gateway that a chat of a harness would run its tools in now, and the end of one that was left behind.
     var gateway: @Sendable (String) async -> NetworkGateway.State = { await NetworkGateway.state($0) }
     var retireGateway: @Sendable ([ProcessEntry]) async -> Bool = { await NetworkGateway.retire($0) }
+    /// The MCP servers a harness is set up with in a folder, which name its connections to them.
+    var toolServers: @Sendable (String, String) -> [NetToolServer] = { NetToolServer.read($0, folder: $1) }
     /// Whether a harness has written a conversation down, so that it can go on with it: harness, folder and id.
     var recorded: @Sendable (String, String, String) -> Bool = { ChatSurface.recorded(harness: $0, folder: $1, session: $2) }
 }
@@ -278,6 +280,12 @@ final class PickerState {
             self.loadChats()
             self.inspect()
         }
+        let servers = NetToolServers(read: services.toolServers)
+        network.labeller = { [weak self] flow in
+            guard let self, flow.cause == .unknown, let chat = self.terminals.chats.first(where: { $0.id == flow.chat }) else { return flow }
+            return servers.label(flow, tool: chat.tool, folder: chat.folder, hub: self.network)
+        }
+        network.refuses = { [weak self] host in host == "ollama.com" || self?.modelHosts.values.contains { $0.values.contains(host) } ?? false }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
         // The browser beside a chat with Block Internet opens only this Mac, too.
@@ -3053,6 +3061,8 @@ final class PickerState {
             chatContext[replacing.id] = nil
             carriedContext[replacing.id] = nil
             contextCounters[replacing.id] = nil
+            // Another conversation in the row is another chat: a site let through for the one before stays behind.
+            if mode != .resume || session == nil || session != replacing.conversationID { network.allowed[replacing.id] = nil }
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)

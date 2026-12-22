@@ -209,6 +209,13 @@ extension PickerState {
         let engine = chat.engine ?? self.engine
         return modelHost(modelNames(chat), on: engine).map { ($0, engine.name) }
     }
+    /// Where the chat's model runs when that is not on this Mac: on another computer, or in the cloud.
+    func modelElsewhere(_ chat: OpenChat) -> String? {
+        if let place = modelPlace(chat.id) { return place.host }
+        let runs = chat.engine ?? engine
+        guard runs.kind != .omlx, let place = NetEngine.of(runs), !ChatNetwork.here(place.host) else { return nil }
+        return place.host
+    }
     /// The switches asked for a running chat no longer wait for its next start.
     func unswitch(_ id: UUID?) {
         guard let id, let chat = terminals.chats.first(where: { $0.id == id }), !chat.over else { return }

@@ -1269,7 +1269,7 @@ else:
         start("--native", "new", str(one), "Qwen4", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
         assert "it holds only for chats in the Shellstar window" in wait_for("[y/N]")
         if started:
-            assert "Quiet is only for chats in the Shellstar window" in press(answer, "session ended")
+            assert "Skip Statistics and Updates is only for chats in the Shellstar window" in press(answer, "session ended")
             press("\r")
         else:
             press(answer)

@@ -48,6 +48,14 @@ extension Tests {
 
         let panel = open("panel", in: main)
         check(!PopoverEscape.takes(escape(), in: sheet) && PopoverEscape.takes(escape(), in: main) && closed.last == "panel", "A panel over the composer goes the same way, but not from a sheet over it")
+        // Add Site… in the project's Network sheet: the popover goes, and the sheet only with the next Escape.
+        let site = window()
+        PopoverEscape.look = { (true, $0 === site ? sheet : nil) }
+        let adding = open("site", in: site)
+        check(PopoverEscape.takes(escape(), in: sheet) && closed.last == "site", "A popover over a sheet closes before the sheet")
+        adding.removeFromSuperview()
+        check(!PopoverEscape.takes(escape(), in: sheet), "and the next Escape is the sheet's")
+        PopoverEscape.look = { ($0 !== settings, nil) }
         // An input method's own Escape.
         let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
         main.contentView!.addSubview(text)
@@ -57,7 +65,7 @@ extension Tests {
         text.unmarkText()
         panel.removeFromSuperview()
         check(!PopoverEscape.takes(escape(), in: main), "A panel that is gone takes no key")
-        for each in [main, first, second, sheet, settings] { each.contentView = nil; each.close() }
+        for each in [main, first, second, sheet, settings, site] { each.contentView = nil; each.close() }
     }
 
     private static func escapeSheets() throws {

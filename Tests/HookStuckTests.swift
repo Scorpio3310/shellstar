@@ -255,12 +255,12 @@ extension Tests {
         check(StuckWords.title(failing, harness: "Claude Code") == "Claude Code ran the same failing command 5 times"
               && StuckWords.detail(failing).code == "npm run test:contrast"
               && StuckWords.detail(failing).rest == " fails with the same error each time. The model may be going in circles."
-              && StuckWords.line(failing) == "Same failing command 5×"
+              && StuckWords.line(failing) == "Same error 5×"
               && StuckWords.notice(failing) == "The same failing command 5 times: npm run test:contrast",
               "A failing command: the bar, the row and the notification")
-        check(StuckWords.title(tool, harness: "Pi") == "Pi ran the same failing WebFetch step 3 times" && StuckWords.line(tool) == "Same failing step 3×"
+        check(StuckWords.title(tool, harness: "Pi") == "Pi ran the same failing WebFetch step 3 times" && StuckWords.line(tool) == "Same error 3×"
               && StuckWords.title(editing, harness: "Codex") == "Codex's edits to color.json failed 3 times"
-              && StuckWords.line(editing) == "Edits to one file failed 3×" && StuckWords.notice(editing) == "Edits to color.json failed 3 times"
+              && StuckWords.line(editing) == "Edits failed 3×" && StuckWords.notice(editing) == "Edits to color.json failed 3 times"
               && StuckWords.title(repeating, harness: "OpenCode") == "OpenCode repeated the same step 5 times" && StuckWords.line(repeating) == "Same step 5×",
               "Another tool, a file and a repeat")
         check(StuckWords.title(writing, harness: "Claude Code") == "Qwen3.8 has written one reply for 9 minutes"
@@ -326,6 +326,39 @@ extension Tests {
             """)
         check(opencode == [HookReport(state: .done), HookReport(state: .failed, text: "Prompt is too long"), HookReport(state: .done)],
               "OpenCode: a reply stopped with Escape is no failure, and one that failed is: \(opencode)")
+        // Version 2's events as recorded in the VM (2.6.6): a command that is asked about and ends with 3, a turn the person
+        // stops, one that fails, and a helper's, which is not the chat's.
+        let second = """
+            let hand, waiting = []
+            const events = { async *[Symbol.asyncIterator]() { for (;;) { while (waiting.length) yield waiting.shift(); await new Promise((done) => { hand = done }) } } }
+            await plugin.default.setup({ event: { subscribe: () => events } })
+            const send = (type, data) => { waiting.push({ type, data: { sessionID: "ses_1", ...data } }); if (hand) hand() }
+            send("session.created", {})
+            send("session.created", { sessionID: "ses_2", parentID: "ses_1" })
+            send("session.execution.started", {})
+            send("session.execution.started", { sessionID: "ses_2" })
+            send("session.tool.input.started", { id: "call_1", name: "shell" })
+            send("session.tool.called", { id: "call_1", input: { command: "echo oh no; exit 3" } })
+            send("permission.asked", { action: "shell", resources: ["echo oh no", "exit 3"], source: { type: "tool", id: "call_1" } })
+            send("permission.replied", { reply: "once" })
+            send("session.tool.success", { id: "call_1", content: [{ type: "text", text: "oh no" }], metadata: { exit: 3 } })
+            for (const again of [1, 2]) send("session.step.ended", { assistantMessageID: "msg_1", tokens: { input: 3068, output: 27, reasoning: 0, cache: { read: 5, write: 0 } } })
+            send("session.execution.succeeded", {})
+            send("session.execution.succeeded", { sessionID: "ses_2" })
+            send("session.execution.started", {})
+            send("session.step.failed", { assistantMessageID: "msg_2", error: { type: "aborted", message: "Step interrupted" } })
+            send("session.execution.interrupted", { reason: "user" })
+            send("session.execution.started", {})
+            send("session.execution.failed", { error: { type: "provider.transport", message: "Unable to connect" } })
+            await new Promise((done) => setTimeout(done, 1500))
+            """
+        for (last, wanted) in [("session.idle", [HookReport(state: .done), HookReport(state: .done), HookReport(state: .failed, text: "Unable to connect")]),
+                               ("session.status", Array(repeating: HookReport(state: .working), count: 3)), ("permission.replied", [HookReport(state: .working)]),
+                               ("permission.asked", [HookReport(state: .waiting, kind: "permission", text: "approve shell: echo oh no; exit 3")]),
+                               ("message.updated", [HookReport(context: 3100, input: 3073, output: 27)])] {
+            let reports = try ends("opencode", HookWiring.opencodePlugin, "opencode2.mjs", last: last, second)
+            check(reports == wanted, "OpenCode 2: \(last) says what the chat does: \(reports)")
+        }
         for (tool, plugin, last, file) in [("pi", HookWiring.piExtension, "agent_settled", "pi.cjs"),
                                            ("omp", HookWiring.ompExtension, "agent_end", "omp.mjs")] {
             let reports = try ends(tool, plugin, file, last: last, """
@@ -411,7 +444,7 @@ extension Tests {
               && badges.last == 1 && MenuBarItem.symbol(chat) == StuckWords.symbol,
               "The third time the chat is marked, counted on the Dock and notified, in the harness's name")
         fail(2)
-        check(notices.count == 1 && chat.stuck?.count == 5 && SidebarWords.line(chat) == "Same failing command 5×" && chat.subtitle == "Same failing command 5×",
+        check(notices.count == 1 && chat.stuck?.count == 5 && SidebarWords.line(chat) == "Same error 5×" && chat.subtitle == "Same error 5×",
               "More of the same says nothing new; the row's line follows the count")
         front = true
         chats.show(chat)
@@ -576,7 +609,7 @@ extension Tests {
         }
         writing.heard(replies: [EngineReply(seconds: 9 * 60 + 12, tokens: 41_200)], at: Date().addingTimeInterval(9 * 60 + 20))
         check(failing.attention && failing.call?.stuck == true && editing.attention && writing.attention && SidebarMood.of(failing) == .stuck
-              && SidebarWords.line(failing) == "Same failing command 5×" && SidebarWords.line(editing) == "Edits to one file failed 3×"
+              && SidebarWords.line(failing) == "Same error 5×" && SidebarWords.line(editing) == "Edits failed 3×"
               && SidebarWords.line(writing) == "One reply for 9 min" && terminals.attention == 3,
               "Three chats that may be going in circles while nobody looked: marked, with what each repeats · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))

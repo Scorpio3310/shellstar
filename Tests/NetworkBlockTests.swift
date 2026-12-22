@@ -47,6 +47,18 @@ extension Tests {
         let outside = await curl("https://\(NetworkBlock.nowhere.host)/")
         check(outside.status == 7 && outside.seconds < 5,
               "An address off this Mac is refused at once, by the sandbox, rather than left to time out")
+        // The password of a service that would run its commands outside is closed, and what lies beside it is not.
+        let state = root.appendingPathComponent(".local/state/opencode")
+        try fm.createDirectory(at: state, withIntermediateDirectories: true)
+        for name in ["service.json", "service-next.json", "model.json"] { try Data("words".utf8).write(to: state.appendingPathComponent(name)) }
+        func inside(_ words: String...) async -> Int32 {
+            await BenchProcess.run([NetworkBlock.sandbox, "-p", fenced] + words, environment: ["PATH": "/usr/bin:/bin"], directory: root.path,
+                                   patience: .seconds(30))?.ending.status ?? -1
+        }
+        let first = await inside("/bin/cat", state.appendingPathComponent("service.json").path), next = await inside("/bin/cat", state.appendingPathComponent("service-next.json").path)
+        let put = await inside("/bin/cp", "/etc/shells", state.appendingPathComponent("service.json").path), beside = await inside("/bin/cat", state.appendingPathComponent("model.json").path)
+        check(first == 1 && next == 1 && put == 1 && beside == 0,
+              "The file with the password of OpenCode's shared service can be neither read nor written there, and the others can: \(first) \(next) \(put) \(beside)")
         let lookup = await curl("https://example.invalid/")
         check(lookup.status == 6 && lookup.seconds < 5, "No name is looked up: DNS is outside too")
     }
@@ -77,6 +89,9 @@ extension Tests {
         check(helped.problem == "The sandbox did not hold: " + openHelpers.joined(separator: ", ") + ".",
               "The self-test's rows for downloads, names, proxy scripts, web pages, shortcuts and mounts each notice a sandbox that lets them through: " + helped.problem)
         // Out of time is not refused: what was not seen is not known, and neither self-test takes it for a sandbox that holds.
+        let cut = BenchSandbox.SelfTest.seen("write=1\nloopback=0\nother=0\n", timedOut: true), whole = BenchSandbox.SelfTest.seen("write=1\nloopback=0\nother=0\n", timedOut: false)
+        check(cut == ["write": true] && whole == ["write": true, "loopback": false, "other": false],
+              "A program that is ended writes what a refused one writes, so after the time is up no refusal counts")
         let rushed = await NetworkBlock.selfTest(patience: .milliseconds(1))
         check(!rushed.ok && rushed.unknown && rushed.checks.count == 15
               && rushed.problem == "This Mac took too long to find out whether the sandbox holds. Try again in a moment.",

@@ -231,10 +231,10 @@ struct ChatComposer: View {
         .zIndex(high ? 1 : 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom = $0 }
         // Also as the window opens, which has nothing else to give the keyboard to. A page comes into view while one goes
-        // through the projects with the arrow keys too, which stay in the list.
-        .defaultFocus($focused, page == nil || state.drafts.passing != chat.folder)
+        // through the projects with the arrow keys or types in the search too, and the keys stay there.
+        .defaultFocus($focused, page == nil || state.asksForKeyboard(chat.folder))
         .onAppear {
-            if page == nil || state.drafts.passing != chat.folder { focused = true }
+            if page == nil || state.asksForKeyboard(chat.folder) { focused = true }
             // A composer shown again with an @ being typed reads the files it lists.
             if mentions != nil { readFiles() }
         }

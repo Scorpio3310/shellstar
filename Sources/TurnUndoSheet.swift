@@ -268,7 +268,9 @@ struct ChatUndoTold: View {
     var body: some View {
         if !notes.isEmpty {
             VStack(alignment: .trailing, spacing: 4) {
-                ForEach(notes, id: \.self) { Label($0, systemImage: "arrow.uturn.backward") }
+                ForEach(notes, id: \.self) { note in
+                    Label { Text(note) } icon: { Image(systemName: "arrow.uturn.backward").imageScale(.small) }
+                }
             }
             .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
             .padding(.top, 6)

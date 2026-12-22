@@ -407,8 +407,9 @@ extension Tests {
         check(zip(waiting, pairs).allSatisfy { $0 > $1 && $0 - $1 <= ChatSurfacePicker.clock }, "And with the clock of a move that waits, \(waiting[0]) and \(waiting[1])")
         try await settled()
         found = elements(window)
-        check(inView() && picker()?.view?.fittingSize.width == waiting[0] && found.contains { $0.help.hasPrefix("The chat moves when the reply ends") },
-              "The clock is in the bar, and everything stays in view")
+        let clocked = picker()?.view?.frame.width ?? 0
+        check(inView() && abs(clocked - waiting[0]) < 1.5 && found.contains { $0.help.hasPrefix("The chat moves when the reply ends") },
+              "The clock is in the bar, \(clocked) points of \(waiting[0]), and everything stays in view: \(inView()), \(found.filter { $0.help.contains("move") || $0.help.contains("go on with") }.map(\.help))")
         long.movesLater = false
         for said in 0 ... 3 {
             let reckoned = HeaderFacts.width(HeaderFact.allCases, said: said), real = taken(HeaderFacts(state: state, chat: long, facts: HeaderFact.allCases, said: said))

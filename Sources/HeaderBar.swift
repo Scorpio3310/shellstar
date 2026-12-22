@@ -125,7 +125,7 @@ struct HeaderPlan: Equatable {
 struct HeaderToolbar: ToolbarContent {
     let state: PickerState
     let chat: OpenChat
-    /// From where the name starts to the last item's end, and how many times the name's item was made again (`HeaderRoom`).
+    /// From where the name starts to the last item's end, and how many times the items were made again (`HeaderRoom`).
     let room: CGFloat
     let again: Int
     /// The engine's capsule shows.
@@ -135,19 +135,21 @@ struct HeaderToolbar: ToolbarContent {
     let review: () -> Void
 
     var body: some ToolbarContent {
+        // Two branches with the same items: turning to the other makes new ones.
+        if again.isMultiple(of: 2) { items } else { items }
+    }
+
+    @ToolbarContentBuilder private var items: some ToolbarContent {
         let name = SidebarWords.title(chat), line = state.headerLine(chat)
         let facts = HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen)
         let plan = HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(name, line), facts: facts,
                                  capsule: capsule ? EngineCapsule.width(ChatHeader.Facts(state)) : 0, offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater)
-        let title = HeaderTitle(name: name, line: line, help: "\(chat.harness.name) in \(shortened(chat.folder))", width: plan.title) {
-            HeaderMenu(state: state, chat: chat, review: review)
+        ToolbarItem(placement: .navigation) {
+            HeaderTitle(name: name, line: line, help: "\(chat.harness.name) in \(shortened(chat.folder))", width: plan.title) {
+                HeaderMenu(state: state, chat: chat, review: review)
+            }
         }
-        // Two branches with the same item: turning to the other makes a new one.
-        if again.isMultiple(of: 2) {
-            ToolbarItem(placement: .navigation) { title }.sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .navigation) { title }.sharedBackgroundVisibility(.hidden)
-        }
+        .sharedBackgroundVisibility(.hidden)
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if !facts.isEmpty {
             ToolbarItem(placement: .primaryAction) { HeaderFacts(state: state, chat: chat, facts: facts, said: plan.said) }

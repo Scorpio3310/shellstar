@@ -120,7 +120,7 @@ struct PickerView: View {
     private func headerRoom(_ chat: OpenChat) -> some View {
         // The name and what stands beside it change what there is to lay out.
         HeaderRoom(found: $found,
-                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(engineCapsule) \(state.columns == .detailOnly)")
+                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly)")
     }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.

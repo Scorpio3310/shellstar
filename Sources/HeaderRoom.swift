@@ -28,8 +28,9 @@ struct ToolbarMarker: NSViewRepresentable {
 
 /// Watches what the bar can't know by itself. Where the chat's name starts while the sidebar is hidden: after the window's
 /// buttons and the sidebar's own items. And whether macOS has put an item into the toolbar's menu, as it does when the bar
-/// is too narrow for a moment, before the name has given way. The others come back as soon as the name is narrower. The
-/// name itself does not: SwiftUI leaves an item as it was while it is in the menu, as wide as it was, so it is made again.
+/// is too narrow for a moment, before the name has given way. An item that keeps its width comes back as soon as the name is
+/// narrower. The name itself and the facts do not: SwiftUI leaves an item as it was while it is in the menu, as wide as it
+/// was with more room. So the items are made again.
 /// The probe sits in the window's content, which is always on screen, as a toolbar's item is not.
 struct HeaderRoom: NSViewRepresentable {
     struct Found: Equatable {
@@ -37,7 +38,7 @@ struct HeaderRoom: NSViewRepresentable {
         var start = HeaderRoom.usual
         /// What the name is given less, because an item stayed in the menu all the same.
         var less: CGFloat = 0
-        /// Goes up when the name's item has to be made again.
+        /// Goes up when the items have to be made again.
         var again = 0
     }
     @Binding var found: Found
@@ -138,12 +139,9 @@ struct HeaderRoom: NSViewRepresentable {
             // Rounded, as a start that wavers by a part of a point would lay the bar out again and again.
             if title.window === window { found.start = title.convert(title.bounds, to: nil).minX.rounded(.up) }
             crowded = hidden.isEmpty ? 0 : crowded + 1
-            if title.window !== window {
-                // By now it has been told its width for this window.
-                if crowded >= 2 { (found.again, crowded) = (found.again + 1, 0) }
-            } else if crowded >= 4 {
-                (found.less, crowded) = (min(found.less + 40, 240), 0)
-            }
+            // By the second look every item has been told its width for this window. New ones that don't fit either need more room.
+            if crowded == 2 { found.again += 1 }
+            if crowded >= 6 { (found.less, crowded) = (min(found.less + 40, 240), 0) }
             report(found)
             if !hidden.isEmpty { later() }
         }

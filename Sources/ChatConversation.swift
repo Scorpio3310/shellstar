@@ -1013,7 +1013,7 @@ extension ChatSessionController {
     /// the conversation back to before that one (see `edit`).
     func submit() async throws {
         guard ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .send else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
+        var text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
         attachments = []
         sends += 1
@@ -1031,9 +1031,11 @@ extension ChatSessionController {
             }
             // Taken out, changed or sent with Send Now meanwhile. The messages sent while it started go in the order
             // sent: the first now, the rest as a turn's queue goes, once the turn the first began has ended. Each one
-            // waited on its own, and the one that woke first was not always the first sent (QA round 4, N1).
-            guard queued.first?.id == waiting.id, !opening else { return }
-            queued.removeFirst()
+            // waited on its own, and the one that woke first was not always the first sent (QA round 4, N1). One that a
+            // quit had left in the queue goes before them: it kept this one from ever going.
+            guard queued.contains(where: { $0.id == waiting.id }), !opening else { return }
+            let first = queued.removeFirst()
+            (text, files) = (first.text, first.attachments)
             opening = true
         }
         do {
@@ -1054,7 +1056,8 @@ extension ChatSessionController {
     func enter() async throws {
         if let waiting = answering, attachments.isEmpty, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             try await refuse(waiting.id, waiting.approval)
-        } else if ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
+        } else if held != nil || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
+            // Behind what waits for the engine too: it would overtake it.
             queue()
         } else {
             try await submit()
@@ -1072,7 +1075,9 @@ extension ChatSessionController {
     /// What Return does with what the composer holds now. Nothing while the folder waits for the person's trust: nothing
     /// goes before the answer.
     var sending: ChatComposerSend? {
-        folderTrust != nil ? nil : ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval)
+        guard folderTrust == nil else { return nil }
+        let does = ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval)
+        return does == .send && held != nil ? .queue : does
     }
 
     /// What the composer's field says while it is empty: what is written there answers a card that waits, or waits
@@ -1118,29 +1123,24 @@ extension ChatSessionController {
 
     /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
     /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
+    /// They wait there while another chat goes first (see ChatTurns.swift).
     func turnOver(_ stop: ChatTurn.Stop) {
         opening = false
+        line?.leave()
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
         guard !queued.isEmpty else { return }
-        var waiting = queued
         if stop == .cancelled {
             // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
-            waiting = queued.filter(\.instead)
+            let instead = queued.filter(\.instead)
             queued.removeAll(where: \.instead)
             unqueue()
-            guard !waiting.isEmpty else { return }
+            guard !instead.isEmpty else { return }
+            queued = instead
         }
-        queued = []
-        let text = waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        Task {
-            do { try await send(text, attachments: waiting.flatMap(\.attachments)) } catch {
-                queued = waiting + queued
-                unqueue()
-                // Why they did not go, where the composer has them back: another program has the conversation open.
-                if case ChatEngineError.refused(let why) = error { note(why) }
-            }
-        }
+        // The answer to a card goes on at once, as the turn would have.
+        if queued.contains(where: \.instead) { line?.pass() } else if line?.enter(self) == false { return }
+        goOn()
     }
     /// Gives every queued message back to the composer, before what it holds now.
     func unqueue() {
@@ -1188,7 +1188,12 @@ extension ChatSessionController {
         }
         guard !words.isEmpty else { return }
         feedback[id] = words
-        if transcript.openTurn == nil { try await send(words) } else { queued.append(ChatQueuedMessage(text: words, instead: true)) }
+        if transcript.openTurn == nil {
+            line?.pass()
+            try await send(words)
+        } else {
+            queued.append(ChatQueuedMessage(text: words, instead: true))
+        }
     }
 
     /// The subagent that asks for an approval or a question, by what it was set to do: "Explore agent: Find the cart's

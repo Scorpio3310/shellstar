@@ -56,13 +56,16 @@ extension OpenChat {
         moving = true
         defer { moving = false }
         await controller.end()
+        // What was not sent, or waited to be, is back in the composer by now, and is there again when the chat comes back.
+        let unsent = KeptComposer(controller)
         leftChatView = ChatLeft(session: id, permission: controller.permission, marks: controller.marks,
-                                reverted: controller.reverted, untold: controller.untold,
+                                reverted: controller.reverted, untold: controller.untold, composer: unsent,
                                 turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
                                 figures: controller.meter.figures)
         let written = await recorded(id)
         chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
-        return .switched(note: written ? ChatSurface.prefill(harness) : nil)
+        let notes = [written ? ChatSurface.prefill(harness) : nil, unsent?.draft.empty == false ? ChatSurface.unsent : nil].compactMap { $0 }
+        return .switched(note: notes.isEmpty ? nil : notes.joined(separator: " "))
     }
 
     /// Begins a new chat's conversation in the Chat view, with no terminal first. Claude Code's is given its id as it
@@ -120,6 +123,7 @@ extension OpenChat {
             return self.chatMode.writing?(self, session)
         }
         controller.gate = chatMode.trust
+        controller.line = chatMode.turns.map { ChatLinePlace(turns: $0, chat: self.id) }
         controller.lost = { [weak self] loss in
             guard let self else { return }
             self.chatMode.lost?(self, loss)
@@ -127,6 +131,7 @@ extension OpenChat {
         if let left {
             controller.reverted = left.reverted
             controller.untold = left.untold
+            left.composer?.restore(into: controller)
             controller.keep(left)
         }
         return controller

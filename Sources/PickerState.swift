@@ -262,6 +262,15 @@ final class PickerState {
         network.blocks = { [browsers] in browsers.offline = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         terminals.chatMode = countingContext(chatModeHost())
+        // The chats on one engine take turns (see ChatTurns.swift): on whichever engine a chat runs, but not with a model
+        // that the engine only passes on to another computer.
+        terminals.engine = { [weak self] chat in
+            guard let self, chat.mode != .update else { return nil }
+            let engine = chat.engine ?? self.engine
+            return self.modelHost(self.modelNames(chat), on: engine) == nil ? engine : nil
+        }
+        terminals.turns.on = { [weak self] in self?.takesTurns($0.kind) ?? true }
+        terminals.turns.ask = { [activity = services.activity] in await ChatTurns.Said(active: activity($0), places: $0.places()) }
     }
     var projects: [Project] = [] {
         // A first start asks GitHub nothing before the welcome screen, which shows that choice, has been left.
@@ -326,6 +335,11 @@ final class PickerState {
     private(set) var notifications = true
     /// Settings › Chats › Notice Stuck Chats.
     private(set) var noticesStuck = true
+    /// The engines whose chats don't take turns: Settings › Engine › Chats Take Turns, switched off.
+    private(set) var turnless: Set<EngineKind> = []
+    func takesTurns(_ engine: EngineKind) -> Bool { !turnless.contains(engine) }
+    /// Whether the switch is there for the engine that new projects run on: chats on another computer never wait.
+    var offersTurns: Bool { defaultEngine != .endpoint || endpoint?.loopback != false }
     /// What macOS lets the app do with notifications, as the app last read it. Unknown where there are none to
     /// give, as in the checks.
     enum NotificationLeave: Equatable { case unknown, notAsked, allowed, denied }
@@ -836,6 +850,7 @@ final class PickerState {
         newChats = store.newChats
         notifications = store.notifications
         terminals.setNotifies(notifications)
+        turnless = store.turnless
         noticesStuck = store.noticesStuck
         noticeStuck(noticesStuck)
         if fontSaves == 0 {
@@ -1338,6 +1353,18 @@ final class PickerState {
             }
         }
     }
+    /// Settings › Engine › Chats Take Turns, for one engine. Off, what waits goes at once.
+    func setTakesTurns(_ engine: EngineKind, _ on: Bool) {
+        let previous = turnless
+        if on { turnless.remove(engine) } else { turnless.insert(engine) }
+        guard turnless != previous else { return }
+        terminals.turns.look()
+        let next = turnless
+        enqueue { [self] in
+            do { try await save { try $0.setTurnless(next) }; turnless = next; settingsNotice = "" }
+            catch { turnless = previous; settingsNotice = explain(error, "Could not save your preference.") }
+        }
+    }
     private func noticeStuck(_ on: Bool) {
         terminals.setNoticesStuck(on)
         HookWiring.setSteps(on)
@@ -1390,6 +1417,7 @@ final class PickerState {
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()
         setDefaultEngine(.standard)
+        for engine in EngineKind.allCases { setTakesTurns(engine, true) }
         // As at the first start: a Mac with Ollama alone is back on Ollama.
         Task { await settled(); await goByWhatIsThere() }
         setUpdateChecks(true)
@@ -1915,7 +1943,7 @@ final class PickerState {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
-                     composer: $0.surface == .chat && $0.session != nil ? KeptComposer($0.conversation) : nil,
+                     composer: $0.session == nil ? nil : $0.surface == .chat ? KeptComposer($0.conversation) : Self.left($0),
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
                      turns: $0.surface == .chat && $0.session != nil ? Self.lasting($0) : nil).mended
@@ -1929,6 +1957,8 @@ final class PickerState {
         } ?? []
         return kept.isEmpty ? nil : kept
     }
+    /// What the composer of a chat now in its terminal held when it left the Chat view, of the same conversation.
+    static func left(_ chat: OpenChat) -> KeptComposer? { chat.leftChatView.flatMap { $0.session == chat.session ? $0.composer : nil } }
     /// A chat begun in the Chat view in this run that has had no message and holds none: there is no conversation to
     /// go on with, and it would come back as an empty chat from last time. A chat in its terminal is kept all the same:
     /// whether its program had a message is not known.

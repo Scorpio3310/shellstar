@@ -275,7 +275,9 @@ extension Tests {
         let before = notices().count
         chat.chatMode.resume = { _, id, _ in log.lines.append("resume \(id ?? "new"), \(conversation.running ? "still running" : "after it ended")") }
         let back = await chat.switchToTerminal(), asked = await engine.asked
-        check(back == .switched(note: note) && asked.last == "stop" && chat.surface == .terminal && chat.conversation == nil
+        // What was being written does not go along, and is there again when the chat comes back: it was lost.
+        check(back == .switched(note: note! + " " + ChatSurface.unsent) && chat.leftChatView?.composer?.draft.text == "@a.swift"
+              && asked.last == "stop" && chat.surface == .terminal && chat.conversation == nil
               && chat.over && chat.stop == nil && SidebarMood.of(chat) == .ended && notices().count == before,
               "Moving back ends the Chat view's program, quietly")
         check(log.lines.dropFirst(3) == ["resume \(id), after it ended"],

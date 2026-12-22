@@ -54,6 +54,8 @@ struct ChatDock: View {
     let conversation: ChatSessionController
     /// Nothing stands in the conversation yet.
     let empty: Bool
+    /// A first message that waits has answered the question a new chat asks.
+    private var opens: Bool { empty && conversation.queued.isEmpty && ChatOpening.shows(conversation) }
     /// How full the context was when the person put its strip away.
     @State private var putAway: Double?
 
@@ -64,7 +66,7 @@ struct ChatDock: View {
         let notice = Self.notice(state, chat, conversation, putAway: putAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
-            if empty, ChatOpening.shows(conversation) {
+            if opens {
                 ChatOpening(state: state, chat: chat, conversation: conversation).padding(.bottom, 6)
             }
             if todos != nil || !changed.isEmpty || notice != nil {

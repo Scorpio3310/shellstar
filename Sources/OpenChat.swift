@@ -42,6 +42,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The context window of the model the chat runs on, where the engine says: as it was when the chat started, and
     /// as the line under the chat last found it. The hooks' counts are held against it.
     @ObservationIgnored var limit: Int?
+    /// When its program last said something of itself, through the terminal or its hooks (see `ChatTurns`).
+    @ObservationIgnored private(set) var spoke = Date.distantPast
     /// The Mac is not to fall asleep while this chat runs. `OpenChats.keepAwake` sets it, and it stays
     /// with the chat when the chat ends, for the next run in the same row.
     var keepsAwake = false
@@ -168,9 +170,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // What it was called, and the mode it was in in the Chat view, which only some harnesses' records say.
         if let title = item.title { chat.name(topic: title) }
         // And what its column showed that the harness's records may not keep (`KeptTurn`).
-        if let session = item.session, item.mode != nil || !(item.turns ?? []).isEmpty {
+        if let session = item.session, item.mode != nil || !(item.turns ?? []).isEmpty || item.composer != nil {
             chat.leftChatView = ChatLeft(session: session, permission: item.mode.map(ChatPermission.init(rawValue:)),
-                                         marks: KeptTurn.turns(item.turns ?? []))
+                                         marks: KeptTurn.turns(item.turns ?? []), composer: item.surface == .chat ? nil : item.composer)
         }
         // The terminal would be blank otherwise, and a blank terminal looks like a fault.
         chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
@@ -237,6 +239,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
         // Seen, but not over: the bar over its terminal still says why, and so does its row.
         if running, let trouble { return trouble.line }
+        if let held = conversation?.held { return held.line }
         if let stuck { return StuckWords.line(stuck) }
         if crowded && running && activity != .working { return OpenChat.crowdedLine }
         if !title.isEmpty && !OpenChat.namesOnly(name, title) { return title }
@@ -283,7 +286,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var status: String {
         stopped ? "Stopped" : attention ? "Needs attention" : dormant ? "Not running" : over ? "Ended"
             : conversation?.folderTrust != nil ? "Waiting for you" : phase == .starting ? "Starting"
-            : asks ? "Waiting" : stuck != nil ? "May be stuck" : activity == .working ? "Working" : "Running"
+            : asks ? "Waiting" : conversation?.held?.line ?? (stuck != nil ? "May be stuck" : activity == .working ? "Working" : "Running")
     }
     /// Its program says that it waits for the person.
     private var asks: Bool { if case .waiting = activity { true } else { false } }
@@ -801,6 +804,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         guard source === view, running else { return }
         speaks = true
+        spoke = Date()
         let reports = records.map {
             ChatActivity.Report(id: $0.id, state: $0.state.rawValue, kind: $0.kind?.rawValue, message: $0.message ?? $0.title)
         }
@@ -828,6 +832,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     func hookReported(_ report: HookReport, started: UInt64? = nil) {
         guard running else { return }
+        spoke = Date()
         if let step = report.step {
             watch.record(step, at: Date())
             refreshStuck()
@@ -917,8 +922,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
 
 /// What a conversation had in the Chat view as it moved to its terminal, for when it comes back: the mode it was in; the
 /// changes the person took back in its Review sheet, with the files the harness is still to be told of, which stay taken
-/// back; and the turns as the column showed them, with when each part came, which go in where the records or the
-/// harness say less of them (`ChatSessionController.carried`). A chat from the last time the app ran has its mode, and
+/// back; what its composer held, and what waited to be sent; and the turns as the column showed them, with when each part
+/// came, which go in where the records or the harness say less of them (`ChatSessionController.carried`). A chat from the last time the app ran has its mode, and
 /// of its turns only what a quit keeps (`marks`, see `KeptTurn`).
 struct ChatLeft {
     var session: String
@@ -926,6 +931,7 @@ struct ChatLeft {
     var marks: [ChatTurn] = []
     var reverted: Set<String> = []
     var untold: [String] = []
+    var composer: KeptComposer?
     var turns: [ChatTurn] = []
     var seen: [String: Date] = [:]
     var took: [String: TimeInterval] = [:]

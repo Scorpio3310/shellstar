@@ -1716,6 +1716,9 @@ extension Tests {
         coordinator.versions = { $0 == "pi" ? "1.10.0" : "1.19.6" }
         coordinator.outside = ("127.0.0.1", outside.port)
         coordinator.idleStep = .milliseconds(50)
+        // A chat sent all the same works on the engine for a while, and its model is idle as it runs a tool.
+        let works = Shared(4)
+        coordinator.chatWorks = { works.set(works.get() - 1); return works.get() > 0 }
         let plan = BenchPlan(suite: suite, harnesses: [BenchHarness.named("pi")!, BenchHarness.named("opencode")!], model: "m",
                              window: 32768, repeats: 2, others: ["other"], unloadOthers: true)
         let order = plan.cells(run: "x").map { "\($0.task.id) \($0.repeat) \($0.harness.id)" }
@@ -1745,6 +1748,8 @@ extension Tests {
               && paused.setup.missing == ["the model's memory"] && asked.withLock { $0 } == ["unload other", "load m"],
               "A benchmark checks the Mac, unloads the other models, loads its own, warms each harness up, and pauses after a run"
               + (paused.state == .paused ? "" : ": \(paused.problem ?? "")"))
+
+        check(works.get() <= 0, "Its runs wait while a chat works on its engine, also when that answers nobody at the moment")
 
         let again = BenchPlan.resuming(paused, suites: [suite])
         check(again?.harnesses.map(\.id) == ["pi", "opencode"] && again?.repeats == 2 && again?.unloadOthers == false

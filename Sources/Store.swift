@@ -306,7 +306,7 @@ struct Store {
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
-          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats",
+          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", Store.turns,
           Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
@@ -380,6 +380,14 @@ struct Store {
     }
     func setNoticesStuck(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "stuck-chats") }
+    }
+    /// The engines whose chats don't take turns, a name a line: Chats Take Turns, switched off for them.
+    static let turns = "turns-off"
+    var turnless: Set<EngineKind> {
+        Set(((try? read(Store.turns)) ?? "").split(whereSeparator: \.isWhitespace).compactMap { EngineKind(rawValue: String($0)) })
+    }
+    func setTurnless(_ engines: Set<EngineKind>) throws {
+        try locked { try write(EngineKind.allCases.filter(engines.contains).map { $0.rawValue + "\n" }.joined(), Store.turns) }
     }
     /// The size of the text in the built-in terminal, in points.
     var fontSize: Int {

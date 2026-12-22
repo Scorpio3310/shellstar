@@ -386,6 +386,7 @@ final class OpenChats {
         guard chat.conversation == nil, !chat.cancelHeld(), let leader = chat.process else { return }
         halting.insert(chat.id)
         defer { halting.remove(chat.id) }
+        chat.halted = true
         // Asked before the tree goes, and once more after it, for what lost its parent only with it.
         async let before: Void = Self.sweep(chat.id)
         await ProcessTree.end(ProcessTree.targets(for: leader))

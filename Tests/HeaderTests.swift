@@ -261,6 +261,7 @@ extension Tests {
         let run = FenceRun(project: folder, harness: "pi")
         _ = run.ask()
         chat.fence = ChatFence(run, pause: .milliseconds(20), leader: { 1 }, keeps: { _, _ in held.get() })
+        state.network.unkept[chat.id] = []
         try await settled()
         check(!state.headerLine(chat).kept, "Nor does a run that is asked to be kept and is not proved")
         held.set(true)
@@ -664,6 +665,7 @@ extension Tests {
             if facts { state.network.blocked.insert(shown.id) } else { state.network.blocked.remove(shown.id) }
             shown.fence = facts ? ChatFence(run, leader: { 1 }, keeps: { _, _ in true }) : nil
             shown.fence?.proves()
+            state.network.unkept[shown.id] = []
             // git answers away from the main thread.
             let end = Date(timeIntervalSinceNow: 5)
             Task { await state.places.look(folder, state.services) }

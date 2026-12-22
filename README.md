@@ -31,7 +31,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with a quiet line for each step, the new colours in a code block, the two files it changed with Undo and Review, and the composer with the model; the sidebar with four projects, one chat at work, one finished and one that asks, with the bell over them; and the status bar with the engine, the model, the context and the Mac's load" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: a Claude Code chat in the Chat view that made the dark primary button readable, with its five steps folded into one line, the new colours in a code block, the two files it changed with Undo, Review and Commit…, and the composer with the model and Ask First; the sidebar with four projects, one chat at work, two finished and one that asks Run npm test -- auth?, with the bell over them; and the status bar with the engine, the model, the context and the Mac's load" width="840">
 </picture></p>
 
 ## Why Shellstar
@@ -43,7 +43,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the model, Qwen3.8-27B-oQ4e-mtp, and its 256K, and the status bar: oMLX, Context 19K of 256K, Writes 61 tok/s, the CPU and the memory" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the two files it changed, the composer with the model, Qwen3.8-27B-oQ4e-mtp, and Ask First, and the status bar: oMLX, Context 19K of 256K, Writes 54 tok/s, Model 17 of 48 GB, the CPU and the memory" width="400">
 </picture><br><b>Runs on your Mac</b><br>Claude Code, Codex and nine more harnesses work on a model of your own, through oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
@@ -55,7 +55,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-chat-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-chat-light.png">
-  <img src="docs/images/why-chat-light.png" alt="A Qwen Code chat in the Chat view, with Chat and Terminal in the toolbar: the edit it was allowed to make, the tests it ran and its reply" width="400">
+  <img src="docs/images/why-chat-light.png" alt="A Qwen Code chat in the Chat view, with Chat and Terminal in the toolbar: a line for each file it read and each edit it was allowed to make, the checkout tests it ran, 9 passed, and its reply with a code block" width="400">
 </picture><br><b>One Chat view for every harness</b><br>Every harness but OpenClaw reads as a conversation: steps fold into rows, approvals and plans are cards, and @ adds a file. ⌘J shows the same chat in its terminal.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">

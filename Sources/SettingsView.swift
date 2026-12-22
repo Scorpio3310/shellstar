@@ -620,7 +620,7 @@ struct ResetControl: View {
 
     static let question = "Reset Settings to Their Defaults?"
     static let message = "The choices in \(SettingsCatalog.resetPanes) go back to how they were at first, and so does Update Channel. "
-        + "Among them, Block Internet and Quiet are off again for new chats, and so is Search Inside Chats, whose index is deleted. "
+        + "Among them, Block Internet and Skip Statistics and Updates are off again for new chats, and so is Search Inside Chats, whose index is deleted. "
         + "Your projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, the website data of each project, allowed sites and open chats stay as they are."
 
     var body: some View {

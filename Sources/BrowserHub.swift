@@ -814,7 +814,7 @@ struct BrowserDoing: Sendable, Equatable {
             // so that the next call can use it without a snapshot first.
             var sight: String?
             if let lost = error as? BrowserError, Self.showing(lost), let record, isOpen(record) {
-                sight = await self.sight(record)
+                sight = await self.sight(record, say)
             }
             var (failure, text) = explain(error, request, say, sight: sight)
             // A program's own `open` that did not happen is not the agent's step: the helper hands it on.
@@ -1073,7 +1073,7 @@ struct BrowserDoing: Sendable, Equatable {
         } catch {
             if let refusal = refused(tab, since: mark) { throw blocked(refusal, asked: url, say) }
             let late = (error as? BrowserError).map { if case .timeout = $0 { true } else { false } } ?? false
-            throw Self.opening(error, url, seconds: limit, say, sight: late && page.url != nil ? await sight(tab) : nil)
+            throw Self.opening(error, url, seconds: limit, say, sight: late && page.url != nil ? await sight(tab, say) : nil)
         }
         // Once a page has come, a site it went on to that was refused is the page's doing, and `finish` says so.
         if page.generation == mark.generation, let refusal = refused(tab, since: mark) { throw blocked(refusal, asked: url, say) }
@@ -1115,6 +1115,7 @@ struct BrowserDoing: Sendable, Equatable {
         if scope == nil { tab.view = View(snapshot, generation: page.generation, said: tab.view?.said ?? []) }
         if arguments.all != true { (snapshot.context, snapshot.anchors) = ([], []) }
         var text = BrowserPolicy.untrusted(snapshot.render(), source: Self.display(page.url))
+        if !snapshot.folds.isEmpty { text += "\n" + Left.rows(snapshot.folds.reduce(0) { $0 + $1.rows }).words(say) }
         if snapshot.elements.isEmpty {
             text += "\nNo controls were found\(scope == nil ? "" : " in \(scope!)"). Read the page with \(say.tool(.text)), or wait for it to load with \(say.tool(.wait))."
         }
@@ -1130,7 +1131,7 @@ struct BrowserDoing: Sendable, Equatable {
         let found = try await page.find(role: role, name: name, text: text, limit: limit)
         let what = Self.sought(role: role, name: name, text: text)
         guard !found.isEmpty else {
-            if let sight = await sight(tab) {
+            if let sight = await sight(tab, say) {
                 throw Stop(.noElement, "Nothing on the page matches \(what). If it comes later, wait for it with \(say.tool(.wait)). The page as it is now:\n" + sight)
             }
             throw Stop(.noElement, "Nothing on the page matches \(what). Take a snapshot to see what is there, or wait for it with \(say.tool(.wait)).")
@@ -1147,9 +1148,16 @@ struct BrowserDoing: Sendable, Equatable {
         if let ref = try await place(arguments.ref, tab, say) {
             let target = try await aim(ref, tab)
             try await obstacle(target, ref, tab, say, acting: "clicked")
+            // Its list is the system's menu, which no reply shows: a click said that nothing changed, and the form went on
+            // with the option it had.
+            if target.tag.lowercased() == "select" {
+                throw Stop(.failed, "\(ref) is a select, so it was not clicked. Choose in it with \(say.tool(.fill)): give the option you want as text.")
+            }
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
             let name = target.name.isEmpty ? recalled(tab, ref)?.name ?? "" : target.name
             let role = target.role.isEmpty ? recalled(tab, ref)?.role ?? "" : target.role
+            // Of several with its name, which one it was: read now, as the click may take it away.
+            let beside = Self.word(recalled(tab, ref)?.near)
             if !name.isEmpty { refine("Clicking " + Self.curly(name, 40), tab) }
             page.mark(target)
             let awaiting = await expectable(arguments.waitFor, page)
@@ -1160,7 +1168,8 @@ struct BrowserDoing: Sendable, Equatable {
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
             let named = !name.isEmpty && !role.isEmpty
             let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).", effect: true,
-                                    facts: named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [],
+                                    facts: (named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [])
+                                        + (beside.map { ["It stands beside: " + Self.quoted($0, 80)] } ?? []),
                                     awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, follow: true, say: say)
             return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
@@ -1207,7 +1216,7 @@ struct BrowserDoing: Sendable, Equatable {
         if !match.some.isEmpty {
             throw Stop(.noElement, start + " These come near:\n" + BrowserPolicy.untrusted(list, source: Self.display(tab.page.url)))
         }
-        guard let sight = await sight(tab) else { throw Stop(.noElement, start + " Take a snapshot to see what is there.") }
+        guard let sight = await sight(tab, say) else { throw Stop(.noElement, start + " Take a snapshot to see what is there.") }
         throw Stop(.noElement, start + " The page as it is now:\n" + sight)
     }
     /// Where an element is, scrolled into view, right before something is done to it. One in a row of a long table that no
@@ -1249,7 +1258,15 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let mark = mark(tab)
         let put = try await put(text, into: ref, tab, say)
-        let reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen, facts: put.facts, say: say)
+        var reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen, facts: put.facts, say: say)
+        // The first of a form's fields filled alone: the rest can go in one call. Said once a page.
+        let empty = tab.known.map { list in
+            list.elements.values.filter { ["textbox", "searchbox", "spinbutton"].contains($0.role) && ($0.value ?? "").isEmpty && $0.ref != ref && !$0.states.contains("disabled") }.count
+        } ?? 0
+        if empty >= 2, tab.told != tab.page.generation {
+            tab.told = tab.page.generation
+            reply += "\n\(empty) more fields are empty. \(say.tool(.fill)) fills them in one call with fields: {\"name of a field\": \"its text\", …}."
+        }
         return Outcome(reply, step: put.step)
     }
     /// A whole form: each field as `fill` alone does it, seen by the person one by one, in the order they stand on the page.
@@ -1608,6 +1625,7 @@ struct BrowserDoing: Sendable, Equatable {
             .compactMap { $0 }.joined(separator: " and ")
         let mark = mark(tab)
         let clock = ContinuousClock(), begun = clock.now, deadline = begun + .seconds(limit)
+        var rest = text == nil ? nil : tab.view.map { Rest($0) }
         while true {
             try Task.checkCancellation()
             guard isOpen(tab) else { throw Stop(.failed, "The chat's browser closed while waiting.") }
@@ -1628,9 +1646,15 @@ struct BrowserDoing: Sendable, Equatable {
             }
             if met { break }
             let now = clock.now
+            // The text was guessed, and the page has done what it was at and says something else.
+            if now < deadline, await rested(tab, &rest) {
+                let done = "The page does not show \(what), but it has finished what it was doing and nothing more changes, so it was not waited for any longer."
+                let reply = await finish(tab, mark, settle: nil, done: done, say: say)
+                throw Stop(.timeout, reply + "\nIf it should still come, wait for it again.")
+            }
             guard now < deadline else {
                 let waited = "Waited \(Self.span(.seconds(limit))), and the page does not show \(what) yet."
-                if let sight = await sight(tab) {
+                if let sight = await sight(tab, say) {
                     throw Stop(.timeout, waited + " Wait longer with a timeout of up to 60 seconds, or go on from the page as it is now:\n" + sight)
                 }
                 throw Stop(.timeout, waited + " Take a snapshot to see what it shows, or wait longer with a timeout of up to 60 seconds.")
@@ -1838,9 +1862,11 @@ struct BrowserDoing: Sendable, Equatable {
             after.append("The page showed the text \(Self.quoted(awaiting, 60)) before this too, so wait_for did not wait. "
                          + "Wait for text the action brings, such as a message, with \(say.tool(.wait)).")
         } else if let awaiting {
-            let waited = await expect(awaiting, page)
+            let waited = await expect(awaiting, tab)
             came = waited.came
-            after.append(waited.came
+            after.append(waited.rested
+                         ? "The page does not show the text \(Self.quoted(awaiting, 60)), but it has finished what it was doing and nothing more changes. If it should still come, wait for it with \(say.tool(.wait))."
+                         : waited.came
                          ? "The page shows the text \(Self.quoted(awaiting, 60)) (after \(Self.number((waited.took * 10).rounded() / 10)) s)."
                          : "Waited \(Self.span(expecting)), and the page does not show the text \(Self.quoted(awaiting, 60)) yet. Wait longer with \(say.tool(.wait)), or go on from what the page shows.")
         }
@@ -1855,7 +1881,10 @@ struct BrowserDoing: Sendable, Equatable {
         if let url = page.url, seen?.whole != true, url != mark.url || page.title != mark.title {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
-        if let seen { facts += seen.lines }
+        if let seen {
+            facts += seen.lines
+            after += seen.left.map { $0.words(say) }
+        }
         let fixed = tab.tab.layout.size != nil
         if measure || fixed && seen?.whole == true, let width = try? await page.wide() {
             facts += width.parts.map { "Too wide: \($0.what)" + ($0.name.isEmpty ? "" : " " + Self.quoted($0.name, 40)) + ", \($0.width) px" }
@@ -1931,19 +1960,30 @@ struct BrowserDoing: Sendable, Equatable {
         guard let text = Self.word(given) else { return (nil, false) }
         return (text, (try? await page.contains(text)) == true)
     }
+    /// Whether a page that was at work has done it, as `Rest` tells. It looks now and then, and leaves the agent's view of
+    /// the page as it was: the agent has not heard of what is new.
+    private func rested(_ tab: Record, _ rest: inout Rest?) async -> Bool {
+        guard rest?.due(.now) == true, !tab.page.loading else { return false }
+        let view = tab.view, idle = tab.page.idle
+        defer { tab.view = view }
+        guard await survey(tab, whole: false) != nil, let now = tab.view else { return false }
+        return rest?.done(now, idle: idle, at: .now) == true
+    }
     /// Waits for text after an action, as `wait` does, up to `awaiting`.
-    private func expect(_ text: String, _ page: any Page) async -> (came: Bool, took: Double) {
-        let clock = ContinuousClock(), begun = clock.now, deadline = begun + expecting
+    private func expect(_ text: String, _ tab: Record) async -> (came: Bool, took: Double, rested: Bool) {
+        let page = tab.page, clock = ContinuousClock(), begun = clock.now, deadline = begun + expecting
+        var rest = tab.view.map { Rest($0) }
         while !Task.isCancelled {
             let turn = max(.zero, min(Self.waitTurn, deadline - clock.now))
             do {
-                if try await page.comes(text: text, ref: nil, within: turn) { return (true, (clock.now - begun) / .seconds(1)) }
+                if try await page.comes(text: text, ref: nil, within: turn) { return (true, (clock.now - begun) / .seconds(1), false) }
             } catch {
                 try? await Task.sleep(for: min(.milliseconds(50), turn))
             }
             guard clock.now < deadline else { break }
+            if await rested(tab, &rest) { return (false, (clock.now - begun) / .seconds(1), true) }
         }
-        return (false, (clock.now - begun) / .seconds(1))
+        return (false, (clock.now - begun) / .seconds(1), false)
     }
 
     /// The most characters the whole page takes in a reply, about 1,500 tokens: past it, the headings and text
@@ -1995,14 +2035,15 @@ struct BrowserDoing: Sendable, Equatable {
                 if quiet { lines = ["Nothing changed on the page."] }
             }
         }
-        if drawn { lines = Self.drawn(snapshot) }
+        var left: [Left] = []
+        if drawn { (lines, left) = Self.drawn(snapshot) }
         lines += unseen.prefix(3).map { "Message: " + Self.clip($0, 200) }
         // Buttons that were there and went disabled since the last view: a form sent with Enter that is saving.
         let stopped = snapshot.elements.filter { element in
             guard let old, old.lines[element.ref] != nil, !old.disabled.contains(element.ref) else { return false }
             return element.role == "button" && element.states.contains("disabled")
         }.map(\.ref)
-        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, quiet: quiet)
+        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, left: left, quiet: quiet)
     }
     /// The lines of text that are new, and those that went, between two looks at a page. What a live region says comes
     /// as a message, not twice. `aged`: places in `now` of lines that were there before, past what was read then. `left`:
@@ -2023,11 +2064,11 @@ struct BrowserDoing: Sendable, Equatable {
     }
     /// The whole page within `sightBudget`: as `snapshot --all` lists it, else with its headings alone, else the
     /// controls, cut, with the headings in one line. What is left out is said, with the way to it.
-    nonisolated static func drawn(_ snapshot: PageSnapshot, budget: Int = sightBudget) -> [String] {
+    nonisolated static func drawn(_ snapshot: PageSnapshot, budget: Int = sightBudget) -> (lines: [String], left: [Left]) {
         func size(_ lines: [String]) -> Int { lines.reduce(0) { $0 + $1.count + 1 } }
-        let left = "… text left out: browser_text reads it, with find the part you need"
-        let full = snapshot.render().components(separatedBy: "\n") + (snapshot.left ? [left] : [])
-        if size(full) <= budget { return full }
+        let rows: [Left] = snapshot.folds.isEmpty ? [] : [.rows(snapshot.folds.reduce(0) { $0 + $1.rows })]
+        let full = snapshot.render().components(separatedBy: "\n")
+        if size(full) <= budget { return (full, rows + (snapshot.left ? [.text] : [])) }
         var headed = snapshot
         // Lines a hand-made snapshot has no places for go first, as `render` has them.
         let places = snapshot.anchors.count == snapshot.context.count ? snapshot.anchors : Array(repeating: 0, count: snapshot.context.count)
@@ -2035,24 +2076,37 @@ struct BrowserDoing: Sendable, Equatable {
         headed.context = heads.map(\.0)
         headed.anchors = heads.map(\.1)
         headed.folds = snapshot.folds.map { fold in
-            PageFold(at: fold.at, text: snapshot.context.prefix(fold.text).count { $0.hasPrefix("#") }, rows: fold.rows)
+            PageFold(at: fold.at, text: snapshot.context.prefix(fold.text).count { $0.hasPrefix("#") }, rows: fold.rows, acts: fold.acts)
         }
-        let outline = headed.render().components(separatedBy: "\n") + [left]
-        if !heads.isEmpty, size(outline) <= budget { return outline }
+        let outline = headed.render().components(separatedBy: "\n")
+        if !heads.isEmpty, size(outline) <= budget { return (outline, rows + [.text]) }
         var bare = snapshot
         bare.context = []
         bare.anchors = []
         let titles = heads.isEmpty ? [] : [clip("Headings: " + heads.map { String($0.0.drop { $0 == "#" }.dropFirst()) }.joined(separator: " · "), 400)]
         let lines = bare.render().components(separatedBy: "\n")
-        let room = budget - 60 - size(titles + [left])
+        let room = budget - 60 - size(titles)
         var used = 0, kept: [String] = []
         for line in lines {
             used += line.count + 1
             if used > room { break }
             kept.append(line)
         }
-        if kept.count < lines.count { kept.append("… \(lines.count - kept.count) more lines: take a snapshot, or use find, to see them") }
-        return kept + titles + (snapshot.context.isEmpty ? [] : [left])
+        let cut = lines.count - kept.count
+        if cut > 0 { kept.append("… \(cut) more lines") }
+        return (kept + titles, (cut > 0 ? [.controls(cut)] : rows) + (snapshot.context.isEmpty ? [] : [.text]))
+    }
+    /// What a list of the page leaves out. The way to it is the app's word and stands after the page's: a model that keeps
+    /// to the rule takes nothing between the markers for advice.
+    enum Left: Equatable, Sendable {
+        case rows(Int), text, controls(Int)
+        func words(_ say: Speech) -> String {
+            switch self {
+            case .rows: "The rows of a long table are listed as text, not all of them. To do something in one, give the name of its button with a word of that row as ref, such as Delete #17. Or get the row and its refs with \(say.tool(.find))."
+            case .text: "The page has more text than is listed. Read the part you need with \(say.tool(.text)) and find, a word or a heading of it."
+            case .controls(let count): "\(count) more lines are not listed: take a \(say.tool(.snapshot)), or look for one thing with \(say.tool(.find))."
+            }
+        }
     }
     /// e2 before e10.
     nonisolated static func order(_ a: String, _ b: String) -> Bool {
@@ -2061,9 +2115,9 @@ struct BrowserDoing: Sendable, Equatable {
     }
     /// The whole page as it is now, between the markers, for a failure that would otherwise send the agent to take
     /// a snapshot. It becomes the agent's view.
-    func sight(_ tab: Record) async -> String? {
+    func sight(_ tab: Record, _ say: Speech) async -> String? {
         guard let seen = await survey(tab, whole: true), !seen.lines.isEmpty else { return nil }
-        return BrowserPolicy.untrusted(seen.lines.joined(separator: "\n"), source: Self.display(tab.page.url))
+        return ([BrowserPolicy.untrusted(seen.lines.joined(separator: "\n"), source: Self.display(tab.page.url))] + seen.left.map { $0.words(say) }).joined(separator: "\n")
     }
     /// Moves the page's new console lines into the tab's own list, which `console` reads, and returns them.
     @discardableResult
@@ -2287,7 +2341,11 @@ struct BrowserDoing: Sendable, Equatable {
             tab.view?.lines[element.ref] = Self.steady(element).line
             tab.view?.order.append(element.ref)
         }
-        tab.view?.texts += found.flatMap { $0.row?.lines ?? [] }
+        // Its line in the list of the table goes with that: the row is listed with what is in it from now on.
+        for row in found.compactMap(\.row) {
+            if let line = row.listed { tab.view?.texts.removeAll { $0 == line } }
+            tab.view?.texts += row.lines
+        }
     }
     /// What the latest snapshot or find said of a ref, while the page is still the one it came from.
     func recalled(_ tab: Record, _ ref: String) -> PageElement? {
@@ -2355,6 +2413,8 @@ extension BrowserHub {
         func settle(timeout: Duration) async
         /// The page still had something under way as the last settling ran out of time.
         var restless: Bool { get }
+        /// Nothing that a step set going is on its way to the page.
+        var idle: Bool { get }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any?
         func click(at point: CGPoint) async
         func type(_ text: String) async
@@ -2407,6 +2467,7 @@ extension BrowserHub {
         func reload(timeout: Duration) async throws { try await tab.reload(timeout: timeout) }
         func settle(timeout: Duration) async { await tab.settle(timeout: timeout) }
         var restless: Bool { tab.restless }
+        var idle: Bool { tab.idle }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             // The agent's own script is a step like any other.
             defer { if world == .page { tab.stepped() } }
@@ -2463,6 +2524,7 @@ extension BrowserHub {
 /// What a page need not say: the checks' stand-ins have no work of their own, and are asked again after a while.
 extension BrowserHub.Page {
     var restless: Bool { false }
+    var idle: Bool { true }
     func holds(_ ref: String, text: String) async throws -> Bool {
         var element = try await focused()
         if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }
@@ -2612,6 +2674,40 @@ extension BrowserHub {
             }
         }
     }
+    /// Tells during a wait when a page that was at work has done it: a sign of the work has gone (a control that was
+    /// disabled, a word that the page is busy, a request under way), the page says something the agent has not heard, and
+    /// then nothing changes for a while. A page that was never seen at work tells nothing, and is waited on to the end.
+    struct Rest {
+        /// How long nothing may change, and how often to look.
+        static let stillness: Duration = .seconds(1), pause: Duration = .milliseconds(400)
+        private let before: View
+        private var signs: Set<String>
+        private var last: View?, since = ContinuousClock.now, looked: ContinuousClock.Instant?
+
+        init(_ before: View) {
+            self.before = before
+            signs = before.disabled.union(before.busy)
+        }
+        /// Whether it is time for another look.
+        func due(_ now: ContinuousClock.Instant) -> Bool { looked.map { now - $0 >= Self.pause } ?? true }
+        /// `idle`: no request of the page's is under way.
+        mutating func done(_ now: View, idle: Bool, at time: ContinuousClock.Instant) -> Bool {
+            looked = time
+            let here = now.disabled.union(now.busy).union(idle ? [] : ["a request"])
+            let ended = !signs.subtracting(here).isEmpty
+            signs.formUnion(here)
+            let told = !Set(now.texts).subtracting(before.texts).isEmpty || !now.said.subtracting(before.said).isEmpty
+            // Another page is another matter, and one that is busy with something else is not done.
+            guard ended, told, idle, now.busy.isEmpty, now.generation == before.generation else {
+                last = nil
+                return false
+            }
+            if let last, last.lines == now.lines, last.texts == now.texts, last.said == now.said { return time - since >= Self.stillness }
+            last = now
+            since = time
+            return false
+        }
+    }
     /// What `survey` found: the lines for the reply, whether they are the whole page, what says the page is busy,
     /// and the controls by ref.
     struct Survey {
@@ -2621,6 +2717,8 @@ extension BrowserHub {
         let elements: [String: PageElement]
         /// Buttons that went disabled since the view before.
         var stopped: [String] = []
+        /// What the list of the whole page leaves out.
+        var left: [Left] = []
         /// Nothing at all changed since the view before: no control, no text, no message.
         var quiet = false
         /// What says that the page is still at work: the control that was acted on went disabled, or the page says

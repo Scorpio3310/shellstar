@@ -161,8 +161,9 @@ final class OpenChats {
         startSoon(chat)
         return chat
     }
-    /// Lists a chat without showing it.
-    func add(_ chat: OpenChat) {
+    /// Gives a chat what it needs of the app for its Chat view: as it is listed, and before that to one a project's page
+    /// holds.
+    func host(_ chat: OpenChat) {
         var host = chatMode
         if host.retire == nil { host.retire = { [weak self] in await self?.end($0)?.value } }
         if host.release == nil { host.release = { [weak self] in await self?.end(OpenChat.Retired(conversation: $0))?.value } }
@@ -171,6 +172,10 @@ final class OpenChats {
         }
         if host.turns == nil { host.turns = turns }
         chat.chatMode = host
+    }
+    /// Lists a chat without showing it.
+    func add(_ chat: OpenChat) {
+        host(chat)
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }
         chat.stuckChanged = { [weak self] in self?.stuckChanged($0, fresh: $1) }
@@ -229,7 +234,7 @@ final class OpenChats {
         mix(chat)
         if notifies { effects.prepare() }
         // One that moves once its reply has ended leaves the person where they are by then.
-        if chat.moving == nil || shownID == chat.id { show(chat, focus: true) }
+        if chat.moving == nil && !chat.aside || shownID == chat.id { show(chat, focus: true) }
         startSoon(chat)
     }
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown

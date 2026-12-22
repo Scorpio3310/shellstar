@@ -77,6 +77,8 @@ struct ChatConversationView: View {
     /// them, so that they do not flicker in the room between blocks.
     @State private var hovered: String?
     @State private var hovers = 0
+    /// Where the conversation ends in the window's content (see `chatFoot`).
+    @State private var foot: CGFloat?
 
     var body: some View {
         // Find goes to its match by this, which is done with it then. A `ScrollPosition` keeps the place it was sent to,
@@ -95,6 +97,7 @@ struct ChatConversationView: View {
         let going = edited.flatMap { id in placed.firstIndex { $0.id == id } }.map { Set(placed[$0...].map(\.id)) } ?? []
         // Where the turns read from the harness's records end.
         let seam = conversation.restoredTurn.flatMap { turn in placed.last { $0.turn == turn }?.id }
+        let opens = ChatDock.opens(conversation, empty: blocks.isEmpty)
         // Where a turn ends that was kept out of something.
         let keptOut = conversation.keptOut, kept = keptOut.isEmpty ? [:]
             : Dictionary(keptOut.keys.compactMap { turn in placed.last { $0.turn == turn }.map { ($0.id, turn) } }) { $1 }
@@ -200,14 +203,24 @@ struct ChatConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ChatDock(state: state, chat: chat, conversation: conversation, empty: blocks.isEmpty)
-            // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
-            .frame(maxWidth: ChatColumn.width)
-            .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
-            .frame(maxWidth: .infinity)
-            .background(alignment: .top) {
-                // The column's text goes under the composer, and fades out before it.
-                LinearGradient(colors: [ChatColumn.page.opacity(0), ChatColumn.page], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
+            if !opens {
+                ChatDock(state: state, chat: chat, conversation: conversation, opens: false)
+                // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
+                .frame(maxWidth: ChatColumn.width)
+                .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
+                .frame(maxWidth: .infinity)
+                .background(alignment: .top) {
+                    // The column's text goes under the composer, and fades out before it.
+                    LinearGradient(colors: [ChatColumn.page.opacity(0), ChatColumn.page], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
+                }
+            }
+        }
+        // Before the first message the same stands at the top, where the project's page has it.
+        .overlay(alignment: .top) {
+            if opens {
+                ChatDock(state: state, chat: chat, conversation: conversation, opens: true)
+                    .frame(maxWidth: ChatColumn.width)
+                    .padding(.horizontal, ChatColumn.margin).padding(.top, ProjectPage.top)
             }
         }
         .animation(ChatMotion.snappy, value: conversation.find.shown)
@@ -216,6 +229,8 @@ struct ChatConversationView: View {
             _ = chat.drop(urls)
         }
         .environment(\.chatLinks, links)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
+        .environment(\.chatFoot, foot)
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
     }
@@ -419,7 +434,12 @@ struct ChatBlockView: View {
         case .plan(_, let todos):
             ChatPlanView(todos: todos)
         case .notice(_, let note):
-            ChatNoteView(note: note)
+            if let line = note.git {
+                GitLineView(line: line) {
+                    guard let step = line.step, let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) else { return }
+                    state.git.go(step, state.gitChat(chat))
+                }
+            } else { ChatNoteView(note: note) }
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):

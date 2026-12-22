@@ -427,13 +427,13 @@ struct GitCount: Equatable, Sendable {
 }
 
 /// A file in a tree or in the index: what it is, and the object with what is in it.
-struct GitFile: Equatable, Sendable {
+struct GitFile: Equatable, Codable, Sendable {
     var mode: String
     var object: String
 }
 
 /// What a file was in one tree and is in another, from `git diff-tree -r -z`.
-struct GitTreeChange: Equatable, Sendable {
+struct GitTreeChange: Equatable, Codable, Sendable {
     var path: GitPath
     var before: GitFile?
     var after: GitFile?
@@ -487,6 +487,17 @@ enum GitTrace {
             }
         }
         return found
+    }
+    /// The code a merge ended with. Nil when git was stopped before it could write that down, which it does last.
+    static func ended(_ path: String) -> Int? {
+        guard let data = fm.contents(atPath: path) else { return nil }
+        var merge: String?
+        for line in data.split(separator: 10) {
+            guard let event = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], let sid = event["sid"] as? String, !sid.contains("/") else { continue }
+            if event["event"] as? String == "cmd_name", event["name"] as? String == "merge" { merge = sid }
+            if event["event"] as? String == "atexit", sid == merge { return event["code"] as? Int }
+        }
+        return nil
     }
     /// Whether git says that the signature is what failed.
     static func signed(_ said: String) -> Bool {

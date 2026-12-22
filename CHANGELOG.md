@@ -9,13 +9,15 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **Any harness, any model.** Each project remembers its engine, harness and model, and Return starts a chat. **Check Setup** (⇧⌘K) tests that they work together, with the fix beside each problem.
 - **A chat you can read.** Steps fold into lines that say what each came to, approvals show the whole command or the edit's diff, and **Review** takes back what you don't want. ⌘J shows the same chat in its terminal.
 - **Many chats at once.** The sidebar says which one works, waits for you, has finished or goes in circles, and a notification takes you there. **Worktree…** gives a chat a branch of its own.
+- **From done to merged.** **Commit…** takes the files the chat changed, with a message the model drafts. **Merge Back…** tries the merge before it touches a file, and **Remove Worktree…** puts the folder in the Trash. Nothing is ever pushed.
 - **Made for local models.** You see a model load, read the prompt and write, how fast it is, how full its context is, and how busy the Mac is.
-- **You see what goes online.** Each chat lists the hosts it reaches, and why. **Block Internet** keeps a harness and what it runs to this Mac, and **Quiet** asks it not to send telemetry.
+- **You see what goes online.** Beside each chat a page says whether anything leaves this Mac, and who went where and why. **Block Internet** keeps a harness and what it runs to this Mac, and **Skip Statistics and Updates** asks it to do without both. Switching never cuts off a reply without asking.
 - **A browser for the agent.** It opens your dev server beside the chat and clicks through it while you watch. You can take over at any time.
 - **Which harness suits your model?** The **Harness Benchmark** (⇧⌘B) gives them the same tasks in a sandbox and compares what each solved, its time and its tokens.
 
 ### New since the last beta
 
+- **A project's page you write on.** The first thing on it is the field for your next task: Return begins the chat with it. Harness, model and engine are one choice in the field, one line under it says how the chat would begin, and what you wrote is still there after a quit.
 - **The Chat view.** Every harness but OpenClaw now opens as a conversation, and new chats begin there. If you'd rather have the terminal, choose it in **Settings › Chats › Open New Chats In**, or hold ⌥ as you start a chat.
 - **Keep to This Folder.** Turned on for a project, its chats change files only there and can't read your keys or your other projects. Then you can let them work without asking. Not for Hermes Agent and OpenClaw.
 - **Undo a turn.** One click on a turn's card puts back the files it changed, in every harness the Chat view shows, also the ones its commands changed. What you changed since stays, and **Redo** takes it back.

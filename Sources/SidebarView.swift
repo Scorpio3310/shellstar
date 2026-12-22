@@ -140,6 +140,7 @@ struct SidebarList: View {
                 .disabled(!state.available(hit.folder))
         } else if let row = rows.first(where: { ids.contains($0.id) }) {
             if let chat = row.chat {
+                GitMenuItems(desk: state.git, chat: state.gitChat(chat))
                 if LooseChats.is(chat.folder) {
                     Button(GoOnButton.title, systemImage: "arrow.right.circle") { state.askGoOn(chat) }.disabled(state.goOnRefusal(chat) != nil)
                     Divider()

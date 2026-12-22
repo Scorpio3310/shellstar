@@ -264,6 +264,6 @@ enum ClaudeStreamPartialJSON {
     }
 
     private static func parse(_ bytes: [UInt8]) -> ClaudeStreamJSON? {
-        try? JSONDecoder().decode(ClaudeStreamJSON.self, from: Data(bytes))
+        try? JSONDecoder().decode(ClaudeStreamJSON.self, from: ChatJSON.mended(Data(bytes)))
     }
 }

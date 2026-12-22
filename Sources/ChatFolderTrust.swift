@@ -332,8 +332,7 @@ struct ChatFolderTrustCard: View {
             ChatBanner(symbol: "lock.shield", title: "Trust this folder?", text: trust.text, tone: .asking) {
                 Button("Not Now") { conversation.putOffFolder() }
                     .help("Nothing starts. The card asks again with your next message.")
-                Button("Trust and Continue") { conversation.trustFolder() }
-                    .buttonStyle(.borderedProminent)
+                ChatMainButton(title: "Trust and Continue", conversation: conversation) { conversation.trustFolder() }
                     .help("Trusts this folder for \(trust.name) in the Chat view, and starts it")
             } detail: {
                 VStack(alignment: .leading, spacing: 4) {

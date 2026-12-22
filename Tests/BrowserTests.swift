@@ -14,6 +14,11 @@ extension Tests {
         try await browserAsking(root)
         try await browserHandBack(root)
         try await browserSiteQuestion(root)
+        try await browserDialogs(root)
+        try await browserWall(root)
+        try await browserPerson(root)
+        try await browserFiles(root)
+        try await browserKeys(root)
         try await browserNetwork(root)
         try await browserControl(root)
         try await browserHelper(root)
@@ -26,5 +31,6 @@ extension Tests {
         try await browserTabs(root)
         try await browserData(root)
         try await browserTogether(root)
+        try await browserAnswers(root)
     }
 }

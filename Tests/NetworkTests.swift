@@ -1,7 +1,8 @@
 import Foundation
 
 // What the chats send and get over the network: the hub here, the watching in NetworkWatchTests.swift, the toolbar's
-// icon, the tab and the history in NetworkViewTests.swift, and Block Internet and Quiet in NetworkBlockTests.swift.
+// icon, the tab and the history in NetworkViewTests.swift, Block Internet and Quiet in NetworkBlockTests.swift, and where
+// a chat's model and the person's proxy are in NetworkPlaceTests.swift.
 // `SHELLSTAR_TEST_ONLY=network`.
 extension Tests {
     static func network(_ temp: URL) async throws {
@@ -9,6 +10,7 @@ extension Tests {
         try await networkWatch(temp)
         try await networkViews(temp)
         try await networkBlock(temp)
+        try await networkPlaces(temp)
     }
 
     static func networkHub() {

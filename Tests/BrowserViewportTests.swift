@@ -116,11 +116,13 @@ extension Tests {
               && tab.webView.bounds.size == CGSize(width: 390, height: 844),
               "Laid out at a phone's size away from the pane, the tab's own window takes that size, and the change is told")
         check(await viewportUntil { await engineValue(tab, "innerWidth + 'x' + innerHeight") == "390x844" }, "The page itself is 390 by 844 CSS pixels")
+        // The page may have told of changes of its own while it was waited for. A size tells its change at once.
+        let before = changes
         tab.resize(phone)
-        check(changes == 1, "The same size again changes nothing")
+        check(changes == before, "The same size again changes nothing")
         let tablet = BrowserViewport.named("tablet")!
         tab.resize(tablet)
-        check(tab.webView.bounds.size == CGSize(width: 820, height: 1180) && changes == 2, "Another size, another window size")
+        check(tab.webView.bounds.size == CGSize(width: 820, height: 1180) && changes == before + 1, "Another size, another window size")
         tab.resize(.fit)
         check(tab.layout == .fit && tab.webView.bounds.size == BrowserTab.standardSize && window?.contentView?.bounds.size == BrowserTab.standardSize,
               "Fit again, it gets the size it had before")
@@ -379,11 +381,25 @@ extension Tests {
         let failures: [(BrowserArguments, String)] = [
             (BrowserArguments(device: "phablet"), "\"phablet\" is not a size the browser knows. " + devices),
             (BrowserArguments(), "Say what size to lay the page out at. " + devices),
-            (BrowserArguments(width: 390), "Give both width and height, not one of them. " + devices),
             (BrowserArguments(height: 844), "Give both width and height, not one of them. " + devices),
             (BrowserArguments(width: 100, height: 844), "100 × 844 cannot be laid out: width and height are each from 200 to 4000 CSS pixels. " + devices),
             (BrowserArguments(width: 5000, height: 5000), "5000 × 5000 cannot be laid out: width and height are each from 200 to 4000 CSS pixels. " + devices),
         ]
+        // Other names for a size, where they mean one: each is said.
+        let taken: [(BrowserArguments, String, String)] = [
+            (BrowserArguments(device: "iPhone 15"), "Took device \"iPhone 15\" as phone.\nThe page is laid out at Phone (390 × 844) now.", "390 × 844"),
+            (BrowserArguments(device: "iphone-15-pro-max"), "Took device \"iphone-15-pro-max\" as phone-large.\n", "430 × 932"),
+            (BrowserArguments(device: "mobile"), "Took device \"mobile\" as phone.\n", "390 × 844"),
+            (BrowserArguments(device: "iPad landscape"), "Took device \"iPad landscape\" as tablet-landscape.\n", "1180 × 820"),
+            (BrowserArguments(device: "375x667"), "Took device \"375x667\" as a width and height.\nThe page is laid out at Small Phone (375 × 667) now.", "375 × 667"),
+            (BrowserArguments(width: 500), "The page is laid out at 500 × 667 now.", "500 × 667"),
+            (BrowserArguments(device: "reset"), "Took device \"reset\" as fit.\nThe page fits the pane again", ""),
+        ]
+        for (arguments, words, size) in taken {
+            reply = await send(arguments)
+            check(reply.ok && reply.text.hasPrefix(words) && (tab.layout.size.map(BrowserViewport.numbers) ?? "") == size,
+                  "A size by another name is taken, and said: \(reply.text)")
+        }
         for (arguments, words) in failures {
             let before = steps.count
             reply = await send(arguments)

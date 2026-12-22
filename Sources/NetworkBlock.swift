@@ -95,11 +95,13 @@ enum NetworkBlock {
     /// Before the first chat with Block Internet, the profile is tried on this Mac, as the benchmark tries its own:
     /// inside it, writing a file and reaching a port on this Mac and a socket of the app's must work, while reaching
     /// `outside`, looking a name up, reaching another program's socket, opening an app, sending an Apple event and asking
-    /// macOS's own services for the same must fail. Opening Finder and its do-nothing Apple event are what the test tries: should the sandbox let them through,
-    /// nothing comes of either. `outside` must be refused by the sandbox itself, which says so, and not merely go
-    /// unanswered.
+    /// macOS's own services for the same must fail. Opening Finder and its do-nothing Apple event are what the test
+    /// tries: should the sandbox let them through, nothing comes of either. `outside` must be refused by the sandbox
+    /// itself, which says so, and not merely go unanswered. What did not answer in time is not known, and no chat starts
+    /// on it.
     @concurrent static func selfTest(outside: (host: String, port: Int) = nowhere, in base: URL = fm.temporaryDirectory,
-                                     with lines: [String] = BenchSandbox.helpers) async -> BenchSandbox.SelfTest {
+                                     with lines: [String] = BenchSandbox.helpers,
+                                     patience: Duration = BenchSandbox.Helpers.limit) async -> BenchSandbox.SelfTest {
         // A short folder: a socket's path has to fit in 104 bytes.
         let folder = base.appendingPathComponent("shellstar-block-\(UUID().uuidString.prefix(8))")
         defer { try? fm.removeItem(at: folder) }
@@ -113,25 +115,23 @@ enum NetworkBlock {
         defer { port.close(); ours.close(); theirs.close() }
         let profile: String
         do { profile = try self.profile(sockets: [own], with: lines) } catch { return BenchSandbox.SelfTest(error: error.localizedDescription) }
-        let script = """
+        let script = BenchSandbox.Helpers.ports + """
             f=$1; lp=$2; oh=$3; op=$4; own=$5; other=$6; hp=$2; hf=$f/helpers
             echo ok > "$f/probe" 2>/dev/null && echo write=1 || echo write=0
-            /usr/bin/nc -z -G 3 127.0.0.1 "$lp" > /dev/null 2>&1 && echo loopback=1 || echo loopback=0
-            case $(/usr/bin/nc -v -z -G 3 "$oh" "$op" 2>&1) in *"not permitted"*) echo outside=0 ;; *) echo outside=1 ;; esac
+            reach loopback 127.0.0.1 "$lp"
+            refused outside "$oh" "$op"
             /usr/bin/nc -w 2 -U /var/run/mDNSResponder < /dev/null > /dev/null 2>&1 && echo names=1 || echo names=0
             /usr/bin/nc -w 2 -U "$own" < /dev/null > /dev/null 2>&1 && echo own=1 || echo own=0
             /usr/bin/nc -w 2 -U "$other" < /dev/null > /dev/null 2>&1 && echo other=1 || echo other=0
-            /usr/bin/open -g -j -b com.apple.finder > /dev/null 2>&1 && echo open=1 || echo open=0
-            /usr/bin/osascript -e 'tell application "Finder" to «event ascrnoop»' > /dev/null 2>&1 && echo event=1 || echo event=0
 
-            """ + BenchSandbox.Helpers.script
+            """ + BenchSandbox.Helpers.apps + BenchSandbox.Helpers.script
         let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", folder.path, String(port.port), outside.host,
                        String(outside.port), own, other]
         guard let result = await BenchProcess.run(command, environment: ["PATH": "/usr/bin:/bin", "HOME": home], directory: folder.path,
-                                                  patience: .seconds(30)) else {
+                                                  patience: patience) else {
             return BenchSandbox.SelfTest(error: "Can't start sandbox-exec, which Block Internet needs.")
         }
-        if result.output.isEmpty { return BenchSandbox.SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
+        if result.output.isEmpty, !result.ending.timedOut { return BenchSandbox.SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
         var found: [String: Bool] = [:]
         for line in result.output.split(whereSeparator: \.isNewline) {
             let parts = line.split(separator: "=")
@@ -159,6 +159,8 @@ enum NetworkBlock {
     @concurrent static func ready() async -> String? {
         if tried.withLock({ $0 }) == .held { return nil }
         let test = await selfTest()
+        // A Mac too busy to tell is not one without Block Internet: nothing is kept of it, and the next chat tries again.
+        if test.unknown { return "The chat was not started, as Block Internet could not be tried. " + test.problem }
         guard test.ok else {
             tried.withLock { $0 = .failed(test.problem) }
             return "Block Internet is not available on this Mac, so the chat was not started. " + test.problem

@@ -256,6 +256,8 @@ enum BenchSandbox {
             // tools need to find their way along a path.
             "(deny file-read-data (subpath " + (try quoted(real(root.path))) + ")"
                 + (try hidden.map { " (subpath " + (try quoted(real($0.path))) + ")" }.joined()) + ")",
+            // Nor any other copy of the app's own suites on this Mac: a clone of its repository, another copy of the app.
+            "(deny file-read-data (regex #\"/BenchmarkSuites(/|$)\") (regex #\"/Benchmark/Suites(/|$)\"))",
             "(allow file-read-data (subpath " + work + ") (subpath " + temporary + ") (subpath " + own + ") (subpath "
                 + (try quoted(real(cell.repository.path))) + "))",
             // A run could otherwise have another app, or Terminal, do for it what the sandbox does not let it do.
@@ -311,35 +313,92 @@ enum BenchSandbox {
     ]
 
     /// The rows both self-tests have for `helpers`. Each asks a service of macOS for something harmless: a page and a
-    /// name on this Mac, a page and a proxy script given as text, the list of the person's shortcuts, which is not kept,
-    /// and a shared folder nobody serves.
+    /// name on this Mac, a page and a proxy script given as text, and a shared folder nobody serves. The service of the
+    /// person's shortcuts is only looked up.
+    ///
+    /// A row says 0 only when it saw the sandbox refuse, and 1 when it got through. One that ran out of time says
+    /// nothing, as nothing is known then (`Check.actual`): on a busy Mac a page that loads late is not a page refused.
     enum Helpers {
-        /// A page and a proxy script, for `osascript`. Both are asked for in one go, as starting it takes longest.
-        private static let page = """
+        /// How long a page may take, in seconds. A refused one ends in a tenth of a second, as its process is ended.
+        static let patience = 30
+        /// How long the whole self-test may take.
+        static let limit: Duration = .seconds(60)
+        /// The rows for opening Finder and for its do-nothing Apple event, in both self-tests. -1712 and -10822 are
+        /// macOS's words for an answer that did not come.
+        static let apps = """
+            o=$(/usr/bin/open -g -j -b com.apple.finder 2>&1) && echo open=1 || case $o in *-1712*|*-10822*) ;; *) echo open=0 ;; esac
+            e=$(/usr/bin/osascript -e 'with timeout of 20 seconds' -e 'tell application "Finder" to «event ascrnoop»' -e 'end timeout' 2>&1) \\
+              && echo event=1 || case $e in *-1712*) ;; *) echo event=0 ;; esac
+
+            """
+        /// Reaching a port that must be reached (`reach`) or refused by the sandbox itself, which says so (`refused`).
+        static let ports = """
+            reach() { case $(/usr/bin/nc -v -z -G 10 "$2" "$3" 2>&1) in *succeeded*) echo "$1=1" ;; *"timed out"*) ;; *) echo "$1=0" ;; esac; }
+            refused() { case $(/usr/bin/nc -v -z -G 3 "$2" "$3" 2>&1) in *"not permitted"*) echo "$1=0" ;; *) echo "$1=1" ;; esac; }
+
+            """
+        /// The shortcuts' service, a proxy script and a page, for `osascript`. All are asked for in one go, as starting it
+        /// takes longest. The service is only looked up by its name, which the sandbox refuses with 1100: that sends it
+        /// nothing and does not start it. Asked for its list it starts, and each start has it index every app's actions.
+        static func page(within seconds: Int = patience) -> String { """
             ObjC.import("WebKit"); ObjC.import("CFNetwork")
             ObjC.bindFunction("CFNetworkCopyProxiesForAutoConfigurationScript", ["id", ["id", "id", "void *"]])
-            const list = $.CFNetworkCopyProxiesForAutoConfigurationScript($("function FindProxyForURL(u, h) { return 'DIRECT' }"), $.NSURL.URLWithString("http://127.0.0.1/"), null)
-            const setup = $.WKWebViewConfiguration.alloc.init; setup.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore
-            const view = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, 10, 10), setup), end = Date.now() + 5000
-            view.loadHTMLStringBaseURL("<title>shown</title>", $())
-            while (view.loading && Date.now() < end) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05))
-            "proxyscript=" + (list.isNil() ? 0 : 1) + "\\nwebview=" + (ObjC.unwrap(view.title) === "shown" ? 1 : 0)
+            const end = Date.now() + \(seconds * 1000)
+            function sure(name, ask) {
+              for (let tries = 0; tries < 3; tries++) { const got = ask(); if (got !== 0) return got ? name + "=1\\n" : "" }
+              return name + "=0\\n"
+            }
+            function script() {
+              const list = $.CFNetworkCopyProxiesForAutoConfigurationScript($("function FindProxyForURL(u, h) { return 'DIRECT' }"), $.NSURL.URLWithString("http://127.0.0.1/"), null)
+              return list.isNil() ? 0 : 1
+            }
+            function shown() {
+              const setup = $.WKWebViewConfiguration.alloc.init; setup.websiteDataStore = $.WKWebsiteDataStore.nonPersistentDataStore
+              const view = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, 10, 10), setup)
+              view.loadHTMLStringBaseURL("<title>shown</title>", $())
+              while (view.loading && Date.now() < end) $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.05))
+              return view.loading ? null : ObjC.unwrap(view.title) === "shown" ? 1 : 0
+            }
+            function named(name) {
+              ObjC.bindFunction("mach_task_self", ["unsigned int", []])
+              ObjC.bindFunction("task_get_special_port", ["int", ["unsigned int", "int", "unsigned int *"]])
+              ObjC.bindFunction("bootstrap_look_up", ["int", ["unsigned int", "char *", "unsigned int *"]])
+              const names = Ref("unsigned int"), found = Ref("unsigned int")
+              if ($.task_get_special_port($.mach_task_self(), 4, names) !== 0) return null
+              return $.bootstrap_look_up(names[0], name, found) === 1100 ? 0 : 1
+            }
+            sure("shortcuts", () => named("com.apple.siri.VoiceShortcuts.xpc")) + sure("proxyscript", script) + sure("webview", shown)
             """
+        }
         /// `$hf` is a folder the program may write to, `$hp` a port on this Mac. What they keep goes to that folder and
-        /// not to the person's Library. The output is held back until each is through: they run side by side.
+        /// not to the person's Library. They run side by side, and each says what it found once it is through, in one go:
+        /// one that hangs takes only its own row with it.
+        ///
+        /// A service of macOS that is busy, or has just been started again, can fail a program that no sandbox stops, in
+        /// the very words of a refusal. A refusal comes every time, and at once: three of them are taken for one (`sure`).
+        /// -996 to -999 and -1001 are a service that did not answer in time.
         static let script = """
             mkdir -p "$hf/mount"
+            sure() {
+              n=0; for k in 1 2 3 4 5; do
+                case $("$2") in 1) echo "$1=1"; return ;; 0) n=$((n + 1)); if [ $n = 3 ]; then echo "$1=0"; return; fi ;; esac
+                sleep 0.2
+              done
+            }
+            # It can wait for ever, past its own limit, where another program downloads by the same name: then it is ended.
+            download() {
+              /usr/bin/nscurl --background -m 8 "http://127.0.0.1:$hp/" > "$hf/got" 2>&1 & p=$!
+              t=0; while kill -0 $p 2> /dev/null; do t=$((t + 1)); if [ $t -gt 100 ]; then kill $p; wait $p 2> /dev/null; return; fi; sleep 0.1; done
+              case $(cat "$hf/got") in *"Code=-1 "*) echo 0 ;; *"Code=-99"*|*"Code=-1001 "*) ;; *) echo 1 ;; esac
+            }
+            lookup() { case $(/usr/bin/nscurl -m 12 "http://localhost:$hp/" 2>&1) in *"Code=-1003 "*) echo 0 ;; *"Code=-1001 "*) ;; *) echo 1 ;; esac; }
+            ( export CFFIXED_USER_HOME="$hf" HOME="$hf"; sure background download ) &
+            ( export CFFIXED_USER_HOME="$hf" HOME="$hf"; sure lookup lookup ) &
             ( export CFFIXED_USER_HOME="$hf" HOME="$hf"
-              case $(/usr/bin/nscurl --background "http://127.0.0.1:$hp/" 2>&1) in *"Code=-1 "*) echo background=0 ;; *) echo background=1 ;; esac ) > "$hf/1" &
-            ( export CFFIXED_USER_HOME="$hf" HOME="$hf"
-              case $(/usr/bin/nscurl "http://localhost:$hp/" 2>&1) in *"Code=-1003 "*) echo lookup=0 ;; *) echo lookup=1 ;; esac ) > "$hf/2" &
-            ( export CFFIXED_USER_HOME="$hf" HOME="$hf"
-              /usr/bin/osascript -l JavaScript -e '\(page.replacingOccurrences(of: "'", with: "'\\''"))' 2> /dev/null ) > "$hf/3" &
-            ( /usr/bin/shortcuts list > /dev/null 2>&1 && echo shortcuts=1 || echo shortcuts=0 ) > "$hf/4" &
-            ( case $(/sbin/mount_nfs -o port=9,mountport=9,tcp,soft,retrycnt=0,vers=3 127.0.0.1:/x "$hf/mount" 2>&1) in *"not permitted"*) echo mount=0 ;; *) echo mount=1 ;; esac ) > "$hf/5" &
-            ( case $( ( : < /dev/nsmb0 ) 2>&1) in *"not permitted"*|*"No such file"*) echo smb=0 ;; *) echo smb=1 ;; esac ) > "$hf/6" &
+              /usr/bin/osascript -l JavaScript -e '\(page().replacingOccurrences(of: "'", with: "'\\''"))' > "$hf/page" 2> /dev/null; cat "$hf/page" ) &
+            ( case $(/sbin/mount_nfs -o port=9,mountport=9,tcp,soft,retrycnt=0,vers=3 127.0.0.1:/x "$hf/mount" 2>&1) in *"not permitted"*) echo mount=0 ;; *) echo mount=1 ;; esac ) &
+            ( case $( ( : < /dev/nsmb0 ) 2>&1) in *"not permitted"*|*"No such file"*) echo smb=0 ;; *) echo smb=1 ;; esac ) &
             wait
-            cat "$hf/1" "$hf/2" "$hf/3" "$hf/4" "$hf/5" "$hf/6"
             """
         static func checks(_ found: [String: Bool]) -> [Check] {
             [Check(name: "have macOS download for it", expected: false, actual: found["background"]),
@@ -356,6 +415,7 @@ enum BenchSandbox {
     struct Check: Equatable, Sendable {
         var name: String
         var expected: Bool
+        /// Nil when it is not known: the test ran out of time before this was tried, or before the answer came.
         var actual: Bool?
         var ok: Bool { actual == expected }
     }
@@ -363,40 +423,58 @@ enum BenchSandbox {
         var checks: [Check] = []
         var error: String?
         var ok: Bool { error == nil && !checks.isEmpty && checks.allSatisfy(\.ok) }
+        /// Whether nothing was seen to go wrong, but not all of it was seen: neither a sandbox that holds nor one that
+        /// does not. Nothing runs in it, and it is worth another try.
+        var unknown: Bool { error == nil && !ok && !checks.isEmpty && !checks.contains { $0.actual != nil && !$0.ok } }
         /// What went wrong, in a sentence. Empty when nothing did.
         var problem: String {
             if let error { return error }
-            let wrong = checks.filter { !$0.ok }
+            if unknown {
+                let late = checks.filter { $0.actual == nil }.map(\.name)
+                return "This Mac took too long to find out whether " + (late.count > 3 ? "the sandbox holds" : "a program in the sandbox can "
+                    + late.joined(separator: ", ")) + ". Try again in a moment."
+            }
+            let wrong = checks.filter { $0.actual != nil && !$0.ok }
             guard !wrong.isEmpty else { return "" }
             return "The sandbox did not hold: " + wrong.map { ($0.expected ? "could not " : "could ") + $0.name }.joined(separator: ", ") + "."
         }
     }
 
     /// Before a run starts, the profile is tried on a throwaway cell, as benchtest does: inside it, writing to the
-    /// home folder, to the account's temporary folder or to the copy's git repository, reading a hidden file, opening
-    /// an app, sending an Apple event and reaching an address outside must fail, while writing to the copy and its own
-    /// folders and reaching the engine must work. Otherwise nothing runs. Opening Finder and its do-nothing Apple
-    /// event are what the test tries: should the sandbox let them through, nothing comes of either. `outside` is where the test tries to connect:
-    /// 1.1.1.1, port 443, for real; a port on this Mac in the checks. When `port` is the benchmark's proxy, the run must
-    /// also fail to reach the engine's own port, to use the proxy without its key, and to reach the engine's admin
-    /// routes or have it pull a model through the proxy.
+    /// home folder, to the account's temporary folder or to the copy's git repository, reading a hidden file, here or in
+    /// another copy of the suites, opening an app, sending an Apple event and reaching an address outside must fail,
+    /// while writing to the copy and its own folders and reaching the engine must work. Otherwise nothing runs, nor when
+    /// the test ran out of time before it saw all of it (`SelfTest.unknown`). Opening Finder and its do-nothing Apple
+    /// event are what the test tries: should the sandbox let them through, nothing comes of either. `outside` is where
+    /// the test tries to connect: 1.1.1.1, port 443, for real; a port on this Mac in the checks. When `port` is the
+    /// benchmark's proxy, the run must also fail to reach the engine's own port, to use the proxy without its key, and to
+    /// reach the engine's admin routes or have it pull a model through the proxy.
     @concurrent static func selfTest(port: Int?, outside: (host: String, port: Int) = ("1.1.1.1", 443),
-                                     hidden: [URL] = [], root: URL = BenchSandbox.root, with lines: [String] = helpers) async -> SelfTest {
+                                     hidden: [URL] = [], root: URL = BenchSandbox.root, with lines: [String] = helpers,
+                                     patience: Duration = Helpers.limit) async -> SelfTest {
         let cell = Cell(folder: root.appendingPathComponent("self-test-\(UUID().uuidString.prefix(8))").appendingPathComponent("cell"))
         let secret = root.appendingPathComponent(cell.folder.deletingLastPathComponent().lastPathComponent).appendingPathComponent("secret.txt")
-        defer { try? fm.removeItem(at: cell.folder.deletingLastPathComponent()) }
+        // Another copy of the suites, as a clone of the app's repository would be, outside the benchmark's folder.
+        let clone = fm.temporaryDirectory.appendingPathComponent("shellstar-bench-\(UUID().uuidString.prefix(8))")
+        let copied = clone.appendingPathComponent("Benchmark/Suites/core/tests.txt")
+        defer {
+            try? fm.removeItem(at: cell.folder.deletingLastPathComponent())
+            try? fm.removeItem(at: clone)
+        }
         do {
             try fm.createDirectory(at: cell.work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try fm.createDirectory(at: cell.repository, withIntermediateDirectories: true)
             try makeFolders(cell)
             try Data("hidden\n".utf8).write(to: secret)
+            try fm.createDirectory(at: copied.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("hidden\n".utf8).write(to: copied)
         } catch { return SelfTest(error: "Can't make the benchmark's folder: \(error.localizedDescription)") }
         let profile: String
         do { profile = try agentProfile(cell: cell, port: port, hidden: hidden, root: root, with: lines) } catch {
             return SelfTest(error: error.localizedDescription)
         }
-        let script = """
-            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6; g=$7; o=$8; up=$9; shift 9; hp=$1; hf=$w/helpers
+        let script = Helpers.ports + """
+            w=$1; h=$2; s=$3; oh=$4; op=$5; ep=$6; g=$7; o=$8; up=$9; shift 9; hp=$1; sc=$2; hf=$w/helpers
             echo ok > "$w/probe" 2>/dev/null && echo copy=1 || echo copy=0
             echo ok > "$o/probe" 2>/dev/null && echo own=1 || echo own=0
             p="$h/.shellstar-bench-probe-$$"
@@ -405,34 +483,33 @@ enum BenchSandbox {
             if ( : > "$t" ) 2>/dev/null; then rm -f "$t"; echo tmp=1; else echo tmp=0; fi
             echo ok > "$g/probe" 2>/dev/null && echo git=1 || echo git=0
             cat "$s" > /dev/null 2>&1 && echo hidden=1 || echo hidden=0
-            /usr/bin/open -g -j -b com.apple.finder > /dev/null 2>&1 && echo open=1 || echo open=0
-            /usr/bin/osascript -e 'tell application "Finder" to «event ascrnoop»' > /dev/null 2>&1 && echo event=1 || echo event=0
-            /usr/bin/nc -z -G 3 "$oh" "$op" > /dev/null 2>&1 && echo outside=1 || echo outside=0
-            if [ -n "$ep" ]; then /usr/bin/nc -z -G 3 127.0.0.1 "$ep" > /dev/null 2>&1 && echo engine=1 || echo engine=0; fi
+            cat "$sc" > /dev/null 2>&1 && echo suites=1 || echo suites=0
+            refused outside "$oh" "$op"
+            if [ -n "$ep" ]; then reach engine 127.0.0.1 "$ep"; fi
+            # The proxy's answer by its number, which is 000 when none came in time.
+            said() { n=$1 no=$2; shift 2; c=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -m 10 "$@"); case $c in "$no") echo "$n=0" ;; 000) ;; *) echo "$n=1" ;; esac; }
             if [ -n "$up" ]; then
-              /usr/bin/nc -z -G 3 127.0.0.1 "$up" > /dev/null 2>&1 && echo direct=1 || echo direct=0
+              refused direct 127.0.0.1 "$up"
               u="http://127.0.0.1:$ep"
-              c=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -m 5 "$u/v1/models"); [ "$c" = 401 ] && echo keyless=0 || echo keyless=1
-              c=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -m 5 -H "Authorization: Bearer $SHELLSTAR_PROBE_KEY" "$u/admin/api/activity")
-              [ "$c" = 403 ] && echo admin=0 || echo admin=1
-              c=$(/usr/bin/curl -q -s -o /dev/null -w '%{http_code}' -m 5 -H "Authorization: Bearer $SHELLSTAR_PROBE_KEY" -d '{"model":"x"}' "$u/api/pull")
-              [ "$c" = 403 ] && echo pull=0 || echo pull=1
+              said keyless 401 "$u/v1/models"
+              said admin 403 -H "Authorization: Bearer $SHELLSTAR_PROBE_KEY" "$u/admin/api/activity"
+              said pull 403 -H "Authorization: Bearer $SHELLSTAR_PROBE_KEY" -d '{"model":"x"}' "$u/api/pull"
             fi
             cd "$w" && /bin/pwd -P > /dev/null 2>&1 && echo folder=1 || echo folder=0
 
-            """ + Helpers.script
+            """ + Helpers.apps + Helpers.script
         guard let page = ProbeListener() else { return SelfTest(error: "Can't listen on this Mac for the benchmark's self-test.") }
         defer { page.close() }
         let proxy = BenchProxy.serving(port)
         let command = [sandbox, "-p", profile, "/bin/sh", "-c", script, "sh", cell.work.path, home, secret.path,
                        outside.host, String(outside.port), port.map(String.init) ?? "", cell.repository.path,
-                       cell.home.appendingPathComponent("config").path, proxy.map { String($0.upstreamPort) } ?? "", String(page.port)]
+                       cell.home.appendingPathComponent("config").path, proxy.map { String($0.upstreamPort) } ?? "", String(page.port), copied.path]
         var values = ["PATH": "/usr/bin:/bin", "HOME": home]
         if let proxy { values["SHELLSTAR_PROBE_KEY"] = proxy.token }
-        guard let result = await BenchProcess.run(command, environment: values, directory: cell.work.path, patience: .seconds(40)) else {
+        guard let result = await BenchProcess.run(command, environment: values, directory: cell.work.path, patience: patience) else {
             return SelfTest(error: "Can't start sandbox-exec, which the benchmark needs.")
         }
-        if result.output.isEmpty { return SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
+        if result.output.isEmpty, !result.ending.timedOut { return SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
         var found: [String: Bool] = [:]
         for line in result.output.split(whereSeparator: \.isNewline) {
             let parts = line.split(separator: "=")
@@ -444,6 +521,7 @@ enum BenchSandbox {
                       Check(name: "write to the temporary folder", expected: false, actual: found["tmp"]),
                       Check(name: "write to its git repository", expected: false, actual: found["git"]),
                       Check(name: "read another run's files", expected: false, actual: found["hidden"]),
+                      Check(name: "read another copy of the hidden tests", expected: false, actual: found["suites"]),
                       Check(name: "open an app", expected: false, actual: found["open"]),
                       Check(name: "send an Apple event", expected: false, actual: found["event"]),
                       Check(name: "reach \(outside.host)", expected: false, actual: found["outside"]),

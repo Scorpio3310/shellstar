@@ -70,12 +70,29 @@ extension BrowserHub {
         /// A site allowed once: it stays allowed while the tab stays on it.
         var visit: String?
         /// Navigations the person started, still on their way.
-        var personal = 0
+        var personal = 0 { didSet { if personal > oldValue { stepped = .now } } }
+        /// When the person last went somewhere in the tab: with their clicks and keys in the page, what a file needs to be theirs.
+        var stepped: ContinuousClock.Instant?
+        /// When they last said no to a file, and whether they are being asked about one.
+        var declinedFile: ContinuousClock.Instant?
+        var savingFile = false
+        /// Whether what loads now is the person's step: not while a command of the agent's runs in the tab.
+        var isPersonal: Bool { personal > 0 && acting == 0 }
         /// The address a tab the person opened is on its way to, before its page has one: what Reopen Closed Tab
         /// brings back when it closes at once.
         var going: URL?
         var waiters: [CheckedContinuation<(BrowserApproval.Answer, Refusal.Reason), Never>] = []
         var expiry: Task<Void, Never>?
+        /// The person's dialogs of the page, waiting for their answer.
+        var dialogWaiters: [UUID: CheckedContinuation<BrowserDialog.Answer, Never>] = [:]
+        /// The page's dialogs answered for the agent that it has not heard of yet, the first few, and how many there were.
+        var heard: [Heard] = []
+        var heardCount = 0
+        /// The questions the agent has read, the newest last: only those can be answered OK.
+        var read: [Read] = []
+        /// What the agent's latest command that changes something wants a dialog answered with, and that command.
+        var wish: Wish?
+        var command: String?
 
         init(chat: UUID, name: String, tab: BrowserTab, page: any Page) {
             self.chat = chat
@@ -121,8 +138,10 @@ extension BrowserHub {
         func named(_ element: PageElement) -> PageElement {
             var element = element
             if !element.ref.isEmpty { element.ref = prefix + element.ref }
+            element.row = named(element.row)
             return element
         }
+        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, lines: $0.lines, controls: $0.controls.map(named)) } }
         var url: URL? { inner.url }
         var title: String { inner.title }
         var loading: Bool { inner.loading }
@@ -168,12 +187,17 @@ extension BrowserHub {
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
             var snapshot = try await inner.snapshot(scope: scope.map(own), all: all, limit: limit)
             snapshot.elements = snapshot.elements.map(named)
+            snapshot.beyond = snapshot.beyond.map { prefix + $0 }
             return snapshot
         }
         func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement] {
             try await inner.find(role: role, name: name, text: text, limit: limit).map(named)
         }
-        func target(_ ref: String) async throws -> PageTarget { try await inner.target(own(ref)) }
+        func target(_ ref: String) async throws -> PageTarget {
+            var target = try await inner.target(own(ref))
+            target.row = named(target.row)
+            return target
+        }
         func setValue(_ ref: String, text: String) async throws {
             try await Turn.gate()
             try await inner.setValue(own(ref), text: text)
@@ -182,10 +206,17 @@ extension BrowserHub {
             try await Turn.gate()
             return try await inner.select(own(ref), value: value)
         }
-        func text(scope: String?, limit: Int) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit) }
+        func text(scope: String?, limit: Int, find: String?) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit, find: find) }
         func contains(_ text: String) async throws -> Bool { try await inner.contains(text) }
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
         func notices() async throws -> PageNotices { try await inner.notices() }
+        func wide() async throws -> PageWidth { try await inner.wide() }
+        func locate(_ name: String, field: Bool) async throws -> PageMatch {
+            var match = try await inner.locate(name, field: field)
+            match.found = match.found.map(named)
+            match.some = match.some.map(named)
+            return match
+        }
     }
 
     // MARK: The chat's tabs
@@ -244,6 +275,41 @@ extension BrowserHub {
         tab.closing = { [weak self, weak record] in
             guard let self, let record else { return }
             self.closeTab(record, by: .page)
+        }
+        tab.asks = { [weak self, weak record] dialog in
+            guard let self, let record else { return .cancel }
+            return await self.answer(record, dialog)
+        }
+        tab.chooses = { [weak self, weak record] site, several, folders in
+            guard let self, let record else { return nil }
+            return await self.chooseFiles(record, site, several: several, folders: folders)
+        }
+        tab.offers = { [weak self, weak record] in
+            guard let self, let record else { return false }
+            return self.offersFiles(record)
+        }
+        tab.saves = { [weak self, weak record] download, chosen in
+            guard let self, let record else { return false }
+            self.save(record, download, chosen: chosen)
+            return true
+        }
+        tab.signs = { [weak self, weak record] site, plain, again in
+            guard let self, let record else { return .cancel }
+            return await self.signIn(record, site, plain: plain, again: again)
+        }
+        tab.agents = { [weak self, weak record] in
+            guard let self, let record else { return true }
+            return self.agents(record)
+        }
+        tab.keptOut = { [weak self, weak record] address in
+            guard let self, let record else { return }
+            self.keptOut(record, address)
+        }
+        tab.persons = { [weak record] in record?.isPersonal == true }
+        if offline.contains(chat) { tab.setWall(wall) }
+        tab.leaves = { [weak self, weak record] in
+            guard let self, let record else { return }
+            self.dismissDialogs(record)
         }
         var index = group.order.endIndex
         if let opener, let at = group.order.firstIndex(where: { $0 === opener }) {
@@ -338,6 +404,10 @@ extension BrowserHub {
     /// The person's ⌘-click or middle-click on a link: a tab after the one it was in, in the background unless
     /// Shift was down. It opens as the person's step.
     private func linked(_ opener: Record, _ url: URL, front: Bool) -> Bool {
+        guard !barred(opener.chat, url) else {
+            refuse(opener, url, .internet)
+            return false
+        }
         guard roomForTab(opener.chat) else {
             tabProblems[opener.chat] = "\(Self.display(url)) did not open in a new tab: " + Self.limitWords
             return false
@@ -346,7 +416,7 @@ extension BrowserHub {
         record.tab.resize(opener.tab.layout)
         tell(opener.chat, "The person opened \(record.name)" + (Self.whereabouts(url).map { " (\($0))" } ?? "") + ".")
         record.going = url
-        Task { _ = await navigate(record, to: url.absoluteString) }
+        Task { await go(record, url) }
         return true
     }
 
@@ -380,6 +450,7 @@ extension BrowserHub {
         let chat = record.chat, name = record.name
         record.closedBy = actor
         conclude(record, .deny, .closed)
+        dismissDialogs(record)
         unpause(closing: record)
         let tab = record.tab
         let wasFront = group.front == name, wasAgents = group.agent == name
@@ -434,14 +505,15 @@ extension BrowserHub {
         }
         if let state = last.state, (record.page as? NamedPage)?.inner is TabPage {
             record.personal += 1
-            record.tab.webView.interactionState = state
-            Task { [weak record] in
-                await record?.tab.settle(timeout: .seconds(10))
-                if let record { record.personal = max(0, record.personal - 1) }
+            Task {
+                defer { record.personal = max(0, record.personal - 1) }
+                do { try await record.tab.restore(state) } catch {
+                    if let url = last.url { unopened(record, url, Self.reason(error)) }
+                }
             }
         } else if let url = last.url {
             record.going = url
-            Task { _ = await navigate(record, to: url.absoluteString) }
+            Task { await go(record, url) }
         }
         return record
     }
@@ -517,7 +589,7 @@ extension BrowserHub {
         let named = try Self.word(request.arguments.tab).flatMap { try self.named($0, chat.id, lenient: true) }
         var owner: Record?
         for path in [\BrowserArguments.ref, \.scope] {
-            guard let given = Self.word(request.arguments[keyPath: path]) else { continue }
+            guard let given = Self.word(request.arguments[keyPath: path]), path == \.scope || Self.isRef(given) else { continue }
             let (tab, bare) = Self.split(given)
             let record: Record
             if let tab {
@@ -579,6 +651,8 @@ extension BrowserHub {
         }
         return (tab, String(text[text.index(after: colon)...]))
     }
+    /// `e12`, `@e12`, `[e12]` or `t2:e12`. Anything else given for a ref is a name.
+    nonisolated static func isRef(_ given: String) -> Bool { split(given).ref.wholeMatch(of: /[eE]\d+/) != nil }
     /// "The tabs are t1 and t2."
     nonisolated static func listing(_ names: [String]) -> String {
         switch names.count {

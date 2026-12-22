@@ -14,6 +14,10 @@ struct ChatStart: Equatable, Sendable {
     /// one the chat knows from its terminal, for a conversation the harness had not written down yet. Only without
     /// `resume`. Nil lets the harness choose.
     var named: String? = nil
+    /// The app's question before the harness starts in the folder (`ChatFolderGate`) had nothing to ask, or was answered
+    /// with Trust and Continue. For Claude Code that is a folder the person trusts, in its own record or the app's; a folder
+    /// Codex was told not to trust is not asked about either. False where there is no question, as in the checks.
+    var trusted = false
 }
 
 enum ChatEngineError: LocalizedError, Equatable {
@@ -27,6 +31,9 @@ enum ChatEngineError: LocalizedError, Equatable {
     case unknown(String)
     /// The chat's setup keeps the program from starting, and starting it again cannot help until that is put right.
     case setup(ChatSetupProblem)
+    /// The program did not take the app's first request, or answered it in a form the app does not know: the Chat view
+    /// can't follow it (see `ChatUnfollowed`).
+    case unread(ChatUnread.Loss)
 
     var errorDescription: String? {
         switch self {
@@ -35,6 +42,7 @@ enum ChatEngineError: LocalizedError, Equatable {
         case .refused(let words): words
         case .unknown(let id): "Nothing waits for an answer to \(id)."
         case .setup(let problem): problem.words
+        case .unread: "It answered in a way this \(appName) does not know."
         }
     }
 }
@@ -67,6 +75,9 @@ protocol ChatEngine: AnyObject, Sendable {
     func answer(_ question: String, with answers: [[String]]) async throws
     func setModel(_ model: String) async throws
     func setPermission(_ permission: ChatPermission) async throws
+    /// Whether the program takes `permission` only as it starts: the chat then starts it again on the same conversation
+    /// in that mode, instead of `setPermission`.
+    func startsAgain(for permission: ChatPermission) async -> Bool
     /// The reasoning efforts the model takes here, in the harness's own words, least first. Empty when it takes none.
     /// It can change when the program has started (`ChatEvent.session`) and when the model changes.
     var efforts: [String] { get }
@@ -92,7 +103,8 @@ protocol ChatEngine: AnyObject, Sendable {
     var modes: [ChatModeOption] { get }
     /// Puts the harness in one of `modes`, by its id. The chat's permission is then that id.
     func setMode(_ id: String) async throws
-    /// The models the harness offers that run on the chat's engine. Empty when it says none.
+    /// The models the harness offers that run on the chat's engine. Empty when it says none. `setModel` takes any of the
+    /// engine's, offered or not.
     var models: [ChatModelOption] { get }
     /// What the harness can do here. It can change when the program has started.
     var capabilities: ChatCapabilities { get }
@@ -127,6 +139,7 @@ extension ChatEngine {
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     func setEffort(_ effort: String) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
+    func startsAgain(for permission: ChatPermission) async -> Bool { false }
     /// An engine that says nothing of its harness's commands offers none: the `/` menu has the app's own then.
     nonisolated var commands: [ChatCommand] { [] }
     /// The harness takes the command as a message that begins with it, as its terminal does.

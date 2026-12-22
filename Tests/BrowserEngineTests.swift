@@ -484,10 +484,13 @@ extension Tests {
         let fullShot = try await tab.screenshot(full: true)
         let fullImage = NSBitmapImageRep(data: fullShot)
         let scrolledAfter = await engineValue(tab, "Math.round(scrollY)")
-        check(fullShot.starts(with: [0x89, 0x50, 0x4E, 0x47]) && fullImage?.pixelsWide == 3000 && fullImage?.pixelsHigh == 4000
-              && engineRed(fullImage, 10, 10) == true && engineRed(fullImage, 10, 2000) == false && engineRed(fullImage, 10, 3990) == true
-              && scrolledAfter == "1000",
-              "A picture of the whole page is as wide and tall as the document, from its top to its bottom, and leaves the scroll where it was")
+        check(fullShot.starts(with: [0x89, 0x50, 0x4E, 0x47]) && fullImage?.pixelsWide == 3000 && fullImage?.pixelsHigh == BrowserTab.tallest
+              && engineRed(fullImage, 10, 10) == true && engineRed(fullImage, 10, BrowserTab.tallest - 10) == false && scrolledAfter == "1000",
+              "A picture of the whole page is as wide as the document, from its top down to the tallest a picture gets, and leaves the scroll where it was")
+        try await tab.open(server.url("/lower"))
+        let lowerImage = NSBitmapImageRep(data: try await tab.screenshot(full: true))
+        check(lowerImage?.pixelsHigh == 1600 && engineRed(lowerImage, 10, 10) == true && engineRed(lowerImage, 10, 800) == false && engineRed(lowerImage, 10, 1590) == true,
+              "Of a page no taller than that, it goes to the bottom")
 
         // The console.
         _ = tab.takeConsole()
@@ -575,12 +578,12 @@ extension Tests {
         // Dialogs, file choosers, downloads and new windows.
         try await tab.open(server.url("/dialogs"))
         await tab.click(at: try await enginePoint(tab, "#ask"))
-        check(await engineValue(tab, "JSON.stringify(window.answers)") == "[true,true,\"Ada\"]",
-              "An alert is answered OK, a confirm OK and a prompt with its default")
+        check(await engineValue(tab, "JSON.stringify(window.answers)") == "[true,false,null]",
+              "With nobody to ask, an alert is closed, and a confirm and a prompt are answered Cancel")
         await tab.click(at: try await enginePoint(tab, "#file"))
         await tab.settle()
         let dialogs = tab.takeConsole().filter { $0.level == "dialog" }.map(\.text)
-        check(Array(dialogs.prefix(3)) == ["alert \"Hello\" answered OK", "confirm \"Sure?\" answered OK", "prompt \"Name?\" answered \"Ada\""]
+        check(Array(dialogs.prefix(3)) == ["alert \"Hello\" not shown", "confirm \"Sure?\" answered Cancel", "prompt \"Name?\" answered Cancel"]
               && dialogs.last?.hasPrefix("File chooser cancelled") == true,
               "Each dialog and the file chooser are recorded in the console: \(dialogs)")
         await tab.click(at: try await enginePoint(tab, "#zip"))
@@ -708,6 +711,9 @@ extension Tests {
             <div id="box" style="position:absolute;left:20px;top:120px;width:200px;height:200px;overflow:auto"><div style="height:2000px"></div></div>
             <div style="position:absolute;left:0;top:3940px;width:100%;height:60px;background:#ff0000"></div>
             <div style="height:3940px;width:3000px"></div>
+            """)
+        server.put("/lower", title: "Lower", """
+            <div style="height:60px;background:#ff0000"></div><div style="height:1480px"></div><div style="height:60px;background:#ff0000"></div>
             """)
         server.put("/wheel", title: "Wheel", """
             <div style="height:5000px"></div><script>addEventListener('wheel', e => e.preventDefault(), { passive: false })</script>

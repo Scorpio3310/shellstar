@@ -97,6 +97,17 @@ struct ChatType: Equatable, Sendable {
     }
 }
 
+extension ChatType {
+    var wordsFont: Font { .system(size: words) }
+    /// A card's own words, a step under what is said: its question and its buttons.
+    var cardFont: Font { .system(size: words - 1) }
+    var stepFont: Font { .system(size: step) }
+    var codeFont: Font { .system(size: code, design: .monospaced) }
+    /// Output and diffs, of which there is much: half a point smaller than code in a reply.
+    var outputFont: Font { .system(size: code - 0.5, design: .monospaced) }
+    var metaFont: Font { .system(size: meta) }
+}
+
 extension EnvironmentValues {
     /// The sizes the Chat view is drawn at (`ChatType.beside`).
     @Entry var chatType = ChatType.standard

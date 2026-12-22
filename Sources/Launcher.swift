@@ -47,6 +47,10 @@ enum TerminalApp {
             let opens = harness.opens.isEmpty ? "-" : harness.opens.joined(separator: " ")
             lines.append((["tool", harness.id, harness.name] + words + [harness.install.isEmpty ? "-" : harness.install, opens]).joined(separator: "\t"))
         }
+        // What Settings asks of new chats that only the window's can have, for the menu to say so of its own.
+        let network = NetworkPolicy.load(from: store)
+        if network.blockNewChats { lines.append("net\tblock") }
+        if network.quietNewChats { lines.append("net\tquiet") }
         // The harnesses oMLX has no integration for: on oMLX the menu starts them through this helper, not `omlx-cli`.
         for harness in Harness.known where !harness.integrated { lines.append("own\t\(harness.id)") }
         for (path, id) in store.harnesses() where printable(path) { lines.append("uses\t\(path)\t\(id)") }
@@ -115,6 +119,17 @@ struct Launcher {
         // files ran, then becomes omlx-cli. It needs nothing of the app's settings. See `OpenCodeRules.guarded`.
         if first == "--asks", args.count >= 2 {
             EngineRun.perform(OpenCodeRules.guarding(Array(args.dropFirst()), environment: env, folder: fm.currentDirectoryPath))
+        }
+        // A folder's line in the Terminal menu: its branch, and how many changes are not committed, or "-" when git must
+        // not be asked there or is too slow. The window asks git the same way: see `Git.question`.
+        if first == "--git", args.count == 2 {
+            Task.detached {
+                if let repository = Git.repository(args[1]) {
+                    print(repository.branch + "\t" + (await Git.changes(args[1], patience: .seconds(1)).map(String.init) ?? "-"))
+                }
+                exit(0)
+            }
+            dispatchMain()
         }
         let store = Store()
         do {
@@ -369,6 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                              resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
         // Read when a chat prints an address, so that a port changed in the engine counts. Only the port is kept.
         state.browsers.modelPort = { [state] in state.engine.port() }
+        state.browsers.sees = { [state] chat in state.catalog.models.first { $0.id == chat.model }?.vision }
         hooks = HookControl.start(store: state.store, helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-hook").path,
                                   chats: { [state] in state.terminals.chats }, network: state.network)
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
@@ -589,7 +605,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func showNetworkHistory(chat: NetworkHistoryChat?) {
         let model = networkHistoryModel ?? NetworkHistoryModel(store: networkHistory)
         networkHistoryModel = model
-        model.engine = state.engine.name
+        model.engine = NetEngine.outside(state.engine) == nil ? state.engine.name : ""
         model.show(chat)
         let window = networkHistoryWindow ?? NetworkHistoryWindow.make(model: model)
         networkHistoryWindow = window

@@ -38,17 +38,19 @@ GROUPS = {
     "models": "models", "server": "server", "repositories": "repositories", "usage": "usage", "late": "late",
     "harnesses": "chats", "updates": "updates", "additions": "additions", "histories": "chats",
     "otherHistories": "chats", "application": "application", "stops": "stops", "claudeSettings": "claudesettings",
-    "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal",
-    "sidebarList": "sidebar", "statusBarChecks": "statusbar", "header": "header", "settingsWindow": "settings",
+    "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal", "terminalUse": "terminaluse",
+    "sidebarList": "sidebar", "statusBarChecks": "statusbar", "composerChecks": "composer",
+    "header": "header", "settingsWindow": "settings",
     "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "browser": "browser", "hooks": "hooks",
     "chatClaude": "chatclaude", "network": "network",
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
-    "chatOnce": "chatonce", "instructions": "instructions", "security": "security",
-    "harnessTables": "tables",
+    "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates",
+    "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",
+    "projectCheck": "projectcheck", "gitWork": "gitwork", "gitSheets": "gitsheets",
 }
-# The groups that run the helpers that the app's build compiles: they wait for it too.
-NEEDS_APP = {"browser", "hooks"}
+# The groups that run the helpers that the app's build compiles, or the app itself: they wait for it too.
+NEEDS_APP = {"browser", "hooks", "updater"}
 
 
 def groups():
@@ -178,6 +180,9 @@ def main():
     LOGS.mkdir(parents=True)
     checked = commit()
     began = time.monotonic()
+    # What of ours is in ~/Library before the first step, for the last one (see Tests/library.py).
+    library, before = ["/usr/bin/python3", "-B", "Tests/library.py"], LOGS / "library-before.txt"
+    before.write_bytes(subprocess.run(library + ["list"], check=True, capture_output=True).stdout)
 
     # The terminal library first and alone: the app and the checks both link it, and two builds of it at once would
     # write over each other. Built already, this only looks.
@@ -258,6 +263,13 @@ def main():
                 step.start()
         if all(step.state in ("ok", "failed", "skipped") for step in steps):
             break
+        time.sleep(0.1)
+    # After everything else, whatever became of it.
+    left = Step("nothing left behind", "library", library + ["check", str(before)])
+    steps.append(left)
+    STEPS.append(left)
+    left.start()
+    while not left.poll():
         time.sleep(0.1)
     wall = time.monotonic() - began
 

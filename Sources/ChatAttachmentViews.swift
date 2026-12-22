@@ -109,7 +109,7 @@ struct ChatAttachmentNote: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
-            Image(systemName: symbol).foregroundStyle(warning ? AnyShapeStyle(ChatColumn.asking) : AnyShapeStyle(.secondary))
+            Image(systemName: symbol).foregroundStyle(warning ? AnyShapeStyle(ChatInk.warning) : AnyShapeStyle(ChatInk.secondary))
             Text(text).fixedSize(horizontal: false, vertical: true)
             if choice != nil || dismiss != nil { Spacer(minLength: 4) }
             if let choice {
@@ -121,7 +121,7 @@ struct ChatAttachmentNote: View {
                     .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.small)
             }
         }
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(ChatInk.secondary)
         .accessibilityElement(children: .combine)
         .accessibilityActions {
             if let choice { Button(choice.title, action: choice.act) }
@@ -152,7 +152,7 @@ struct ChatAttachmentChip: View {
             .overlay(alignment: .topTrailing) {
                 if let remove {
                     Button(action: remove) {
-                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(ChatInk.secondary)
                             .frame(width: 18, height: 18)
                             .background(ChatColumn.card, in: Circle())
                             .overlay(Circle().strokeBorder(ChatColumn.line))
@@ -195,7 +195,7 @@ struct ChatAttachmentChip: View {
                     .frame(width: 34, height: 34)
             } words: {
                 Text(attachment.title).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Text(ChatAttachmentWords.detail(attachment.path)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(ChatAttachmentWords.detail(attachment.path)).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(1)
             }
         case .element:
             card {
@@ -211,7 +211,7 @@ struct ChatAttachmentChip: View {
                     Image(systemName: "scope").foregroundStyle(.tint)
                     Text(attachment.element?.host ?? "").lineLimit(1).truncationMode(.middle)
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(ChatInk.secondary)
             }
         }
     }

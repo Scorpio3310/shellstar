@@ -193,7 +193,7 @@ enum SettingsCatalog {
                     keywords: ["typeface", "monospaced", "fixed-width", "Menlo"]),
         SettingText(id: "font-size", pane: .terminal, section: "Text", title: "Text Size",
                     detail: "Every chat's text size. ⌘+ and ⌘− change it too.",
-                    help: "The size of the text in every chat's terminal, from \(TerminalFont.sizes.lowerBound) to \(TerminalFont.sizes.upperBound) points. View › Bigger, Smaller and Default Text Size change it too.",
+                    help: "The size of the text in every chat, in its terminal and in the Chat view. The terminal's goes from \(TerminalFont.sizes.lowerBound) to \(TerminalFont.sizes.upperBound) points. View › Bigger, Smaller and Default Text Size change it too.",
                     keywords: ["bigger", "smaller", "zoom", "points", "font size"]),
 
         SettingText(id: "harness", pane: .harnesses, section: "New Projects", title: "Default Harness",
@@ -305,7 +305,7 @@ enum SettingsCatalog {
         case .effort: ["reasoning", "thinking", "/effort"]
         case .context: ["tokens", "context window"]
         case .speed: ["tok/s", "tokens per second", "generation"]
-        case .prefill: ["prompt", "tok/s", "prompt processing"]
+        case .prefill: ["prefill", "prompt", "tok/s", "prompt processing"]
         case .modelMemory: ["RAM", "loaded"]
         case .cpu: ["processor", "load"]
         case .gpu: ["graphics", "load"]

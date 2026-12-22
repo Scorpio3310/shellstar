@@ -25,11 +25,16 @@ enum ChatProblem: Equatable, Sendable {
     /// The harness is not signed in to its own service, in its words (see `signsIn`): the turn, or the program's start,
     /// failed for that. Its terminal is where it signs in.
     case signIn(String)
+    /// The Chat view can't follow the harness: it said too much that the app does not know (see ChatUnread.swift).
+    case unread(ChatUnfollowed)
 
     /// The problem a turn's end says, if any.
     static func of(_ stop: ChatTurn.Stop?) -> ChatProblem? {
         switch stop {
-        case .error(let words)?: words.map { signsIn($0) ? .signIn($0) : tooLarge($0) ? .tooLarge($0) : .failed($0) } ?? .failed(nil)
+        // The engine's memory guard may call a prompt too long as well, for this Mac and not for the model.
+        case .error(let words)?:
+            words.map { signsIn($0) ? .signIn($0) : tooLarge($0) && TurnError.cause(of: TurnError.describe($0) ?? "") != .memory ? .tooLarge($0) : .failed($0) }
+                ?? .failed(nil)
         case .maxTokens?: .cut
         case .refusal?: .refused
         default: nil
@@ -84,8 +89,18 @@ enum ChatProblem: Equatable, Sendable {
         case .stopped: "\(name) stopped. The next message starts it again."
         case .setup(let problem): problem.title
         case .signIn: "\(name) needs you to sign in"
+        case .unread: ChatUnfollowed.title(name, version: nil)
         }
     }
+
+    /// What stopped the turn, in the app's own words with the chat's engine by its name. Nil where it has none.
+    func reason(engine: String?) -> String? {
+        guard case .failed(let words?) = self, let said = TurnError.describe(words) else { return nil }
+        let named = TurnError.named(said, engine: engine ?? "The engine")
+        return TurnError.cause(of: said) != .server || named != said ? named : nil
+    }
+    /// The card's title: what stopped the turn, where the app has words for it, else as `title(_:)`.
+    func title(_ name: String, engine: String?) -> String { reason(engine: engine) ?? title(name) }
 
     /// A program's end that the app said in a line of its own words, "Codex stopped (exit code 1).": the title says it,
     /// without the period, and the card shows no well that says it again.
@@ -105,7 +120,7 @@ enum ChatProblem: Equatable, Sendable {
         case .failed(let words): words
         case .tooLarge(let words), .exited(let words), .signIn(let words): words
         case .setup(let problem): problem.words
-        case .cut, .refused, .stopped: nil
+        case .cut, .refused, .stopped, .unread: nil
         }
     }
 
@@ -115,7 +130,7 @@ enum ChatProblem: Equatable, Sendable {
         case .cut: "text.append"
         case .refused: "hand.raised"
         case .stopped: "stop.circle"
-        case .failed, .exited, .tooLarge: "xmark.octagon.fill"
+        case .failed, .exited, .tooLarge, .unread: "xmark.octagon.fill"
         case .setup: "exclamationmark.triangle.fill"
         case .signIn: "person.crop.circle.badge.exclamationmark"
         }
@@ -126,7 +141,7 @@ enum ChatProblem: Equatable, Sendable {
     /// A problem to put right, in red, or a stop to know of.
     var serious: Bool {
         switch self {
-        case .failed, .tooLarge, .exited, .setup: true
+        case .failed, .tooLarge, .exited, .setup, .unread: true
         case .cut, .refused, .stopped, .signIn: false
         }
     }
@@ -156,7 +171,10 @@ extension ChatBlock {
     /// with no turn open has a card of its own at the end. One that went with no error says so in a line, after a
     /// conversation that has something in it.
     /// A run that its setup kept from starting (`setup`) has the card of that instead, with no Restart.
-    static func ending(_ placed: [Placed], phase: ChatSessionController.Phase, setup: ChatSetupProblem? = nil) -> [Placed] {
+    /// So has one whose harness the Chat view lost (`unfollowed`), also while its program runs.
+    static func ending(_ placed: [Placed], phase: ChatSessionController.Phase, setup: ChatSetupProblem? = nil,
+                       unfollowed: ChatUnfollowed? = nil) -> [Placed] {
+        if let unfollowed { return placed + [Placed(block: .problem(turn: ChatProblem.program, .unread(unfollowed)), turn: ChatProblem.program)] }
         guard case .ended(let said) = phase else { return placed }
         if let setup, said == setup.words {
             return placed + [Placed(block: .problem(turn: ChatProblem.program, .setup(setup)), turn: ChatProblem.program)]
@@ -187,6 +205,14 @@ extension ChatSessionController {
         return nil
     }
 
+    /// Whether the conversation ends in the card of a failure: of its newest turn, of its program, or of a harness that the
+    /// Chat view lost. No notice stands over the composer then.
+    var endsInFailure: Bool {
+        if unfollowed != nil { return true }
+        guard transcript.openTurn == nil else { return false }
+        if case .ended(_?) = phase { return true }
+        return ChatProblem.of(turns.last?.stop) != nil
+    }
     /// Whether `turn` is the newest and nothing runs or waits: what its card sends goes on from it.
     func newest(_ turn: String) -> Bool { turns.last?.id == turn && transcript.openTurn == nil && queued.isEmpty }
 
@@ -242,8 +268,28 @@ struct ChatProblemCard: View {
         case .failed: return newest && conversation.prompt(of: turn) != nil
         case .cut, .tooLarge, .signIn: return newest
         case .refused, .stopped, .setup: return false
-        case .exited: return true
+        case .exited, .unread: return true
         }
+    }
+
+    /// The card's buttons: what copies at the front, with its symbol alone where room is short, and the ways on at the end.
+    private func ways(short: Bool) -> some View {
+        HStack(spacing: 8) {
+            if let words = problem.words, !words.isEmpty {
+                copy("Copy Error", short: short, help: short ? "Copy Error" : "") { words }
+            }
+            if case .unread(let found) = problem {
+                copy("Copy Details", short: short, help: "Copies the versions and the names of what was not understood, and nothing of the conversation") {
+                    state.details(of: found.unread, loss: found.loss, harness: chat.harness)
+                }
+            }
+            Spacer(minLength: 8)
+            actions.fixedSize()
+        }
+    }
+    @ViewBuilder private func copy(_ title: String, short: Bool, help: String, _ words: @escaping () -> String) -> some View {
+        let button = Button(title, systemImage: "doc.on.doc") { ChatCopy.put(words()) }.help(help)
+        if short { button.labelStyle(.iconOnly) } else { button.labelStyle(.titleOnly).fixedSize() }
     }
 
     private var card: some View {
@@ -253,7 +299,7 @@ struct ChatProblemCard: View {
                     .foregroundStyle(problem.serious ? AnyShapeStyle(.red) : AnyShapeStyle(ChatInk.secondary))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(problem.title(chat.harness.name)).fontWeight(.semibold)
+                    Text(title).fontWeight(.semibold)
                     if let advice { Text(advice).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
             }
@@ -266,12 +312,10 @@ struct ChatProblemCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous))
             }
-            HStack(spacing: 8) {
-                if let words = problem.words, !words.isEmpty {
-                    Button("Copy Error") { ChatCopy.put(words) }
-                }
-                Spacer(minLength: 8)
-                actions
+            // Beside an open pane there may be no room for every button: Copy Error then keeps its symbol alone.
+            ViewThatFits(in: .horizontal) {
+                ways(short: false)
+                ways(short: true)
             }
             .disabled(busy)
         }
@@ -281,14 +325,43 @@ struct ChatProblemCard: View {
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(problem.title(chat.harness.name))
+        .accessibilityLabel(title)
+    }
+
+    /// What went wrong. Where the app knows what stopped the turn, its own words for that, the ones the chat's row and its
+    /// notification have: "oMLX did not answer". The program's stand under it.
+    /// The harness's version is the app's to know, not the problem's.
+    private var title: String {
+        if case .unread = problem { return ChatUnfollowed.title(chat.harness.name, version: state.installedVersions[chat.tool]) }
+        return problem.title(chat.harness.name, engine: chat.engine?.name)
+    }
+    /// What stopped the turn: the engine's connection, its memory, or its server.
+    private var cause: TurnError.Cause { TurnError.cause(of: problem.reason(engine: nil) ?? "") }
+    /// How the chat's engine is now, by the status bar's own word. Nil for a chat on another engine than the window asks.
+    private var engine: ChatHeader.Facts? {
+        (chat.engine ?? state.engine).identity == state.engine.identity ? ChatHeader.Facts(state) : nil
+    }
+    /// Whether the app can start the engine that did not answer.
+    private var starts: Bool { silent && engine?.action == .start }
+    /// The engine did not answer and, as far as the window knows, does not yet.
+    private var silent: Bool { cause == .connection && engine.map { $0.engine != .running } ?? false }
+    /// Models whose memory can be freed for this chat's, after a turn that stopped for want of it.
+    private var others: [String] {
+        cause == .memory && state.catalog.state == .ready ? state.others(of: chat) : []
     }
 
     /// What can be done, in a sentence.
     private var advice: String? {
         let name = chat.harness.name, newest = turn == Self.program || conversation.newest(turn)
         switch problem {
-        case .failed: return newest ? "Try again, or choose another model in the composer." : nil
+        case .failed:
+            guard newest else { return nil }
+            switch cause {
+            case .connection: return engine?.engine == .running ? "It runs again now." : "Try again once it runs."
+            case .memory: return others.isEmpty ? "Choose a model that needs less memory in the composer, then try again."
+                : "Unload other models to free memory, or choose a smaller one in the composer, then try again."
+            case .server: return "Try again, or choose another model in the composer."
+            }
         case .cut: return newest ? "Continue asks the model to go on where it stopped." : nil
         case .tooLarge:
             guard newest else { return nil }
@@ -299,6 +372,7 @@ struct ChatProblemCard: View {
         case .exited: return "Restart it to go on here, or open the conversation in \(name)’s terminal."
         // The app's own words, as prose rather than a program's output, and how to put it right.
         case .setup(let setup): return setup.words + " " + setup.advice
+        case .unread: return ChatUnfollowed.words(name, begun: conversation.turns.contains { $0.stop != nil && $0.stop != .cancelled || $0.items.count > 1 })
         }
     }
 
@@ -306,9 +380,22 @@ struct ChatProblemCard: View {
         let newest = turn == Self.program || conversation.newest(turn)
         switch problem {
         case .failed:
+            if newest, !others.isEmpty {
+                Button("Unload Other Models…") { state.requestUnloadOthers(chat) }
+                    .help("Unloads \(Phrase.list(others)) to free memory. This chat's model stays loaded.")
+            }
+            // One way on beside Try Again: freeing memory where that is what lacks, else what looks into the engine. While
+            // the engine is stopped, starting it is what helps, and Try Again waits for it.
+            if newest, others.isEmpty, !starts, !state.starting, ChatStopBar.offersCheck(cause) {
+                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
+                    .help("Checks this project's engine, model and harness")
+            }
             if newest, let message = conversation.prompt(of: turn) {
-                Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
-                    .buttonStyle(.borderedProminent)
+                let again = Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
+                if silent { again } else { again.buttonStyle(.borderedProminent) }
+            }
+            if newest, starts, let engine {
+                Button("Start \(engine.name)") { state.startServer() }.buttonStyle(.borderedProminent)
             }
         case .cut:
             if newest {
@@ -341,6 +428,11 @@ struct ChatProblemCard: View {
         case .exited:
             Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
             Button("Restart") { conversation.begin() }
+                .buttonStyle(.borderedProminent)
+        case .unread:
+            Button(SoftwareUpdate.menuTitle) { NSApp.sendAction(#selector(AppDelegate.checkForUpdates(_:)), to: nil, from: nil) }
+                .help("Asks GitHub for a newer \(appName)")
+            Button("Open in Terminal") { Task { await state.goOnInTerminal(chat) } }
                 .buttonStyle(.borderedProminent)
         }
     }

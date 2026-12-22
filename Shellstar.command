@@ -21,6 +21,7 @@ VERSION="1.0.0-beta.8"
 APP_TITLE="Shellstar"
 
 # ── paths ───────────────────────────────────────────────────────────────────
+case ${SHELLSTAR_CONFIG_DIR:-/} in /*) ;; *) SHELLSTAR_CONFIG_DIR=$PWD/$SHELLSTAR_CONFIG_DIR ;; esac
 CONFIG_DIR="${SHELLSTAR_CONFIG_DIR:-$HOME/.config/shellstar}"
 CONFIG_FILE="$CONFIG_DIR/config"
 RECENTS_FILE="$CONFIG_DIR/recent-folders"
@@ -29,12 +30,16 @@ MODELS_FILE="$CONFIG_DIR/project-models.json"
 STATE_LOCK="$CONFIG_DIR/state.lock"
 START_DIR=$PWD   # a relative folder argument means "from where I ran this", not from home
 SELF=$0
-# Started through a symlink (say ~/bin/shellstar): the helper sits next to the real file.
-if [ -L "$SELF" ]; then SELF=$(realpath "$SELF" 2>/dev/null) || SELF=$0; fi
-HERE="$(cd "$(dirname "$SELF")" && pwd)"
+# Started through a symlink (say ~/bin/shellstar): the helper sits next to the real file. macOS's own programs by their
+# whole paths: this may run in a project, and a PATH with "." in it would find the project's.
+if [ -L "$SELF" ]; then SELF=$(/bin/realpath "$SELF" 2>/dev/null) || SELF=$0; fi
+HERE="$(cd "$(/usr/bin/dirname "$SELF")" && pwd)"
 APP_DIR="$(cd "$HERE/../.." && pwd)"
 if [ ! -x "$APP_DIR/Contents/MacOS/Launcher" ]; then APP_DIR="$HERE/build/Shellstar-$VERSION.app"; fi
 HELPER="$APP_DIR/Contents/MacOS/Launcher"
+# Only a harness enters a project (start_session). What this script runs itself starts where nobody else keeps files,
+# wherever it was called from: python -m, for one, which omlx-cli ends in, runs what lies in the folder it starts in.
+cd /
 LEGACY_MODEL=""
 SAVED_PATHS=(); SAVED_IDS=()
 # The harness is what oMLX starts in a folder: claude, codex, opencode… TOOL is the one the model
@@ -52,13 +57,16 @@ ON_PATHS=(); ON_IDS=(); RUNNER=(); LAUNCHER=(); OWN_IDS=()
 # The extra words a folder starts a harness with, one word each: o for oMLX's own, h for the harness's.
 OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=()
 PRE_WORDS=(); POST_WORDS=()
+# Whether Settings asks new chats to start with Block Internet and with Quiet, which only the app's window has.
+ASKS_BLOCK=0; ASKS_QUIET=0
 # What tells the harness of the chat's browser, from the app: only a chat in its window has one.
 BROWSER_WORDS=()
 # What gives the harness the app's hooks, which tell the app what the chat is doing. Also only in its window.
 HOOK_WORDS=()
 # Block Internet, from the app: what starts the harness, sandbox-exec with the chat's profile, or nothing. NET_UNFENCED:
-# the chat is to be kept off the internet and this Mac cannot, so nothing starts. Also only in its window.
-NET_FENCE=(); NET_UNFENCED=0
+# the chat is to be kept off the internet and this Mac cannot, so nothing starts. NET_BLOCKED: it is kept off, by NET_FENCE
+# or by a profile in STAND_WRAP that does the same, since sandboxes do not nest. Also only in its window.
+NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
 # The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
@@ -66,8 +74,13 @@ QUIET_WORDS=()
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
-# The folder of the stand-in for an ACP agent omlx-cli has no word for (acp_stand_in), while it is there.
-ACP_STAND_IN=""
+# With one of these set, as a shell file for work may do, Claude Code goes to that cloud provider with the chat, whatever
+# address it is given. They go for the harness, which is started on the engine's models (engine_only). The app's own list,
+# ClaudeSettings.providers, which the helper uses on the other engines and the app's warning names.
+CLAUDE_PROVIDERS=(CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE
+  CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_GATEWAY)
+# The harness's stand-in: its folder while it is there, and what the harness starts under and with. See stand_in.
+STAND_IN=""; STAND_WRAP=(); STAND_SETS=()
 # The mode and effort a chat had in the app's Chat view, as the harness's words, from the app. Only in its window.
 MOVE_WORDS=()
 # What each harness is called and can be asked for comes with the model list. Until it has come,
@@ -552,7 +565,7 @@ check_server() {
   # What the helper says of the harnesses replaces what was known. When it says nothing, that stays.
   case $data in *$'\ntool\t'*)
     USES_PATHS=(); USES_IDS=(); ON_PATHS=(); ON_IDS=(); TOOL_IDS=(); TOOL_NAMES=(); TOOL_CONTS=(); TOOL_RESS=(); TOOL_HINTS=(); TOOL_OPENS=()
-    OWN_IDS=()
+    OWN_IDS=(); ASKS_BLOCK=0; ASKS_QUIET=0
     OPT_PATHS=(); OPT_TOOLS=(); OPT_KINDS=(); OPT_WORDS=() ;;
   esac
   while IFS=$'\t' read -r kind a b c d e f; do
@@ -571,6 +584,7 @@ check_server() {
       # list the earlier ones, then how it is installed, then what stands before a conversation's
       # id to open that one. A dash is "it has none", and so is a helper that does not say.
       tool) TOOL_IDS+=("$a"); TOOL_NAMES+=("$b"); TOOL_CONTS+=("$c"); TOOL_RESS+=("$d"); TOOL_HINTS+=("$e"); TOOL_OPENS+=("${f:--}") ;;
+      net) case $a in block) ASKS_BLOCK=1 ;; quiet) ASKS_QUIET=1 ;; esac ;;
       own) OWN_IDS+=("$a") ;;   # a harness oMLX has no integration for: on oMLX the helper starts it
       uses) USES_PATHS+=("$a"); USES_IDS+=("$b"); sig+="$a=$b;" ;;
       # One extra word for a folder and harness, in the order the words are passed. The word is the
@@ -687,12 +701,13 @@ hook_words() {  # → HOOK_WORDS
 # Block Internet's profile, from the app (see NetworkBlock there): the harness, and everything it starts, runs under it
 # and reaches only this Mac. The terminal, this script and the person's shell stay outside it. Like the words, it is the
 # app's word to this script, which the tool has no use for.
-net_fence() {  # → NET_FENCE NET_UNFENCED
-  NET_FENCE=(); NET_UNFENCED=0
+net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
+  NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_BLOCK_PROFILE:-}" ]; then
-    if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); else NET_UNFENCED=1; fi
+    if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); NET_BLOCKED=1; else NET_UNFENCED=1; fi
   fi
-  unset SHELLSTAR_BLOCK_PROFILE
+  # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.
+  unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_FENCED
 }
 
 # Quiet's words for the harness, one a line, on the same terms as the browser's: Codex takes its switches there.
@@ -712,15 +727,13 @@ quiet_words() {  # → QUIET_WORDS
 # The project's instructions as the harness's words, from the app. A word may hold lines, so the words are separated by
 # the record separator (0x1E) rather than by lines. Nothing else unprintable comes through.
 instruction_words() {  # → INSTRUCTION_WORDS
-  local rest word sep=$'\x1e'
+  local word sep=$'\x1e'
   INSTRUCTION_WORDS=()
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_INSTRUCTION_WORDS:-}" ]; then
-    rest=$SHELLSTAR_INSTRUCTION_WORDS
-    while [ -n "$rest" ]; do
-      word=${rest%%"$sep"*}
-      if [ "$word" = "$rest" ]; then rest=""; else rest=${rest#*"$sep"}; fi
+    # Read, not cut from a string: bash 3.2 took eleven seconds for that with the longest text the app sends.
+    while IFS= read -r -d "$sep" word; do
       [ -n "$word" ] && INSTRUCTION_WORDS+=("$word")
-    done
+    done <<< "$SHELLSTAR_INSTRUCTION_WORDS$sep"
   fi
   unset SHELLSTAR_INSTRUCTION_WORDS
 }
@@ -753,6 +766,14 @@ pipe_words() {  # → PIPE_WORDS
     done <<< "$SHELLSTAR_PIPE_WORDS"
   fi
   unset SHELLSTAR_PIPE_WORDS
+}
+
+# Tells the app that this script holds the pipes, with the launch's own word. Until then the person's shell files had
+# them, where a "read" or another shell would take what the app sends, so the app sends nothing before this line. It
+# begins on a line of its own, whatever those files printed last, and the tool never sees the word.
+pipes_ready() {
+  [ -n "${SHELLSTAR_PIPE_READY:-}" ] && printf '\nshellstar-ready %s\n' "$SHELLSTAR_PIPE_READY" >&4
+  unset SHELLSTAR_PIPE_READY
 }
 
 # The app's BROWSER for the chat, which opens pages on this Mac beside it. The person's shell files ran after the
@@ -791,12 +812,29 @@ network_words() {  # → NET_PROXY NET_NO_PROXY
 }
 
 # Puts the chat's proxy into the environment the harness starts with. Run in the subshell that becomes the harness.
+#
+# A proxy the person's shell files set is not lost: the app says whether the chat's proxy goes on through it, and the
+# chat's is used as ever, or, for one it cannot use, such as a SOCKS proxy, that the chat keeps the person's. It is told
+# the address without a name and a password, which stay here. A chat with Block Internet always gets its own proxy, as the
+# person's, when it runs on this Mac, would take the chat to the internet.
 network_proxy() {
+  local theirs
   [ -n "$NET_PROXY" ] || return 0
+  theirs=${HTTPS_PROXY:-${https_proxy:-${HTTP_PROXY:-${http_proxy:-${ALL_PROXY:-${all_proxy:-}}}}}}
+  if [ -n "$theirs" ]; then
+    theirs=$(printf '%s' "$theirs" | /usr/bin/sed -E 's#^([A-Za-z0-9+.-]+://)?[^/]*@#\1@#')
+    theirs=$(printf '%s\n%s\n' "$theirs" "${NO_PROXY:-${no_proxy:-}}" |
+      /usr/bin/curl -q -s --noproxy '*' --max-time 3 --data-binary @- "$NET_PROXY/upstream" 2>/dev/null)
+    [ "$theirs" != leave ] || ((NET_BLOCKED)) || return 0
+  fi
   export HTTPS_PROXY="$NET_PROXY" HTTP_PROXY="$NET_PROXY" ALL_PROXY="$NET_PROXY"
   export https_proxy="$NET_PROXY" http_proxy="$NET_PROXY" all_proxy="$NET_PROXY"
   export NO_PROXY="$NET_NO_PROXY" no_proxy="$NET_NO_PROXY" NODE_USE_ENV_PROXY=1
 }
+
+# Takes what would send the chat past the engine out of the environment the harness starts with (CLAUDE_PROVIDERS). Run in
+# the subshell that becomes the harness, whatever the engine.
+engine_only() { [ "$TOOL" != claude ] || unset "${CLAUDE_PROVIDERS[@]}"; }
 
 # What the launcher knows of a harness: its name, what follows "--" when oMLX starts it to go on with
 # the newest conversation (TI_CONT) and to show its own list of earlier ones (TI_RES), and how it is
@@ -1067,11 +1105,12 @@ detail_for() {  # INDEX → DETAILSTR (cached; git and chat counts cost a few ms
     if is_offline "$p"; then s="   ${WARN}offline${RST} ${MUT}— that drive isn't connected${RST}"
     else s="   ${BAD}missing${RST} ${MUT}— press ${KEYC}x${MUT} to drop it from the list${RST}"; fi
   else
-    if [ -n "$HAS_GIT" ] && [ -e "$p/.git" ]; then
-      br=$(git -C "$p" symbolic-ref --short -q HEAD 2>/dev/null) || br=$(git -C "$p" rev-parse --short HEAD 2>/dev/null)
-      n=$(git -C "$p" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
-      s+="   ${FAINT}git${RST} ${ACC2}${br:-?}${RST}"
-      if [ "${n:-0}" -gt 0 ] 2>/dev/null; then s+=" ${WARN}±${n}${RST}"; else s+=" ${GOOD}✓${RST}"; fi
+    # The helper asks git, as the window does: a repository can name programs for git to run as it looks for changes
+    # (core.fsmonitor), and nobody has said yet that this folder is to be trusted. It gives up on a slow one.
+    if [ -e "$p/.git" ] && IFS=$'\t' read -r br n < <("$HELPER" --git "$p" 2>/dev/null) && [ -n "$br" ]; then
+      s+="   ${FAINT}git${RST} ${ACC2}${br}${RST}"
+      # Without a count git was not asked, or had not answered in time.
+      if [[ $n =~ ^[1-9][0-9]*$ ]]; then s+=" ${WARN}±${n}${RST}"; elif [ "$n" = 0 ]; then s+=" ${GOOD}✓${RST}"; fi
     fi
     # The instructions file and the saved conversations are Claude Code's. Another harness keeps its own.
     resolve_tool "$p"
@@ -1583,7 +1622,7 @@ show_help() {
   hk() { pad "$1" 13; emit "    ${KEYC}${PADDED}${RST}${MUT}$2${RST}"; }
   emit "  ${BOLD}${WHITE}Keys${RST}"
   hk "⏎  1–9"   "start in the selected / numbered folder  (or click a row twice)"
-  hk "c"        "continue the last conversation in that folder"
+  hk "c"        "continue there, as the harness's own --continue does"
   hk "r"        "resume: choose one of the older conversations"
   hk "s"        "plain shell in that folder — type exit to come back here"
   hk "o  e"     "show in Finder · open in your editor"
@@ -1708,14 +1747,21 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     if ! pick_model "$dir" cached; then ui_leave; return 1; fi
     ui_leave
   fi
+  # Block Internet is a sandbox that only the app's window starts chats in: here a chat has the whole internet, and
+  # starts only if that is all right. The app hands over none that is to be blocked.
+  if ((ASKS_BLOCK && !EMBEDDED)); then
+    printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Start this chat here, with the whole internet?" n || return 1
+  fi
   while :; do
     note=""
+    ((ASKS_QUIET && !EMBEDDED)) && note="Quiet is only for chats in the Shellstar window. This one starts without it."
     # A harness that has no such way begins a new chat, and says so.
-    if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
+    if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="${note:+$note }$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
     [ "$mode" = resume ] || session=""
     # One chat is opened by its id, in the harness's own words for that. Without an id, resume opens the harness's own list.
-    if [ "$mode" = resume ] && [ -n "$session" ] && [ -z "$RUN_OPEN" ]; then note="$RUN_NAME cannot open one earlier chat from here. This is a new chat."; mode=new; session=""; fi
-    if [ "$mode" = resume ] && [ -z "$session" ] && [ -z "$RUN_RES" ]; then note="$RUN_NAME has no list of earlier chats to open from here. This is a new chat."; mode=new; fi
+    if [ "$mode" = resume ] && [ -n "$session" ] && [ -z "$RUN_OPEN" ]; then note="${note:+$note }$RUN_NAME cannot open one earlier chat from here. This is a new chat."; mode=new; session=""; fi
+    if [ "$mode" = resume ] && [ -z "$session" ] && [ -z "$RUN_RES" ]; then note="${note:+$note }$RUN_NAME has no list of earlier chats to open from here. This is a new chat."; mode=new; fi
     dname "$dir"; ((EMBEDDED)) || set_title "❯ $DNAME"   # the chat's row in the app names the folder already
     launch_words "$dir" "$TOOL"
     launch_card "$dir" "$mode" "${note:-$MODELS_NOTE}" "$session"
@@ -1761,10 +1807,13 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     set_launcher "$TOOL"
     RUN_STAMP=$(date +%s); RUN_T0=$SECONDS; t0=$RUN_T0; RUN_DIR=$dir
     ((EMBEDDED)) && embedded_chat "$dir" "${args[@]}"   # ends the script with the tool
+    stand_in "$TOOL" || { TOAST="Could not prepare the start. Nothing was started."; return 1; }
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy && exec "${LAUNCHER[@]}" "${args[@]}" )
+    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy &&
+      engine_only && clear_of_project "$dir" && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
+    drop_stand_in
     trap on_int INT; trap 'exit 131' QUIT
     set_title "$APP_TITLE"
     record_run "$rc" || printf '  Could not save history.\n'
@@ -1802,8 +1851,11 @@ embedded_chat() {  # DIR ARGS… — does not return
     printf '\n  %sBlock Internet is on, and this Mac has no sandbox-exec to keep the chat off the internet. Nothing was started.%s\n' "$WARN" "$RST"
     exit 78
   fi
+  if ! stand_in "$TOOL"; then
+    printf '\n  %sThe chat could not be set up as it is to start. Nothing was started.%s\n' "$WARN" "$RST"
+    exit 78
+  fi
   trap '' INT QUIT   # the tool's, and not a reason to stop waiting for it
-  acp_stand_in "$TOOL"
   TOOL_RUNS=1
   if ((PIPED)); then embedded_tool "$@" <&3 >&4 3<&- 4>&- &
   else embedded_tool "$@" <&0 &
@@ -1818,27 +1870,28 @@ embedded_chat() {  # DIR ARGS… — does not return
 # Runs beside the script, in a subshell of its own, and becomes the tool.
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
+  # The engine runs outside the chat's sandbox, and would send a cloud model's prompts out all the same. The helper refuses
+  # such a model when it is told, and tells the harness nothing of it. oMLX has none.
+  if ((NET_BLOCKED)) && ! runs_omlx; then export SHELLSTAR_FENCED=1; fi
   network_proxy
+  engine_only
+  clear_of_project "$1"
   exec "${NET_FENCE[@]}" /bin/zsh -fc 'trap - INT QUIT; cd "$1" && shift && exec "$@"' zsh "$1" "${LAUNCHER[@]}" "${@:2}"
 }
 
-# On oMLX, omlx-cli starts Mistral Vibe and Hermes Agent as their terminal programs, `vibe` and `hermes chat --tui`,
-# and has no word for their ACP agents, which the app's Chat view speaks with. A chat on pipes asks for those with the
-# word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last: then omlx-cli finds, first on the
-# PATH, a stand-in that starts the agent instead, with what omlx-cli set up for the terminal program (Vibe's variables,
-# Hermes Agent's config.yaml). Called any other way, as for its version, it is the program itself. The stand-in takes
-# its folder off the PATH and away as the agent starts, so nothing the agent runs meets it. The script makes the folder
-# before the tool runs beside it, and takes it away as it ends (drop_stand_in), for an agent that never started.
-# A chat in the Chat view of a harness that speaks ACP gets the folder's own words for the harness (Launch Options) only
-# where its agent takes them. Goose's and OpenCode's agents are commands of their own with a few options, and Mistral
-# Vibe's and Hermes Agent's take none. Copilot CLI, Qwen Code and Oh My Pi are their terminal programs, which take all
-# but the words that would make them something else: a prompt, a conversation to go on with, another mode. So is Pi,
-# whose Chat view speaks its RPC mode (PiRpcEngine), and which is also something else with its help, version, list
-# of models or export. A word that
-# does not begin with "-" goes with the option before it. The words left out go to the app on standard error after
-# "shellstar-left-out:", for the Chat view to say (AcpEngine.leftOutMark). "NAME=" in a list takes a value. Goose's
-# agent has no word for the folder's instructions either (its terminal's --system): they go in GOOSE_MOIM_MESSAGE_TEXT,
-# which its Top Of Mind extension gives the model with every message, after any text of the person's there.
+# A chat in the Chat view gets the folder's own words for the harness (Launch Options) only where they mean there what
+# they mean in its terminal. Goose's and OpenCode's agents and Codex's app-server are commands of their own with a few
+# options, and Mistral Vibe's and Hermes Agent's agents take none. Claude Code, Copilot CLI, Qwen Code, Oh My Pi and Pi
+# are their terminal programs, which take all but two kinds. The words that would make them something else: a prompt, a
+# conversation to go on with, another mode, and for Pi its help, version, list of models or export. And those that have
+# tools run without asking, whatever the composer says: what may run is the Chat view's to ask, in the mode shown there.
+# Rules for a tool of the person's choice, as Claude Code's --allowedTools, stay.
+#
+# A word that does not begin with "-" goes with the option before it; Claude Code's options may take many. The words left
+# out go to the app on standard error after "shellstar-left-out:", for the Chat view to say (AcpEngine.leftOutMark).
+# "NAME=" in a list takes a value. Goose's agent has no word for the folder's instructions either (its terminal's
+# --system): they go in GOOSE_MOIM_MESSAGE_TEXT, which its Top Of Mind extension gives the model with every message,
+# after any text of the person's there.
 acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS, GOOSE_MOIM_MESSAGE_TEXT
   ((PIPED)) || return 0
   if [ "$1" = goose ] && ((${#INSTRUCTION_WORDS[@]})); then
@@ -1849,20 +1902,23 @@ acp_folder_words() {  # TOOL → POST_WORDS, INSTRUCTION_WORDS, GOOSE_MOIM_MESSA
   fi
   ((${#POST_WORDS[@]})) || return 0
   local only="" never="" word name fate takes i=0 n=${#POST_WORDS[@]}
-  local kept=() left=()
+  local kept=() left=() many=0
   case $1 in
+    claude)      many=1
+                 never=" --dangerously-skip-permissions --permission-mode= --permission-prompt-tool= -c --continue -r= --resume= --session-id= --input-format= --output-format= " ;;
+    codex)       only=" -c= --config= --enable= --disable= " ;;
     goose)       only=" --with-builtin= --enable-scheduler " ;;
     opencode)    only=" --pure --print-logs --log-level= " ;;
     vibe|hermes) only=" " ;;
-    copilot)     never=" -p= --prompt= -i= --interactive= --resume= --continue --acp --stdio --output-format= " ;;
-    qwen)        never=" -p= --prompt= -i= --prompt-interactive= -c --continue -r= --resume= --acp --experimental-acp -o= --output-format= --input-format= " ;;
-    omp)         never=" --mode= -p --print -r= --resume= -c --continue --session= --approval-mode= " ;;
+    copilot)     never=" -p= --prompt= -i= --interactive= --resume= --continue --acp --stdio --output-format= --yolo --allow-all --allow-all-tools --allow-all-paths --allow-all-urls --autopilot --mode= " ;;
+    qwen)        never=" -p= --prompt= -i= --prompt-interactive= -c --continue -r= --resume= --acp --experimental-acp -o= --output-format= --input-format= -y --yolo --approval-mode= " ;;
+    omp)         never=" --mode= -p --print -r= --resume= -c --continue --session= --approval-mode= --yolo --auto-approve " ;;
     pi)          never=" --mode= -p --print -r --resume -c --continue --session= --session-id= --fork= --no-session --export= --list-models -h --help -v --version " ;;
     *) return 0 ;;
   esac
   while ((i < n)); do
     word=${POST_WORDS[i]}; i=$((i + 1))
-    if [[ $word != -* ]]; then left+=("$word"); continue; fi
+    if [[ $word != -* ]]; then if ((many)); then kept+=("$word"); else left+=("$word"); fi; continue; fi
     name=${word%%=*}
     case "${only:-$never}" in
       *" $name= "*) fate=listed; takes=1 ;;
@@ -1897,35 +1953,122 @@ acp_asks() {  # TOOL
   return 0
 }
 
-acp_stand_in() {  # TOOL
-  local dir agent
-  ((PIPED)) && [ "$ENGINE" = omlx ] && [ "${LAUNCHER[0]}" = "$OMLX_CLI" ] && [ "${PIPE_WORDS[0]:-}" = acp ] || return 0
-  case $1 in
-    vibe) agent='vibe-acp' ;;
-    hermes) agent='hermes acp' ;;
-    *) return 0 ;;
-  esac
-  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-acp.XXXXXX") || return 0
-  ACP_STAND_IN=$dir
-  printf '%s\n' '#!/bin/zsh -f' \
-    'here=${0:h}; path=(${path:#$here})' \
-    "if [ \"\${@[-1]:-}\" = acp ]; then rm -rf -- \"\$here\"; exec $agent; fi" \
-    "exec $1 \"\$@\"" > "$dir/$1" && chmod 700 "$dir/$1" && export PATH="$dir:$PATH"
-}
-drop_stand_in() {
-  [[ $ACP_STAND_IN == */shellstar-acp.* ]] && rm -rf -- "$ACP_STAND_IN"
-  ACP_STAND_IN=""
+# omlx-cli starts the harness, and nothing else: whether LAUNCHER ends in it, alone or after the helper's --asks.
+runs_omlx() { [ "$ENGINE" = omlx ] && [ "${LAUNCHER[${#LAUNCHER[@]}-1]}" = "$OMLX_CLI" ]; }
+
+# The entries of a list such as PATH that are whole paths. An empty entry, "." or "bin" is the folder a program happens
+# to be in. With DIR those in it are left out as well.
+whole_paths() {  # LIST [DIR]
+  local IFS=: entry kept=""
+  set -f
+  for entry in $1; do
+    [[ $entry == /* ]] || continue
+    [ -z "${2:-}" ] || [[ $entry/ != "${2%/}"/* ]] || continue
+    kept+=${kept:+:}$entry
+  done
+  set +f
+  printf '%s' "$kept"
 }
 
-# The tool gets the signal the script got, and a second to finish. Then it is killed: the script
-# does not wait for a tool that will not go, and does not leave it behind.
+# omlx-cli is a shell script that ends in "python3 -m omlx.cli", and it starts in the project, as the harness it becomes
+# has to. Python then takes modules from the project first: an omlx, a json.py or an argparse.py there would run before
+# the harness asks whether to trust the folder, and an honest one would break the chat. PYTHONSAFEPATH keeps the folder
+# out. PYTHONPATH and PATH may name it as well, with an entry that is not a whole path: omlx-cli gets those without.
+# The harness gets the person's own back from its stand-in (oMLX itself takes PYTHONPATH from every harness).
+# The app's helper takes whole paths alone from the PATH by itself, and gets the stand-in in front when there is one.
+clear_of_project() {  # DIR — in the subshell that becomes omlx-cli or the helper
+  local kept
+  if ! runs_omlx; then [ -z "$STAND_IN" ] || export PATH="$STAND_IN:$PATH"; return 0; fi
+  kept=$(whole_paths "$PATH")
+  export PYTHONSAFEPATH=1 PATH="${STAND_IN:+$STAND_IN:}${kept:-/usr/bin:/bin:/usr/sbin:/sbin}"
+  [ -n "${PYTHONPATH:-}" ] || return 0
+  kept=$(whole_paths "$PYTHONPATH" "$1")
+  if [ -n "$kept" ]; then export PYTHONPATH=$kept; else unset PYTHONPATH; fi
+}
+
+# The harness's stand-in: a folder with a program of the harness's name, first on the PATH of whoever starts the harness
+# by that name: omlx-cli, the app's helper on another engine, or `ollama launch` after it. It puts back what
+# clear_of_project changed, takes its own folder off the PATH, so that nothing the harness runs meets it, and becomes the
+# harness's program, in the same process.
+#
+# To start the harness under or with something, fill these before stand_in is called. Any engine then has a stand-in, and
+# without them only oMLX has one. A word may hold anything but a NUL byte.
+#   STAND_WRAP  the command the harness runs under, which must end by becoming the words after it, for example
+#               (/usr/bin/sandbox-exec -f FILE /bin/zsh -fc '…; exec "$@"' zsh). Only the harness is under it: omlx-cli and
+#               the helper, which write the harness's settings in the home folder, are not. It runs each time the harness
+#               is called, for its version too, so it should be quick, and write to standard error alone: standard output
+#               may be the chat's pipe. Status 78 says that nothing was started.
+#   STAND_SETS  the harness's own variables, as NAME=value, after all that omlx-cli or the helper gave it; a NAME alone is
+#               taken away. STAND_WRAP gets them too. omlx-cli and the helper do not.
+# With NET_FENCE set the harness is in a sandbox already, and a second one fails: a profile in STAND_WRAP has to block the
+# internet itself then, with NET_FENCE empty and NET_BLOCKED left at 1.
+#
+# stand_in returns 1 when the harness is to have one of these and cannot. Nothing may be started then. The folder is called
+# shellstar-start.*, for a profile to shut, and is there from before the tool runs until it is over or the script ends
+# (drop_stand_in). A file for the harness's start may be put in it once stand_in has made it.
+#
+# The stand-in also starts what omlx-cli has no word for: on oMLX, Mistral Vibe and Hermes Agent are their terminal
+# programs, `vibe` and `hermes chat --tui`, and the app's Chat view speaks with their ACP agents. A chat on pipes asks for
+# those with the word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last, with what it set up for the
+# terminal program (Vibe's variables, Hermes Agent's config.yaml). Called any other way, as for its version, the stand-in is
+# the program itself. The helper starts Vibe's agent by its own name, so that one has a stand-in as well.
+stand_in() {  # TOOL → STAND_IN
+  local dir safe lines asked=0
+  STAND_IN=""
+  ((${#STAND_WRAP[@]} + ${#STAND_SETS[@]})) && asked=1
+  runs_omlx || ((asked)) || return 0
+  safe=$(whole_paths "$PATH")
+  # omlx-cli also finds Claude Code where its own installer once put it, off the PATH. A harness that is not there has no
+  # stand-in, and who starts it says so. One that is to run under something says it itself, so that none is found elsewhere.
+  ((asked)) || [ -n "$(PATH=$safe type -P "$1")" ] || { [ "$1" = claude ] && [ -x "$HOME/.claude/local/claude" ]; } || return 0
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/shellstar-start.XXXXXX") || return $asked
+  STAND_IN=$dir
+  lines=('#!/bin/zsh -f' 'here=${0:h}; name=${0:t}; path=(${path:#$here}); program=$(whence -p $name)')
+  [ "$1" != claude ] || lines+=('program=${program:-$HOME/.claude/local/claude}')
+  lines+=('[[ -x $program ]] || { print -ru2 -- "$name is not installed."; exit 127 }' 'run=("$program" "$@")')
+  if ((PIPED)) && [ "${PIPE_WORDS[0]:-}" = acp ]; then
+    case $1 in
+      vibe) lines+=('[[ $name != vibe || ${@[-1]:-} != acp ]] || run=("$(whence -p vibe-acp || echo vibe-acp)")') ;;
+      hermes) lines+=('[[ ${@[-1]:-} != acp ]] || run=("$program" acp)') ;;
+    esac
+  fi
+  lines+=('PATH=$(<$here/.path)'
+          'if [[ -e $here/.safepath ]]; then export PYTHONSAFEPATH=$(<$here/.safepath); else unset PYTHONSAFEPATH; fi')
+  if ((${#STAND_SETS[@]})); then
+    lines+=('sets=("${(@0)$(<$here/.sets)}") && (($#sets > 1)) || exit 78'
+            'for one in "${(@)sets[1,-2]}"; do if [[ $one == *=* ]]; then export "$one"; else unset "$one"; fi; done')
+  fi
+  if ((${#STAND_WRAP[@]})); then
+    lines+=('wrap=("${(@0)$(<$here/.wrap)}") && (($#wrap > 1)) || exit 78' 'exec "${(@)wrap[1,-2]}" "${run[@]}"')
+  else
+    lines+=('exec -a ${run[1]:t} "${run[@]}"')
+  fi
+  if ! { printf '%s' "$PATH" > "$dir/.path" &&
+         { [ -z "${PYTHONSAFEPATH+set}" ] || printf '%s' "$PYTHONSAFEPATH" > "$dir/.safepath"; } &&
+         { ((${#STAND_SETS[@]} == 0)) || printf '%s\0' "${STAND_SETS[@]}" > "$dir/.sets"; } &&
+         { ((${#STAND_WRAP[@]} == 0)) || printf '%s\0' "${STAND_WRAP[@]}" > "$dir/.wrap"; } &&
+         printf '%s\n' "${lines[@]}" > "$dir/$1" && chmod 700 "$dir/$1" &&
+         { [ "$1" != vibe ] || cp -p "$dir/$1" "$dir/vibe-acp"; }; }; then
+    drop_stand_in
+    return $asked
+  fi
+}
+drop_stand_in() {
+  [[ $STAND_IN == */shellstar-start.* ]] && rm -rf -- "$STAND_IN"
+  STAND_IN=""
+}
+
+# The tool gets the signal the script got, and a second and a half to finish. The app, which closes a chat, sends SIGTERM
+# after the first second and ends everything after the second one: the tool has time for both signals, and the script to
+# clear up before that. Then the tool is killed: the script does not wait for one that will not go, or leave it behind.
+# The looks get rarer, as on a busy Mac each costs time of its own.
 stop_tool() {  # SIGNAL
   local pid=$! n
   ((TOOL_RUNS)) && [ -n "$pid" ] || return 0
   trap ':' HUP TERM   # the app may send both: the first one decides
   exec 2>/dev/null    # bash would report the tool's end as an error in this file
   kill -s "$1" "$pid"
-  for ((n=0; n<10; n++)); do kill -0 "$pid" || return 0; sleep 0.1; done
+  for n in .1 .1 .1 .1 .1 .25 .25 .25 .25; do kill -0 "$pid" || return 0; sleep $n; done
   kill -s KILL "$pid"
 }
 
@@ -2139,7 +2282,7 @@ main() {
         1) EMBEDDED=1; unset SHELLSTAR_EMBEDDED ;;
         # The pipes are put aside for the tool: the script's own input is nothing, and its output goes with its errors.
         # What the script runs before the tool inherits them, and is over before the tool starts.
-        pipes) EMBEDDED=1; PIPED=1; unset SHELLSTAR_EMBEDDED; exec 3<&0 4>&1 </dev/null >&2 ;;
+        pipes) EMBEDDED=1; PIPED=1; unset SHELLSTAR_EMBEDDED; exec 3<&0 4>&1 </dev/null >&2; pipes_ready ;;
       esac ;;
   esac
   browser_words

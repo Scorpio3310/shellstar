@@ -307,7 +307,7 @@ struct Store {
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
           "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats",
-          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep] + EngineKind.allCases.map(Store.models)).map {
+          Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
     }
@@ -691,6 +691,48 @@ struct Store {
     func assign(_ path: String, readsClaude: Bool) throws {
         guard path.hasPrefix("/"), printable(path) else { throw LauncherError.invalid }
         try choose(path, readsClaude ? "claude-md" : nil, in: Store.instructions)
+    }
+    /// Keep to This Folder, per repository. Nil when the file is there but cannot be read or parsed: the caller then
+    /// keeps every chat to its folder, still asking, and says so, rather than trust a file it cannot read.
+    static let fence = "project-fence.json"
+    func fenceSettings() -> [String: Fence.Setting]? {
+        guard let data = try? Data(contentsOf: file(Store.fence)) else {
+            return (try? fm.attributesOfItem(atPath: file(Store.fence).path)) == nil ? [:] : nil
+        }
+        if data.isEmpty { return [:] }
+        return try? JSONDecoder().decode([String: Fence.Setting].self, from: data)
+    }
+    /// The entry for every folder without one of its own. Only there once a file could not be read: what the others were
+    /// set to is not known then, so they stay kept until the person says otherwise.
+    static let fenceOthers = "*"
+    /// A folder's repository, where it truly is: git names a worktree's that way, and a project's own path may go by a link.
+    static func fenceKey(_ path: String) -> String {
+        Fence.real(ProjectInstructions.owner(URL(fileURLWithPath: Fence.real(path)).standardizedFileURL.path))
+    }
+    /// One folder's setting, by its repository, so a linked worktree is kept as its project is: Off for a folder with no
+    /// entry, and on and asking when the file cannot be read.
+    func fence(for path: String) -> Fence.Setting {
+        guard let known = fenceSettings() else { return .fallback }
+        return known[Store.fenceKey(path)] ?? known[Store.fenceOthers] ?? Fence.Setting(on: false)
+    }
+    func setFence(_ path: String, _ setting: Fence.Setting?) throws {
+        guard path.hasPrefix("/"), printable(path), (setting?.also ?? []).allSatisfy({ $0.hasPrefix("/") && printable($0) }) else { throw LauncherError.invalid }
+        try locked {
+            var values: [String: Fence.Setting] = [:]
+            if let known = fenceSettings() { values = known } else {
+                // Whatever is in there may be the only copy. Set it aside before a new file takes its place.
+                let stamp = Int(Date().timeIntervalSince1970)
+                var copy = file("project-fence.damaged-\(stamp).json"), n = 1
+                while fm.fileExists(atPath: copy.path) { n += 1; copy = file("project-fence.damaged-\(stamp)-\(n).json") }
+                try fm.moveItem(at: file(Store.fence), to: copy)
+                values[Store.fenceOthers] = .fallback
+            }
+            let setting = setting ?? Fence.Setting(on: false)
+            values[Store.fenceKey(path)] = setting.on || !setting.also.isEmpty || values[Store.fenceOthers] != nil ? setting : nil
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            try encoder.encode(values).write(to: file(Store.fence), options: .atomic)
+        }
     }
     /// A project's instructions for the person alone ("Just for Me"), kept here and never in the folder: an AGENTS.md
     /// in a folder of its own per project, which Copilot CLI reads as it is and the other harnesses are given.

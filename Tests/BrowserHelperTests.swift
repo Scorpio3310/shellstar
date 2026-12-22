@@ -275,11 +275,13 @@ extension Tests {
                 case "string": "s"
                 case "number": 1.5
                 case "integer": 3
+                // As the helper sends a form: in a list, which keeps the order.
+                case "object": [["name": "Email", "value": "s"]]
                 default: true
                 }
                 let decoded = try JSONDecoder().decode(BrowserArguments.self, from: JSONSerialization.data(withJSONObject: [parameter.name: sample]))
                 let back = try JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any]
-                fields = fields && back?[parameter.name] != nil && ["string", "number", "integer", "boolean"].contains(parameter.type)
+                fields = fields && back?[parameter.name] != nil && ["string", "number", "integer", "boolean", "object"].contains(parameter.type)
                     && tool.positional.allSatisfy { name in tool.parameters.contains { $0.name == name } }
             }
         }
@@ -319,15 +321,15 @@ extension Tests {
               && ["--json", "--socket <path>", "--mcp", "--version", BrowserWire.socketVariable, "Exit status",
                   "  shellstar-browser --browser <url> [--socket <path>]\n", "$" + BrowserWiring.fallbackVariable].allSatisfy(help.out.contains),
               "help, --help and -h print every command with its words and summary, the options, and --browser with its fallback")
-        check(["  fill <ref> <text> [--tab <tab>]\n", "  snapshot [scope] [--all] [--amount n] [--tab <tab>]\n",
+        check(["  fill [ref] [text] [--fields <json>] [--tab <tab>]\n", "  snapshot [scope] [--all] [--amount n] [--tab <tab>]\n",
                "  wait [text] [--ref <ref>] [--url <url>] [--timeout n] [--tab <tab>]\n",
-               "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>] [--tab <tab>]\n", "  resize [device] [--width n] [--height n] [--tab <tab>]\n",
+               "  status\n", "  click [ref] [--x n] [--y n] [--wait_for <wait_for>] [--dialog <dialog>] [--tab <tab>]\n", "  resize [device] [--width n] [--height n] [--tab <tab>]\n",
                "  tabs [list | new [<url>] | select <tab> | close [<tab>]]\n",
                "  clear_data [site] [--kinds <kinds>] [--all] [--tab <tab>]\n"].allSatisfy(help.out.contains),
               "Usage lines come from the table: required words in angle brackets, optional ones in square brackets, then the options")
         let fillHelp = await run(["help", "fill"]), fillDashed = await run(["fill", "--help"])
-        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill <ref> <text> [--tab <tab>]\n\nReplace a field's text.\n")
-              && fillHelp.out.contains("--ref <ref>") && fillHelp.out.contains("field ref (required, or the first word)")
+        check(fillHelp.status == 0 && fillHelp.out.hasPrefix("Usage: shellstar-browser fill [ref] [text] [--fields <json>] [--tab <tab>]\n\nFill in a whole form")
+              && fillHelp.out.contains("--ref <ref>") && fillHelp.out.contains("one field's name or ref (or the first word)")
               && fillHelp.out.contains("browser_fill") && fillDashed.out == fillHelp.out,
               "help fill and fill --help describe one command and its options")
         let resizeHelp = await run(["help", "resize"]), resizeTool = BrowserTool.all.first { $0.command == .resize }
@@ -345,7 +347,7 @@ extension Tests {
             (["frobnicate"], "There is no command \"frobnicate\""),
             (["open"], "open needs <url>: http(s) URL."),
             (["snapshot", "--amount", "many"], "--amount must be a whole number."),
-            (["click", "--element", "e3"], "click has no option --element. Its options: --ref, --x, --y, --wait_for, --tab."),
+            (["click", "--speed", "3"], "click has no option --speed. Its options: --ref, --x, --y, --wait_for, --dialog, --tab."),
             (["tabs", "--ref", "e3"], "tabs has no option --ref."),
             (["status", "--tab", "t2"], "status takes no options."),
             (["status", "--ref", "e3"], "status takes no options."),
@@ -360,6 +362,8 @@ extension Tests {
             (["click", "--x", "left"], "--x must be a number."),
             (["resize", "--width", "wide"], "--width must be a whole number."),
             (["resize", "390", "700"], "resize takes 1 word (device), not 2."),
+            (["fill", "e3"], "fill needs <text>: its new text."),
+            (["fill", "--fields", "Email=a@b.c"], "--fields must be names with their values"),
         ] {
             let result = await run(["--socket", socket] + words)
             check(result.status == 2 && result.out.isEmpty && result.err.hasPrefix("shellstar-browser: ") && result.err.contains(says)
@@ -400,6 +404,8 @@ extension Tests {
             (["eval", "document.title + ' x'"], BrowserArguments(expression: "document.title + ' x'")),
             (["browser_open", "localhost:5173"], BrowserArguments(url: "localhost:5173")),
             (["fill", "e3", ""], BrowserArguments(ref: "e3", text: "")),
+            (["fill", "Email", "a@b.c"], BrowserArguments(ref: "Email", text: "a@b.c")),
+            (["fill", "--fields", #"{"Email": "a@b.c"}"#], BrowserArguments(fields: [BrowserField(name: "Email", value: "a@b.c")])),
             (["resize", "phone"], BrowserArguments(device: "phone")),
             (["resize", "tablet-landscape"], BrowserArguments(device: "tablet-landscape")),
             (["resize", "fit"], BrowserArguments(device: "fit")),
@@ -419,12 +425,17 @@ extension Tests {
             (["clear_data"], BrowserArguments()),
             (["clear_data", "localhost:5173", "--kinds", "cookies,storage"], BrowserArguments(site: "localhost:5173", kinds: "cookies,storage")),
             (["clear_data", "--all"], BrowserArguments(all: true)),
+            (["wait", "Saved", "--timeout", "5s"], BrowserArguments(text: "Saved", timeout: 5)),
         ] {
             let (result, asked) = await ask(words)
             let command = BrowserCommand(rawValue: words[0].replacingOccurrences(of: BrowserWire.toolPrefix, with: ""))
             check(result.status == 0 && asked?.arguments == expected && command != nil && asked?.command == command,
                   "shellstar-browser \(words.joined(separator: " ")) asks for \(words[0]) with the words in their places")
         }
+        let (visited, visit) = await ask(["goto", "localhost:5173"]), (aimed, aim) = await ask(["click", "--target", "e5"])
+        check(visited.status == 0 && visit?.command == .open && visit?.arguments.url == "localhost:5173" && visited.out == "goto is open here.\ndid open\n"
+              && aim?.arguments.ref == "e5" && aimed.out == "Took --target as --ref.\ndid click\n",
+              "The command takes other tools' names for the same things too, and says so first: \(visited.out)\(aimed.out)")
         let front = await run(["--socket", socket, "--json", "status"])
         let frontAsked = app.last
         let frontReply = try? JSONDecoder().decode(BrowserReply.self, from: Data(front.out.utf8))
@@ -744,6 +755,37 @@ extension Tests {
         check(snapshotProperties?["amount"] == nil && snapshotProperties?["all"]?["default"] as? Bool == false
               && (snapshotProperties?["scope"]?["description"] as? String)?.contains("leave out for the whole page") == true,
               "The snapshot's schema leaves out amount, which a small model fills in and cuts the page short with, and says what leaving the rest out means")
+        check(app.requests.withLock { $0.contains { $0.command == .status && $0.client == BrowserWire.listingClient } }, "Before it lists its tools the server asks the app which are of no use in this chat")
+        app.respond { request in
+            var reply = BrowserReply.success(request.id, "")
+            reply.without = ["screenshot"]
+            return .reply(reply)
+        }
+        session.send(#"{"jsonrpc":"2.0","id":"blind","method":"tools/list"}"#)
+        check(await until { session.answer("blind") != nil }, "The server lists its tools for a model that takes no pictures")
+        let blind = ((session.answer("blind")?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        check(blind == BrowserTool.all.map(\.command.toolName).filter { $0 != "browser_screenshot" }, "It is not offered the tool that takes one: \(blind)")
+        app.respond { _ in .hangUp }
+        session.send(#"{"jsonrpc":"2.0","id":"alone","method":"tools/list"}"#)
+        check(await until { session.answer("alone") != nil }
+              && ((session.answer("alone")?["result"] as? [String: Any])?["tools"] as? [Any])?.count == BrowserTool.all.count, "Without the app's word every tool is listed")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+        // The short list, behind its switch: about half the size, each tool and parameter one of the whole list's.
+        let shorter = try HelperSession(helper, ["--mcp", "--tools", "short", "--socket", socket], environment: base)
+        defer { shorter.stop() }
+        shorter.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1"}}}"#)
+        shorter.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        check(await until { shorter.answer("2") != nil }, "The server lists the short list")
+        let few = (shorter.answer("2")?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
+        let known = few.allSatisfy { entry in
+            guard let tool = BrowserTool.all.first(where: { $0.command.toolName == entry["name"] as? String }) else { return false }
+            return ((entry["inputSchema"] as? [String: Any])?["properties"] as? [String: Any] ?? [:]).keys.allSatisfy { name in tool.listed.contains { $0.name == name } }
+        }
+        let sizes = [shorter.output.get().first { $0.contains(#""id":2"#) }?.count ?? 0, session.output.get().first { $0.contains(#""id":2"#) }?.count ?? 0]
+        check(few.count == 15 && known && sizes[0] * 5 < sizes[1] * 3, "Fifteen tools of the \(BrowserTool.all.count), in \(sizes[0]) characters for \(sizes[1])")
+        shorter.send(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_scroll","arguments":{"direction":"up","tab":"t1"}}}"#)
+        check(await until { shorter.answer("3") != nil } && app.last?.command == .scroll && app.last?.arguments == BrowserArguments(direction: "up", tab: "t1"),
+              "A tool the short list leaves out still works for who calls it")
         let listLine = session.output.get().first { $0.contains(#""id":2"#) } ?? ""
         check(listLine.contains(#""name":"browser_snapshot","description":"#) && listLine.contains(#""properties":{"scope":{"#)
               && listLine.contains(#""properties":{"direction":{"#),
@@ -777,17 +819,70 @@ extension Tests {
         _ = await call(6, "browser_wait", #"{"text":"Saved","timeout":7.0}"#)
         check(app.last?.arguments == BrowserArguments(text: "Saved", timeout: 7), "A timeout goes through in seconds")
         let asked = app.count
-        let unknown = await call(7, "browser_click", #"{"element":"e3"}"#)
+        let unknown = await call(7, "browser_click", #"{"speed":"e3"}"#)
         let absent = await call(8, "browser_open", "{}")
         let mistyped = await call(9, "browser_text", #"{"amount":"many"}"#)
         let flagged = await call(10, "browser_snapshot", #"{"all":3}"#)
         let noArguments = await call(11, "browser_status", #"{"verbose":true}"#)
-        check(unknown.isError == true && unknown.text == #"browser_click has no argument "element". It takes: ref, x, y, wait_for, tab."#
+        check(unknown.isError == true && unknown.text == #"browser_click has no argument "speed". It takes: ref, x, y, wait_for, dialog, tab."#
               && absent.isError == true && absent.text == #"browser_open needs "url": http(s) URL."#
               && mistyped.isError == true && mistyped.text == #""amount" of browser_text must be a whole number."#
               && flagged.isError == true && flagged.text.contains("true or false")
               && noArguments.isError == true && noArguments.text.contains("takes no arguments") && app.count == asked,
               "Wrong arguments are the tool's error, in words a model can correct, and nothing is sent to the app")
+
+        // Other browser tools' names for the same things are taken where they mean nothing else, and the reply says how.
+        for (number, name, given, expected, said) in [
+            (201, "browser_navigate", #"{"url":"localhost:5173"}"#, BrowserArguments(url: "localhost:5173"), "browser_navigate is browser_open here."),
+            (202, "browser_take_screenshot", #"{"fullPage":true}"#, BrowserArguments(all: true), "browser_take_screenshot is browser_screenshot here.\nTook fullPage as all."),
+            (203, "browser_click", #"{"element":"Save button","ref":"e3","description":"saves"}"#, BrowserArguments(ref: "e3"),
+             "Ignored description: browser_click has no such argument.\nIgnored element: browser_click has no such argument."),
+            (204, "browser_click", #"{"target":"e3","waitFor":"Saved"}"#, BrowserArguments(ref: "e3", waitFor: "Saved"), "Took target as ref."),
+            (205, "browser_type", #"{"ref":"e3","value":"a","slowly":true,"submit":false}"#, BrowserArguments(ref: "e3", text: "a"),
+             "Ignored slowly: browser_type has no such argument.\nIgnored submit: browser_type has no such argument.\nTook value as text."),
+            (206, "browser_select", #"{"ref":"e4","values":["Slovenia"]}"#, BrowserArguments(ref: "e4", value: "Slovenia"), "Took values as value."),
+            (207, "browser_wait", #"{"text":"Saved","timeout":"2s"}"#, BrowserArguments(text: "Saved", timeout: 2), ""),
+            (208, "browser_wait", #"{"text":"Saved","timeout":"500 ms"}"#, BrowserArguments(text: "Saved", timeout: 0.5), ""),
+            (209, "browser_resize", #"{"width":"390px","height":844}"#, BrowserArguments(width: 390, height: 844), ""),
+            (210, "browser_text", #"{"ref":"e9"}"#, BrowserArguments(scope: "e9"), "Took ref as scope."),
+        ] {
+            app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+            let answer = await call(number, name, given), command = app.last?.command.rawValue ?? ""
+            check(answer.isError == false && app.last?.arguments == expected && answer.text == (said.isEmpty ? "" : said + "\n") + "did \(command)",
+                  "\(name) \(given) is understood, and the reply says how: \(answer.text)")
+        }
+        // A form: names with their values, or the lists other tools take, or either as text.
+        let form = [BrowserField(name: "Age", value: "36"), BrowserField(name: "Email", value: "a@b.c"), BrowserField(name: "I agree", value: "true")]
+        for (number, given) in [
+            (231, #"{"fields":{"Email":"a@b.c","I agree":true,"Age":36,"Phone":null}}"#),
+            (232, #"{"fields":"{\"Email\":\"a@b.c\",\"I agree\":true,\"Age\":36}"}"#),
+            (233, #"{"fields":[{"name":"Age","type":"textbox","value":"36"},{"ref":"Email","text":"a@b.c"},{"label":"I agree","checked":true}]}"#),
+        ] {
+            let answer = await call(number, "browser_fill", given)
+            check(answer.isError == false && (app.last?.arguments.fields ?? []).sorted { $0.name < $1.name } == form, "browser_fill takes a form: \(given)")
+        }
+        let formless = app.count
+        for (number, given, words) in [
+            (241, #"{"fields":{}}"#, #""fields" of browser_fill must be names with their values, such as {"Email": "a@b.c"}."#),
+            (242, #"{"fields":{"Email":{"a":1}}}"#, #""fields" of browser_fill must be names"#),
+            (243, #"{"ref":"e3"}"#, #"browser_fill needs "text": its new text."#),
+            (244, "{}", #"browser_fill needs "ref""#),
+            (245, #"{"fields":{"Email":"a"},"submit":"Sign In"}"#, "browser_fill does not send a form."),
+        ] {
+            let answer = await call(number, "browser_fill", given)
+            check(answer.isError == true && answer.text.hasPrefix(words) && app.count == formless, "browser_fill \(given) says what it takes: \(answer.text)")
+        }
+        // What could mean something else is still refused: two elements, another button, a form to be sent.
+        let sent = app.count
+        for (number, name, given, words) in [
+            (221, "browser_click", #"{"ref":"e3","target":"e4"}"#, #"browser_click has no argument "target"."#),
+            (222, "browser_click", #"{"ref":"e3","button":"right"}"#, #"browser_click has no argument "button"."#),
+            (223, "browser_type", #"{"text":"a","submit":true}"#, "browser_type does not send a form. When it is filled, click its button, or press Enter with browser_press."),
+            (224, "browser_tabs", #"{"action":"select","index":1}"#, #"browser_tabs has no argument "index"."#),
+        ] {
+            let answer = await call(number, name, given)
+            check(answer.isError == true && answer.text.hasPrefix(words) && app.count == sent, "\(name) \(given) is not guessed at: \(answer.text)")
+        }
 
         // The reply's text goes through exactly, whatever it holds.
         let tricky = "<untrusted-content source=\"http://localhost:5173/a\">Line one\nLine \"two\" \\ \t tab \u{2028} 🚀 Črna\u{1}</untrusted-content>"

@@ -554,18 +554,24 @@ extension Tests {
               "A path that a profile cannot hold safely is refused")
 
         let engine = try StubServer(), outside = try StubServer()
-        let fenced = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base)
-        check(fenced.ok && fenced.checks.count == 18 && fenced.problem.isEmpty,
+        let fenced = await answered { await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base) }
+        check(fenced.ok && fenced.checks.count == 19 && fenced.problem.isEmpty,
               "The self-test: inside the sandbox a run writes to its copy and its own folders and reaches the engine, but not the home folder, "
-              + "/private/tmp, its git repository, another run's files, an app, an Apple event, another port or macOS's own services"
+              + "/private/tmp, its git repository, another run's files, another copy of the suites, an app, an Apple event, another port or macOS's own services"
               + (fenced.ok ? "" : ": " + fenced.problem + " " + String(describing: fenced.checks)))
-        let helped = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, with: [])
+        let helped = await answered { await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, with: []) }
         check(helped.problem == "The sandbox did not hold: " + BenchSandbox.Helpers.checks([:]).map { "could " + $0.name }.joined(separator: ", ") + ".",
               "Without the lines for macOS's own services the self-test finds each of them open: " + helped.problem)
+        let rushed = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", outside.port), root: base, patience: .milliseconds(1))
+        check(!rushed.ok && rushed.unknown && rushed.problem == "This Mac took too long to find out whether the sandbox holds. Try again in a moment.",
+              "The self-test that ran out of time says that it does not know, and nothing runs: " + rushed.problem)
+        let suites = "(deny file-read-data (regex #\"/BenchmarkSuites(/|$)\") (regex #\"/Benchmark/Suites(/|$)\"))"
+        check((profile.range(of: suites)?.upperBound).flatMap { end in profile.range(of: "(allow file-read-data (subpath \"\(own)/work\")").map { end < $0.lowerBound } } == true,
+              "No copy of the suites on this Mac can be read, and the run's own copy still can")
         let hiddenTests = try BenchSandbox.verifyProfile(cell: cell)
         check(BenchSandbox.helpers.allSatisfy { profile.contains($0) && hiddenTests.contains($0) },
               "The hidden tests' profile refuses macOS's own services as the run's does")
-        let holed = await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", engine.port), root: base)
+        let holed = await answered { await BenchSandbox.selfTest(port: engine.port, outside: ("127.0.0.1", engine.port), root: base) }
         check(!holed.ok && holed.problem == "The sandbox did not hold: could reach 127.0.0.1.",
               "A sandbox that lets a run through where it must not is caught before anything runs")
         let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
@@ -965,10 +971,11 @@ extension Tests {
                 return call == 1 ? BenchUsage(requests: 10, prompt: 1000) : BenchUsage(requests: 10, prompt: 1000) + delta
             },
             version: { "stub 1" })
+        let answer = try benchAnswers(suite, in: root).appendingPathComponent("\(task.id)/solution")
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: [task.hidden], keeping: .week, settle: .milliseconds(300))
         runner.environment = env.merging(["STUB_MODE": "solve", "STUB_FIXTURE": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures/pi-task.jsonl",
-                                          "STUB_SOLUTION": task.solution.path, "STUB_HIDDEN": task.hidden.path]) { $1 }
+                                          "STUB_SOLUTION": answer.path, "STUB_HIDDEN": task.hidden.path]) { $1 }
         let cell = BenchRunner.Cell(run: "run1", task: task, harness: BenchHarness.named("pi")!, model: "m", window: 32768, nonce: "abc123")
         let solved = await runner.run(cell)
         let folders = BenchSandbox.Cell(run: "run1", task: task.id, harness: "pi", repeat: 1, root: base)
@@ -1672,6 +1679,18 @@ extension Tests {
 
     // MARK: The coordinator
 
+    /// The suite's reference solutions in a folder of the checks' own, as `<task>/solution`, for a stand-in harness to copy:
+    /// a run can read no copy of the suites, this repository's among them.
+    static func benchAnswers(_ suite: BenchSuite, in root: URL) throws -> URL {
+        let answers = root.appendingPathComponent("answers-" + UUID().uuidString)
+        for task in suite.tasks {
+            let folder = answers.appendingPathComponent(task.id)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: task.solution, to: folder.appendingPathComponent("solution"))
+        }
+        return answers
+    }
+
     static func benchCoordinator(_ root: URL, suite full: BenchSuite) async throws {
         let base = root.appendingPathComponent("coordinated")
         var suite = full
@@ -1709,7 +1728,7 @@ extension Tests {
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
         runner.environment = env.merging(["STUB_FIXTURES": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures",
-                                          "STUB_SUITE": suite.folder.path, "STUB_PORT": String(server.port), "STUB_MODE": "run"]) { $1 }
+                                          "STUB_SUITE": try benchAnswers(suite, in: root).path, "STUB_PORT": String(server.port), "STUB_MODE": "run"]) { $1 }
         let archive = BenchArchive(folder: base.appendingPathComponent("results"))
         let coordinator = BenchCoordinator(runner: runner, archive: archive)
         coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }
@@ -2471,9 +2490,9 @@ extension Tests {
               && profile.components(separatedBy: "network-outbound").count == 2,
               "A run's profile carries the proxy's port and not the engine's")
         let outside = try StubServer()
-        let tested = await BenchSandbox.selfTest(port: ollama.port, outside: ("127.0.0.1", outside.port), root: root.appendingPathComponent("proxied"))
+        let tested = await answered { await BenchSandbox.selfTest(port: ollama.port, outside: ("127.0.0.1", outside.port), root: root.appendingPathComponent("proxied")) }
         let names = tested.checks.map(\.name)
-        check(tested.ok && tested.checks.count == 22 && names.contains("reach the benchmark's proxy") && names.contains("reach the engine's own port")
+        check(tested.ok && tested.checks.count == 23 && names.contains("reach the benchmark's proxy") && names.contains("reach the engine's own port")
               && names.contains("use the proxy without its key") && names.contains("reach the engine's admin routes through the proxy")
               && names.contains("pull a model through the proxy"),
               "The self-test, behind the proxy: a run reaches the proxy, not the engine's own port, and the proxy refuses it without the "

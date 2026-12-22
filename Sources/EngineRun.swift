@@ -80,19 +80,26 @@ enum EngineRun {
                      codex: String? = nil) -> Result<Plan, Refusal> {
         if let why = refusal(launch.tool, on: engine, benchmark: benchmark) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
-        case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true:
+        case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true && launch.options.isEmpty:
             // Ollama's own launcher sets Claude Code up as oMLX's does and changes no file of Claude Code's.
-            // It gives no reply limit and no patience for a slow first answer, so those come from here.
+            // It gives no reply limit and no patience for a slow first answer, so those come from here. It has no word for
+            // a model for each of Claude Code's tiers or for messages between sessions, so a folder that asks for those
+            // (Launch Options) gets the app's own recipe.
             guard let ollama = OllamaEngine.program(environment) else {
                 return .failure(Refusal("Ollama's command-line tool isn't on the PATH. Install Ollama, then try again."))
             }
             var values = ["API_TIMEOUT_MS": "3000000", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"]
-            if let context { values["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(output(context)) }
+            if let context, (environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] ?? "").isEmpty {
+                values["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(output(context))
+            }
+            // Ollama tells Claude Code the window only of a model that has one of its own (`num_ctx`).
+            if let context { values["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = String(context) }
             if let base = (engine as? OllamaEngine)?.base, let host = base.host, let port = base.port {
-                values["OLLAMA_HOST"] = "\(host.contains(":") ? "[\(host)]" : host):\(port)"
+                values["OLLAMA_HOST"] = listening(host, port)
             }
             return .success(Plan(program: ollama, arguments: ["launch", "claude", "--model", launch.model]
-                                 + (launch.words.isEmpty ? [] : ["--"] + launch.words), environment: values))
+                                 + (launch.words.isEmpty ? [] : ["--"] + launch.words), environment: values,
+                                 removed: ClaudeSettings.providers))
         default:
             guard let target = engine.target else {
                 return .failure(Refusal("\(Harness.named(launch.tool).name) can't be set up for \(engine.name)."))
@@ -112,6 +119,29 @@ enum EngineRun {
         init(_ text: String) { self.text = text }
     }
 
+    /// Set to 1 by the launcher script for a chat that starts with Block Internet.
+    static let fencedVariable = "SHELLSTAR_FENCED"
+    /// Why a launch with Block Internet cannot go on: a model it names runs elsewhere. That is the chat's model, or one for
+    /// a tier (`--haiku`) or in the harness's own words, as `-m name`, `--model=name`, `-m provider/name` or
+    /// `-c model="name"`. One the person chooses later, with `/model` in the harness, is not seen here.
+    static func away(_ launch: Launch, in catalog: Catalog, on kind: EngineKind) -> String? {
+        // Each word, what follows a "=" in it, and that without the provider in front.
+        let names = ([launch.model] + launch.options + launch.words).flatMap { word in
+            [word] + word.split(separator: "=").dropFirst().map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"' ")) }
+        }.flatMap { name in [name] + (name.firstIndex(of: "/").map { [String(name[name.index(after: $0)...])] } ?? []) }
+        for name in names {
+            // Ollama takes a name without its tag for the latest.
+            if let why = (catalog.model(name) ?? catalog.model(name + ":latest"))?.offlineRefusal { return why }
+        }
+        // It also runs a cloud model that its list does not have yet, by the tag they all carry.
+        guard kind == .ollama else { return nil }
+        for name in names where name.wholeMatch(of: /[A-Za-z0-9][\w.\/-]*:([\w.]+-)*cloud/) != nil {
+            return Model(id: name, alias: "", loaded: false, loading: false, favorite: false, limit: nil, reason: "", blocked: false,
+                         estimated: false, remote: "ollama.com").offlineRefusal
+        }
+        return nil
+    }
+
     /// The list `omlx-cli launch list` prints. Each harness is installed when its program is on the `PATH`, which
     /// is the account's shell's: that shell asks. One the engine cannot start says why, where oMLX would say
     /// whether it is installed. On oMLX it lists only the harnesses that oMLX has no integration for: `omlx-cli launch list`
@@ -124,6 +154,14 @@ enum EngineRun {
             lines.append("  \(harness.id.padding(toLength: max(12, harness.id.count), withPad: " ", startingAt: 0)) \(harness.name) \(state)")
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The variables with the launcher script's stand-in for the harness off the `PATH`: what is kept of a harness's program
+    /// is kept by the program itself, and a stand-in is a new one at every start (`stand_in` in Shellstar.command).
+    static func beyondStandIn(_ values: [String: String]) -> [String: String] {
+        guard let path = values["PATH"] else { return values }
+        let rest = path.split(separator: ":", omittingEmptySubsequences: false).filter { !($0.split(separator: "/").last ?? "").hasPrefix("shellstar-start.") }
+        return values.merging(["PATH": rest.joined(separator: ":")]) { $1 }
     }
 
     /// A program on the `PATH`, by its whole path.
@@ -172,6 +210,9 @@ enum EngineRun {
     static func step(_ args: [String], engine given: any Engine, store: Store, environment initial: [String: String], keyless: Bool = false,
                      here: String = fm.currentDirectoryPath) async -> Step {
         var environment = initial
+        // Whether the chat's sandbox keeps this program and the harness off the internet, from the launcher script. Nobody
+        // after this is told.
+        let fenced = environment.removeValue(forKey: fencedVariable) == "1"
         let run = proxied(given, environment: environment), benchmark = run != nil
         var engine = run ?? given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
@@ -193,12 +234,14 @@ enum EngineRun {
             }
             var catalog = await engine.catalog(for: launch.tool)
             guard catalog.state == .ready else { return .say(catalog.message + (keyless && catalog.state == .auth ? ". " + keylessNote : ""), 1) }
+            // The engine runs outside that sandbox: a cloud model's prompts would leave the Mac all the same.
+            if fenced, let why = away(launch, in: catalog, on: engine.kind) { return .say(why, 1) }
             // An unloaded model's window can be an estimate: Ollama's, when another started it, depends on what
             // that one was told. A harness told too small a window compacts without end, and one told too large
             // a window is cut off without a word. Loaded, the engine says the window it gave, so the model is
             // loaded first: its first request would load it anyway.
             if let estimate = catalog.model(launch.model), estimate.estimated, !estimate.loaded,
-               engine.capabilities.contains(.loadUnload), await engine.change(.load, estimate.id) == .done {
+               engine.capabilities.contains(.loadUnload), await engine.prepare(estimate.id) == .done {
                 let again = await engine.catalog(for: launch.tool)
                 if again.state == .ready { catalog = again }
             }
@@ -211,7 +254,7 @@ enum EngineRun {
             // Codex learns of the engine's models from a catalog, which needs its own instructions: read once for each
             // Codex, and kept in the app's folder (see `CodexCatalog`). Not for a benchmark run, which writes its own.
             var codex: String?
-            if launch.tool == "codex", !benchmark, let program = find("codex", in: environment) {
+            if launch.tool == "codex", !benchmark, let program = find("codex", in: beyondStandIn(environment)) {
                 codex = await CodexCatalog.instructions(program: program, folder: store.dir, environment: environment)
             }
             switch plan(launch, on: engine, context: model?.limit, models: catalog.models.map { ($0.id, $0.limit) },
@@ -237,19 +280,24 @@ enum EngineRun {
 
     // MARK: Starting a server
 
+    /// `OLLAMA_HOST` for an address. One of IPv6 goes in brackets, or its last part would read as the port.
+    static func listening(_ host: String, _ port: Int) -> String { "\(host.contains(":") ? "[\(host)]" : host):\(port)" }
+
     /// Starts the engine's server, unless it answers already, and waits for it to answer.
     static func start(_ engine: any Engine, store: Store, environment: [String: String]) async -> Step {
         if await engine.catalog(for: Harness.standard).state != .offline { return .say("", 0) }
         guard let ollama = engine as? OllamaEngine else { return .say("\(engine.name) is not started by \(appName).", 1) }
         guard let program = OllamaEngine.program(environment) else { return .say("Ollama is not installed.", 1) }
         var values = environment
-        values["OLLAMA_HOST"] = "\(ollama.base.host ?? "127.0.0.1"):\(ollama.base.port ?? OllamaEngine.standardPort)"
+        values["OLLAMA_HOST"] = listening(ollama.base.host ?? "127.0.0.1", ollama.base.port ?? OllamaEngine.standardPort)
         // A context window that a person set themselves stays theirs.
         let context = Int(values["OLLAMA_CONTEXT_LENGTH"] ?? "") ?? OllamaEngine.context
         values["OLLAMA_CONTEXT_LENGTH"] = String(context)
         let logs = homeURL.appendingPathComponent("Library/Logs/\(appName)")
         try? fm.createDirectory(at: logs, withIntermediateDirectories: true)
-        guard let pid = detach(program, ["serve"], environment: values, log: logs.appendingPathComponent("ollama.log").path) else {
+        let log = logs.appendingPathComponent("ollama.log")
+        setAside(log)
+        guard let pid = detach(program, ["serve"], environment: values, log: log.path) else {
             return .say("Ollama could not be started.", 1)
         }
         try? Data("\(pid) \(context) \(ollama.base.port ?? OllamaEngine.standardPort)\n".utf8)
@@ -259,6 +307,14 @@ enum EngineRun {
             if await engine.catalog(for: Harness.standard).state != .offline { return .say("", 0) }
         }
         return .say("Ollama did not answer after it was started.", 1)
+    }
+
+    /// A log that has grown past `limit` begins anew, and the one before it stays beside it, as `ollama.log.1`.
+    static func setAside(_ log: URL, limit: Int = 5 << 20) {
+        guard let size = (try? fm.attributesOfItem(atPath: log.path)[.size]) as? NSNumber, size.intValue > limit else { return }
+        let before = log.appendingPathExtension("1")
+        try? fm.removeItem(at: before)
+        try? fm.moveItem(at: log, to: before)
     }
 
     /// Starts a program in a session of its own, so that it outlives whoever started it, with its output in `log`.

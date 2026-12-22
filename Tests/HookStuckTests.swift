@@ -260,7 +260,7 @@ extension Tests {
               "A failing command: the bar, the row and the notification")
         check(StuckWords.title(tool, harness: "Pi") == "Pi ran the same failing WebFetch step 3 times" && StuckWords.line(tool) == "Same error 3×"
               && StuckWords.title(editing, harness: "Codex") == "Codex's edits to color.json failed 3 times"
-              && StuckWords.line(editing) == "Edits to one file failed 3×" && StuckWords.notice(editing) == "Edits to color.json failed 3 times"
+              && StuckWords.line(editing) == "Edits failed 3×" && StuckWords.notice(editing) == "Edits to color.json failed 3 times"
               && StuckWords.title(repeating, harness: "OpenCode") == "OpenCode repeated the same step 5 times" && StuckWords.line(repeating) == "Same step 5×",
               "Another tool, a file and a repeat")
         check(StuckWords.title(writing, harness: "Claude Code") == "Qwen3.8 has written one reply for 9 minutes"

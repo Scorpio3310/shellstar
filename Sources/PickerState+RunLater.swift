@@ -35,9 +35,10 @@ extension PickerState {
     private func laterEngine(_ task: LaterTask) -> (any Engine)? {
         ([engine] + EngineKind.allCases.map { engines($0, store) }).first { $0.identity == task.engine }
     }
-    /// The switches a task starts with: those of a new chat, and Block Internet as the list says.
-    private func laterSwitches(_ blocked: Bool) -> NetSwitches {
-        var switches = network.newChat
+    /// The switches a task starts with: those of a new chat in its project, and Block Internet as the list says.
+    private func laterSwitches(_ task: LaterTask, _ blocked: Bool) async -> NetSwitches {
+        await networks.ready()
+        var switches = newSwitches(in: task.folder)
         if blocked { switches.blocked = true }
         return switches
     }
@@ -56,7 +57,7 @@ extension PickerState {
             return facts
         }
         // What would keep the chat from starting in the night, as Block Internet with a model elsewhere.
-        if facts.there { facts.problem = await startProblem(task.harness, laterSwitches(later.list.settings.blocked), engine, [task.model]) }
+        if facts.there { facts.problem = await startProblem(task.harness, await laterSwitches(task, later.list.settings.blocked), engine, [task.model]) }
         return facts
     }
     private static func host(of engine: any Engine) -> String {
@@ -65,7 +66,7 @@ extension PickerState {
 
     /// Opens a task's chat in its worktree, kept to it and in Don't Ask in This Folder, without showing it.
     private func laterChat(_ task: LaterTask, _ work: LaterTask.Work, blocked: Bool) async throws(LaterFault) -> any LaterChat {
-        let name = Harness.named(task.harness).name, switches = laterSwitches(blocked)
+        let name = Harness.named(task.harness).name, switches = await laterSwitches(task, blocked)
         guard let engine = laterEngine(task) else { throw .engine(task.engineName) }
         if let problem = await startProblem(task.harness, switches, engine, [task.model]) { throw .start(name, problem) }
         // As the project says now, read from the file: the person may have changed it since the list began.
@@ -77,6 +78,7 @@ extension PickerState {
         }
         let chat = openInChat(in: work.folder, model: task.model, tool: task.harness, engine: engine, switches: switches, fence: setting,
                               quietly: true, trust: gate)
+        network.give(chat.id, networks.of(task.folder).network.list)
         chat.name(topic: task.name)
         if engine.identity == self.engine.identity, let model = catalog.models.first(where: { $0.id == task.model }) { chat.limit = model.limit }
         return LaterWindowChat(self, chat)

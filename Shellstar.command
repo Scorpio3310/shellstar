@@ -72,6 +72,9 @@ NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
 # Keep to This Folder, from the app: the chat is to be kept to its project and can't be, so nothing starts. What keeps it
 # is in STAND_WRAP and STAND_SETS.
 FENCE_FAILED=0
+# A chat that is to be kept, by either, on an OpenCode that did not say whether it shares a server (opencode_shares):
+# nothing starts.
+SHARES_UNSAID=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
 # The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
@@ -729,6 +732,19 @@ net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
 # chat's sandbox. A chat in one asks for none, with a word that an older Codex would stop at: so Codex is asked first.
 codex_shares() {  # DIR
   (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" codex --help) 2>/dev/null </dev/null | grep -q -- '--no-daemon'
+}
+
+# OpenCode's terminals share a service in the background from version 2 on (opencode serve --service). It has the
+# configuration, the engine, the browser and the hooks of the chat that started it, runs every chat's commands outside
+# their sandboxes, and stays when they are gone. So each chat has a server of its own, with a word that version 1, which has
+# no such service, stops at: OpenCode is asked first. Not in a chat whose own words name a server, or say it already.
+opencode_shares() {  # DIR → 0: it has the word, 1: it needs none, 2: it did not say
+  local said word
+  for word in "${POST_WORDS[@]}"; do case $word in --standalone|--server|--server=*) return 1 ;; esac; done
+  (export PATH="$(whole_paths "$PATH" "$1")" && command -v opencode >/dev/null 2>&1) || return 1   # what starts it says that
+  said=$( (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" opencode --help) 2>&1 </dev/null )
+  case $said in *--standalone*) return 0 ;; *--session*) return 1 ;; esac
+  return 2
 }
 
 # Keep to This Folder's word, from the app (see Fence.Ask there): the harness, and everything it starts, may change files
@@ -1882,6 +1898,11 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#PIPE_WORDS[@]})) && acp_folder_words "$TOOL"
     acp_asks "$TOOL"
     if [ "$TOOL" = codex ] && ((!PIPED && (NET_BLOCKED || ${#STAND_WRAP[@]}))) && codex_shares "$dir"; then words+=(--no-daemon); fi
+    SHARES_UNSAID=0
+    if [ "$TOOL" = opencode ] && ((!PIPED)); then
+      opencode_shares "$dir"
+      case $? in 0) words+=(--standalone) ;; 2) ((NET_BLOCKED || ${#STAND_WRAP[@]})) && SHARES_UNSAID=1 ;; esac
+    fi
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
@@ -1946,6 +1967,10 @@ embedded_chat() {  # DIR ARGS… — does not return
   fi
   if ((FENCE_FAILED)); then
     printf '\n  %sThis chat could not be kept to its folder. Nothing was started.%s\n' "$WARN" "$RST"
+    exit 78
+  fi
+  if ((SHARES_UNSAID)); then
+    printf '\n  %sOpenCode did not say which version it is. Version 2 may run commands outside this chat’s sandbox. Nothing was started.%s\n' "$WARN" "$RST"
     exit 78
   fi
   if ! stand_in "$TOOL"; then

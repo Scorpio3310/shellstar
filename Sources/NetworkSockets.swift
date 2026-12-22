@@ -22,13 +22,16 @@ enum NetSockets {
         String(decoding: characters.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
     /// A process's internet sockets. Empty for one that has gone or belongs to another account.
-    static func tcp(of pid: pid_t) -> [NetSocket] {
+    static func tcp(of pid: pid_t) -> [NetSocket] { read(pid) ?? [] }
+    /// The ports a process listens at. Nil when macOS does not say.
+    static func listening(_ pid: pid_t) -> Set<Int>? { read(pid).map { Set($0.filter { $0.tcp && $0.remotePort == 0 }.map(\.localPort)) } }
+    private static func read(_ pid: pid_t) -> [NetSocket]? {
         let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard needed > 0 else { return [] }
+        guard needed > 0 else { return nil }
         let stride = MemoryLayout<proc_fdinfo>.stride
         var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 16)
         let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
-        guard filled > 0 else { return [] }
+        guard filled > 0 else { return nil }
         var result: [NetSocket] = []
         let size = Int32(MemoryLayout<socket_fdinfo>.size)
         for item in list.prefix(Int(filled) / stride) where item.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {

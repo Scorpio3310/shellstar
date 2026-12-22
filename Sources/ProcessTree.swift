@@ -238,8 +238,9 @@ enum ProcessTree {
         return table.contains(leader) ? Targets(leaders: [leader]) : Targets(leftovers: left(by: leader, in: table))
     }
     /// `known`: what an earlier look found. Whatever those have started since belongs to the chat as well,
-    /// also when the shell that named their group has gone in between.
-    private static func collect(_ targets: Targets, with known: [ProcessEntry] = []) -> [ProcessEntry] {
+    /// also when the shell that named their group has gone in between. `engines`: those that were left out, and stay so, as
+    /// nothing tells any more what they are once their starter has ended. Nil takes them too.
+    private static func collect(_ targets: Targets, with known: [ProcessEntry] = [], leaving engines: inout Set<ProcessEntry>?) -> [ProcessEntry] {
         let table = table()
         var result: [ProcessEntry] = []
         // A group and a session are named after the shell. While the shell is listed, even as one that
@@ -247,7 +248,11 @@ enum ProcessTree {
         for leader in targets.leaders where table.contains(leader) { result += members(of: leader.pid, in: table) }
         result += survivors(of: targets.leftovers + known, in: table)
         var seen = Set<pid_t>()
-        return result.filter { seen.insert($0.pid).inserted }
+        result = result.filter { seen.insert($0.pid).inserted }
+        guard let left = engines else { return result }
+        let all = left.union(ProcessKin.engines(among: result.filter { !targets.leaders.contains($0) }))
+        engines = all
+        return result.filter { !all.contains($0) }
     }
     private static func signal(_ entries: [ProcessEntry], _ signal: Int32) {
         // The start time was read a moment ago, so the number still stands for the same process.
@@ -255,15 +260,18 @@ enum ProcessTree {
     }
     /// Tells everything of a chat's to go on, as a shell's `fg` does after Ctrl+Z.
     @concurrent static func goOn(_ leader: ProcessEntry) async {
-        signal(collect(Targets(leaders: [leader])), SIGCONT)
+        var all: Set<ProcessEntry>?
+        signal(collect(Targets(leaders: [leader]), leaving: &all), SIGCONT)
     }
     /// Asks everything to end as a closing terminal does, then asks again, and after `grace` no longer asks.
-    /// Returns what is still running, which is nothing unless the kernel refuses.
+    /// Returns what is still running, which is nothing unless the kernel refuses. An engine that the chat's launcher has just
+    /// started runs on: other chats' models run in it. `engines`: it goes too, by the person's own word.
     @concurrent @discardableResult
-    static func end(_ targets: Targets, grace: Duration = .seconds(2)) async -> [ProcessEntry] {
+    static func end(_ targets: Targets, grace: Duration = .seconds(2), engines: Bool = false) async -> [ProcessEntry] {
         guard !targets.isEmpty else { return [] }
         let clock = ContinuousClock(), began = clock.now
-        var known = collect(targets)
+        var left: Set<ProcessEntry>? = engines ? nil : []
+        var known = collect(targets, leaving: &left)
         // A stopped process acts on a signal only once it continues.
         signal(known, SIGHUP)
         signal(known, SIGCONT)
@@ -271,7 +279,7 @@ enum ProcessTree {
         while !known.isEmpty && clock.now - began < grace {
             try? await Task.sleep(for: .milliseconds(40))
             // What was found before still counts: a process whose parent just went is no longer in the tree.
-            let fresh = collect(targets, with: known)
+            let fresh = collect(targets, with: known, leaving: &left)
             known = (known + fresh.filter { !known.contains($0) }).filter(alive)
             if !asked && clock.now - began >= grace / 2 {
                 asked = true
@@ -282,7 +290,7 @@ enum ProcessTree {
         signal(known, SIGKILL)
         for _ in 0 ..< 50 where known.contains(where: alive) {
             try? await Task.sleep(for: .milliseconds(20))
-            let fresh = collect(targets, with: known).filter { !known.contains($0) }
+            let fresh = collect(targets, with: known, leaving: &left).filter { !known.contains($0) }
             signal(fresh, SIGKILL)
             known += fresh
         }

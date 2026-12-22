@@ -1679,10 +1679,10 @@ extension Tests {
         if let pi = uneven.runs.firstIndex(where: { $0.harness == "pi" }) { uneven.runs[pi].outcome = .infra }
         if let open = uneven.runs.firstIndex(where: { $0.harness == "opencode" }) { uneven.runs[open].outcome = .failed }
         let most = BenchAdvisor.advise(uneven).first { $0.kind == .best }
-        check(most?.line?.hasPrefix("Pi and OpenCode solved the most") == true
+        check(most?.line?.hasPrefix("Pi and OpenCode each solved 100% of the 7 tasks that every harness ran") == true
               && most?.text.hasPrefix("With Qwen3-Coder-30B, Pi solved 100% of 7 tasks in a median ") == true
               && most?.text.contains("1 of the 8 tasks did not run with every harness and is left out of this.") == true,
-              "Two level on the tasks both ran, one of which failed a run, solved the most, not every task: \(most?.text ?? "")")
+              "Two level on the tasks both ran, one of which failed a run elsewhere, solved all of those, not every task and not \"the most\": \(most?.text ?? "")")
         // Ranked over the tasks every harness ran: OpenCode solved one run more, of a task Pi has no run of that counts.
         var common = level
         common.harnesses = Array(level.harnesses.prefix(2))

@@ -1309,9 +1309,11 @@ struct BenchAdvice: Equatable, Sendable, Identifiable {
         case mixed
         /// A harness whose tasks were not run on a model, as its warm-up failed or the model called no tool.
         case leftOut
+        /// A harness's tool that failed every time it was called, so that its figures are of a harness without it.
+        case dead
         /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, what was left out, a version
         /// that changed on the way, what broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
-        static let lead: [Kind] = [.best, .leftOut, .mixed, .regressions, .tests, .overhead, .power, .crashes]
+        static let lead: [Kind] = [.best, .dead, .leftOut, .mixed, .regressions, .tests, .overhead, .power, .crashes]
     }
     var kind: Kind
     /// The whole sentence, naming all it speaks of: for the export, and the card's tooltip.
@@ -1383,6 +1385,7 @@ enum BenchAdvisor {
             advice += models(result)
             if let pair = pair(result, each.flatMap(\.1)) { advice.append(pair) }
         }
+        advice += dead(result)
         advice += mixed(result)
         if let power = power(result) { advice.append(power) }
         advice += repeated(result, each)
@@ -1397,6 +1400,19 @@ enum BenchAdvisor {
         advice += stale(result, installed: installed)
         advice += comparability(result, installed: installed)
         return result.suite.own ? OwnNote.advice(advice, for: result) : advice
+    }
+
+    /// The tools that never worked, a line for each harness, with what they said: only that tells whose fault it was. The
+    /// reader has to know it before anything else about that harness.
+    static func dead(_ result: BenchResult) -> [BenchAdvice] {
+        let tools = Dictionary(grouping: BenchStats.deadTools(result), by: \.harness)
+        return result.harnesses.compactMap { harness in
+            guard let dead = tools[harness.id], !dead.isEmpty else { return nil }
+            let calls = dead.reduce(0) { $0 + $1.calls }, error = dead.compactMap(\.error).first.map { " (" + $0.prefix(80) + ")" } ?? ""
+            let what = dead.count == 1 && dead[0].tool == "search" ? "search" : "\(list(dead.map(\.tool).sorted()))"
+            let line = "\(harness.name)'s \(what) failed every time, in \(calls) calls\(error), so it worked without."
+            return BenchAdvice(kind: .dead, text: line + " A tool that never works is seldom the model's fault: read \(harness.name)'s figures with that in mind.", line: line)
+        }
     }
 
     /// The winner on a model: by the rate over the tasks every harness ran there, then by time. Each gap behind it is
@@ -1455,13 +1471,16 @@ enum BenchAdvisor {
         // Every task of each one named: a row level with the first may have more runs that count, one whose setup
         // problem ran again, or a result that stopped before its runs were done.
         let every = ([first] + level).allSatisfy { $0.passed == $0.total }
+        let share = BenchFormat.share(rate(first)) + " of the " + (all.count > tasks ? "\(tasks) tasks that every harness ran" : "tasks")
         var line: String
         if level.isEmpty {
             // "The most" only where that is clear: a likely gap is wrong in up to one case in five.
-            line = "\(first.name) solved \(every ? "every task" : confidence == .clear ? "the most" : BenchFormat.share(rate(first)) + " of the tasks")" + (first.medianPassed.map { ", in a median \(BenchFormat.duration($0))" } ?? "")
+            line = "\(first.name) solved \(every ? "every task" : confidence == .clear ? "the most" : share)" + (first.medianPassed.map { ", in a median \(BenchFormat.duration($0))" } ?? "")
         } else {
             // "Codex and Claude Code solved every task; Codex took a median 1 min 30 s, Claude Code 3 min 42 s."
-            line = list(([first] + level).map(\.name)) + " solved \(every ? "every task" : "the most")"
+            // As above, "the most" only where every other is clearly behind.
+            let apart = !behind.isEmpty && ties.isEmpty && behind.allSatisfy { row in comparisons.first { $0.b == row.harness }?.confidence == .clear }
+            line = list(([first] + level).map(\.name)) + (every ? " solved every task" : apart ? " solved the most" : " each solved \(share)")
             let timed = ([first] + level).compactMap { row in row.medianPassed.map { (row.name, BenchFormat.duration($0)) } }
             if level.count == 1, timed.count == 2 {
                 line += "; \(timed[0].0) took a median \(timed[0].1), \(timed[1].0) \(timed[1].1)"

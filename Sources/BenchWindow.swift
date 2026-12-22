@@ -1601,6 +1601,7 @@ struct BenchAdviceCard: View {
         case .conditions: "thermometer.medium"
         case .mixed: "arrow.triangle.branch"
         case .leftOut: "minus.circle"
+        case .dead: "exclamationmark.triangle"
         }
     }
 }

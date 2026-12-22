@@ -306,6 +306,10 @@ extension Tests {
               && said["py-stockroom-group-by pi"] == "The engine ran out of memory." && said["py-stockroom-transfer-drift opencode"] == "Changed 2 files, and none of the 11 hidden tests for it pass."
               && said["ts-ledger-yen opencode"]?.hasSuffix("hanged nothing.") == true,
               "A real 4B's eight failed runs each say why: \(said.sorted { $0.key < $1.key }.map(\.value).joined(separator: " "))")
+        let dead = BenchAdvisor.dead(real)
+        check(dead.map(\.line) == ["OpenCode's search failed every time, in 18 calls (ripgrep execution failed), so it worked without."]
+              && BenchAdvisor.lead(BenchAdvisor.advise(real)).contains { $0.kind == .dead } && BenchAdvisor.dead(first).isEmpty,
+              "A tool that never worked is said first, with what it said: \(dead.compactMap(\.line))")
         // And two easy tasks, with the build that keeps what a run leaves: out of time, broken off by the engine twice, and a wrong fix.
         let easy = try BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-classic-4b.json")))
         let why = Dictionary(easy.runs.map { ("\($0.task) \($0.harness)", $0) }, uniquingKeysWith: { $1 })

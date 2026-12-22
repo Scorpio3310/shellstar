@@ -181,6 +181,10 @@ struct BenchTasksView: View {
                     if !best.note.isEmpty, !tight { quiet(best.note) }
                 }
                 if !tight { BenchFacts(result: result, installed: installed, brief: space.height < 620) }
+                ForEach(BenchAdvisor.dead(result)) { item in
+                    Label(item.line ?? item.text, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
+                        .help(item.text)
+                }
                 ForEach(BenchAdvisor.leftOut(result)) { item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Label(item.line ?? item.text, systemImage: "minus.circle").font(.callout).foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
@@ -234,10 +238,20 @@ struct BenchTasksView: View {
     }
 
     private func list(_ table: BenchTable, _ layout: BenchTasksLayout, _ picked: (task: String, column: BenchTable.Column)?, tight: Bool) -> some View {
+        // The columns' names stay where they are while the rows go by, but where the table also scrolls sideways, with them.
+        let pinned = table.columns.count > 1 && !layout.scrolls
+        return VStack(alignment: .leading, spacing: 0) {
+            if pinned { columns(table, layout, totals: !tight).padding(.horizontal, BenchTasksLayout.margin).padding(.top, 12) }
+            rows(table, layout, picked, headed: table.columns.count > 1 && !pinned, tight: tight)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tasks against " + (columnsAre == .models ? "models" : "harnesses"))
+    }
+    private func rows(_ table: BenchTable, _ layout: BenchTasksLayout, _ picked: (task: String, column: BenchTable.Column)?, headed: Bool, tight: Bool) -> some View {
         ScrollViewReader { reader in
             ScrollView(layout.scrolls ? [.vertical, .horizontal] : .vertical) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if table.columns.count > 1 { columns(table, layout, totals: !tight) }
+                    if headed { columns(table, layout, totals: !tight) }
                     ForEach(table.groups) { group in
                         title(group)
                         if !group.folded || opened.contains(group.id) {
@@ -246,7 +260,7 @@ struct BenchTasksView: View {
                     }
                     BenchLegend(table: table).padding(.top, 14)
                 }
-                .padding(.horizontal, BenchTasksLayout.margin).padding(.vertical, 12)
+                .padding(.horizontal, BenchTasksLayout.margin).padding(.top, headed || table.columns.count == 1 ? 12 : 0).padding(.bottom, 12)
                 .frame(maxWidth: layout.scrolls ? nil : .infinity, alignment: .leading)
             }
             .focusable().focused($focused).focusEffectDisabled()
@@ -261,15 +275,17 @@ struct BenchTasksView: View {
                 guard !layout.beside, let task = now?.task else { return }
                 Task { @MainActor in reader.scrollTo(task, anchor: .center) }
             }
-            .onExitCommand { close() }
+            .onKeyPress(.escape) {
+                guard picked != nil else { return .ignored }
+                close()
+                return .handled
+            }
             .onKeyPress(.return) {
                 guard let picked, let run = explained(table.tile(picked.task, picked.column)) else { return .ignored }
                 select(run)
                 return .handled
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Tasks against " + (columnsAre == .models ? "models" : "harnesses"))
     }
     /// The mark an arrow key goes to: the next of its row or column, and none past the table's edge.
     static func step(from: Chosen?, _ key: KeyEquivalent, rows: [String], columns: [String]) -> Chosen? {
@@ -299,10 +315,10 @@ struct BenchTasksView: View {
                         if !column.note.isEmpty { Text(column.note).font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(1).minimumScaleFactor(0.75) }
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: layout.cell - 2).frame(width: layout.cell)
+                    .frame(width: layout.cell - 6).frame(width: layout.cell)
                     .help(column.full)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(column.full).accessibilityValue(spoken(column, table)).accessibilityAddTraits(.isHeader)
+                    .accessibilityLabel(column.full + ". " + spoken(column, table)).accessibilityAddTraits(.isHeader)
                 }
             }
             .padding(.bottom, 7)
@@ -360,7 +376,7 @@ struct BenchTasksView: View {
 
     private func row(_ task: String, _ table: BenchTable, _ layout: BenchTasksLayout, _ picked: (task: String, column: BenchTable.Column)?, _ group: BenchTable.Group) -> some View {
         HStack(spacing: 0) {
-            Text(BenchGrid.name(task, tasks)).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Text(BenchGrid.name(task, tasks)).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true).padding(.vertical, 3)
                 .frame(width: layout.name - 10, alignment: .leading).padding(.trailing, 10)
                 .help(BenchGrid.name(task, tasks)).accessibilityHidden(true)
             ForEach(table.columns) { column in

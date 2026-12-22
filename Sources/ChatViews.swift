@@ -397,11 +397,14 @@ struct ChatStatusBar: View {
         var tight = false
         /// A fact with a short form says it: the context as "8K", without the window it counts against.
         var short = false
+        /// A figure that has more words after it stands without them: the model's memory without how much is on the processor.
+        var brief = false
     }
     /// Every fact, then one fewer at a time down to the most telling; then that one with the model's name shortened,
-    /// then in its short form; and, where something leads the bar, that alone.
-    static func layouts(_ count: Int, lead: Bool) -> [Layout] {
-        var all = (1 ... max(1, count)).reversed().map { Layout(count: $0) }
+    /// then in its short form; and, where something leads the bar, that alone. `brief`: a figure has words after it, which go
+    /// before a fact does.
+    static func layouts(_ count: Int, lead: Bool, brief: Bool = false) -> [Layout] {
+        var all = (1 ... max(1, count)).reversed().flatMap { brief ? [Layout(count: $0), Layout(count: $0, brief: true)] : [Layout(count: $0)] }
         all += [Layout(count: 1, tight: true), Layout(count: 1, tight: true, short: true)]
         if lead { all.append(Layout(count: 0, tight: true, short: true)) }
         return all
@@ -409,7 +412,7 @@ struct ChatStatusBar: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            ForEach(Self.layouts(items.count, lead: lead != nil), id: \.self) { layout in
+            ForEach(Self.layouts(items.count, lead: lead != nil, brief: items.contains { $0.brief != nil }), id: \.self) { layout in
                 let shown = StatusItem.fitting(items, count: layout.count)
                 HStack(spacing: 16) {
                     if let lead { lead(layout.tight) }
@@ -450,7 +453,7 @@ struct ChatStatusBar: View {
         if item.kind == .context {
             contextItem(item, layout)
         } else {
-            Label(item.said(tight: layout.tight, short: layout.short), systemImage: item.symbol)
+            Label(item.said(tight: layout.tight, short: layout.short, brief: layout.brief), systemImage: item.symbol)
                 .labelStyle(StatusLabel(marked: item.marked, shortens: layout.tight && item.kind == .model))
                 .foregroundStyle(Self.style(item))
                 .help(item.help)

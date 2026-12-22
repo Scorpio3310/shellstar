@@ -113,7 +113,7 @@ struct StatusItem: Identifiable, Equatable {
     /// is the bar's own order: the chat's facts first, then the Mac's.
     enum Kind: String, CaseIterable, Sendable {
         case model, effort, context, speed, prefill
-        /// What the chat's model takes of the memory oMLX allows its models.
+        /// What the chat's model takes, of the memory oMLX allows its models, or what its whole server takes.
         case modelMemory = "model-memory"
         /// The Mac's processors, its graphics processor and its memory, the same under every chat.
         case cpu, gpu, memory
@@ -144,7 +144,7 @@ struct StatusItem: Identifiable, Equatable {
             case .context: "How much of the context window the conversation takes"
             case .speed: "Tokens the engine generates a second: live while the model writes, else as it usually is"
             case .prefill: "Prompt tokens the engine reads a second (prefill): live while it reads, else as it usually is"
-            case .modelMemory: "The memory the model takes, of what the engine allows its models"
+            case .modelMemory: "The memory the model takes, or its server where only that can be told"
             case .cpu: "How busy the Mac's processors are, all of them together"
             case .gpu: "How busy the Mac's graphics processor is, which runs the models"
             case .memory: "The Mac's memory in use, of all it has, coloured when macOS runs short of it"
@@ -192,6 +192,10 @@ struct StatusItem: Identifiable, Equatable {
     let text: String
     /// What a bar too narrow for `text` says instead, where there is a shorter way to say it. Nil: there is none.
     var short: String? = nil
+    /// The figure alone, where `text` has more to it: a bar with less room says that before it leaves out a fact.
+    var brief: String? = nil
+    /// The word before the figure where it is not the usual one of its kind.
+    var named: String? = nil
     /// What the number is, for whoever rests the pointer on it or has it read out.
     let help: String
     /// The number is of this moment and changes from one second to the next.
@@ -211,15 +215,19 @@ struct StatusItem: Identifiable, Equatable {
         case .context: "Context"
         case .speed: "Writes"
         case .prefill: "Reads"
-        case .modelMemory: "Model"
+        case .modelMemory: named ?? "Model"
         case .memory: "Memory"
         case .model, .effort, .cpu, .gpu: nil
         }
     }
     /// What the bar says: "Context 52K of 256K", "Writes 58 tok/s", "Memory 38 of 64 GB".
     var said: String { [word, text].compactMap { $0 }.joined(separator: " ") }
-    /// The same in a bar with less and less room: without its word, then in its short form.
-    func said(tight: Bool, short: Bool) -> String { short ? self.short ?? text : tight ? text : said }
+    /// The same in a bar with less and less room: the figure alone, without its word, then in its short form.
+    func said(tight: Bool, short: Bool, brief: Bool = false) -> String {
+        if short { return self.short ?? text }
+        guard brief, let figure = self.brief else { return tight ? text : said }
+        return tight ? figure : [word, figure].compactMap { $0 }.joined(separator: " ")
+    }
     /// Whether the bar draws the symbol. A fact whose words say what it is has none, so that the bar is a line of words
     /// and figures; a warning always has its mark, and the effort's one word, "high", says nothing by itself.
     var marked: Bool { pressure != .normal || [.model, .effort].contains(kind) }
@@ -335,7 +343,7 @@ struct StatusItem: Identifiable, Equatable {
     /// whose context nothing has counted yet, or since it was compacted.
     static func line(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace] = [:],
                      recent: [String: Speed] = [:], typical: [String: Speed] = [:], usage: HookUsage? = nil,
-                     window: Int? = nil, newest: Speed? = nil, uncounted: Uncounted? = nil) -> [StatusItem] {
+                     window: Int? = nil, newest: Speed? = nil, uncounted: Uncounted? = nil, server: Int? = nil) -> [StatusItem] {
         let said = facts?.model ?? ""
         let known = model(launched: launched, facts: facts, catalog: catalog)
         let name = known?.id ?? (said.isEmpty ? launched : said)
@@ -389,17 +397,39 @@ struct StatusItem: Identifiable, Equatable {
             items.append(StatusItem(kind: .prefill, text: Speed.rounded(prompt) + " tok/s",
                                     help: "Prompt tokens read a second (prefill), not counting what the cache held"))
         }
-        if let known, let host = known.remote {
-            items.append(StatusItem(kind: .modelMemory, text: Model.elsewhere,
-                                    help: "\(catalog.engine) sends what this model is asked to \(host). It takes no memory of this Mac"))
-        } else if let known, known.loaded {
-            let memory = catalog.memory(known)
-            if !memory.isEmpty {
-                items.append(StatusItem(kind: .modelMemory, text: memory, help: catalog.weighs
-                    ? "The size of the model's weights. Its context takes memory on top, which the server doesn't say"
-                    : "Memory the model takes" + (catalog.ceiling == nil ? "" : ", of what \(catalog.engine) allows its models")))
-            }
-        }
+        if let item = memory(known, in: catalog, server: server) { items.append(item) }
         return items
+    }
+
+    /// What the chat's model takes, as far as it is known: the engine's own figure for it, or what its server was measured to
+    /// take, which is all its models' together and is called the server's.
+    static func memory(_ known: Model?, in catalog: Catalog, server: Int? = nil) -> StatusItem? {
+        if let known, let host = known.remote {
+            return StatusItem(kind: .modelMemory, text: Model.elsewhere,
+                              help: "\(catalog.engine) sends what this model is asked to \(host). It takes no memory of this Mac")
+        }
+        let own = known.map { $0.loaded ? catalog.memory($0) : "" } ?? ""
+        // An endpoint's list has a model's weights at the most, and a chat on another engine than the window's has no list.
+        if let server, catalog.weighs || own.isEmpty {
+            return StatusItem(kind: .modelMemory, text: Catalog.bytes(server), named: "Server",
+                              help: "Memory the server takes on this Mac with all it has loaded, contexts too"
+                                + (own.isEmpty ? "" : ". This model's weights are \(own) of it"))
+        }
+        guard let known, !own.isEmpty else { return nil }
+        if catalog.weighs {
+            return StatusItem(kind: .modelMemory, text: own,
+                              help: "The size of the model's weights. Its context takes memory on top, which the server doesn't say")
+        }
+        guard catalog.ceiling == nil else {
+            return StatusItem(kind: .modelMemory, text: own, help: "Memory the model takes, of what \(catalog.engine) allows its models")
+        }
+        // Without a limit to set it against: how much of it the graphics processor doesn't have, and what the other loaded models take.
+        let together = catalog.together.map(Catalog.bytes)
+        let more = [known.outside.map { "\($0)% on CPU" }, together.map { "all models \($0)" }].compactMap { $0 }
+        return StatusItem(kind: .modelMemory, text: ([own] + more).joined(separator: ", "), brief: more.isEmpty ? nil : own,
+                          help: "Memory the model takes"
+                            + (known.outside.map { ". \($0)% of it is on the processor, not in graphics memory, which is slower" } ?? "")
+                            + (together.map { ". All models \(catalog.engine) has loaded take \($0)" } ?? "")
+                            + (server.map { ". Its server was measured to take \(Catalog.bytes($0)) in all" } ?? ""))
     }
 }

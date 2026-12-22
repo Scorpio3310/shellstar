@@ -107,6 +107,11 @@ struct Services: Sendable {
     }
     /// One reading of the Mac's processors, graphics processor and memory, for the status bar.
     var sample: @Sendable () -> LoadSample = { LoadReader.sample() }
+    /// What the server of an engine takes of this Mac's memory, given what its loaded models weigh. Nil where it can't be told.
+    var server: @Sendable (any Engine, Int) async -> Int? = { engine, weights in
+        guard let place = engine.listens else { return nil }
+        return await ServerMeter.shared.memory(port: place.port, host: place.host, weights: weights)
+    }
     /// How Claude Code's newest turn in a chat ended, from its transcript. See `OpenChats.turnEnd`.
     var turnEnd: @Sendable (_ leader: ProcessEntry?, _ folder: String, _ session: String?) -> TurnEnd = {
         TurnError.end(of: $0, folder: $1, session: $2)
@@ -731,6 +736,8 @@ final class PickerState {
     @ObservationIgnored private var contextAgain: Set<OpenChat.ID> = []
     /// How fast each model works at this moment. Empty while none does, and while nobody looks.
     private(set) var pace: [String: Pace] = [:]
+    /// What the server of the shown chat's engine takes of this Mac's memory, while the bar shows it (see `weigh`).
+    var server: ServerWeight?
     private var following = false
     /// Answers in a row in which oMLX did not say.
     private var silent = 0
@@ -953,6 +960,13 @@ final class PickerState {
                 await follow()
                 let wait = followEvery
                 try? await Task.sleep(for: wait, tolerance: wait / 5)
+            }
+        }
+        // At the pace at which the bar reads the Mac's own load.
+        Task {
+            while !Task.isCancelled {
+                await weigh()
+                try? await Task.sleep(for: .seconds(weighed == nil ? 2 : LoadMonitor.interval), tolerance: .seconds(LoadMonitor.tolerance))
             }
         }
         // A chat whose model writes one reply for minutes may be going in circles. oMLX says how long each reply runs.
@@ -1436,7 +1450,8 @@ final class PickerState {
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
             recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window,
-            newest: chat.conversation?.meter.newest, uncounted: uncounted)
+            newest: chat.conversation?.meter.newest, uncounted: uncounted,
+            server: server.flatMap { $0.engine == (chat.engine ?? engine).identity ? $0.bytes : nil })
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }
@@ -3273,7 +3288,7 @@ final class PickerState {
     /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
     func facts(_ model: Model) -> [String] {
         let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
-        return [state, model.cloud && !model.blocked ? model.reason : catalog.memory(model), speed(model)?.text ?? ""].filter { !$0.isEmpty }
+        return [state, model.cloud && !model.blocked ? model.reason : catalog.memory(model), model.slowness, speed(model)?.text ?? ""].filter { !$0.isEmpty }
     }
     func explanation(_ model: Model) -> String {
         if model.blocked { return model.reason }
@@ -3289,6 +3304,8 @@ final class PickerState {
                 parts.append("Loading it makes \(engine.name) unload another model")
             }
         }
+        if let outside = model.outside { parts.append("\(outside)% of it is on the processor, not in graphics memory, which is slower") }
+        if let total = catalog.together { parts.append("All models \(engine.name) has loaded take \(Catalog.bytes(total))") }
         if let speed = speed(model) {
             parts.append("Typically generates \(Speed.rounded(speed.generation)) tokens a second"
                 + (speed.prompt.map { " and reads \(Speed.rounded($0))" } ?? "") + " (last 7 days)")

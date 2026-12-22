@@ -131,7 +131,7 @@ struct OllamaEngine: Engine {
         return found
     }
     private struct Running: Decodable {
-        struct Entry: Decodable { let name: String; let size: Double?; let context_length: Int? }
+        struct Entry: Decodable { let name: String; let size, size_vram: Double?; let context_length: Int? }
         let models: [Entry]
     }
 
@@ -141,6 +141,14 @@ struct OllamaEngine: Engine {
         let parts = text.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
         guard parts.count == 3, parts[2] == base.port, parts[0] > 1, kill(pid_t(parts[0]), 0) == 0 else { return nil }
         return parts[1]
+    }
+
+    /// How much of a loaded model is outside graphics memory, in percent, as `ollama ps` counts it. Nil for none, and for an
+    /// Ollama that doesn't say.
+    static func outside(size: Double?, graphics: Double?) -> Int? {
+        guard let size, size > 0, let graphics, graphics >= 0, graphics < size else { return nil }
+        let percent = Int(((size - graphics) / size * 100).rounded())
+        return percent > 0 ? percent : nil
     }
 
     /// The part of the Mac's memory its graphics processor may use, as Metal says it: about two thirds of a small
@@ -196,13 +204,16 @@ struct OllamaEngine: Engine {
             items.append(Model(id: entry.name, alias: "", loaded: running != nil, loading: false, favorite: false, limit: limit,
                                reason: reason, blocked: blocked, estimated: estimated,
                                size: size, footprint: running?.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil },
+                               outside: outside(size: running?.size, graphics: running?.size_vram),
                                traits: ModelTraits.ollama(entry.capabilities, family: entry.details?.family)))
         }
         // The cloud models come after the Mac's own, so that none is the first choice.
         func rank(_ model: Model) -> Int { model.blocked ? 0 : model.cloud ? 1 : model.loaded ? 3 : 2 }
         items.sort { rank($0) > rank($1) }
         var catalog = Catalog(state: items.isEmpty ? .empty : .ready, models: items, tool: tool, engine: EngineKind.ollama.name)
-        catalog.used = items.compactMap { $0.loaded ? $0.footprint : nil }.reduce(0, +)
+        // All that is loaded, an embedding model too, which the list of chat models leaves out.
+        catalog.used = loaded.compactMap { $0.size.flatMap { $0 >= 1 && $0 < 1e15 ? Int($0) : nil } }.reduce(0, +)
+        catalog.unlisted = loaded.count { running in !items.contains { $0.id == running.name } }
         // Every model a harness could use runs at the server's window, and a longer prompt is cut without a word.
         if let floor = harness.minimum, window < floor, items.contains(where: { !$0.cloud }) {
             catalog.issue = "Ollama \(known == nil ? "most likely gives" : "gives") a \(Catalog.size(window)) context window, and \(harness.name) needs "

@@ -919,6 +919,28 @@ extension Tests {
         one.checker.run(on: "t4")
         check(await one.rest() && one.run?.clean == true && one.checker.fold("t4") != fold, "Run Again runs it on what is there now, in a line that starts afresh")
 
+        // For one who waits for all of it, and asks what the last word was.
+        one = try chat(command: "sh check.sh")
+        check(one.checker.resting && one.checker.seen == nil, "Nothing is due, and no check has run")
+        let files = Shared<[String]?>(nil)
+        func known() async -> [String] {
+            _ = await until(.seconds(120)) { files.get() != nil }
+            return files.get() ?? []
+        }
+        try "exit 0".write(to: one.folder.appendingPathComponent("check.sh"), atomically: true, encoding: .utf8)
+        one.checker.turnEnded(.init(id: "a", stop: .endTurn)) { await known() }
+        check(!one.checker.resting && !one.checker.running && one.checker.seen == nil, "A turn is over and its files are not known yet: its check may still come")
+        files.set(["a.ts"])
+        check(await until(.seconds(120)) { one.checker.resting } && one.checker.seen?.state == .passed, "It ran, and saw the last change")
+        one.checker.turnEnded(.init(id: "b", stop: .cancelled)) { await known() }
+        check(!one.checker.resting && one.checker.seen == nil, "Nor is a turn that was stopped through before its files are known")
+        check(await until(.seconds(120)) { one.checker.resting } && one.checker.seen == nil && one.checker.last?.stale == true, "No check follows it, and the last one did not see what it changed")
+        one.checker.run(on: "b")
+        check(!one.checker.resting && one.checker.seen == nil, "At work")
+        check(await until(.seconds(120)) { one.checker.resting } && one.checker.seen?.state == .passed, "Run by hand, it has seen them")
+        one.checker.undone()
+        check(one.checker.resting && one.checker.seen == nil, "And not what an undo left")
+
         // Switched off, taken away, made up by hand.
         for none in [ProjectCheck(command: "touch ran", on: false), nil, ProjectCheck(command: "touch ran", minutes: 3)] as [ProjectCheck?] {
             one = try chat()
@@ -949,6 +971,7 @@ extension Tests {
         one.checker.personSent()
         check(one.answer("echo a.ts is wrong; exit 1"), "The end of the turn waits to be told")
         check(await until(.seconds(120)) { one.messages.count == 1 } && one.settled.isEmpty && !one.checker.opens("t1") && !one.checker.acts("t1"), "It went back by itself, and nobody was told yet")
+        check(!one.checker.resting && !one.checker.running, "A failure that is worked on is not the end")
         check(one.checker.banner == .init(title: "Fixing until sh check.sh passes", text: "Try 1 of 3", action: .stop), "The banner: \(String(describing: one.checker.banner))")
         check(one.checker.tries(of: one.messages[0]).map { $0 == (1, 3) } == true && one.messages[0].contains("a.ts is wrong"), "Try 1 of 3")
         one.answer("echo b.ts is wrong; exit 1")

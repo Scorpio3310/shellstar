@@ -235,6 +235,18 @@ What it does not promise:
 - **Other things a program can see** stay open: the names of files that change on this Mac, the variables that other programs of yours were started with, and perhaps macOS's own list of background jobs.
 - It is for chats in the window. A chat that opens in Terminal can't be kept: with **Open Chats In** set to Terminal, a new chat in such a project does not start and the window says why, and the Terminal menu asks first.
 
+### Check After Each Turn
+
+"Done" is the model's word. A project can have a command of its own that says so too: its tests, a build, a linter. Shellstar runs it after each turn in the Chat view that changed files, and the turn's card ends with what came of it: "Checked `npm test` · 13 passed · 12 s". A failure is open, with the end of what it printed. The project's page has it under **Project Settings… › Check After Each Turn**.
+
+- **The command** is one line, which your login shell runs in the chat's folder. The field offers what the project's files name, such as the `test` script in `package.json`. **Try Now** runs it before you save. It is a program with your rights that nobody is asked about each time, so take one that you would run yourself.
+- **When it runs.** After a turn that changed files, also ones that only a command changed. Not after a turn that you stopped or that failed, one in plan mode, or while a message of yours waits; the next turn's end sees to it then. **Chat › Run Check**, and **Run Again** on the line, run it at any time in between.
+- **Send Failure Back** sends the end of the output to the chat and asks it to fix the cause, without changing or skipping tests. With **Send Failures Back by Itself** on, nobody has to press it, up to as many times as you choose, and you are told once, at the end. It stops when the check passes, after the last try, or when the same failure comes twice. It also stops for you: when you send a message or have one begun in the composer, undo a turn, or press **Stop** over the composer.
+- **"Tests changed"** stands on the line when the chat changed the project's tests, or the file the command comes from, since your last message. A pass is not green then: look at what it changed.
+- **What holds the chat holds its check.** With Keep to This Folder or Block Internet on, it runs in the same sandbox. When that can't be made, or you have not trusted the folder yet, it does not run and the line says so.
+- **It ends** after the minutes you chose, when you press Stop, and with the chat, together with everything it started. What it wrote itself, such as a coverage report, belongs to the turn, and **Undo** takes it back too.
+- Before a commit, **Commit…** says how the last check went. After **Merge Back…**, **Run Check** runs it in the folder that was merged into.
+
 ### The terminal
 
 - The terminal behaves like the one you know. Shift+Return starts a new line, Option types the characters of your keyboard layout (`@`, `[`, `{` and so on), Option with an arrow moves by word, ⌘C and ⌘V copy and paste, and a file dropped on the chat is typed as its path. ⌘-click a path that the harness prints, such as `src/cart.ts:42`, to open the file in your editor at the line. ⌘F finds, ⌘G and ⇧⌘G go on to the next match and the one before. Faint text is drawn dark or light enough to read in both appearances.

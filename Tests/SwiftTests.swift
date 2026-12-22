@@ -1766,7 +1766,7 @@ struct Tests {
         check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
-        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, or the chat into a project: \(chatMenu)")
+        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
               && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",

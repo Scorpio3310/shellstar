@@ -143,6 +143,17 @@ When git is done the new folder gets the model, the harness and the launch optio
 - **Remove.** Looked at twice, before and after the chats in the folder have ended. The folder goes to the Trash, `git worktree remove` clears that one record, and the branch goes with `git branch --delete`, never by force.
 - **The draft** is one request to the chat's own model, without tools, for a text in a field. It gets the ticked files' changes, 12,000 characters at most, and of a file whose name looks like a secret only the name.
 
+## A project's check after a turn
+
+**Check After Each Turn** is a command of the person's own, kept in `project-checks.json` in the settings folder by the repository's folder, so that its worktrees share it. The app never takes one from the project's files: what `package.json` and the like name is only offered in the sheet. `Sources/ProjectCheck.swift` runs it and says what came of it, `ChatChecker.swift` decides when, and `PickerState+Check.swift` gives both what they need of the app.
+
+- **When.** Undo's pictures from before and after a turn say whether it changed files, whoever changed them. Without pictures it is what the harness said it edited. That is known a moment after the turn's end, and until then, and until the check and its tries are over, the chat counts as at work, so that nobody is told "done" too early. An agent that the harness runs in the background holds the check until the turn it ends with.
+- **How.** The person's login shell with `-lc`, in the chat's folder, with a chat's environment and `CI=1`, without input. One check at a time runs in a folder. Its output goes to a private file, of which the end is kept, however much there is. At its end, its time limit, a stop, the chat's close and a quit, the whole tree of its processes is ended.
+- **In what.** The profile of Keep to This Folder, made anew for this run, with Block Internet in it where that is on; or Block Internet's own. A chat whose own fence does not hold at that moment runs no check, and neither does a folder that the person has not trusted.
+- **What goes back.** A message of the app's, with the last 60 lines and 6,000 characters at most, in a block that the output can't end. It waits its turn for the engine as any message does. It is not kept over a quit, and it never starts a harness.
+- **The same failure** is told by a digest of the output without its times, numbers and temporary paths.
+- **After it** one more picture is taken, so that what the check wrote is part of the turn.
+
 ## The Settings window
 
 Every row of Settings is one entry in `Sources/SettingsCatalog.swift`: its pane, its section, its title, the line under the title, the longer text that shows when the pointer rests on it, and words it is also found by. The panes, the search and the checks all read that table, and a check makes sure that every path into Settings that this file, the guide, the README and the app's own words give, such as **Settings › Chats › Open Chats In**, names a pane and a row that are there.

@@ -58,7 +58,9 @@ final class ChatChecker {
     @ObservationIgnored private let port: Port
     @ObservationIgnored private let runner: CheckRunner
     /// Ends the run that is at work.
-    @ObservationIgnored private var stop: CheckStop?
+    private var stop: CheckStop?
+    /// Turns that have ended and whose files are not known yet, and messages with a failure that are about to go.
+    private var looking = 0, sending = 0
     /// Counts the person's messages. What was begun before the last one no longer sends anything.
     @ObservationIgnored private var story = 0
     /// Files changed, and no check has seen them yet: the one after that turn did not run, or was stopped by a message.
@@ -94,14 +96,20 @@ final class ChatChecker {
         let story = story
         /// What is known of its files counts also where no check follows: the one after the next turn sees to them.
         func note(_ files: [String]) { self.note(files, check) }
+        looking += 1
         if let why = Self.reason(turn) {
-            Task { note(await changed()) }
+            Task {
+                note(await changed())
+                looking -= 1
+            }
             return over(why)
         }
         holding = (loop.going ? loop.tries : check.tries) > 0 && loop.end == nil
         Task { [weak self] in
             let files = await changed()
-            guard let self, !closed else { return }
+            guard let self else { return }
+            looking -= 1
+            guard !closed else { return }
             // The person wrote meanwhile, or the harness went on by itself: this turn is not the last any more.
             guard story == self.story, !port.busy() else { return note(files) }
             let held = holding
@@ -189,6 +197,11 @@ final class ChatChecker {
     // MARK: What the person does
 
     var running: Bool { stop != nil }
+    /// Nothing of the check is under way or still to come: every turn's files are known, no check runs or waits for its
+    /// place, and no failure is on its way back or being worked on.
+    var resting: Bool { !running && looking == 0 && sending == 0 && !loop.going }
+    /// The newest run, only where it saw the last change that the chat knows of and has given its answer.
+    var seen: CheckRun? { running || looking > 0 ? nil : last.flatMap { $0.stale ? nil : $0.run } }
     /// The newest run, and whether files that it did not see have changed since, as far as the chat knows.
     var last: (run: CheckRun, stale: Bool)? { newest.flatMap { runs[$0] }.map { ($0, owed || outdated) } }
     /// Whether there is something to run now.
@@ -330,8 +343,11 @@ final class ChatChecker {
         guard let text = CheckMessage.text(run) else { return }
         sent[text] = (number, loop.tries)
         let story = story
+        sending += 1
         Task {
-            guard await !port.send(text), story == self.story else { return }
+            let went = await port.send(text)
+            sending -= 1
+            guard !went, story == self.story else { return }
             if loop.finish(.unsent) { ended = .unsent }
             settle(.unsent)
         }

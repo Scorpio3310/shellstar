@@ -1129,9 +1129,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     print("PASS  OpenCode's agent has its server on the port of the chat, where it takes one, and a new password at each start")
     program.unlink() if kept is None else program.write_text(kept)
     print("PASS  Every OpenCode 2 terminal gets a server of its own, and a blocked one whose version isn't known does not start")
-    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"
+    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nJUPYTER_RUNTIME_DIR=/ours/jupyter\nXDG_STATE_HOME=/ours/Block"
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
-    assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
+    assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and found["JUPYTER_RUNTIME_DIR"] == "/ours/jupyter" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS="PATH=/evil", **theirs)["environment"]
     assert found["XDG_STATE_HOME"] == "/theirs" and "/evil" not in found["PATH"]
     found = fenced("claude", SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
@@ -1324,6 +1324,29 @@ else:
     (root/"fixture").write_text('{"server":{"port":99999}}')
     print("PASS  A cloud provider in the person's shell files doesn't take Claude Code away from the engine, and their other variables stay")
     print("PASS  Nor does a proxy there take a harness away from this Mac, in the terminal, the window and on pipes" + (", with oMLX at the Mac's own address in a network" if address else ""))
+
+    # OpenCode in a chat that can't fetch ripgrep: the app names a folder with one, or says what is missing.
+    searching = root/"searching"
+    searching.mkdir()
+    executable(searching/"rg", "echo found")
+    for word, inside in ((str(searching), True), ("OpenCode can’t search the files in this chat", True), (str(searching), False)):
+        given = dict(SHELLSTAR_OMLX_CLI=str(root/"probe"), SHELLSTAR_SEARCH=word)
+        if inside:
+            chat("new", str(one), "Qwen4", tool="opencode", **given)
+            stop()
+            shown = quiet()
+        else:
+            start("--native", "new", str(one), "Qwen4", "opencode", **given)
+            shown = wait_for("session ended")
+            press("\r")
+            stop()
+        found = json.loads((root/"probed").read_text())["environment"]
+        (root/"probed").unlink()
+        added = inside and word.startswith("/")
+        assert found["PATH"] == env["PATH"] + (":" + word if added else "") and "SHELLSTAR_SEARCH" not in found, (word, inside, found["PATH"])
+        assert ("can’t search the files" in shown) == (not word.startswith("/")), (word, shown[-800:])
+    shutil.rmtree(searching)
+    print("PASS  An OpenCode chat that can't fetch ripgrep finds the one this Mac has at the end of its PATH, or says in its card what is missing; in Terminal nothing changes")
 
     # The app's helper keeps what it writes to this account alone, and gives the harness it becomes the mask it was started with.
     private = root/"private-config"

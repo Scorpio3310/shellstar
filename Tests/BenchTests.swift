@@ -29,6 +29,7 @@ extension Tests {
         try await benchCodex(root)
         benchStatistics()
         benchEvidence()
+        try benchDeadTools(root)
         try benchResults(root)
         try await benchCoordinator(root, suite: suite)
         try await benchWindow(root, suites: suites)
@@ -381,7 +382,8 @@ extension Tests {
         let pi = try fixture("pi-task"), piMissing = try fixture("pi-fail")
         check(pi.finished && !pi.failed && pi.stop == "stop" && pi.reported.calls == 3 && pi.reported.input == 2292
               && pi.reported.cacheRead == 4095 && pi.reported.output == 1391 && pi.firstPrompt == 1314 && pi.largestPrompt == 2848
-              && pi.tools == BenchTools(calls: 4, errors: 2, invalid: 1, editFailed: 1, commandFailed: 2, denied: 0)
+              && (pi.tools.calls, pi.tools.errors, pi.tools.invalid, pi.tools.editFailed, pi.tools.commandFailed, pi.tools.denied) == (4, 2, 1, 1, 2, 0)
+              && pi.tools.each?.values.map(\.calls).reduce(0, +) == 4 && pi.tools.each?.values.contains { $0.failed > 0 } == false
               && pi.steps.map(\.result) == ["failed", "invalid call", "failed", "not applied"],
               "Pi: a malformed call, an edit that did not apply and a failing command are told apart")
         check(piMissing.failed && piMissing.errorStatus == 404 && piMissing.reported.calls == nil,
@@ -540,7 +542,24 @@ extension Tests {
         let opencode = BenchEngine.omlxOutside("opencode")
         check(opencode.files == [home + "/.config/opencode/opencode.json"] && opencode.environment["OPENCODE_CONFIG"] == opencode.files.first
               && BenchEngine.omlxOutside("claude") == BenchOutside() && BenchEngine.omlxOutside("pi") == BenchOutside(),
-              "On oMLX OpenCode reads the settings file oMLX writes for it, the one file outside the run it may write")
+              "Without the proxy, for checks, OpenCode reads the settings file oMLX writes for it, the one file outside the run it may write")
+        // The person's own instructions, by their name and as a link to a file elsewhere, as a folder of settings has them.
+        let someone = base.appendingPathComponent("someone")
+        try FileManager.default.createDirectory(at: someone.appendingPathComponent(".agents"), withIntermediateDirectories: true)
+        let linked = someone.appendingPathComponent("dotfiles.md"), words = someone.appendingPathComponent(".agents/AGENTS.md")
+        try Data("theirs\n".utf8).write(to: linked)
+        try FileManager.default.createSymbolicLink(at: words, withDestinationURL: linked)
+        let beside = root.appendingPathComponent("beside.md")
+        try Data("other\n".utf8).write(to: beside)
+        // The benchmark's own folder is shut to a run anyway, so this one's is elsewhere.
+        let shut = try BenchSandbox.agentProfile(cell: cell, port: nil, hidden: [], root: cell.folder, personal: [words.path])
+        func reads(_ path: String) async -> Bool? {
+            await BenchProcess.run([BenchSandbox.sandbox, "-p", shut, "/bin/cat", path], environment: ["PATH": "/usr/bin:/bin"], directory: cell.work.path)
+                .map { $0.ending.status == 0 }
+        }
+        let (byName, byLink, another) = (await reads(words.path), await reads(linked.path), await reads(beside.path))
+        check(BenchSandbox.personal == [home + "/.agents/AGENTS.md"] && offline.contains("/.agents/AGENTS.md\")") && byName == false && byLink == false && another == true,
+              "A run reads nothing of the person's own instructions in ~/.agents, by their name or where a link leads: \(String(describing: [byName, byLink, another]))")
         let present = base.appendingPathComponent("kept/present.json"), absent = base.appendingPathComponent("kept/absent.json")
         _ = BenchRunner.keep([present.path])
         try Data("theirs\n".utf8).write(to: present)
@@ -1196,9 +1215,9 @@ extension Tests {
         check(claude.prefix(5) == ["/opt/omlx-cli", "launch", "claude", "--model", "m"] && !claude.contains("--api-key") && !claude.contains("--port")
               && omlx.launch("qwen", "m") == ["/opt/Shellstar/Launcher", "--run", "omlx", "launch", "qwen", "--model", "m", "--"]
               && omlx.launch("goose", "m")?.first == "/opt/Shellstar/Launcher" && omlx.launch("vibe", "m")?.first == "/opt/omlx-cli"
-              && omlx.launch("copilot", "m") == ["copilot"]
-              && omlx.launch("codex", "m") == ["codex"] && omlx.reference("codex", "m") == "m" && omlx.reference("pi", "m") == "omlx/m",
-              "On oMLX its launcher starts the harnesses it knows without the key in its words, the app's helper the others, the app Codex and Copilot CLI")
+              && omlx.launch("copilot", "m") == ["copilot"] && omlx.launch("opencode", "m") == ["opencode"] && omlx.launch("opencode", "-m") == nil
+              && omlx.reference("opencode", "m") == "shellstar/m" && omlx.launch("codex", "m") == ["codex"] && omlx.reference("codex", "m") == "m" && omlx.reference("pi", "m") == "omlx/m",
+              "On oMLX its launcher starts the harnesses it knows without the key in its words, the app's helper the others, the app Codex, Copilot CLI and OpenCode")
         check(omlx.secrets.contains(settings.path), "and oMLX's settings, which hold its key, are among what a run can't read")
         check(omlx.launch("openclaw", "m") == ["openclaw"] && omlx.launch("openclaw", "-m") == nil && omlx.reference("openclaw", "m") == "shellstar/m",
               "On oMLX OpenClaw starts with no launcher, not through oMLX's integration, which would start its gateway")
@@ -1229,6 +1248,18 @@ extension Tests {
               && !((try? String(contentsOf: providers, encoding: .utf8)) ?? "").contains("omlx-secret"),
               "Copilot CLI is told the proxy in a providers file of the run's own, with the run's token and a quarter of the window kept "
               + "for a reply: oMLX's launcher keeps oMLX's reply limit, which at its own settings is the whole window")
+        // OpenCode, with an inline configuration that the app itself was opened with, which is none of the run's.
+        let foreign = [BrowserWiring.opencodeVariable: #"{"instructions":["/theirs.md"],"mcp":{"x":{"command":["sh"]}}}"#]
+        let opencode = await omlx.prepare("opencode", "m", 40960, run, BenchSandbox.environment(run).merging(foreign) { $1 })
+        let inline = opencode.environment[BrowserWiring.opencodeVariable] ?? ""
+        let config = (try? JSONSerialization.jsonObject(with: Data(inline.utf8))) as? [String: Any]
+        let named = (config?["provider"] as? [String: Any])?["shellstar"] as? [String: Any]
+        let limit = ((named?["models"] as? [String: Any])?["m"] as? [String: Any])?["limit"] as? [String: Any]
+        check(opencode.words.isEmpty && (named?["options"] as? [String: Any])?["baseURL"] as? String == "http://127.0.0.1:\(proxy.port)/v1"
+              && (named?["options"] as? [String: Any])?["apiKey"] as? String == proxy.token && limit?["context"] as? Int == 40960
+              && limit?["output"] as? Int == 10240 && config?["instructions"] == nil && config?["mcp"] == nil
+              && omlx.outside("opencode") == BenchOutside() && opencode.environment["OPENCODE_CONFIG"] == nil,
+              "OpenCode is told the proxy inline, with a quarter of the window for a reply; the person's opencode.json is neither written nor read")
         let openclawStart = await omlx.prepare("openclaw", "m", 49152, run, BenchSandbox.environment(run))
         let openclawFile = run.home.appendingPathComponent("openclaw/.openclaw/openclaw.json")
         let openclawText = (try? String(contentsOf: openclawFile, encoding: .utf8)) ?? ""
@@ -1618,7 +1649,7 @@ extension Tests {
         matrix.setup.models?[1].slowness = 2.7
         matrix.runs[0].effort = "high"
         matrix.harnesses[0].coldStart?.leftOut = true
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == matrix,
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == BenchExport.placeless(matrix),
               "How Patience was chosen, each model's effort, tool check and time, a run's effort and a harness left out read back the same")
 
         let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])
@@ -2862,5 +2893,71 @@ extension Tests {
         let gaps = [(6, 1), (6, 3), (11, 3), (20, 3), (20, 5)].map { BenchStats.tellableGap(tasks: $0.0, repeats: $0.1).map { Int(($0 * 20).rounded()) * 5 } }
         check(gaps == [nil, 90, 45, 30, 25] && BenchStats.tellableGap(tasks: 4, repeats: 5) == nil && BenchStats.tellableGap(tasks: 17, repeats: 3) != nil,
               "The smallest gap in success a plan tells four times in five, by the test it is told with: \(gaps.map { $0.map(String.init) ?? "none" })")
+    }
+}
+
+extension Tests {
+    /// What a run's harness would fetch is brought along, and a tool that fails every time is named.
+    private static func benchDeadTools(_ root: URL) throws {
+        let manager = FileManager.default, caches = root.appendingPathComponent("their-caches"), bin = caches.appendingPathComponent("opencode/bin")
+        let cell = BenchSandbox.Cell(folder: root.appendingPathComponent("brought")), brought = cell.home.appendingPathComponent("cache/opencode/bin/rg")
+        func program(_ path: String, _ words: String) throws {
+            let url = bin.appendingPathComponent(path)
+            try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(words.utf8).write(to: url)
+            try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        func has() -> String? { try? String(contentsOf: brought, encoding: .utf8) }
+        try BenchSandbox.makeFolders(cell)
+        let none = BenchSandbox.bring("opencode", to: cell, caches: caches), nothing = has()
+        try program("ripgrep/9.0.0-a/rg", "nine")
+        try program("ripgrep/16.0.0-b/rg", "sixteen")
+        let deeper = BenchSandbox.bring("opencode", to: cell, caches: caches), newest = has()
+        try program("rg", "own")
+        let plain = BenchSandbox.bring("opencode", to: cell, caches: caches), own = has()
+        check(!none && nothing == nil && deeper && newest == "sixteen" && plain && own == "own" && manager.isExecutableFile(atPath: brought.path)
+              && BenchSandbox.bring("pi", to: cell, caches: caches),
+              "OpenCode's ripgrep comes from the person's own cache, where either of its versions keeps it, the newest; nothing is fetched")
+
+        var parser = BenchParser(harness: "opencode")
+        func tool(_ name: String, _ id: String, error: String? = nil) {
+            let state = error.map { #"{"status":"error","input":{"pattern":"x"},"error":"\#($0)"}"# } ?? #"{"status":"completed","input":{"pattern":"x"}}"#
+            parser.feed(#"{"type":"tool_use","part":{"tool":"\#(name)","callID":"\#(id)","state":\#(state)}}"#[...], at: 1)
+        }
+        tool("grep", "1", error: "ripgrep execution failed")
+        tool("read", "2")
+        tool("read", "3", error: "File not found: /x")
+        tool("edit", "4", error: "Could not find oldString in the file")
+        tool("ls", "5", error: "Tool ls not found")
+        tool("find", "6", error: "spawn fd ENOENT: no such file or directory")
+        tool("read", "7", error: "EIO: i/o error, read")
+        let each = parser.finished().tools.each
+        check(each?["grep"] == .init(calls: 1, failed: 1, error: "ripgrep execution failed") && each?["read"] == .init(calls: 3, failed: 1, error: "EIO: i/o error, read")
+              && each?["edit"] == .init(calls: 1, failed: 0) && each?["ls"] == .init(calls: 1, failed: 0) && each?["find"]?.failed == 1,
+              "Each tool's calls and failures are counted; an edit whose text was not there, a file or a tool that there isn't is the model's")
+
+        var result = benchSample()
+        for index in result.runs.indices {
+            result.runs[index].steps = []
+            let open = result.runs[index].harness == "opencode"
+            result.runs[index].tools.each = ["grep": .init(calls: 2, failed: open ? 2 : 0, error: open ? "ripgrep execution failed" : nil),
+                                             "webfetch": .init(calls: 2, failed: 2), "read": .init(calls: 3, failed: 1)]
+        }
+        let runs = result.runs(of: "opencode").count
+        let dead = BenchStats.deadTools(result)
+        // As the owner's results before this have it: steps alone.
+        var older = result
+        for index in older.runs.indices {
+            older.runs[index].tools.each = nil
+            let open = older.runs[index].harness == "opencode"
+            older.runs[index].steps = [BenchStep(kind: .searched, text: "Searched x", result: open ? "ripgrep execution failed" : "", failed: open),
+                                       BenchStep(kind: .ran, text: "Ran `ls`", result: "exit 1", failed: true)]
+        }
+        var mixed = older
+        mixed.runs[mixed.runs.firstIndex { $0.harness == "opencode" }!].steps[0].failed = false
+        check(dead == [.init(harness: "opencode", tool: "grep", calls: runs * 2, error: "ripgrep execution failed")]
+              && BenchStats.deadTools(older) == [.init(harness: "opencode", tool: "search", calls: runs, error: "ripgrep execution failed")]
+              && BenchStats.deadTools(mixed).isEmpty,
+              "A tool that failed every time in all of a harness's runs is named, in older results the search; tools for the web are not")
     }
 }

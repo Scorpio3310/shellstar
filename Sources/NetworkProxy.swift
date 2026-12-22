@@ -196,11 +196,12 @@ final class ChatNetwork: Sendable, Equatable {
     let port: Int
     let setup: Setup
     /// This run of the chat, which the history keeps apart from the chat's other runs in the same row.
-    let run = UUID()
+    let run: UUID
     private let core: Core
 
     /// Starts listening at once, on a random port of 127.0.0.1.
-    init(_ setup: Setup) throws {
+    init(_ setup: Setup, run: UUID = UUID()) throws {
+        self.run = run
         let listener = try BenchProxy.listen()
         port = listener.port
         self.setup = setup

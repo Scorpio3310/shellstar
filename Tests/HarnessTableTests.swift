@@ -587,6 +587,7 @@ extension Tests {
         "ChatProblems.swift": "the command that signs in, where the harness has one",
         "ChatProcess.swift": "one thing each that a start needs: Pi's first message, Codex's trust in the folder, and OpenCode's package and limit",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
+        "LocalServices.swift": "whose own service on this Mac is not shut for its chats: OpenClaw's and Hermes Agent's, and which gets a port of the app's",
         "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]
 

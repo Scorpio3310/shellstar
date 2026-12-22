@@ -78,6 +78,27 @@ extension Tests {
             }
         })
 
+        // In the morning: each chat's row with what came of its task, and a list that is longer than the window.
+        let morning: [LaterResult.Kind] = [.passed, .failing(tries: 3, same: false), .unchecked(nil), .interrupted, .unanswered, .nothing]
+        try draw("new-sidebar-morning", width: 280, VStack(alignment: .leading, spacing: 9) {
+            SidebarProjectRow(group: group, available: true, newChat: {}, fold: { _ in })
+            ForEach(Array(morning.enumerated()), id: \.offset) { index, kind in
+                SidebarChatRow(chat: OpenChat.still(folder: place.path, model: large, phase: .ended(0), title: "Fix the login redirect loop"), named: false, chosen: index == 1,
+                               result: LaterResult(kind: kind, files: 2, seconds: 600)) {}
+            }
+        })
+        let nine = later(["Fix the expired code test", "Move the prices to integer cents", "Choose a colour for the shop", "Update the button docs", "Add alt text", "Tidy the list", "Sort the drafts", "Speed up search", "Write the changelog"].enumerated().map { index, name in
+            task(name, "coffee-store", "claude", index == 1 ? .failing(tries: 3, same: false) : index == 2 ? .unanswered : index < 6 ? .passed : nil, files: 2, minutes: 12)
+        }) { list in
+            for (index, note) in [(1, "FAIL  prices.test.ts\nexpected 1999 to be 19.99\nTests  1 failed | 12 passed (13)"), (2, "Which colour should the shop have? (Red, Blue)")] {
+                guard var result = list.tasks[index].result else { continue }
+                result.note = note
+                list.tasks[index].state = .over(result)
+            }
+        }
+        try draw("new-sheet-nine", RunLaterSheet(later: nine, room: 600, clock: laterClock, lid: true, at: evening)
+            .background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)))
+
         // The Send button with the list in its menu looks as the one without: the first is in a chat that has begun.
         try draw("send-button", width: 300, page(HStack(spacing: 24) {
             ChatSendButton(sending: .send, name: "Claude Code") {}

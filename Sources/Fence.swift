@@ -1095,7 +1095,11 @@ extension Fence {
             env: ["OPENCODE_DB": "{fence}/opencode/opencode.db", "XDG_DATA_HOME": "{fence}/data", "XDG_STATE_HOME": "{fence}/state", "XDG_CACHE_HOME": "{fence}/cache"],
             // It unpacks its search, `rg`, into its cache and runs it from there: what a chat put into the person's own would
             // run outside the fence. So a chat has a cache of its own, with the person's list of models, packages and `rg`.
-            links: [.init(to: "cache/opencode", of: ".cache/opencode", but: ["bin"]), .init(to: "cache/opencode/bin", of: ".cache/opencode/bin", but: [])], ownChats: true),
+            // Version 2 keeps a folder for each version of its search and of its terminals: one that the person's cache lacks
+            // is unpacked beside theirs, in the chat's own.
+            links: [.init(to: "cache/opencode", of: ".cache/opencode", but: ["bin"]), .init(to: "cache/opencode/bin", of: ".cache/opencode/bin", but: ["ripgrep", "opencode-pty"]),
+                    .init(to: "cache/opencode/bin/ripgrep", of: ".cache/opencode/bin/ripgrep", but: []),
+                    .init(to: "cache/opencode/bin/opencode-pty", of: ".cache/opencode/bin/opencode-pty", but: [])], ownChats: true),
         // Pi must open its `auth.json`, so it gets a settings folder with one of its own.
         "pi": FenceHarness(
             read: [".pi/"], hide: [".pi/agent/sessions/", ".pi/agent/models-store.json"],

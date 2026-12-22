@@ -1819,7 +1819,7 @@ extension Tests {
             let history = ChatHistory.of(events, harness: "claude", folder: project.path)
             state.terminals.chatMode.history = { _, _, _ in history }
             state.terminals.chatMode.recorded = { _, _, _ in true }
-            state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
+            state.revive([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
             guard let back = state.terminals.chats.last, let kept = back.conversation else { return nil }
             guard await until(.seconds(5), { kept.loaded }) else { return nil }
             state.markCrowded(back)
@@ -2147,7 +2147,7 @@ extension Tests {
                                    .text(id: "a-1", "Brewed."), .turnEnded(.endTurn, usage: nil)]
         state.terminals.chatMode.history = { _, _, _ in ChatHistory.of(brewed, harness: "claude", folder: project.path) }
         state.terminals.chatMode.recorded = { _, _, _ in true }
-        state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
+        state.revive([KeptChat(folder: project.path, harness: "claude", model: large, session: session, surface: .chat)])
         let kept = state.terminals.chats.last
         if let continued { state.show(continued) }
         check(kept?.surface == .chat && state.knownLast(in: project.path, harness: Harness.named("claude")) === kept
@@ -2234,7 +2234,7 @@ extension Tests {
         check(store.viewChats().isEmpty, "And its file")
 
         // A chat from last time left in Never Ask comes back in it, and says so once.
-        state.terminals.restore([KeptChat(folder: project.path, harness: "claude", model: large, session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e71",
+        state.revive([KeptChat(folder: project.path, harness: "claude", model: large, session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e71",
                                           surface: .chat, mode: ChatPermission.bypass.rawValue)])
         let daring = state.terminals.chats.last?.conversation
         check(await until { daring?.loaded == true && daring?.notice != nil } && daring?.permissionMode.title == ChatPermissionMode.neverAsk
@@ -2249,13 +2249,15 @@ extension Tests {
             state.stillThere = { _ in there }
             let left = ChatSessionController(harness: harness, folder: project.path, model: large, session: session) { _ in FakeChatEngine(harness: harness) }
             left.draft = "Not sent yet"
-            state.terminals.restore([KeptChat(folder: project.path, harness: harness, model: large, session: session, surface: .chat,
+            state.revive([KeptChat(folder: project.path, harness: harness, model: large, session: session, surface: .chat,
                                               composer: KeptComposer(left))])
             let chat = state.terminals.chats.last?.conversation
             _ = await until { chat?.loaded == true }
             let held = chat?.draft
             try? await chat?.enter()
             _ = await until { chat?.turns.isEmpty == false }
+            // Its turn would hold the engine's line, and the next chat would wait for it (`ChatTurns`).
+            await chat?.end()
             return (chat, held)
         }
         let first = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e1", .gone), folderless = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e2", .unknown)

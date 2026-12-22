@@ -1294,6 +1294,17 @@ else:
             press("\r")
         stop()
         assert (root/"probed").exists() == (not asked), words
+    # So is one that Keep to This Folder was switched on for alone.
+    switches.write_text(json.dumps([{"harness": "claude", "session": kept, "folder": str(one), "own": {"kept": True}, "time": "2026-12-22T00:00:00Z"}]))
+    for words, asked in ((["resume", str(one), "Qwen4", "claude", kept], True), (["new", str(one), "Qwen4", "claude"], False)):
+        start("--native", *words, SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        if asked:
+            assert "Keep to This Folder is on for this chat" in wait_for("[y/N]"), words
+            press("n")
+        else:
+            assert "Keep to This Folder" not in wait_for("session ended"), words
+            press("\r")
+        stop()
     switches.unlink()
     print("PASS  An earlier chat that ran with Block Internet goes on in Terminal only after a yes")
     print("PASS  With Block Internet for new chats, one starts in Terminal only after a yes, and with Quiet it says that it runs without")

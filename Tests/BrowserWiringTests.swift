@@ -221,7 +221,7 @@ extension Tests {
         check(words(goose) == ["--with-extension", "shellstar-browser:'/A/shellstar-browser' '--mcp' '--socket' '/S/browser.sock'"]
               && words(BrowserWiring.environment(tool: "goose", setup: setup, base: [:]))?.count == 2,
               "Goose's terminal is given an extension for its session, named, with every word of its command quoted")
-        check(ompWords == words(BrowserWiring.environment(tool: "pi", setup: simple, base: [:])), "Oh My Pi's terminal is given the same extension, as Pi is")
+        check(ompWords == words(BrowserWiring.environment(tool: "pi", setup: simple, base: [:])), "Oh My Pi is given the same extension")
         try browserWiringSessions(root, setup: setup)
 
         // MARK: Each word on a line of its own
@@ -333,7 +333,7 @@ extension Tests {
         }
         var trusting = setup
         trusting.unasked = true
-        for tool in ["goose", "omp"] {
+        for tool in ["goose"] {
             let made = try launch(tool, setup), session = BrowserWiring.session(tool, launch: made, setup: setup)
             check(said(session) == [entry([])] && !session.unasked && BrowserWiring.session(tool, launch: made, setup: trusting).unasked,
                   "\(tool)'s session gets the server, and the app answers for it only with Use Browser Tools Without Asking on")
@@ -346,15 +346,15 @@ extension Tests {
         check(said(one) == [entry([["name": "SHELLSTAR_BROWSER_PASS", "value": first.browserPass?.code ?? ""]])]
               && first.browserPass != nil && first.browserPass?.code != second.browserPass?.code && said(one) != said(two) && !one.unasked,
               "Each Hermes chat's session gets a server with the chat's own pass, which its gateway starts outside every chat")
-        for tool in ["claude", "codex", "opencode", "copilot", "vibe", "pi", "qwen"] {
+        for tool in ["claude", "codex", "opencode", "copilot", "vibe", "pi", "omp", "qwen"] {
             let made = try launch(tool, trusting), session = BrowserWiring.session(tool, launch: made, setup: trusting)
-            check(session.servers.isEmpty && session.unasked == ["vibe", "pi"].contains(tool) && !BrowserWiring.session(tool, launch: made, setup: setup).unasked,
+            check(session.servers.isEmpty && session.unasked == ["vibe", "pi", "omp"].contains(tool) && !BrowserWiring.session(tool, launch: made, setup: setup).unasked,
                   "\(tool) is told as it starts, and its session of nothing more")
         }
         let untold = try launch("goose", nil)
         check(BrowserWiring.session("goose", launch: untold, setup: nil).servers.isEmpty && BrowserWiring.session("goose", launch: untold, setup: setup).servers.isEmpty,
               "While the browser is off, or was as the chat's launch was made, no session gets it")
-        check(BrowserWiring.answered.isSubset(of: BrowserWiring.sessions.union(["pi", "vibe"])), "The app answers only for harnesses whose steps it can tell")
+        check(BrowserWiring.answered.isSubset(of: BrowserWiring.sessions.union(["pi", "omp", "vibe"])), "The app answers only for harnesses whose steps it can tell")
     }
 
     private static func browserWiringUnasked(setup: BrowserWiring.Setup, simple: BrowserWiring.Setup, unwritable: BrowserWiring.Setup) {
@@ -425,7 +425,7 @@ extension Tests {
         let names = BrowserTool.all.map { "VIBE_TOOLS__shellstar_browser_\($0.command.toolName)__PERMISSION" }
         let vibe = on("vibe")
         check(names.contains("VIBE_TOOLS__shellstar_browser_browser_open__PERMISSION") && Set(names).count == BrowserTool.all.count
-              && vibe.count == 3 + names.count && names.allSatisfy { vibe[$0] == "always" }
+              && vibe.count == 4 + names.count && names.allSatisfy { vibe[$0] == "always" }
               && vibe[BrowserWiring.vibeVariable] == off("vibe")[BrowserWiring.vibeVariable] && words(vibe) == nil,
               "Mistral Vibe is told each of the browser's tools by the name it gives it, one variable each, beside the same servers")
         let servers = #"[{"name":"fetch","transport":"stdio","command":"uvx","args":["mcp-server-fetch"]}]"#
@@ -448,7 +448,7 @@ extension Tests {
             wiring.unasked = unasked
             return BrowserWiring.environment(tool: "opencode", setup: wiring, base: existing.map { [BrowserWiring.opencodeVariable: $0] } ?? [:])[BrowserWiring.opencodeVariable]
         }
-        let server = #""mcp":{"shellstar-browser":{"command":["/A/shellstar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"type":"local"}}"#
+        let server = #""mcp":{"shellstar-browser":{"command":["/A/shellstar-browser","--mcp","--socket","/S/browser.sock"],"enabled":true,"timeout":210000,"type":"local"}}"#
         let allow = #"{"permission":{"shellstar-browser_browser_*":"allow"}}"#
         check(opencode(nil) == "{\(server),\"agent\":{\"build\":\(allow),\"plan\":\(allow),\"general\":\(allow)}}"
               && opencode(nil, false) == "{\(server)}",

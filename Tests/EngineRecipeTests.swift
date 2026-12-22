@@ -243,15 +243,6 @@ extension Tests {
               && value(ompChatConfig, "startup", "checkUpdate") as? Bool == false && value(ompChatConfig, "update", "auto") as? Bool == false
               && Recipe.ompChat(["--mode=acp"]) && !Recipe.ompChat(["--mode", "rpc"]) && !Recipe.ompChat(["acp", "--mode"]),
               "In the Chat view Oh My Pi gets settings of its own over every settings file's: no tool policies and no bash patterns, so whatever writes or runs a command asks")
-        let ompBrowsing = try plan(["omp", "--model", "qwen3-0.6b", "--", "--mode", "acp", "--approval-mode", "always-ask"],
-                                   environment: values.merging([BrowserWire.helperVariable: "/A/shellstar-browser"]) { $1 })
-        let ompBrowserFile = folder.appendingPathComponent(Recipe.ompBrowserConfigFile)
-        let ompBrowserConfig = (FileManager.default.contents(atPath: ompBrowserFile.path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        check(ompBrowsing.arguments.contains(ompBrowserFile.path) && value(ompBrowserConfig, "mcp", "shared") as? Bool == false
-              && value(ompBrowserConfig, "mcp", "startupTimeoutMs") as? Int == 5000 && value(ompBrowserConfig, "tools", "commands") as? Bool == false
-              && value(ompBrowserConfig, "tools", "approval") is NSNull && (value(ompBrowserConfig, "bash", "patterns") as? [Any])?.isEmpty == true
-              && value(ompChatConfig, "mcp") == nil && value(ompChatConfig, "tools", "commands") == nil,
-              "With the browser on, its server runs below the chat, and its tools are there from the first message, as tools")
         check(ompTerminal.arguments == ["-e", ompFile.path, "--config", ompConfigFile.path, "--model", "shellstar/qwen3-0.6b"]
               && Set(ompTerminalConfig.keys) == ["startup", "update", "marketplace"]
               && (try? String(contentsOf: ompChatFile, encoding: .utf8)) == ompChatText,
@@ -363,7 +354,7 @@ extension Tests {
         }
         let own = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
         check(unchanged && Set(made) == Set(harnessFiles.keys)
-              && Set(own.filter { !$0.hasPrefix("qwen-settings-") }) == [Recipe.piFile, Recipe.ompFile, Recipe.ompConfigFile, Recipe.ompChatConfigFile, Recipe.ompBrowserConfigFile, registryFile.lastPathComponent],
+              && Set(own.filter { !$0.hasPrefix("qwen-settings-") }) == [Recipe.piFile, Recipe.ompFile, Recipe.ompConfigFile, Recipe.ompChatConfigFile, registryFile.lastPathComponent],
               "No recipe touches a file of the harnesses': what they need is in their environment and in the app's own folder")
 
         // MARK: The app's hooks, as a chat in the window gives them, reach the harness on every engine

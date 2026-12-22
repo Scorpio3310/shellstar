@@ -537,7 +537,7 @@ struct NetPlaceRow: View {
                 .accessibilityHint(open ? "Hides the details" : "Shows its connections")
                 .accessibilityAction { toggle() }
                 .accessibilityActions { if let step { Button(step.spoken) { act(step) } } }
-                .help(place.plain ? place.why + (place.part == .stopped ? " wanted to reach it. What for isn’t known." : " reached it. What for isn’t known.") : [allowed, place.reason].compactMap { $0 }.joined(separator: ". "))
+                .help(hint)
                 if let step { button(step) }
             }
             .padding(.horizontal, 12).padding(.vertical, place.part == .here ? 4 : place.plain && word == nil ? 6 : 8)
@@ -568,6 +568,11 @@ struct NetPlaceRow: View {
         }
     }
 
+    /// What the row leaves out or cuts, and why nothing can be done about it here.
+    private var hint: String {
+        let why = place.plain ? place.why + (place.part == .stopped ? " wanted to reach it." : " reached it.") + " What for isn’t known." : [allowed, place.reason].compactMap { $0 }.joined(separator: ". ")
+        return ([why] + (step == nil ? notes : [])).joined(separator: "\n")
+    }
     @ViewBuilder private var words: some View {
         let name = Text(ChatMarks.shown(place.name)).lineLimit(1).truncationMode(.middle)
         if place.part == .here {

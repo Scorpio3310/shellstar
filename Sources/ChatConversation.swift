@@ -5,8 +5,8 @@ import AppKit
 // open, what each tool call's line says, and what the composer and the cards send. Nothing here draws, so the checks
 // read it as it is.
 
-/// One thing in the reading column. The model's tool calls that come one after another make one group, each followed by
-/// how the person answered it (see `ChatSteps`).
+/// One thing in the reading column. The model's tool calls that come one after another make one group, each with what the
+/// model thought before it and how the person answered it (see `ChatSteps`).
 enum ChatBlock: Identifiable, Equatable {
     case user(ChatItem, ChatUserMessage)
     case text(ChatItem, ChatText)
@@ -141,10 +141,17 @@ enum ChatBlock: Identifiable, Equatable {
 
     private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, parts: inout [String: Int],
                            into blocks: inout [ChatBlock]) {
-        var group: [ChatItem] = []
-        func flush() {
+        // What is thought between two calls goes with the next one, once there is one; the calls stay one group.
+        var group: [ChatItem] = [], thoughts: [ChatItem] = [], stepped = false
+        func close() {
             if !group.isEmpty { blocks.append(.tools(group)) }
             group = []
+        }
+        func flush() {
+            close()
+            for item in thoughts { if case .thinking(let thinking) = item.content { blocks.append(.thinking(item, thinking)) } }
+            thoughts = []
+            stepped = false
         }
         // A plan's call that has its card is shown by the card alone.
         let carded = Set(turn.items.compactMap { item -> String? in
@@ -183,6 +190,9 @@ enum ChatBlock: Identifiable, Equatable {
                 if call.name == proposing, let plan = (call.arguments?["plan"] as? String), !plan.isEmpty {
                     flush(); blocks.append(.proposal(item, plan: plan, call)); continue
                 }
+                group += thoughts
+                thoughts = []
+                stepped = true
                 group.append(item)
                 group += inner[item.id] ?? []
                 group += answers[item.id] ?? []
@@ -196,7 +206,7 @@ enum ChatBlock: Identifiable, Equatable {
                 flush(); blocks.append(ChatText.isPlan(item.id) ? .planned(item, text) : .text(item, text))
             case .thinking(let thinking):
                 guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
-                flush(); blocks.append(.thinking(item, thinking))
+                if stepped { thoughts.append(item) } else { flush(); blocks.append(.thinking(item, thinking)) }
             case .approval(let approval):
                 // One that waits comes after the call it is about, or was about no call the column has.
                 flush(); blocks.append(.approval(item, approval))
@@ -206,7 +216,7 @@ enum ChatBlock: Identifiable, Equatable {
                 guard !todos.isEmpty else { continue }
                 // A plan that changes is shown once, where it is now.
                 blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
-                flush(); blocks.append(.plan(item, todos))
+                close(); blocks.append(.plan(item, todos))
             case .notice(let note):
                 flush(); blocks.append(.notice(item, note))
             case .compaction(let compaction):
@@ -236,6 +246,8 @@ enum ChatSteps {
     struct Step: Identifiable, Equatable {
         var item: ChatItem
         var call: ChatToolCall
+        /// What the model thought since the step before it.
+        var thoughts: [ChatItem] = []
         /// The calls of the subagent it started.
         var inner: [ChatToolCall] = []
         /// How the person answered it when it asked, and what a subagent it started asked.
@@ -250,10 +262,13 @@ enum ChatSteps {
     }
 
     static func of(_ group: [ChatItem]) -> [Step] {
-        var steps: [Step] = []
+        var steps: [Step] = [], thoughts: [ChatItem] = []
         for item in group {
             switch item.content {
-            case .tool(let call) where item.parent == nil || steps.isEmpty: steps.append(Step(item: item, call: call))
+            case .thinking: thoughts.append(item)
+            case .tool(let call) where item.parent == nil || steps.isEmpty:
+                steps.append(Step(item: item, call: call, thoughts: thoughts))
+                thoughts = []
             case .tool(let call): steps[steps.count - 1].inner.append(call)
             case .approval(let approval) where !steps.isEmpty:
                 steps[steps.count - 1].answers.append(Answer(id: item.id, approval: approval, inner: item.parent != nil))
@@ -261,6 +276,14 @@ enum ChatSteps {
             }
         }
         return steps
+    }
+
+    /// A thought shorter than this, between two steps, has no line of its own: it is in the step after it, opened.
+    static let brief: TimeInterval = 5
+    /// Whether a thought is that short. One that comes in or was opened is not hidden, nor one whose time nobody knows, nor
+    /// a summary, which is written to be read.
+    static func tucks(_ thinking: ChatThinking, seconds: TimeInterval?, opened: Bool) -> Bool {
+        !thinking.streaming && !opened && !ChatFolds.opensThinking(thinking) && (seconds.map { $0 < brief } ?? false)
     }
 }
 

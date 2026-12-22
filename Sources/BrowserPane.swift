@@ -236,8 +236,13 @@ struct SidebarRoom: NSViewRepresentable {
     /// The sidebar's widths, as `PickerView` gives them.
     static let sidebar = (least: CGFloat(190), ideal: CGFloat(242), most: CGFloat(310))
 
-    /// The least width of the detail area: the chat and the pane side by side while the pane is open, else the chat.
-    static func detail(_ open: Bool) -> CGFloat { open ? BrowserSplit.least : BrowserSplit.terminal }
+    /// What the toolbar over a chat takes, with the engine's capsule and every tool in view: the detail area of the
+    /// narrowest window beside the sidebar. In that window the sidebar gives way to it, dragged wider or with the margin
+    /// that macOS 26 adds to it, and no tool goes into the toolbar's menu.
+    static let toolbar = LauncherLayout.minimum.width - sidebar.ideal
+
+    /// The least width of the detail area: the chat and the pane side by side while the pane is open, else the chat's toolbar.
+    static func detail(_ open: Bool) -> CGFloat { open ? BrowserSplit.least : toolbar }
 
     /// What a window `width` points wide, its content, does with its sidebar. One that gave way comes back once the window
     /// has room for it at its widest beside the chat and a pane, so that it does not give way again at once; not when the

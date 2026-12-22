@@ -1,0 +1,180 @@
+answer to initialize
+answer to initialize  id: number
+answer to initialize  jsonrpc: string
+answer to initialize  result.agentCapabilities.auth.logout: object
+answer to initialize  result.agentCapabilities.auth: object
+answer to initialize  result.agentCapabilities.loadSession: bool
+answer to initialize  result.agentCapabilities.mcpCapabilities.http: bool
+answer to initialize  result.agentCapabilities.mcpCapabilities.sse: bool
+answer to initialize  result.agentCapabilities.mcpCapabilities: object
+answer to initialize  result.agentCapabilities.promptCapabilities.audio: bool
+answer to initialize  result.agentCapabilities.promptCapabilities.embeddedContext: bool
+answer to initialize  result.agentCapabilities.promptCapabilities.image: bool
+answer to initialize  result.agentCapabilities.promptCapabilities: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.close: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.delete: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.fork: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.list: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.resume: object
+answer to initialize  result.agentCapabilities.sessionCapabilities: object
+answer to initialize  result.agentCapabilities: object
+answer to initialize  result.agentInfo.name: string
+answer to initialize  result.agentInfo.title: string
+answer to initialize  result.agentInfo.version: string
+answer to initialize  result.agentInfo: object
+answer to initialize  result.authMethods: list
+answer to initialize  result.protocolVersion: number
+answer to initialize  result: object
+answer to session/load
+answer to session/load  id: number
+answer to session/load  jsonrpc: string
+answer to session/load  result._meta: object
+answer to session/load  result.configOptions: list
+answer to session/load  result.modes.availableModes: list
+answer to session/load  result.modes.currentModeId: string
+answer to session/load  result.modes: object
+answer to session/load  result: object
+answer to session/new
+answer to session/new  id: number
+answer to session/new  jsonrpc: string
+answer to session/new  result._meta: object
+answer to session/new  result.configOptions: list
+answer to session/new  result.modes.availableModes: list
+answer to session/new  result.modes.currentModeId: string
+answer to session/new  result.modes: object
+answer to session/new  result.sessionId: string
+answer to session/new  result: object
+answer to session/prompt
+answer to session/prompt  id: number
+answer to session/prompt  jsonrpc: string
+answer to session/prompt  result.stopReason: string
+answer to session/prompt  result.usage.inputTokens: number
+answer to session/prompt  result.usage.outputTokens: number
+answer to session/prompt  result.usage.totalTokens: number
+answer to session/prompt  result.usage: object
+answer to session/prompt  result: object
+answer to session/set_mode
+answer to session/set_mode  id: number
+answer to session/set_mode  jsonrpc: string
+answer to session/set_mode  result: object
+request session/request_permission
+request session/request_permission  id: number
+request session/request_permission  jsonrpc: string
+request session/request_permission  method: string
+request session/request_permission  params.options: list
+request session/request_permission  params.options[]._meta: object
+request session/request_permission  params.options[].kind: string
+request session/request_permission  params.options[].name: string
+request session/request_permission  params.options[].optionId: string
+request session/request_permission  params.sessionId: string
+request session/request_permission  params.toolCall.toolCallId: string
+request session/request_permission  params.toolCall: object
+request session/request_permission  params: object
+session/update agent_message_chunk
+session/update agent_message_chunk  jsonrpc: string
+session/update agent_message_chunk  method: string
+session/update agent_message_chunk  params.sessionId: string
+session/update agent_message_chunk  params.update.content.text: string
+session/update agent_message_chunk  params.update.content.type: string
+session/update agent_message_chunk  params.update.content: object
+session/update agent_message_chunk  params.update.messageId: string
+session/update agent_message_chunk  params.update.sessionUpdate: string
+session/update agent_message_chunk  params.update: object
+session/update agent_message_chunk  params: object
+session/update available_commands_update
+session/update available_commands_update  jsonrpc: string
+session/update available_commands_update  method: string
+session/update available_commands_update  params.sessionId: string
+session/update available_commands_update  params.update.availableCommands: list
+session/update available_commands_update  params.update.availableCommands[].description: string
+session/update available_commands_update  params.update.availableCommands[].input: object
+session/update available_commands_update  params.update.availableCommands[].name: string
+session/update available_commands_update  params.update.sessionUpdate: string
+session/update available_commands_update  params.update: object
+session/update available_commands_update  params: object
+session/update config_option_update
+session/update config_option_update  jsonrpc: string
+session/update config_option_update  method: string
+session/update config_option_update  params.sessionId: string
+session/update config_option_update  params.update.configOptions: list
+session/update config_option_update  params.update.sessionUpdate: string
+session/update config_option_update  params.update: object
+session/update config_option_update  params: object
+session/update session_info_update
+session/update session_info_update  jsonrpc: string
+session/update session_info_update  method: string
+session/update session_info_update  params.sessionId: string
+session/update session_info_update  params.update.sessionUpdate: string
+session/update session_info_update  params.update.title: string
+session/update session_info_update  params.update.updatedAt: string
+session/update session_info_update  params.update: object
+session/update session_info_update  params: object
+session/update tool_call
+session/update tool_call  jsonrpc: string
+session/update tool_call  method: string
+session/update tool_call  params.sessionId: string
+session/update tool_call  params.update._meta: object
+session/update tool_call  params.update.content: list
+session/update tool_call  params.update.content[].content.text: string
+session/update tool_call  params.update.content[].content.type: string
+session/update tool_call  params.update.content[].content: object
+session/update tool_call  params.update.content[].newText: string
+session/update tool_call  params.update.content[].oldText: string
+session/update tool_call  params.update.content[].path: string
+session/update tool_call  params.update.content[].type: string
+session/update tool_call  params.update.kind: string
+session/update tool_call  params.update.locations: list
+session/update tool_call  params.update.locations[]._meta: object
+session/update tool_call  params.update.locations[].path: string
+session/update tool_call  params.update.rawInput: object
+session/update tool_call  params.update.rawOutput: object
+session/update tool_call  params.update.sessionUpdate: string
+session/update tool_call  params.update.status: string
+session/update tool_call  params.update.title: string
+session/update tool_call  params.update.toolCallId: string
+session/update tool_call  params.update: object
+session/update tool_call  params: object
+session/update tool_call_update
+session/update tool_call_update  jsonrpc: string
+session/update tool_call_update  method: string
+session/update tool_call_update  params.sessionId: string
+session/update tool_call_update  params.update._meta: object
+session/update tool_call_update  params.update.content: list
+session/update tool_call_update  params.update.content[].content.text: string
+session/update tool_call_update  params.update.content[].content.type: string
+session/update tool_call_update  params.update.content[].content: object
+session/update tool_call_update  params.update.content[].newText: string
+session/update tool_call_update  params.update.content[].oldText: string
+session/update tool_call_update  params.update.content[].path: string
+session/update tool_call_update  params.update.content[].type: string
+session/update tool_call_update  params.update.kind: string
+session/update tool_call_update  params.update.locations: list
+session/update tool_call_update  params.update.locations[]._meta: object
+session/update tool_call_update  params.update.locations[].path: string
+session/update tool_call_update  params.update.rawOutput: object
+session/update tool_call_update  params.update.sessionUpdate: string
+session/update tool_call_update  params.update.status: string
+session/update tool_call_update  params.update.toolCallId: string
+session/update tool_call_update  params.update: object
+session/update tool_call_update  params: object
+session/update usage_update
+session/update usage_update  jsonrpc: string
+session/update usage_update  method: string
+session/update usage_update  params.sessionId: string
+session/update usage_update  params.update._meta: object
+session/update usage_update  params.update.sessionUpdate: string
+session/update usage_update  params.update.size: number
+session/update usage_update  params.update.used: number
+session/update usage_update  params.update: object
+session/update usage_update  params: object
+session/update user_message_chunk
+session/update user_message_chunk  jsonrpc: string
+session/update user_message_chunk  method: string
+session/update user_message_chunk  params.sessionId: string
+session/update user_message_chunk  params.update.content.text: string
+session/update user_message_chunk  params.update.content.type: string
+session/update user_message_chunk  params.update.content: object
+session/update user_message_chunk  params.update.messageId: string
+session/update user_message_chunk  params.update.sessionUpdate: string
+session/update user_message_chunk  params.update: object
+session/update user_message_chunk  params: object

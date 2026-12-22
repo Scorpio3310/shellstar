@@ -15,8 +15,12 @@ struct ChatToolGroup: View {
         let long = live ? conversation.meter.clock.long : []
         VStack(alignment: .leading, spacing: 0) {
             ForEach(ChatSteps.of(items)) { step in
+                let tucked = step.thoughts.filter(tucks)
+                ForEach(step.thoughts.filter { !tucked.contains($0) }) { item in
+                    if case .thinking(let thinking) = item.content { ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking) }
+                }
                 ChatToolRow(conversation: conversation, id: step.id, call: step.call,
-                            open: conversation.folds.opens(step.id, in: items, live: live, long: long),
+                            open: conversation.folds.opens(step.id, in: items, live: live, long: long), thoughts: tucked,
                             children: step.inner.count, under: ChatToolWords.under(step, folder: conversation.folder), answers: step.answers,
                             brief: step.call.kind == .execute && (step.call.status == .running || long.contains(step.id))) {
                     withAnimation(ChatMotion.snappy) { conversation.folds.toggle(step.id, in: items, live: live, long: long) }
@@ -26,6 +30,11 @@ struct ChatToolGroup: View {
         // A command that runs long opens by itself as one does by hand.
         .animation(ChatMotion.snappy, value: long)
     }
+
+    private func tucks(_ item: ChatItem) -> Bool {
+        guard case .thinking(let thinking) = item.content else { return false }
+        return ChatSteps.tucks(thinking, seconds: conversation.thought[item.id], opened: conversation.folds.shows(item.id, standard: false))
+    }
 }
 
 /// One tool call: what it is, what it was about and how it went, and opened, its output or its diff.
@@ -34,6 +43,8 @@ struct ChatToolRow: View {
     let id: String
     let call: ChatToolCall
     let open: Bool
+    /// The short thoughts before it, which it shows opened (`ChatSteps.tucks`).
+    var thoughts: [ChatItem] = []
     /// Steps of an agent the call started, and what it does now or came back with.
     var children = 0
     var under: String? = nil
@@ -49,7 +60,7 @@ struct ChatToolRow: View {
     @Environment(\.chatType) private var type
 
     var body: some View {
-        let opens = ChatToolWords.opens(call)
+        let shows = ChatToolWords.opens(call), opens = shows || !thoughts.isEmpty
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
                 ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens, under: open ? nil : under) { line }
@@ -63,7 +74,17 @@ struct ChatToolRow: View {
                                   children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks).compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
             // Under the words of its line, clear of the marks' column.
-            if open { opened.padding(.leading, ChatStep.indent).padding(.top, 2).padding(.bottom, 8) }
+            if open {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(thoughts) { item in
+                        if case .thinking(let thinking) = item.content {
+                            ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking, fold: "in:" + item.id)
+                        }
+                    }
+                    if shows { opened.padding(.top, 2).padding(.bottom, 8) }
+                }
+                .padding(.leading, ChatStep.indent)
+            }
         }
     }
 
@@ -873,7 +894,7 @@ private struct ChatApprovalText<Content: View>: View {
         }
     }
     private func page() {
-        withAnimation(ChatMotion.quick) { place.scrollTo(y: min(shown.offset + max(shown.height - 24, 24), max(0, shown.content - shown.height))) }
+        withAnimation(ChatMotion.snappy) { place.scrollTo(y: min(shown.offset + max(shown.height - 24, 24), max(0, shown.content - shown.height))) }
     }
 }
 /// Offers its one view at most `limit` in height, where the column it stands in sets none.

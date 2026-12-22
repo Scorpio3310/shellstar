@@ -92,6 +92,11 @@ private func codexReplayed(_ name: String, permission: ChatPermission, resume: S
             case "cancel": await engine.interrupt()
             default: try await engine.respond(to: asked, with: .always)
             }
+        } else if let action = value?["result"]?["action"]?.string {
+            // An MCP server's tool: the answer to Codex's elicitation, and what it is remembered for.
+            guard let asked = watch.chat.pendingApproval?.id else { throw ChatEngineError.refused("no approval waits for \(line)") }
+            let kept = value?["result"]?["_meta"]?["persist"]?.string
+            try await engine.respond(to: asked, with: action != "accept" ? .deny : kept == "session" ? .session : kept == "always" ? .always : .once)
         } else {
             throw ChatEngineError.unsupported("replay \(line)")
         }
@@ -135,6 +140,28 @@ extension Tests {
         try await chatCodexRecordedQuestions()
         try await chatCodexRecordedEffort()
         try await chatCodexRecordedBusy()
+        try await chatCodexRecordedTools()
+    }
+
+    /// An MCP server's tool and a subagent, as the real Codex asks about them (Tests/live/run.sh codex installed more).
+    static func chatCodexRecordedTools() async throws {
+        let tools = try await codexReplayed("mcp.jsonl", permission: .ask)
+        let calls = tools.chat.codexCalls, asked = tools.chat.codexApprovals
+        check(tools.faithful, "Codex: the answers to an MCP tool's approval go as they went to the real one: \(tools.problems)")
+        check(asked.compactMap(\.resolution) == [.chosen(.once), .chosen(.deny), .chosen(.session)] && asked.allSatisfy { $0.summary == "Use note (canned)" && $0.options == [.once, .session, .always, .deny] },
+              "Codex: the tool is asked about three times, and not once it is allowed for the chat: \(asked.map(\.summary))")
+        check(calls.map(\.status) == [.done, .failed, .done, .done] && calls.map { $0.output.contains("noted: ") } == [true, false, true, true]
+              && ChatMCPTool.words(calls[0]).map { $0.verb + " " + $0.title } == "note canned · one", "Codex: what was allowed ran, and what was denied did not: \(calls.map { "\($0.status) \(ChatMCPTool.words($0).map { $0.verb + " " + $0.title } ?? "-")" })")
+
+        let child = try await codexReplayed("subagent.jsonl", permission: .ask)
+        let spawn = child.chat.codexItems.first { if case .tool(let call) = $0.content { call.name == "collabAgentToolCall" || call.title.contains("touch child.txt") } else { false } }
+        let ran = child.chat.codexItems.first { if case .tool(let call) = $0.content { call.kind == .execute } else { false } }
+        check(child.faithful, "Codex: a subagent's approval is answered as it was: \(child.problems)")
+        check(child.chat.codexApprovals.map(\.detail) == ["A subagent asks."] && ran?.parent == spawn?.id && ran.map { if case .tool(let call) = $0.content { call.status == .done } else { false } } == true,
+              "Codex: its command belongs to the call that started it, and is seen to its end: \(child.chat.codexApprovals.map(\.summary)) \(ran?.parent ?? "-")")
+        let events = child.watch.events, done = events.firstIndex { if case .child(_, .toolFinished) = $0 { true } else { false } }, end = events.firstIndex { if case .turnEnded = $0 { true } else { false } }
+        check(child.chat.turns.count == 1 && child.chat.turns.last?.stop == .endTurn && (done ?? .max) < (end ?? 0),
+              "Codex: the main turn, which had ended before, stays open until the subagent's command has: \(done ?? -1) \(end ?? -1)")
     }
 
     /// Messages close together: two sent before either's turn/start is answered, and one while a turn runs. Codex puts

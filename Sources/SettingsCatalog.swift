@@ -92,9 +92,10 @@ enum SettingsCatalog {
         SettingsSection(pane: .engine, title: "Custom Endpoint",
                         footer: "An address on another computer asks first: chats on it leave this Mac."),
         // No heading over the first rows, and no footer under Waiting Chats, which would say of Notice Stuck Chats what is
-        // true of notifications only (the notifications row's help says it): so the pane fits its window.
+        // true of notifications only (the notifications row's help says it).
         SettingsSection(pane: .chats, title: "Chats"),
         SettingsSection(pane: .chats, title: "Waiting Chats"),
+        SettingsSection(pane: .chats, title: "Search"),
         SettingsSection(pane: .chats, title: "Network", footer: "For chats in \(appName)'s window, not those in Terminal."),
         SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
         SettingsSection(pane: .harnesses, title: "New Projects", footer: "The Terminal menu uses the same choice."),
@@ -170,6 +171,10 @@ enum SettingsCatalog {
                     detail: "A notification when a chat you aren't looking at needs you.",
                     help: "Shows a notification when the harness asks for permission, has a question, has finished, has stopped with an error or may be stuck in a chat that you are not looking at, and when the engine of a running chat stops responding or the Mac's memory is critical while chats run. The mark in the sidebar and the number on the Dock icon show either way.",
                     keywords: ["alert", "banner", "bell", "badge", "Dock", "permission", "error", "stopped", "oMLX", "Ollama", "engine", "memory"]),
+        SettingText(id: "search-inside-chats", pane: .chats, section: "Search", title: "Search Inside Chats",
+                    detail: "Keeps an index of what was said, on this Mac only.",
+                    help: "The sidebar's search then finds words in the chats of your projects too, in every harness but OpenClaw. The index is a second copy of what you and the models wrote, which only your account can read. What looks like a key is left out, and so are tools' output and thinking. A chat that goes from its harness's records goes from the index. Delete Index… removes all of it and switches this off.",
+                    keywords: ["find", "index", "said", "words", "full text", "conversation", "delete", "remove", "privacy", "disk"]),
         SettingText(id: "network-watch", pane: .chats, section: "Network", title: "Watch Network Traffic",
                     detail: "Shows where each new chat's programs connect, and how much they send.",
                     help: "Each new chat in this window gets a proxy of its own on this Mac, which sees the host each of its programs connects to, which program it was, and the bytes each way. It never sees inside an encrypted connection. Connections that go around the proxy, such as those to the local model, are seen too. Chats that run keep what they started with.",
@@ -270,7 +275,7 @@ enum SettingsCatalog {
                     keywords: ["config", "files", "SHELLSTAR_CONFIG_DIR", "Finder", "path"]),
         SettingText(id: "reset", pane: .about, section: "Settings", title: "Reset to Defaults",
                     detail: "Every choice here back as it was at first. Projects and sites stay.",
-                    help: "The choices in \(resetPanes) go back to how they were at first, and so does Update Channel. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
+                    help: "The choices in \(resetPanes) go back to how they were at first, and so does Update Channel. The index of Search Inside Chats is deleted. Projects, pins, recent chats, models, each project's engine, harness and launch options, the custom endpoint, allowed sites and open chats stay.",
                     keywords: ["defaults", "restore", "factory"]),
     ]
 

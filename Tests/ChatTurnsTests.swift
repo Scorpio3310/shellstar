@@ -164,7 +164,8 @@ extension Tests {
         _ = line.enter("docs")
         _ = line.enter("site")
         line.close("docs")
-        check(line.turns.waiting.map(\.id) == [line.ids["site"]!] && line.held("site") == "Waiting for shop", "nor one that was closed while it waited")
+        check(line.turns.waiting.map(\.id) == [line.ids["site"]!] && line.held("site") == "Waiting for shop" && line.went("docs") == 0,
+              "nor one that was closed while it waited, whose message does not go")
 
         // Send Anyway, and taking the message back.
         line = LineBench("shop", "docs", "site")

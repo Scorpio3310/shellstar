@@ -35,8 +35,8 @@ extension Tests {
             + "Writing to a temporary file and renaming it fixes that: a reader then finds the old cart or the new one, and never half of either.\n\n"
             + "- `save()` writes `cart.json.tmp` and renames it.\n- `load()` stays as it is."
 
-        /// One turn of a chat on this harness, at 24 tokens a second, as far as `ends`.
-        func scene(_ harness: String, tells: Int?, ends: Int) throws {
+        /// One turn of a chat on this harness, at 24 tokens a second, while it writes or once it is over.
+        func scene(_ harness: String, tells: Int?, writes: Bool) throws {
             let engine = FakeChatEngine(harness: harness)
             let chat = OpenChat.still(folder: folder, model: medium, tool: harness, mode: .resume, phase: .running, title: "Why does the cart lose an item?", engine: ollama)
             chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
@@ -50,25 +50,27 @@ extension Tests {
             let meter = talk.meter, id = talk.transcript.openTurn?.id, now = Date(), words = answer.split(separator: " ", omittingEmptySubsequences: false).map { $0 + " " }
             for index in 0 ..< 240 { meter.take(.textDelta(id: "m", index % 2 == 0 ? " so" : " far"), turn: id, at: now.addingTimeInterval(2 + Double(index) / 24)) }
             meter.look(at: now.addingTimeInterval(12))
-            Task { await engine.say(.textDelta(id: "text", words.prefix(ends > 0 ? 34 : words.count).joined())); await engine.say(.usage(ChatUsage(context: 21 * 1024, window: 64 * 1024))) }
-            spin { talk.transcript.item("text") != nil && talk.transcript.usage?.context != nil }
-            talk.turnBegan = Date().addingTimeInterval(-12)
-            if ends == 0 {
+            let counted = ChatEvent.usage(ChatUsage(context: 21 * 1024, window: 64 * 1024))
+            if writes {
+                Task { await engine.say(.textDelta(id: "text", words.prefix(34).joined())); await engine.say(counted) }
+                spin { talk.transcript.item("text") != nil && talk.transcript.usage?.context != nil }
+                talk.turnBegan = Date().addingTimeInterval(-12)
+            } else {
                 if let tells { meter.take(.usage(ChatUsage(input: 4000, output: tells)), turn: id, at: now.addingTimeInterval(12)) }
                 meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: now.addingTimeInterval(12))
                 let figures = meter.figures[id ?? ""], newest = meter.newest
-                Task { await engine.say(.text(id: "text", answer)); await engine.say(.turnEnded(.endTurn, usage: nil)) }
+                Task { for event in [.text(id: "text", answer), counted, .turnEnded(.endTurn, usage: nil)] { await engine.say(event) } }
                 spin { talk.transcript.openTurn == nil && talk.status == .idle }
-                if let id { meter.figures[id] = figures }
+                if let id { meter.figures[id] = figures; talk.took[id] = 12 }
                 meter.newest = newest
             }
             turn(0.1)
         }
-        try scene("claude", tells: nil, ends: 1)
+        try scene("claude", tells: nil, writes: true)
         try render(window, "Writing-While-" + suffix, CGSize(width: 1000, height: 560))
-        try scene("claude", tells: 251, ends: 0)
+        try scene("claude", tells: 251, writes: false)
         try render(window, "Writing-After-" + suffix, CGSize(width: 1000, height: 560))
-        try scene("opencode", tells: nil, ends: 0)
+        try scene("opencode", tells: nil, writes: false)
         try render(window, "Writing-AfterCounted-" + suffix, CGSize(width: 1000, height: 560))
     }
 }

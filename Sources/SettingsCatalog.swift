@@ -306,7 +306,7 @@ enum SettingsCatalog {
     private static func itemDetail(_ kind: StatusItem.Kind) -> String {
         switch kind {
         case .model: "The model that gave the newest reply."
-        case .effort: "The reasoning effort of the newest reply, under a terminal whose harness says it."
+        case .effort: "The effort of the newest reply, in a terminal. A composer names it."
         case .context: "Tokens the conversation takes, of the model's context window."
         case .speed: "Tokens generated a second, live while the model writes."
         case .prefill: "Prompt tokens read a second, live while the engine reads them."

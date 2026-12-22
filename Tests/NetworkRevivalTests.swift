@@ -10,6 +10,7 @@ extension Tests {
         let root = temp.appendingPathComponent("revival")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         networkOwnSwitches(root)
+        try await networkWaits(root)
         try await networkBeginsAgain(root)
         try await networkGateways(root)
         try await networkGatewayChats(root)
@@ -438,7 +439,7 @@ extension Tests {
         known.withLock { $0 = [Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))] }
         press(hushed)
         state.network.change(hushed.id, blocked: false, quiet: true)
-        check(await until { hushed.over && state.notice.hasPrefix("Quiet is on") } && state.network.next(hushed.id) == NetSwitches(quiet: true), "Quiet: \(state.notice)")
+        check(await until { hushed.over && state.notice.hasPrefix("Skip Statistics and Updates is on") } && state.network.next(hushed.id) == NetSwitches(quiet: true), "Quiet: \(state.notice)")
         guard let fenced = await second() else { return check(false, "A second chat opens") }
         press(fenced)
         state.switchFence(fenced, on: true)

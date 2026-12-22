@@ -567,6 +567,23 @@ struct MoveConfirmation: ViewModifier {
     }
 }
 
+/// Asks before Block Internet, switched on while a chat replies, stops the reply.
+struct BlockConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.blockRequest?.title ?? "Block the internet?", isPresented: Binding(
+            get: { state.blockRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.cancelBlock() } }), presenting: state.blockRequest) { request in
+            if request.known {
+                Button("Block When the Reply Ends") { state.confirmBlock(request, now: false) }.keyboardShortcut(.defaultAction)
+            }
+            Button("Stop and Block", role: .destructive) { state.confirmBlock(request, now: true) }
+            Button("Cancel", role: .cancel) { state.cancelBlock() }
+        } message: { Text($0.words) }
+    }
+}
+
 /// Asks before a harness's own update command is run. The command is shown as it will be typed.
 struct UpdateConfirmation: ViewModifier {
     let state: PickerState

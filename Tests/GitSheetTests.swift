@@ -14,6 +14,8 @@ extension Tests {
         try await gitMergeSheet(temp)
         try await gitRemoveQuestion(temp)
         try await gitOffers(temp)
+        try await gitWindow(temp)
+        try await gitAfterUndo(temp)
     }
 
     // MARK: The model's draft
@@ -109,12 +111,13 @@ extension Tests {
         var sent: [String] = [], lines: [GitLine] = [], ended: [String] = [], forgotten: [String] = []
         var working: Set<String> = [], listed = true, source: ModelNote.Source?, differs: Set<String> = [], silent: String?
         func chat(_ folder: String, _ changed: [DiffModel]? = [], terminal: Bool = false, chats: [GitChat.Other] = [.init(title: "Fix the login", harness: "Claude Code")]) -> GitChat {
-            var chat = GitChat(folder: folder, changed: changed)
+            var chat = GitChat(folder: folder)
+            chat.changed = changed
             chat.chats = { _ in chats }
             chat.working = { [self] in working.contains($0) }
             chat.silent = { [self] _ in silent }
             chat.listed = { [self] _ in listed }
-            chat.changedSince = { [self] in differs.contains($0) }
+            chat.changedSince = { [self] in differs.intersection($0) }
             chat.source = { [self] in source }
             if !terminal { chat.send = { [self] in sent.append($0) } }
             chat.note = { [self] in lines.append($0) }
@@ -400,6 +403,10 @@ extension Tests {
         let own = talk.chat(shop), linked = talk.chat(tree)
         check(desk.offer(talk.chat(lab.root.path)) == nil, "Outside a repository none of the three is there")
         check(desk.offer(own) == GitOffer() && desk.offer(linked) == GitOffer(linked: true), "Before it was looked at, all can be clicked")
+        var loose = own
+        loose.loose = true
+        await desk.look(loose)
+        check(desk.offer(loose) == nil && desk.glances.isEmpty, "Nor for a chat without a project, also when its folder lies in a repository")
         await desk.look(own); await desk.look(linked)
         check(desk.offer(own)?.commit == "Everything the chat changed is committed." && desk.offer(own)?.linked == false, "Nothing to commit")
         check(desk.offer(linked)?.remove == nil && desk.offer(linked)?.merge == nil, "A worktree with nothing new can go")
@@ -408,6 +415,157 @@ extension Tests {
         check(desk.offer(linked) == GitOffer(linked: true, remove: "1 file is not committed."), "The menus say why not: \(String(describing: desk.offer(linked)))")
         talk.working = [tree]
         check(desk.offer(linked) == GitOffer(linked: true, commit: GitDesk.wait, merge: GitDesk.wait, remove: "A chat is working in it."), "And at once while a chat works")
+    }
+
+    /// The window: its menus, its commands, and what it hands on.
+    @MainActor private static func gitWindow(_ temp: URL) async throws {
+        let lab = try GitLab(temp, "window"), shop = lab.repository("shop"), tree = lab.worktree("fix", of: shop), store = Store(lab.root.appendingPathComponent("settings"))
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
+                                engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }) })
+        state.git = GitDesk(work: lab.work)
+        state.projects = [Project(path: shop), Project(path: tree)]
+        let three: [Command] = [.commit, .mergeBack, .removeWorktree]
+        check(!three.contains(where: state.enabled) && three.allSatisfy { state.reason($0) == nil }, "Without a chat the Chat menu has nothing to offer")
+        let chat = OpenChat.still(folder: tree, model: large, tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(chat); state.show(chat)
+        check(three.allSatisfy(state.enabled), "Before the folder was looked at, the three can be asked for")
+        state.lookAtGit()
+        await lab.until { state.git.glances[tree] != nil }
+        check(state.reason(.commit) == "Everything the chat changed is committed" && !state.enabled(.commit) && state.enabled(.mergeBack) && state.enabled(.removeWorktree), "Then the menu says why not")
+        lab.write("x\n", tree + "/x.txt")
+        state.terminals.turned(chat)
+        await lab.until { state.git.glances[tree]?.changes == 1 }
+        check(state.enabled(.commit) && state.reason(.removeWorktree) == "1 file is not committed" && !state.enabled(.removeWorktree), "A turn's end has the folder looked at again")
+
+        // The project is kept to its folder: git's hooks run in the fence, and reach nothing that runs outside it later.
+        state.setFence(tree, Fence.Setting(on: true))
+        let config = lab.read(shop + "/.git/config")
+        let plants = "echo ran > hook-ran.txt; d=$(git rev-parse --git-common-dir); echo x > \"$d/hooks/planted\"; echo '[x]' >> \"$d/config\"; exit 0"
+        for hook in ["pre-commit", "pre-merge-commit"] { lab.hook(hook, plants, in: shop) }
+        let head = lab.git("rev-parse", "HEAD", in: tree)
+        state.perform(.commit)
+        guard case .commit(let model) = state.git.sheet else { fatalError("FAILED: Commit… opens its sheet") }
+        check(!state.enabled(.mergeBack) && !state.enabled(.biggerText) && state.enabled(.find), "An open sheet leaves only what works with one")
+        await lab.until { model.state != nil }
+        for row in model.others { model.tick(row, true) }
+        model.message = "X"
+        await model.commit()
+        check(model.done != nil && lab.git("log", "-1", "--format=%s", in: tree) == "X" && lab.git("rev-parse", "HEAD~", in: tree) == head, "A commit of a kept chat is made in the fence: \(String(describing: model.problem))")
+        check(lab.read(tree + "/hook-ran.txt") == "ran\n" && !fm.fileExists(atPath: shop + "/.git/hooks/planted") && lab.read(shop + "/.git/config") == config, "Its hook ran, and could change neither git's hooks nor its settings")
+        try fm.removeItem(atPath: tree + "/hook-ran.txt")
+        state.git.sheet = nil; state.git.dismissed()
+        // The merge writes in the repository's own folder, so the fence is around that one.
+        lab.write("b\nb\n", shop + "/b.txt"); lab.git("commit", "-qm", "Main", "--no-verify", "b.txt", in: shop)
+        let away = lab.worktree("away", of: shop)
+        lab.write("y\n", away + "/y.txt"); lab.git("add", ".", in: away); lab.git("commit", "-qm", "Y", "--no-verify", in: away)
+        lab.write("b\nb\nb\n", shop + "/b.txt"); lab.git("commit", "-qm", "Main too", "--no-verify", "b.txt", in: shop)
+        state.projects.append(Project(path: away)); state.setFence(away, Fence.Setting(on: true))
+        let third = OpenChat.still(folder: away, model: large, tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(third); state.show(third)
+        state.perform(.mergeBack)
+        guard case .merge(let merge) = state.git.sheet else { fatalError("FAILED: Merge Back… opens its sheet") }
+        await lab.until { if case .trying = merge.phase { false } else { true } }
+        await merge.merge()
+        if case .done = merge.phase {} else { check(false, "A merge of a kept chat is made in the fence: \(merge.phase) \(String(describing: merge.problem))") }
+        check(lab.read(shop + "/hook-ran.txt") == "ran\n" && lab.read(shop + "/y.txt") == "y\n" && !fm.fileExists(atPath: shop + "/.git/hooks/planted") && lab.read(shop + "/.git/config") == config, "And its hook could change nothing of git's")
+        try fm.removeItem(atPath: shop + "/hook-ran.txt")
+        state.git.sheet = nil; state.git.dismissed()
+        // A folder that no fence can be made for: git is not started.
+        let odd = lab.repository("shop \"2\"")
+        lab.write("x\n", odd + "/x.txt")
+        state.projects.append(Project(path: odd)); state.setFence(odd, Fence.Setting(on: true))
+        let fourth = OpenChat.still(folder: odd, model: large, tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(fourth); state.show(fourth)
+        state.perform(.commit)
+        guard case .commit(let last) = state.git.sheet else { fatalError("FAILED: Commit… opens its sheet") }
+        await lab.until { last.state != nil }
+        for row in last.others { last.tick(row, true) }
+        last.message = "X"
+        await last.commit()
+        check(last.problem == .words(GitAnswer.unfenced) && lab.git("log", "-1", "--format=%s", in: odd) == "Start", "Without a fence git is not started for a kept chat: \(String(describing: last.problem))")
+        state.git.sheet = nil; state.git.dismissed()
+        for hook in ["pre-commit", "pre-merge-commit"] { try fm.removeItem(atPath: shop + "/.git/hooks/" + hook) }
+        state.show(chat)
+        await lab.until { state.git.glances[tree]?.changes == 0 }
+        check(state.reason(.removeWorktree) == "fix has 1 commit that is not in main", "And the menus know it: \(state.reason(.removeWorktree) ?? "nothing")")
+
+        // From the Review sheet: that one goes first.
+        state.git.commitNext(state.gitChat(chat))
+        check(state.git.sheet == nil, "Commit… in the Review sheet waits until that has gone")
+        state.git.dismissed()
+        if case .commit? = state.git.sheet {} else { check(false, "Then its own opens") }
+        state.git.sheet = nil; state.git.dismissed()
+
+        // In the repository's own folder there is nothing to merge back or to remove.
+        let own = OpenChat.still(folder: shop, model: large, tool: "claude", phase: .running, activity: .working)
+        state.terminals.add(own); state.show(own)
+        check(!three.contains(where: state.enabled) && state.reason(.commit) == GitOffer.under(GitDesk.wait) && state.reason(.mergeBack) == nil, "While a chat works there, Commit… waits, and the other two are not for it")
+        check(state.gitChat(chat).working(shop) && !state.gitChat(chat).working(tree) && state.gitChat(chat).listed(tree) && !state.gitChat(chat).listed(lab.root.path), "The window knows who works where, and which folders are its own")
+
+        // A chat without a project has no changes to bring home. It goes on in one.
+        let loose = OpenChat.still(folder: LooseChats.folder, model: large, tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(loose); state.show(loose)
+        check(state.gitChat(loose).loose && !state.gitChat(chat).loose && !three.contains(where: state.enabled) && three.allSatisfy { state.reason($0) == nil }, "A chat without a project has none of the three")
+        state.show(own)
+
+        // What was taken back at the start is said, one after another.
+        let one = GitRecovery(shop: "shop", branch: "fix", target: "main"), two = GitRecovery(shop: "shop", branch: "fix", target: "main", back: [GitPath("c.txt")])
+        state.git.tell(one); state.git.tell(two)
+        check(!state.enabled(.biggerText) && state.git.told == [one, two], "It is read before anything else")
+        state.git.read()
+        check(state.git.told == [two], "One at a time")
+        state.git.read()
+        check(state.enabled(.biggerText), "Then the window goes on")
+
+        // The quiet line, after the last turn, with its next step.
+        let conversation = ChatSessionController(harness: "claude", folder: tree, model: large, permission: .ask) { _ in FakeChatEngine() }
+        conversation.note(.committed("3f2a91c", subject: "Refuse codes that have ended", linked: true))
+        let lines = conversation.transcript.turns.flatMap(\.items).compactMap { item -> GitLine? in if case .notice(let note) = item.content { note.git } else { nil } }
+        check(lines.map(\.text) == ["Committed 3f2a91c: Refuse codes that have ended"] && lines.first?.next == "Merge Back…", "A commit leaves its line in the conversation: \(lines)")
+        // It stands under the turn's card, and does not go away with the work.
+        var turn = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: tree, model: large, permission: .ask))
+        for event in [ChatEvent.turnStarted(id: "t"), .user(id: "u", ChatUserMessage(text: "Fix it")), .toolStarted(id: "e", name: "Edit", kind: .edit, title: "Edit"),
+                      .toolUpdated(id: "e", ChatToolUpdate(status: .done, diffs: [.replacing("a", with: "b", path: "a.txt")])),
+                      .text(id: "x", "Done."), .turnEnded(.endTurn, usage: nil),
+                      .notice(id: "git-1", ChatNote(level: .info, text: "Committed", git: .committed("3f2a91c", subject: "Fix it", linked: true)))] { turn.apply(event) }
+        func kinds(_ shown: ChatWork.Shown) -> [String] {
+            ChatBlock.placed(turn.turns, folder: tree) { _ in shown }.map(\.block).compactMap { block in switch block { case .changes: "card"; case .notice: "line"; case .tools: "steps"; default: nil } }
+        }
+        check(kinds(.whole).suffix(2) == ["card", "line"] && kinds(.folded).suffix(2) == ["card", "line"], "It stands under the turn's card, also when the turn's work is folded: \(kinds(.whole)), \(kinds(.folded))")
+        state.terminals.endAll()
+    }
+
+    /// "You changed this after the chat": the copies that Undo keeps of a turn say it.
+    @MainActor private static func gitAfterUndo(_ temp: URL) async throws {
+        let lab = try GitLab(temp, "after undo"), shop = lab.repository("shop"), keeper = UndoKeeper(lab.root.appendingPathComponent("Undo"), limits: UndoLimits(), tools: UndoFuzz.tools(lab.root))
+        let state = PickerState(store: Store(lab.root.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
+                                engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }) })
+        state.git = GitDesk(work: lab.work)
+        let fake = FakeChatEngine(), conversation = ChatSessionController(harness: "claude", folder: shop, model: large, session: nil, copies: keeper) { _ in fake }
+        let chat = OpenChat.still(folder: shop, model: large, tool: "claude", phase: .running, activity: .idle)
+        chat.enterChat(conversation, resting: false)
+        state.terminals.add(chat); state.show(chat)
+        let a = shop + "/a.txt", b = shop + "/b.txt"
+        let early = await state.gitChat(chat).changedSince([a])
+        check(early.isEmpty, "Before a turn was copied nobody can tell, and nothing is said")
+        try await conversation.send("Change both")
+        await lab.until { conversation.busy && conversation.turns.count == 1 }
+        for (id, path, text) in [("1", a, "a2\n"), ("2", b, "b2\n")] {
+            await fake.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: "Edit"))
+            await fake.say(.toolUpdated(id: id, ChatToolUpdate(status: .done, diffs: [.replacing(lab.read(path), with: text, path: path)])))
+            lab.write(text, path)
+        }
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        await lab.until { !conversation.busy }
+        _ = await conversation.undo.result(of: conversation.turns[0].id)
+        lab.write("a3\n", a)
+        let since = await state.gitChat(chat).changedSince([a, b])
+        check(since == [a], "Only the file that was changed after the turn: \(since)")
+        let model = CommitModel(state.gitChat(chat), work: lab.work)
+        await model.load()
+        check(model.own.map(\.shown) == ["a.txt", "b.txt"] && model.own.map(\.note) == ["You changed this after the chat", nil], "The sheet says it of that one: \(model.own.map { ($0.shown, $0.note ?? "") })")
+        await conversation.end()
+        state.terminals.endAll()
     }
 
     // MARK: Pictures
@@ -507,10 +665,13 @@ extension Tests {
             let model = RemoveModel(chat, work: work)
             model.show(look)
             let asking = if case .asking = model.phase { true } else { false }
+            try alert(name, model.title, model.text, asking: asking)
+        }
+        func alert(_ name: String, _ title: String, _ text: String, asking: Bool = false) throws {
             try draw(name, VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(model.title).font(.system(size: 13, weight: .bold))
-                    Text(model.text).font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
+                    Text(title).font(.system(size: 13, weight: .bold))
+                    Text(text).font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
                     ForEach(asking ? ["Cancel", "Move to Trash"] : ["OK"], id: \.self) { name in
@@ -529,5 +690,36 @@ extension Tests {
         try question("RemoveNot", look, [one])
         look.reason = GitRemoval.silent("Goose")
         try question("RemoveSilent", look, [one])
+
+        // What was done at the start about a merge that the app was stopped in.
+        var told = GitRecovery(shop: "coffee-store", branch: "fix-login", target: "main")
+        try alert("Recovered", told.title, told.text)
+        told.back = [GitPath("src/lib/cart.ts"), GitPath("src/lib/prices.ts")]
+        try alert("RecoveredFiles", told.title, told.text)
+        (told.back, told.left, told.copies) = ([], [GitPath("src/lib/cart.ts")], home + "/Sites/coffee-store/.git/shellstar-kept")
+        try alert("RecoveredLeft", told.title, told.text)
+        (told.left, told.copies, told.lock) = ([], nil, home + "/Sites/coffee-store/.git/index.lock")
+        try alert("RecoveredLock", told.title, told.text)
+
+        // The card of a turn in a window, and the lines under it.
+        let root = fm.temporaryDirectory.appendingPathComponent("git-card-" + UUID().uuidString), folder = root.appendingPathComponent("coffee-store")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: folder.appendingPathComponent(".git/objects"), withIntermediateDirectories: true)
+        try "ref: refs/heads/fix-login\n".write(to: folder.appendingPathComponent(".git/HEAD"), atomically: true, encoding: .utf8)
+        let window = PickerState(store: Store(root.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
+                                 engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }) })
+        window.git = GitDesk(work: work)
+        let open = OpenChat.still(folder: folder.path, model: large, tool: "claude", phase: .running, activity: .idle)
+        let conversation = ChatSessionController(harness: "claude", folder: folder.path, model: large, permission: .ask) { _ in FakeChatEngine() }
+        open.enterChat(conversation, resting: true)
+        window.terminals.add(open)
+        let files = [DiffModel.replacing("a\nb", with: "a\nc\nd", path: "src/lib/codes.ts"), .replacing("a", with: "b", path: "src/lib/cart.ts"), .replacing("", with: "n", path: "src/components/CartSummary.tsx")]
+        for (name, changes) in [("Card", 3), ("CardOff", 0)] {
+            window.git.show(GitGlance(linked: true, branch: "fix-login", changes: changes), for: folder.path)
+            try draw(name, column(VStack(alignment: .leading, spacing: 10) {
+                ChatChangesCard(state: window, conversation: conversation, turn: "1", files: files, busy: false)
+                if changes == 0 { GitLineView(line: .committed("3f2a91c", subject: "Refuse codes that have ended", linked: true)) {} }
+            }))
+        }
     }
 }

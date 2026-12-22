@@ -31,7 +31,7 @@ import Foundation
         let started: Int64?
         /// The pass its commands carry when they run outside its shell: a Hermes Agent chat's. Nil for every other.
         var pass: String? = nil
-        /// The conversation of a Hermes Agent chat in the Chat view, by the id Hermes gave it.
+        /// The conversation of a Hermes Agent chat by the id Hermes gave it: in the Chat view, and in a terminal that resumed one.
         var session: String? = nil
         /// The pass that conversation had in the Chat view, now that it goes on in the terminal (see `OpenChat.formerPass`).
         var former: String? = nil
@@ -49,7 +49,7 @@ import Foundation
             chats().compactMap { chat in
                 chat.process.map {
                     Shell(id: chat.id, pid: $0.pid, started: $0.started, pass: chat.browserPass?.code,
-                          session: chat.tool == HermesBrowser.tool ? chat.conversation?.session : nil, former: chat.formerPass)
+                          session: chat.tool == HermesBrowser.tool ? chat.conversation?.session ?? chat.session : nil, former: chat.formerPass)
                 }
             }
         }

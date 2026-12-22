@@ -47,6 +47,8 @@ for h in "$@"; do
   rm -f $H/.config/goose/permission*.yaml $H/.qwen/settings.json $H/.copilot/permissions-config.json
   ( rm -rf $R/project; mkdir -p $R/project; cd $R/project && { [ -d .git ] || { git init -q; echo '# Shop' > README.md; git add -A; git -c user.name=Test -c user.email=t@example.invalid commit -qm first; }; } )
   left 2>/dev/null
+  # Vibe's terminal offers an update before anything else, and Return would take it.
+  [ $h != vibe ] || { mkdir -p $H/.vibe; rm -f $H/.vibe/cache.toml; touch $H/.vibe/config.toml; grep -q '^enable_update_checks' $H/.vibe/config.toml || { echo 'enable_update_checks = false'; cat $H/.vibe/config.toml; } > $R/run/vibe.toml && [ -s $R/run/vibe.toml ] && cp $R/run/vibe.toml $H/.vibe/config.toml; }
   case $h in hermes|openclaw) kind=omlx; . "$S/omlx.sh" ;; *) kind=endpoint ;; esac
   echo $kind > $C/engine
   /usr/bin/python3 -I - $C $R/project $h $kind <<'P'

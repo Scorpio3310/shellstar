@@ -37,12 +37,19 @@ extension PickerState {
         host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.keptTo = { [weak self] chat in
+            // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
+            // chat that was started without it.
+            guard let self, LooseChats.is(chat.folder), self.keeping(chat).on() else { return nil }
+            return KeptFiles(readable: [chat.folder] + self.fence(of: chat).also, into: chat.folder)
+        }
         host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
             if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }
             // Switched since its engine was made: that one never starts, and the switch starts another.
             return chat.madeWith.map { $0 == self.network.next(chat.id) } ?? true ? nil : "Its switches changed as it was starting. Send the message again."
         }
+        host.beforeNext = { [weak self] chat in _ = await self?.switchWaiting(chat) }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
@@ -59,10 +66,7 @@ extension PickerState {
             } else {
                 self.launch("new", tool: chat.tool, words: words, replacing: chat)
             }
-            if aside, self.path != place {
-                if let shown = self.terminals.shown, shown.folder == place { _ = self.adopt(shown) }
-                else if self.projects.contains(where: { $0.path == place }) { self.path = place }
-            }
+            if aside { self.goBack(to: place) }
             // The chat says that it moves until its terminal is there, or the window has said why it is not.
             _ = await self.finished(within: .seconds(5))
         }
@@ -201,6 +205,8 @@ extension PickerState {
     private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
         let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
         chat.madeWith = switches
+        // This is the start that a switch of an ended chat waited for. Left there, it would count for a later one.
+        networkRestarts[chat.id] = nil
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
         let files = setup.hooks()?.files ?? store.file("hooks").path
         guard ChatSurface.offered(chat.tool) else { throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view") }

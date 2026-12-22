@@ -131,6 +131,8 @@ struct Services: Sendable {
     /// The gateway that a chat of a harness would run its tools in now, and the end of one that was left behind.
     var gateway: @Sendable (String) async -> NetworkGateway.State = { await NetworkGateway.state($0) }
     var retireGateway: @Sendable ([ProcessEntry]) async -> Bool = { await NetworkGateway.retire($0) }
+    /// The MCP servers a harness is set up with in a folder, which name its connections to them.
+    var toolServers: @Sendable (String, String) -> [NetToolServer] = { NetToolServer.read($0, folder: $1) }
     /// Whether a harness has written a conversation down, so that it can go on with it: harness, folder and id.
     var recorded: @Sendable (String, String, String) -> Bool = { ChatSurface.recorded(harness: $0, folder: $1, session: $2) }
 }
@@ -205,6 +207,8 @@ final class PickerState {
     private(set) var engine: any Engine
     /// The chats that run in this window.
     let terminals = OpenChats()
+    /// Commit…, Merge Back… and Remove Worktree…: their sheets, and what the menus say of them. See GitHost.swift.
+    @ObservationIgnored var git = GitDesk()
     /// The chats' browsers. See `BrowserHub`.
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
@@ -215,6 +219,9 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// Switches that wait for a chat's reply to end (`NetworkHub.waiting`): who watches for its end, and the start under way.
+    @ObservationIgnored var switchWatches: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var switchStarts: [UUID: Task<Void, Never>] = [:]
     /// Keep to This Folder of the projects the window has shown, as last read (see PickerState+Fence.swift).
     var fences: [String: Fence.Setting] = [:]
     /// What the kept chats in the Chat view were refused.
@@ -222,6 +229,10 @@ final class PickerState {
     /// Where each engine's models run, by the engine's identity and the model's name, as its latest list said. Empty: on
     /// the engine itself. See `modelHost`.
     @ObservationIgnored var modelHosts: [String: [String: String]] = [:]
+    /// The chats without a project: the sheet and the banner of theirs that are up. See PickerState+LooseChats.swift.
+    let loose = LooseDesk()
+    /// The shortcut for a new chat. The app takes it, once it has the window (`ShortcutKeeper.begin`).
+    @ObservationIgnored private(set) lazy var shortcut = ShortcutKeeper(store: store, port: .macOS)
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
@@ -276,10 +287,17 @@ final class PickerState {
                 try? await Task.sleep(for: .seconds(1))
                 self?.measureContext(chat)
             }
+            self?.lookAtGit([chat])
             guard let self, chat.folder == self.path else { return }
             self.loadChats()
             self.inspect()
         }
+        let servers = NetToolServers(read: services.toolServers)
+        network.labeller = { [weak self] flow in
+            guard let self, flow.cause == .unknown, let chat = self.terminals.chats.first(where: { $0.id == flow.chat }) else { return flow }
+            return servers.label(flow, tool: chat.tool, folder: chat.folder, hub: self.network)
+        }
+        network.refuses = { [weak self] host in host == "ollama.com" || self?.modelHosts.values.contains { $0.values.contains(host) } ?? false }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
         // The browser beside a chat with Block Internet opens only this Mac, too.
@@ -366,6 +384,11 @@ final class PickerState {
     func takesTurns(_ engine: EngineKind) -> Bool { !turnless.contains(engine) }
     /// Whether the switch is there for the engine that new projects run on: chats on another computer never wait.
     var offersTurns: Bool { defaultEngine != .endpoint || endpoint?.loopback != false }
+    /// Settings › Chats › Keep Copies for Undo, and what the copies take on this Mac, once it is known.
+    private(set) var undoKept = true
+    private(set) var undoSize: Int64?
+    /// The app's own keeper, once it has started. A window of the checks has none.
+    @ObservationIgnored var undoKeeper: UndoKeeper? { didSet { undoKeeper?.keeps = undoKept } }
     /// What macOS lets the app do with notifications, as the app last read it. Unknown where there are none to
     /// give, as in the checks.
     enum NotificationLeave: Equatable { case unknown, notAsked, allowed, denied }
@@ -398,6 +421,8 @@ final class PickerState {
     private(set) var closeRequest: OpenChat.ID?
     /// The question before a chat moves away from a reply that is being written (see `requestMove`).
     var moveRequest: MoveRequest?
+    /// Block Internet switched on while the chat replies: whether to stop the reply. See `BlockRequest`.
+    var blockRequest: BlockRequest?
     /// Closes the window. Set by whoever owns it.
     var closeWindow: () -> Void = {}
     private(set) var appearance = Appearance.current
@@ -713,7 +738,8 @@ final class PickerState {
         guard let limit = chosen?.limit else { return false }
         return chat.tokens > limit
     }
-    func available(_ path: String) -> Bool { !missing.contains(path) }
+    /// The folder of the chats without a project always is: the app makes it again when it is gone.
+    func available(_ path: String) -> Bool { !missing.contains(path) || LooseChats.is(path) }
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
     var unresponsive: Bool { misses >= 3 || doubted && misses > 0 }
     var status: String {
@@ -976,6 +1002,8 @@ final class PickerState {
         turnless = store.turnless
         noticesStuck = store.noticesStuck
         noticeStuck(noticesStuck)
+        undoKept = store.undoKept
+        undoKeeper?.keeps = undoKept
         if fontSaves == 0 {
             if terminals.fontSize != store.fontSize { terminals.setFontSize(store.fontSize) }
             if terminals.fontFamily != store.fontFamily { terminals.setFontFamily(store.fontFamily) }
@@ -1522,6 +1550,26 @@ final class PickerState {
             catch { turnless = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
+    /// Settings › Chats › Keep Copies for Undo. Off, no more are made; the ones there are stay until they are too old, or
+    /// Delete Copies….
+    func setUndoKept(_ next: Bool) {
+        let previous = undoKept
+        undoKept = next
+        undoKeeper?.keeps = next
+        enqueue { [self] in
+            do { try await save { try $0.setUndoKept(next) }; undoKept = next; settingsNotice = "" }
+            catch {
+                undoKept = previous
+                undoKeeper?.keeps = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+    }
+    func measureUndo() async { undoSize = await undoKeeper?.size() }
+    /// Delete Copies…, once confirmed.
+    func deleteUndoCopies() {
+        Task { await undoKeeper?.deleteAll(); await measureUndo() }
+    }
     private func noticeStuck(_ on: Bool) {
         terminals.setNoticesStuck(on)
         HookWiring.setSteps(on)
@@ -1564,12 +1612,14 @@ final class PickerState {
         setMode(false)
         setAppearance(.system)
         setMenuBar(true)
+        shortcut.clear()
         setChatPlace(.window)
         setNewChats(.chat)
         // Set again when it is on already, it would write over the record of the open chats.
         if !restoresChats { setRestoresChats(true) }
         setNotifications(true)
         setNoticesStuck(true)
+        setUndoKept(true)
         setFontFamily(TerminalFont.system)
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()
@@ -2312,7 +2362,7 @@ final class PickerState {
     }
     /// The benchmark's history changed: Settings says the newest finished result in a line.
     func noteBenchmark(_ history: [BenchResult]) {
-        let verdict = history.first { $0.state == .finished && !$0.counted.isEmpty }.map(BenchAdvisor.verdict) ?? ""
+        let verdict = history.first { $0.state == .finished && !$0.counted.isEmpty && !$0.suite.own }.map(BenchAdvisor.verdict) ?? ""
         if verdict != benchmarkVerdict { benchmarkVerdict = verdict }
     }
     /// Reads the benchmark's history, for the verdict in Settings.
@@ -2685,6 +2735,9 @@ final class PickerState {
                 replacing: OpenChat? = nil, sure: Bool = false) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
+        if LooseChats.is(project.path) {
+            do { try LooseChats.prepare() } catch { loose.refusal = error; return }
+        }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
         let harness = tool.map { harness($0) } ?? harness
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
@@ -3118,6 +3171,8 @@ final class PickerState {
             chatContext[replacing.id] = nil
             carriedContext[replacing.id] = nil
             contextCounters[replacing.id] = nil
+            // Another conversation in the row is another chat: a site let through for the one before stays behind.
+            if mode != .resume || session == nil || session != replacing.conversationID { network.allowed[replacing.id] = nil }
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
@@ -3158,6 +3213,19 @@ final class PickerState {
         touched &+= 1
         path = chat.folder
         return selected != nil
+    }
+    /// A chat that started again while the person was elsewhere had its project chosen for it: theirs is chosen again, one
+    /// that nothing was started in yet too.
+    func goBack(to place: String) {
+        guard path != place else { return }
+        if let shown = terminals.shown, shown.folder == place { _ = adopt(shown); return }
+        if !projects.contains(where: { $0.path == place }) {
+            guard folder(place) else { return }
+            staged = [Project(path: place)]
+            reload()
+        }
+        touched &+= 1
+        path = place
     }
     /// The buttons under an ended chat. What they start takes that chat's place.
     /// Resume goes on with the conversation that ran in the row, when that is known, and otherwise with the folder's
@@ -3373,6 +3441,7 @@ final class PickerState {
         browsers.close(chat.id)
         network.forget(chat.id)
         networkRestarts[chat.id] = nil
+        switchWatches.removeValue(forKey: chat.id)?.cancel()
         // Its project's details show what it left: the changed files and the conversation to resume.
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil
@@ -3484,13 +3553,19 @@ final class PickerState {
         let usable = present && available(target) && catalog.state == .ready && !launching
         switch command {
         case .newChat: return usable
+        case .commit, .mergeBack, .removeWorktree: return gitCan(command)
         // What the project's harness can be asked for. A chat's project is the one that would start.
         case .continueChat: return usable && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
         case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
-        case .changeModel, .pin, .remove, .launchOptions: return selected != nil && chat == nil
+        case .changeModel, .remove, .launchOptions: return selected != nil && chat == nil
+        // The chats without a project have their place, first in the list.
+        case .pin: return selected != nil && chat == nil && !LooseChats.is(path)
+        // Before a first project the welcome screen says what is missing.
+        case .looseChat: return !launching && (!projects.isEmpty || LooseChats.ready(requirements))
+        case .goOn: return chat.map { LooseChats.is($0.folder) && goOnRefusal($0) == nil } == true
         // The branch of a project that is shown is known. A chat's project is looked at when it is asked for.
-        case .worktreeChat: return present && available(target) && !launching && !worktreeBusy && (chat != nil || repository != nil)
+        case .worktreeChat: return present && available(target) && !LooseChats.is(target) && !launching && !worktreeBusy && (chat != nil || repository != nil)
         case .updateHarness: return selected != nil && chat == nil && updatable(harness) && !launching
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)
@@ -3520,7 +3595,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && (screen == .projects || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && (screen == .projects && !git.open || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -3545,6 +3620,8 @@ final class PickerState {
         if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor, .worktreeChat].contains(command), !adopt(chat) { return }
         switch command {
         case .newChat: launch("new")
+        case .looseChat: chatWithoutProject()
+        case .goOn: if let chat { askGoOn(chat) }
         case .continueChat: continueLast()
         // The chats the launcher can read are listed here. A harness whose chats it cannot read shows its own list, in a chat.
         case .resume: if harness.keepsTranscripts || !chats.isEmpty { show(.chats) } else { launch("resume") }
@@ -3583,6 +3660,9 @@ final class PickerState {
         case .previousTab: if let chat { switchTab(chat, by: -1) }
         case .nextTab: if let chat { switchTab(chat, by: 1) }
         case .chatView: if let chat { requestMove(chat, to: chat.surface.other) }
+        case .commit: if let chat { git.commit(gitChat(chat)) }
+        case .mergeBack: if let chat { git.merge(gitChat(chat)) }
+        case .removeWorktree: if let chat { git.remove(gitChat(chat)) }
         }
     }
     /// ⌘W closes the browser's front tab while the keyboard is in the browser and the chat has two tabs or more;
@@ -3672,7 +3752,7 @@ final class PickerState {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

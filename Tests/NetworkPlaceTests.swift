@@ -48,16 +48,16 @@ extension Tests {
         let model = flow(1, "gpu.example.net", sent: 90_000)
         hub.record(model)
         var summary = hub.summary(chat), status = NetworkStatus(summary: summary, blocked: false, watched: true)
-        check(model.cause == .model && model.online && model.modelElsewhere && model.why == "Model · remote"
+        check(model.cause == .model && model.online && model.modelElsewhere && model.why == "Model · elsewhere"
               && summary.hosts == 1 && summary.sent == 90_000 && summary.modelSent == 90_000 && summary.modelHost == "gpu.example.net",
               "A model on another computer is the chat's model, and it is online: \(summary)")
         check(status.mode == .online && status.words == "Online · remote model" && status.count == 1
               && status.help == "This chat's model is at gpu.example.net, not on this Mac. Nothing else has gone online. ↑ 90 KB ↓ 40 KB so far.",
               "The button and the header say so, not Local only: \(status.words). \(status.help)")
-        check(NetworkHeader.line(blocked: false, quiet: false, harness: "claude", name: "Claude Code", model: summary.modelHost)
-              == "This chat's model is at gpu.example.net, not on this Mac.", "And the line under the header's buttons names the place")
-        check(NetFilter.online.admits(model) && NetFilter.model.admits(model) && NetFlowRow.spoken(model).contains("Model · remote"),
-              "It is under Online and under Model, and its row says remote")
+        let answer = NetworkAnswer(summary, blocked: false), row = NetPlace.list([model], harness: "Claude Code").first
+        check(answer.title == "Your prompts leave this Mac" && answer.line == "The model runs at gpu.example.net. What the chat reads and writes goes there: 90 KB so far." && answer.looks,
+              "The page says it first, in the colour that asks for a look: \(answer)")
+        check(row?.who == .model && row?.name == "gpu.example.net" && row?.why == "Your prompts and the replies", "and lists what goes there: \(String(describing: row))")
         hub.record(flow(2, "registry.npmjs.org", sent: 10, cause: .command("npm install")))
         summary = hub.summary(chat)
         status = NetworkStatus(summary: summary, blocked: false, watched: true)
@@ -74,9 +74,9 @@ extension Tests {
             NetworkHistoryEntry(day: day, chat: chat, harness: "claude", project: "/p", host: host, cause: cause, flows: 1, sent: sent, received: 0)
         }
         let sums = NetworkHistorySums([entry("127.0.0.1", .model, 700), entry("gpu.example.net", .model, 90_000), entry("github.com", .command("git clone"), 5)])
-        check(sums.modelSent == 700 && sums.hosts == 2 && sums.sent == 90_005 && sums.top.first?.name == "gpu.example.net" && sums.top.first?.why == "Model · remote"
+        check(sums.modelSent == 700 && sums.hosts == 2 && sums.sent == 90_005 && sums.top.first?.name == "gpu.example.net" && sums.top.first?.why == "Model · elsewhere"
               && sums.bars.last == NetworkHistorySums.Bar(kind: .model, sent: 90_000, received: 0, words: ["gpu.example.net"])
-              && NetworkHistorySums.title(.model) == "Model · remote",
+              && NetworkHistorySums.title(.model) == "Model · elsewhere",
               "The history counts it online, with a bar and a host of its own, and leaves it out of what never left the Mac: \(sums.bars)")
         check(!NetworkHistorySums([entry("127.0.0.1", .model, 700)]).bars.contains { $0.kind == .model }, "Without one, the bars are as they were")
     }
@@ -296,7 +296,7 @@ extension Tests {
         hub.watched(flow(2, near, sent: 700))
         hub.watched(flow(3, chat, sent: 5, cause: .command("curl")))
         let shown = hub.flows[chat]?.first
-        check(shown?.name == "ollama.com" && shown?.address == "127.0.0.1:11434" && shown?.why == "Model · remote" && shown?.detail == "Through Ollama on this Mac",
+        check(shown?.name == "ollama.com" && shown?.address == "127.0.0.1:11434" && shown?.why == "Model · elsewhere" && shown?.detail == "Through Ollama on this Mac",
               "A cloud model's connection is told as where it goes on to: \(String(describing: shown))")
         let status = NetworkStatus(summary: hub.summary(chat), blocked: false, watched: true)
         check(status.words == "Online · remote model" && status.help.hasPrefix("This chat's model is at ollama.com, not on this Mac.") && hub.summary(chat).sent == 90_000 && hub.summary(chat).direct == 0 && shown?.direct == false,
@@ -306,8 +306,9 @@ extension Tests {
         let blocked = NetworkStatus(summary: hub.summary(chat), blocked: true, watched: true)
         check(blocked.mode == .online && blocked.words == "Online · remote model" && blocked.help.hasPrefix("Block Internet is on, but this chat's model is at ollama.com, not on this Mac: "),
               "Nor offline, with Block Internet on: \(blocked.help)")
-        let line = NetworkHeader.line(blocked: true, quiet: false, harness: "claude", name: "Claude Code", model: "ollama.com") ?? ""
-        check(line.hasPrefix("This chat's model is at ollama.com, not on this Mac. Block Internet keeps only the chat's programs on it.") && !line.contains("local model"), "The line under the switches says it: \(line)")
+        let line = NetworkWords.block(on: true, wait: nil, place: "ollama.com", allowed: 0, harness: "claude"), told = NetworkAnswer(hub.summary(chat), blocked: true)
+        check(line == "It holds the chat’s programs, but the model isn’t on this Mac." && told.title == "Your prompts leave this Mac" && told.looks,
+              "The page never says that nothing leaves, whatever is switched on: \(line), \(told)")
         // The chat goes on with a model on this Mac: what went out stays told, and a new connection is local.
         cloud.withLock { $0 = false }
         hub.watched(flow(1, chat, sent: 91_000))
@@ -320,7 +321,7 @@ extension Tests {
         history.settle()
         let lines = history.lines(NetworkHistoryQuery(since: Date(timeIntervalSinceNow: -3600)))
         let sums = NetworkHistorySums(lines)
-        check(lines.contains { $0.host == "ollama.com" && $0.sent == 91_000 } && sums.modelSent == 720 && sums.top.first?.name == "ollama.com" && sums.top.first?.why == "Model · remote",
+        check(lines.contains { $0.host == "ollama.com" && $0.sent == 91_000 } && sums.modelSent == 720 && sums.top.first?.name == "ollama.com" && sums.top.first?.why == "Model · elsewhere",
               "The history says the same: \(lines.map { "\($0.host) \($0.sent)" })")
 
         // In the window: the engine's list says where a model runs, and a chat with Block Internet does not start on such a one.

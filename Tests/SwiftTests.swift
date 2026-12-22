@@ -235,6 +235,8 @@ struct Tests {
         writing: { _ in nil },
         // Nor does any harness's gateway.
         gateway: { _ in .none },
+        // No settings of a harness's are read for the names of its MCP servers.
+        toolServers: { _, _ in [] },
         // Every conversation was written down.
         recorded: { _, _, _ in true })
     nonisolated static let now = Date()
@@ -317,6 +319,8 @@ struct Tests {
         setenv("SHELLSTAR_BENCH_DIR", temp.appendingPathComponent("bench-runs").path, 1)
         // The copies kept for Undo. The chats of the other checks take none: the checks of Undo have a keeper of their own.
         setenv("SHELLSTAR_UNDO_DIR", temp.appendingPathComponent("undo-copies").path, 1)
+        // The folder of the chats without a project, which the sidebar and the project page ask about: never this Mac's.
+        setenv("SHELLSTAR_CHATS_DIR", temp.appendingPathComponent("loose/Chats").path, 1)
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
         // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
         setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
@@ -862,7 +866,7 @@ struct Tests {
                 continue
             }
             if only == "benchown" {
-                try renderBenchOwn(suffix) { try render($0, $1, $2, appearance) }
+                try renderBenchOwn(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "instructions" {
@@ -1075,6 +1079,9 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
         // SHELLSTAR_TEST_ONLY=gitwork runs the checks of committing, merging back and removing worktrees alone, and
         // =gitsheets those of their sheets, their question and the draft of a message.
+        // =gitcrashes those of a merge that the app is stopped in. =gitcrash is only for them: a merge in a program of its own, which they end by force.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrash" { try await gitCrash(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrashes" { try await gitCrashes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
@@ -1735,7 +1742,7 @@ struct Tests {
                     + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "") + item.keyEquivalent.uppercased()
             }
         }
-        check(menus.bar.items.map(\.title) == ["Shellstar", "File", "Edit", "View", "Project", "Window", "Help"],
+        check(menus.bar.items.map(\.title) == ["Shellstar", "File", "Edit", "View", "Project", "Chat", "Window", "Help"],
               "Menus in the standard order")
         let helpItems = menus.help.items.filter { !$0.isSeparatorItem }, repository = "https://github.com/Scorpio3310/shellstar"
         check(helpItems.map(\.title) == ["Shellstar Guide", "Release Notes", "Report an Issue…"]
@@ -1760,20 +1767,22 @@ struct Tests {
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
         check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
+        let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
+        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
               && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Three commands move between open chats, two are about the chat that is shown, two go on finding in it and four
+        // Three commands move between open chats, three are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the eleven that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the fifteen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1947,6 +1956,7 @@ struct Tests {
         try await looseChats(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
+        try await gitCrashes(temp)
         try await chatIndex(temp)
         try await runLater(temp)
     }
@@ -7089,9 +7099,9 @@ extension Tests {
             _ = (entry.target as? NSObject)?.perform(action, with: entry)
         }
         check(barState.menuBar && barItem.shown && barItem.tally == ChatTally() && barForward == [true]
-              && barTitles() == ["No Open Chats", "-", "Show Shellstar", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
+              && barTitles() == ["No Open Chats", "-", "Show Shellstar", "New Chat", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
               && barItem.entries().first?.isEnabled == false,
-              "The app has an item in the menu bar from the start. With no chat open its menu says so and offers the window, a folder, Settings and Quit")
+              "The app has an item in the menu bar from the start. With no chat open its menu says so and offers the window, a chat, a folder, Settings and Quit")
         let barChat = barState.terminals.open(try ChatLaunch.make(mode: .new, path: quiet.path, model: large, setup: setup), mode: .new, model: large)
         barChat.begin()
         check(await until { screen(barChat).contains("READY") && barItem.tally == ChatTally(running: 1) }, "The item counts a chat that runs")
@@ -7110,7 +7120,7 @@ extension Tests {
         check(await until { barItem.tally == ChatTally(running: 3, working: 1, waiting: 1) },
               "A chat that works and one that waits are counted while the window is closed")
         let barRows = barItem.entries()
-        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show Shellstar", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
+        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show Shellstar", "New Chat", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
               && barRows[1].subtitle?.hasPrefix("Running · ") == true && barRows[2].subtitle == "Working · Refactor the parser"
               && barRows[3].subtitle == "Needs attention · approve Bash: npm test"
               && barRows[1 ... 3].allSatisfy { $0.attributedTitle?.containsAttachments == true && $0.title == "\u{FFFC}\t" + barName($0) && $0.image == nil }

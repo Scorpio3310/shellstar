@@ -282,8 +282,9 @@ struct HeaderFacts: View {
                     .frame(minHeight: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                // The tooltip last: before the label, macOS 26 leaves it out for VoiceOver.
+                // On macOS 26 the tooltip of one of several buttons in an item doesn't reach VoiceOver, so its value says it.
                 .accessibilityLabel(fact.words)
+                .accessibilityValue(HeaderRoom.wide ? help(fact) : "")
                 .help(help(fact))
             }
         }

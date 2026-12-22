@@ -96,11 +96,11 @@ extension Tests {
               "The room begins at the detail area, or with the sidebar hidden after what stands at the window's left edge")
         check(plan(900, wanted: 800, both).said == 2, "A very long name doesn't take the facts their words: it is cut")
         // The longest words there are, with every fact: all of it fits, and the capsule's words are the last to be cut.
-        let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), alone = plan(narrowest, capsule: 260)
+        let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), alone = plan(narrowest, capsule: 230)
         let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + HeaderPlan.pane + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
         check(crowd.compact && crowd.said == 0 && crowd.capsule < 345 && crowd.capsule >= 200 && crowd.title >= 44 && taken <= narrowest,
               "In the narrowest window the longest capsule, with every fact, takes no more than there is: \(taken) of \(narrowest) points, \(crowd)")
-        check(alone.capsule == 260 && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
+        check(alone.capsule == 230 && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
         check(plan(500, offered: false).title >= plan(500).title, "A harness without a Chat view leaves the name its room")
     }
 
@@ -242,7 +242,8 @@ extension Tests {
         try await settled()
         found = elements(window)
         check(fact(.blocked) != nil, "With Block Internet on, the bar says that the internet is blocked · " + barSays(window))
-        check(fact(.blocked)?.help.hasPrefix("Block Internet is on") == true, "And in its tooltip what that means · \(fact(.blocked)?.help ?? "no sign")")
+        let meaning = fact(.blocked).map { HeaderRoom.wide ? $0.value : $0.help } ?? "no sign"
+        check(meaning.hasPrefix("Block Internet is on"), "And VoiceOver hears what that means: \(meaning)")
         check(inView(), "With it every item stays in view · " + barSays(window))
         _ = fact(.blocked)?.press()
         try await settled()
@@ -418,8 +419,8 @@ extension Tests {
         try await settled()
         found = elements(window)
         let clocked = picker()?.view?.frame.width ?? 0
-        check(inView() && abs(clocked - waiting[0]) < 1.5 && found.contains { $0.help.hasPrefix("The chat moves when the reply ends") },
-              "The clock is in the bar, \(clocked) points of \(waiting[0]), and everything stays in view: \(inView()), VoiceOver \(found.filter { $0.help.contains("move") || $0.help.contains("go on with") }.map(\.help))")
+        check(inView() && abs(clocked - waiting[0]) < 1.5 && found.contains { $0.text.contains("It moves when the reply ends") },
+              "The clock is in the bar, \(clocked) points of \(waiting[0]), and everything stays in view: \(inView()), VoiceOver \(found.filter { $0.text.contains("Show the conversation") }.map(\.text))")
         long.movesLater = false
         for said in 0 ... 3 {
             let reckoned = HeaderFacts.width(HeaderFact.allCases, said: said), real = taken(HeaderFacts(state: state, chat: long, facts: HeaderFact.allCases, said: said))

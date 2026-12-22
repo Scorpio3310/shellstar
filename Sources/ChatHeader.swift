@@ -352,13 +352,12 @@ struct ChatSurfacePicker: View {
         .padding(.horizontal, 4)
         .fixedSize()
         .accessibilityRepresentation {
-            Picker("Show the conversation as", selection: choice) {
+            // In its name, as a hint of a picker in the toolbar doesn't reach VoiceOver on macOS 26.
+            Picker(chat.movesLater ? "Show the conversation as. It moves when the reply ends." : "Show the conversation as", selection: choice) {
                 Text("Chat").tag(ChatSurface.chat)
                 Text("Terminal").tag(ChatSurface.terminal)
             }
             .pickerStyle(.segmented)
-            .help(chat.movesLater ? "The chat moves when the reply ends" : "")
-            .accessibilityHint(chat.movesLater ? "The chat moves when the reply ends" : "")
         }
     }
 

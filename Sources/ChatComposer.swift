@@ -656,15 +656,15 @@ enum ChatComposerKeys {
     }
 }
 
-/// The model for the next message: the engine's models, each with its context and whether it is loaded. A harness
-/// that names its own models (an ACP agent's `ChatEngine.models`) has those of them that run on the engine.
+/// The model for the next message: the engine's models, each with its context and whether it is loaded, also one that
+/// the harness doesn't list: most are started with the chat's model alone, and start again on another (`setModel`).
 struct ChatModelMenu: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = Self.models(state, chat, conversation)
+        let current = conversation.model, models = Self.models(state, chat)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
         let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
@@ -672,12 +672,12 @@ struct ChatModelMenu: View {
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
-            Section(state.engine.name) {
+            Section((chat.engine ?? state.engine).name) {
                 ForEach(models) { model in
                     item(model, chosen: model.id == current)
                 }
             }
-            if models.isEmpty { Text("\(state.engine.name) lists no models").foregroundStyle(.secondary) }
+            if models.isEmpty { Text(Self.none(state, chat)).foregroundStyle(.secondary) }
             // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
             // that one click chooses.
             if conversation.capabilities.effort, !conversation.efforts.isEmpty { efforts }
@@ -718,14 +718,20 @@ struct ChatModelMenu: View {
         }
     }
 
-    /// The engine's models the chat can have: all of them, or those the harness offers when it names its own. With Block
-    /// Internet on, only this Mac's: the engine, which no block of the chat's holds back, would send a cloud model's
-    /// prompts out, and a change here needs no new start that could refuse it.
-    static func models(_ state: PickerState, _ chat: OpenChat, _ conversation: ChatSessionController) -> [Model] {
-        let offered = ChatModelOption.local(conversation.models), fenced = state.network.switches(of: chat.id).blocked
-        return state.catalog.models.filter { model in
-            !model.blocked && !(model.cloud && fenced) && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
-        }
+    /// The engine's models the chat can have. With Block Internet on, only this Mac's: the engine, which no block of the
+    /// chat's holds back, would send a cloud model's prompts out, and a change here needs no new start that could refuse it.
+    /// None while the window lists another engine's than the chat runs on.
+    static func models(_ state: PickerState, _ chat: OpenChat) -> [Model] {
+        guard listed(state, chat) else { return [] }
+        let fenced = state.network.switches(of: chat.id).blocked
+        return state.catalog.models.filter { !$0.blocked && !($0.cloud && fenced) }
+    }
+
+    private static func listed(_ state: PickerState, _ chat: OpenChat) -> Bool { (chat.engine ?? state.engine).identity == state.engine.identity }
+    /// What stands for the models when there are none.
+    static func none(_ state: PickerState, _ chat: OpenChat) -> String {
+        let name = (chat.engine ?? state.engine).name
+        return listed(state, chat) ? "\(name) lists no models" : "Choose \(name) as the project’s engine to see its models"
     }
 
     /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where

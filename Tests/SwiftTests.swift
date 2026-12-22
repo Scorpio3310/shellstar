@@ -308,8 +308,9 @@ struct Tests {
             try render(Store(temp))
             return
         }
-        // The first to ask decides what the application object is. No check runs the real one.
-        _ = TestApp.shared
+        // The first to ask decides what the application object is. No check runs the real one. The run against real harnesses
+        // needs none, and goes on in a VM whose window server doesn't answer.
+        if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) != "acp-models-live" { _ = TestApp.shared }
         // Standard input that stays open and never ends, like a terminal's. Whatever the checks or the app
         // start must not read it: a program that did would wait for ever.
         var ends: [Int32] = [0, 0]
@@ -1012,6 +1013,7 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp" { try await acp(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp-live" { try await acpLive(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "acp-models-live" { try await acpLiveModels(); return }
         // SHELLSTAR_TEST_ONLY=trust-live is the folder question's check in the VM, against a real harness.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "trust-live" { try await trustLive(); return }
         // SHELLSTAR_TEST_ONLY=pi runs the checks of the Chat view's Pi engine alone; pi-live is its check in the VM.

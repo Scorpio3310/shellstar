@@ -352,13 +352,14 @@ A list of tasks for the night. Shellstar works through it, one task after the ot
 | Filter, or find in the chat that is shown | ⌘F or / | B, then type |
 | Undo a removal | ⌘Z | U |
 | From the page's field to the list of projects | Esc | |
+| From the list to the field of the page or the chat that shows | Return | |
 | Close what is open: a panel, then a sheet, then the search. The window stays; ⌘W closes it | Esc | |
 | Settings | ⌘, | , |
 | Check Setup | ⇧⌘K | |
 | Switch to the other interface once | File › Open Terminal Menu | G |
 | More commands | The menu bar, or right-click a project | ? |
 
-In the window a letter is never a command, because you write on a project's page. Every command is in the menu bar. The Chat view's own keys are in [The Chat view](#the-chat-view).
+In the window a letter is never a command, because you write on a project's page. What you type goes to the page or the chat that shows, also right after a click in the sidebar. Every command is in the menu bar. The Chat view's own keys are in [The Chat view](#the-chat-view).
 
 ## The status bar
 

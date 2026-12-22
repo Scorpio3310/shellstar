@@ -184,6 +184,9 @@ private final class LiveLaunch: Sendable {
         setup.hooks = { nil }
         setup.network = { nil }
         setup.instructions = { _, _, _ in [:] }
+        // What the app says of OpenCode's search goes by the version it was told and by the caches of the chat's own home.
+        let version = environment["SHELLSTAR_LIVE_VERSION"], caches = URL(fileURLWithPath: (environment["HOME"] ?? "") + "/.cache")
+        setup.search = { OpenCodeSearch.word(version: version, caches: caches) }
         setup.kept = { _ in false }
         // Claude Code's terminal begins in its auto mode, whose own check wants an answer that a canned model has not.
         let words = terminal && harness == "claude" ? ["--permission-mode", "default"] : []
@@ -701,7 +704,7 @@ extension Tests {
 
     /// What the app would have in its environment, in a home of this run's.
     private static func surroundings(_ given: [String: String], home: String) -> [String: String] {
-        given.filter { ["PATH", "USER", "LOGNAME", "SHELL", "TMPDIR"].contains($0.key) }
+        given.filter { ["PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHELLSTAR_LIVE_VERSION"].contains($0.key) }
             .merging(["HOME": home, "SHELLSTAR_CONFIG_DIR": home + "/.config/shellstar", "LANG": "en_US.UTF-8", "NO_UPDATE_NOTIFIER": "1", "DISABLE_AUTOUPDATER": "1",
                       "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_AUTO_UPDATE": "false", "OPENCODE_DISABLE_AUTOUPDATE": "1"]) { $1 }
     }
@@ -732,6 +735,21 @@ extension Tests {
             let one = chat(kind)
             await search(run, one, kind)
             await run.end(one)
+            // The same is said in the terminal, above the harness, before anything is typed.
+            guard harness == "opencode", kind != "open", let made = try? LiveLaunch(kind, harness: harness, project: project, app: app, environment: values).launch(folder: project, terminal: true) else { continue }
+            let terminal = Process(), output = Pipe()
+            terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:5", "still:", "--", made.executable] + made.arguments
+            terminal.environment = made.values
+            terminal.currentDirectoryURL = URL(fileURLWithPath: made.start)
+            terminal.standardInput = FileHandle.nullDevice
+            terminal.standardOutput = output
+            terminal.standardError = output
+            guard (try? terminal.run()) != nil else { continue }
+            let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
+            terminal.waitUntilExit()
+            let words = shown.split(whereSeparator: \.isWhitespace).joined(separator: " "), told = words.contains("brew install ripgrep")
+            print("LIVE \(harness) search, \(kind), terminal: \(told ? "says what is missing: " + String(words[(words.range(of: "OpenCode can")?.lowerBound ?? words.startIndex)...].prefix(260)) : "says nothing of ripgrep")")
         }
     }
     @MainActor private static func search(_ run: LiveRun, _ chat: ChatSessionController, _ kind: String) async {
@@ -743,8 +761,11 @@ extension Tests {
         for (tool, said, found) in [("grep", "[grep needle]", "QUARTZ-\(kind)"), ("glob", "[glob **/*.lantern]", "violin-\(kind)")] {
             let went = await run.turn(chat, said + " Look for it"), words = run.output(chat).trimmingCharacters(in: .whitespacesAndNewlines)
             let none = run.all(chat).contains("No search tool among")
-            run.say("search, \(kind), \(tool == "grep" ? "a word" : "a name")", none || went.ended && run.told(found),
-                    none ? "it has no tool for it" : "asked \(went.asked) found \(run.told(found)) \(run.told(found) ? "" : "its words: \(words.prefix(500).debugDescription)") \(run.last(chat))")
+            // One that can't be cured, as nothing may fetch the program, is to be told of, once.
+            let notes = chat.items.compactMap { if case .notice(let note) = $0.content, note.text.contains("ripgrep") { note.text } else { nil } }
+            run.say("search, \(kind), \(tool == "grep" ? "a word" : "a name")", none || went.ended && (run.told(found) || notes.count == 1),
+                    none ? "it has no tool for it" : "asked \(went.asked) found \(run.told(found)) \(run.told(found) ? "" : "its words: \(words.prefix(500).debugDescription)")"
+                        + (notes.isEmpty ? "" : " the chat says \(notes.count) time: \(notes[0].prefix(230).debugDescription)") + " \(run.last(chat))")
         }
     }
 

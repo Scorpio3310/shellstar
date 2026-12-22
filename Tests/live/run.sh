@@ -238,7 +238,7 @@ command=$(node -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@")
 shape=$root/Tests/live/shapes/$harness.txt
 cd "$root" || fail "no $root"
 export SHELLSTAR_TEST_ONLY=live SHELLSTAR_LIVE=$harness SHELLSTAR_LIVE_COMMAND=$command SHELLSTAR_LIVE_ENV=$work/env.json
-export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LIVE_STEPS=$steps SHELLSTAR_LIVE_MCP
+export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LIVE_STEPS=$steps SHELLSTAR_LIVE_MCP SHELLSTAR_LIVE_VERSION=$said
 [ -f "$shape" ] && export SHELLSTAR_LIVE_SHAPE=$shape
 "$checks" < /dev/null > "$work/out/steps.log" 2>&1
 status=$?

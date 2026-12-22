@@ -141,7 +141,7 @@ struct ProjectPage: View {
             Spacer(minLength: 0)
             Button(loose ? "Settings…" : "Project Settings…") { setting = true }
                 .buttonStyle(.plain).fixedSize()
-                .popover(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
+                .panel(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
                 .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder, Check After Each Turn and Launch Options")
         }
     }

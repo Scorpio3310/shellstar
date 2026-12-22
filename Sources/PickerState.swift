@@ -485,8 +485,8 @@ final class PickerState {
     private var keepSaves = 0
     /// Which pane the Settings window shows, and its search.
     let settingsNavigation = SettingsNavigation()
-    /// Leaves the launcher: once a launch has gone to Terminal, and on Escape. The app delegate provides
-    /// it, and decides whether the app ends or only its window goes.
+    /// Leaves the launcher once a launch has gone to Terminal. The app delegate provides it, and decides whether the app
+    /// ends or only its window goes.
     var quit: () -> Void = {}
     var notice = ""
     /// Shown in the Settings window, which has no part in what the main window reports.
@@ -3916,9 +3916,8 @@ final class PickerState {
             } else if screen == .projects && (inSearch || !search.isEmpty) {
                 searching = false; search = ""
             } else if screen != .projects { show(.projects) }
-            // Escape leaves the launcher. With chats open in the window, or something written, the app is more than that.
-            else if terminals.chats.isEmpty && !drafted(path) { quit() }
-            else { return false }
+            // Nothing is open, and the window stays: ⌘W closes it. Over a chat a card or a reply may have a use for the key.
+            else { return terminals.shown == nil }
             return true
         }
         // A sheet with a field and buttons of its own takes every other key itself.

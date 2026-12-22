@@ -1264,7 +1264,7 @@ struct BrowserViewportMenu: View {
                                  : "The page is laid out at \(layout.label). Choose another size, or Fit to Pane")
         .accessibilityLabel("Page Size")
         .accessibilityValue(layout.label)
-        .popover(isPresented: $choosing, arrowEdge: .bottom) {
+        .panel(isPresented: $choosing, arrowEdge: .bottom) {
             BrowserCustomSize(start: BrowserCustomSize.start(layout, tab: tab)) { size in
                 choosing = false
                 if let size { Self.choose(.size(size), hub: hub, chat: chat) }

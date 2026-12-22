@@ -425,7 +425,7 @@ struct ChatReviewSheet: View {
                 if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
                     GitCommitButton(desk: state.git, chat: state.gitChat(chat), leave: { dismiss() })
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.closesSheet { dismiss() }
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
             Divider()

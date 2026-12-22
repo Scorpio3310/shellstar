@@ -350,6 +350,7 @@ A list of tasks for the night. Shellstar works through it, one task after the ot
 | Filter, or find in the chat that is shown | ⌘F or / | B, then type |
 | Undo a removal | ⌘Z | U |
 | From the page's field to the list of projects | Esc | |
+| Close what is open: a panel, then a sheet, then the search. The window stays; ⌘W closes it | Esc | |
 | Settings | ⌘, | , |
 | Check Setup | ⇧⌘K | |
 | Switch to the other interface once | File › Open Terminal Menu | G |

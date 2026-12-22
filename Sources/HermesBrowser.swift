@@ -1,15 +1,15 @@
 import Foundation
 import Synchronization
 
-/// The browser for Hermes Agent, which is told of it in another way than every other harness. Its own source
-/// gives two reasons:
+/// The browser for Hermes Agent in its terminal, which is told of it in another way than every other harness. (In the Chat
+/// view its session gets the server itself, with the chat's pass: `BrowserWiring.Session`.) Its own source gives two reasons:
 /// - It takes no MCP server for one run: it reads its servers from its `config.yaml` alone. A skill it is asked
 ///   to load at the start (`-s`) has to be in its own skills folder, and a session whose only such skill is
 ///   missing or turned off is refused.
 /// - Its chat is a client. The agent and its tools run in a gateway of Hermes's own, which macOS starts apart
 ///   from the chat (launchd is its parent), so the app cannot tell from a command's process which chat it is for.
 ///
-/// What Hermes does hand from the chat that starts a session to that session's commands is `PATH`. So:
+/// What Hermes does hand from the terminal that starts a session to that session's commands is `PATH`. So:
 /// - The skill goes into Hermes's own skills folder once, when the person turns on
 ///   Settings › Browser for Agents › Browser Skill for Hermes Agent, and goes again when they turn it off. Hermes
 ///   lists it with its other skills, and loads it when a page is to be seen. It is not loaded with `-s`, so that a
@@ -284,6 +284,7 @@ enum HermesBrowser {
 
             - Run the commands with the `terminal` tool. A command that opens a site beyond this Mac waits up to 2 minutes for the person to allow it: give it a `timeout` of 210.
             - Your own browser tools, such as `browser_exec`, drive another browser, which the person does not see. Use `\(name)` for the pages the person should see, and your own browser only when the person asks for it.
+            - Where `tool_search` lists tools such as `browser_open` from `shellstar_browser`, use those: they are these commands, for this chat.
             - `\(name)` is there in chats that Shellstar started. If the terminal does not find it, this chat is not one of them: use your own browser tools instead.
 
             """

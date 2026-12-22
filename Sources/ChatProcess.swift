@@ -62,7 +62,7 @@ enum ChatEnvironment {
         "SHELLSTAR_MOVE_WORDS", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
-        "SHELLSTAR_BROWSER_PATH",
+        "SHELLSTAR_BROWSER_PATH", BrowserWiring.qwenVariable,
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS", "SHELLSTAR_HOOK_PRINT",
         // And the proxy's from this app's own watch, or none.

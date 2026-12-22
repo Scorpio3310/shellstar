@@ -183,8 +183,10 @@ struct ChatToolCall: Equatable, Sendable {
 
     /// The input as a JSON object, once it is whole. It is read each time it is asked for.
     var arguments: [String: Any]? {
-        guard inputState == .whole else { return nil }
-        return (try? JSONSerialization.jsonObject(with: ChatJSON.mended(input))) as? [String: Any]
+        inputState == .whole ? Self.object(input) : nil
+    }
+    static func object(_ input: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: ChatJSON.mended(input))) as? [String: Any]
     }
     /// Whether text is a whole JSON object, which is what every tool call's input is.
     static func whole(_ input: String) -> Bool {

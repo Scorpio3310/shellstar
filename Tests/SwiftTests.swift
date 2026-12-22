@@ -1126,6 +1126,8 @@ struct Tests {
         // =gitcrashes those of a merge that the app is stopped in. =gitcrash is only for them: a merge in a program of its own, which they end by force.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrash" { try await gitCrash(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrashes" { try await gitCrashes(temp); return }
+        // =gitstops stops a merge again and again, each time at another moment. It takes long, so it runs only by name.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitstops" { try await gitStops(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
         // SHELLSTAR_TEST_ONLY=screen runs the checks of what keeps the checks from the screen alone.

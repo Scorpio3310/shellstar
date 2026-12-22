@@ -196,7 +196,7 @@ struct RunLaterSheet: View {
             Button(LaterWords.start(later.starting, at: date, clock: clock)) { later.start(at: date) }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(later.starting == 0)
         } else {
-            Button("Done") { actions.close() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            Button("Done") { actions.close() }.buttonStyle(.borderedProminent).closesSheet { actions.close() }
         }
     }
     private func act(_ task: LaterTask, _ action: LaterResult.Action) {

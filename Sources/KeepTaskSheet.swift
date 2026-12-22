@@ -290,7 +290,7 @@ struct OwnTrialView: View {
                 if !again { line(.done, "Kept. My Tasks has \(count == 1 ? "1 task" : "\(count) tasks").") }
                 buttons {
                     if !again { Button("Open Benchmark", action: openBenchmark) }
-                    Button("Done", action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    Button("Done", action: close).buttonStyle(.borderedProminent).closesSheet(close)
                 }
             case .refused(let why):
                 line(.failed, why.title, why.text)

@@ -144,7 +144,7 @@ enum NetworkWiring {
             report: { shared.send($0) },
             blocked: { chat in shared.state.withLock { $0.blocked.contains(chat) } },
             allowed: { chat, asked in shared.state.withLock { $0.allowed[chat]?.contains(asked) == true } },
-            began: { network in
+            began: { [weak hub] network in
                 guard let chat = network.chat else { return }
                 let history = shared.state.withLock { state -> NetworkHistory? in
                     state.live[ObjectIdentifier(network)] = network
@@ -153,9 +153,9 @@ enum NetworkWiring {
                 history?.began(NetworkWatch.record(network, chat: chat, blocked: shared.state.withLock { $0.blocked.contains(chat) }))
                 sockets.watch(network)
                 let run = network.run
-                Task { @MainActor [weak hub] in hub?.serves?(chat, run, true) }
+                Task { @MainActor in hub?.serves?(chat, run, true) }
             },
-            ended: { network in
+            ended: { [weak hub] network in
                 sockets.forget(network)
                 let history = shared.state.withLock { state -> NetworkHistory? in
                     state.live[ObjectIdentifier(network)] = nil
@@ -163,7 +163,7 @@ enum NetworkWiring {
                 }
                 guard let chat = network.chat else { return }
                 let run = network.run
-                Task { @MainActor [weak hub] in hub?.serves?(chat, run, false) }
+                Task { @MainActor in hub?.serves?(chat, run, false) }
                 // The connections' last news goes first, so that the history's last word on the chat is its end.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(600))

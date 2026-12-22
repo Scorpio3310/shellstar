@@ -22,6 +22,8 @@ final class ChatRowHeights: Sendable {
         /// Where each row begins, and after the last one the length of all. Right up to `sound`.
         var tops: [CGFloat] = [0]
         var sound = 0
+        /// How tall the whole column came out in the last layout: with an animation it takes a while to be so.
+        var column: CGFloat = 0
         /// The width the rows were last measured at.
         var width: CGFloat = ChatColumn.width
         #if TESTING
@@ -107,6 +109,10 @@ final class ChatRowHeights: Sendable {
     func height(_ id: String) -> CGFloat? { with { known in known.places[id].flatMap { _ in known.heights[id] } } }
     func measured(_ id: String) -> Bool { with { $0.measured.contains(id) } }
     var width: CGFloat { with { $0.width } }
+    var column: CGFloat {
+        get { with { $0.column } }
+        set { with { $0.column = newValue } }
+    }
     #if TESTING
     /// All that is known, for a check to say which row it was, and each row that came out other than it had been measured.
     var all: [String: CGFloat] { with { $0.heights } }
@@ -406,8 +412,9 @@ private struct ChatColumnFrame: Layout {
         guard let width = proposal.width, width.isFinite, width > 1 else {
             return CGSize(width: ChatColumn.width + 2 * ChatColumn.margin, height: heights.length + ChatColumn.over + ChatColumn.under)
         }
-        let height = subviews.reduce(0) { max($0, $1.sizeThatFits(inner(width)).height) }
-        return CGSize(width: width, height: height + ChatColumn.over + ChatColumn.under)
+        let height = subviews.reduce(0) { max($0, $1.sizeThatFits(inner(width)).height) } + ChatColumn.over + ChatColumn.under
+        heights.column = height
+        return CGSize(width: width, height: height)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let own = inner(bounds.width)

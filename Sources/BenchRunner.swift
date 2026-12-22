@@ -756,9 +756,9 @@ struct BenchRunner: Sendable {
     /// still, after. A problem before the start is thrown.
     /// `tests` are the task's `testCommands`, which mark a run of the visible tests in its steps.
     /// `budget` is the run's limit of requests for a model's reply, which the proxy keeps for every harness alike; nil
-    /// for none, as for a warm-up. A harness that goes on past it is ended `grace` seconds after the first refusal.
+    /// for none, as for a warm-up. `rules`: more of the sandbox, for a task that needs it (`BenchSandbox.swift`). A harness that goes on past it is ended `grace` seconds after the first refusal.
     @concurrent func execute(harness: BenchHarness, model: String, window: Int?, folders: BenchSandbox.Cell, prompt: String,
-                             turns: Int, budget: Int? = nil, limit: Duration, tests: [String] = [], stop: @escaping @Sendable () -> Bool,
+                             turns: Int, budget: Int? = nil, limit: Duration, tests: [String] = [], rules: [String] = [], stop: @escaping @Sendable () -> Bool,
                              live: @escaping @Sendable (BenchLive) -> Void) async throws -> Execution {
         guard let launch = engine.launch(harness.id, model) else { throw Problem("\(engine.name) can't start \(harness.name).") }
         let outside = engine.outside(harness.id)
@@ -779,7 +779,7 @@ struct BenchRunner: Sendable {
         let served = options.contains("--server") ? try BenchProxy.freePort() : nil
         if served != nil { values[BenchHarness.serverPassword] = UUID().uuidString }
         try BenchSandbox.agentProfile(cell: folders, port: engine.port, own: served,
-                                      hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) }, outside: outside.files, root: root)
+                                      hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) }, outside: outside.files, root: root, with: BenchSandbox.helpers + rules)
             .write(to: folders.profile, atomically: true, encoding: .utf8)
         let begin = launch + start.words, inside = served.map { BenchHarness.served(begin, words, port: $0) } ?? begin + words
         let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + inside)
@@ -828,7 +828,8 @@ struct BenchRunner: Sendable {
             guard let refused = proxy?.budget.exhausted else { return false }
             return Date().timeIntervalSince(refused) > grace
         })
-        let wall = clock.now() - began
+        // The harness's own time: not what the app then takes to end what it left behind, which grows on a busy Mac.
+        let wall = (ending.at ?? clock.now()) - began
         peaks.thermal(heat())
         watch.cancel()
         let trace = await stream.finish()
@@ -951,7 +952,7 @@ struct BenchRunner: Sendable {
             execution = cell.harness == .oracle ? try await oracle(task: cell.task, folders: folders, limit: limit)
                 : try await execute(harness: cell.harness, model: cell.model, window: cell.window, folders: folders, prompt: prompt,
                                     turns: cell.task.maxTurns, budget: cell.task.maxTurns, limit: limit, tests: cell.task.testCommands ?? [],
-                                    stop: stop, live: live)
+                                    rules: cell.task.verify.exit == true ? BenchSandbox.swift(cell.task.repository) : [], stop: stop, live: live)
         } catch {
             record.error = error.localizedDescription
             return record

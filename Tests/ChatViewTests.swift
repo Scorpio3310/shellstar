@@ -693,6 +693,11 @@ extension Tests {
               "Each note of the person's answer is back under its call: \(turn.items.map(\.id))")
         let tools = turn.items.compactMap { if case .approval(let approval) = $0.content { approval.tool } else { nil } }
         check(tools == ["goose-tool-sleep", "call_touch", "call_test"] && turn.stop == .cancelled, "And names the call by its id as said again")
+        // What the person committed is the app's own line, and stays once.
+        var lined = shown
+        lined[0].items.append(ChatItem(id: "git-1", content: .notice(ChatNote(level: .info, text: "Committed", git: .merged("main")))))
+        let kept = ChatSessionController.carried(lined, into: said).turns, still = ChatSessionController.carried(lined, into: kept).turns
+        check(kept[0].items.last?.id == "git-1" && still[0].items.count { $0.id == "git-1" } == 1, "A commit's line stays with its turn when the harness says the turns again")
         let twice = ChatSessionController.carried(shown, into: [turn]).turns[0]
         check(twice == turn, "Carried twice, a turn is as after once")
         // Notes the records already have, as Codex's for a declined call, are not said twice.

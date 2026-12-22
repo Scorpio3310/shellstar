@@ -90,18 +90,18 @@ extension Tests {
               "Then the name is cut, and Chat | Terminal keeps its words until not even a short name would be left")
         // The narrowest window beside the sidebar.
         let narrowest = HeaderRoom.room(detail: CGRect(x: SidebarRoom.sidebar.ideal, y: 0, width: SidebarRoom.toolbar, height: 0), HeaderRoom.Found())
-        check(plan(narrowest).title == 260 && !plan(narrowest, both).compact && plan(narrowest, both).title > 180 && !plan(narrowest, capsule: 175).compact,
-              "In the narrowest window Chat | Terminal is in words with both facts, and with the engine stopped")
+        check(plan(narrowest).title == 260 && !plan(narrowest, both).compact && plan(narrowest, both).title > 180 && plan(narrowest, capsule: 175).compact == HeaderRoom.wide,
+              "In the narrowest window Chat | Terminal is in words with both facts, and with the engine stopped too, but on macOS 26, which leaves more room between the items")
         let hidden = HeaderRoom.room(detail: CGRect(x: 0, y: 0, width: LauncherLayout.minimum.width, height: 0), HeaderRoom.Found(start: 240))
         check(narrowest == SidebarRoom.toolbar - HeaderRoom.lead - HeaderRoom.margin && hidden == LauncherLayout.minimum.width - 240 - HeaderRoom.margin,
               "The room begins at the detail area, or with the sidebar hidden after what stands at the window's left edge")
         check(plan(900, wanted: 800, both).said == 2, "A very long name doesn't take the facts their words: it is cut")
         // The longest words there are, with every fact: all of it fits, and the capsule's words are the last to be cut.
-        let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), alone = plan(narrowest, capsule: 230)
-        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + HeaderPlan.pane + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
+        let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), fits: CGFloat = HeaderRoom.wide ? 215 : 230, alone = plan(narrowest, capsule: fits)
+        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + SidePanePicker.width + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
         check(crowd.compact && crowd.said == 0 && crowd.capsule < 345 && crowd.capsule >= 200 && crowd.title >= 44 && taken <= narrowest,
               "In the narrowest window the longest capsule, with every fact, takes no more than there is: \(taken) of \(narrowest) points, \(crowd)")
-        check(alone.capsule == 230 && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
+        check(alone.capsule == fits && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
         check(plan(500, offered: false).title >= plan(500).title, "A harness without a Chat view leaves the name its room")
     }
 
@@ -127,27 +127,55 @@ extension Tests {
     }
 
     private static func headerPane() {
-        let network = NetworkHub(), browsers = BrowserHub(persistent: false), id = UUID()
+        let network = NetworkHub(), browsers = BrowserHub(persistent: false)
+        let state = PickerState(store: Store(fm.temporaryDirectory.appendingPathComponent("header-pane-\(UUID().uuidString)")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        let chat = OpenChat.still(folder: "/p", model: large, tool: "pi", phase: .running), id = chat.id
         let pane = SidePane(chat: id, network: network, browsers: browsers)
-        check(pane.page == nil && pane.next == .browser, "The side pane is closed at first, and opens at the browser")
+        check(pane.page == nil && SidePane.Page.allCases == [.browser, .network] && SidePane.Page.network.symbol == NetworkStatus.symbol
+              && SidePane.Page.allCases.allSatisfy { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) != nil },
+              "The side pane is closed at first, and has the browser and the network, each with its sign")
+        pane.press(.browser, state)
+        check(pane.page == .browser && browsers.shown == [id], "With the pane closed a press opens it at the page that was pressed: the browser")
+        pane.press(.network, state)
+        check(pane.page == .network && browsers.shown == [id], "A press on the other one turns to it, with the browser kept behind it")
+        pane.press(.browser, state)
+        check(pane.page == .browser && network.tabs.isEmpty, "And back")
+        pane.press(.browser, state)
+        check(pane.page == nil && browsers.shown.isEmpty, "A press on the page in view closes the pane")
+        pane.press(.network, state)
+        check(pane.page == .network, "The network opens it at once too, without the browser before it")
+        pane.press(.network, state)
+        check(pane.page == nil && browsers.shown.isEmpty && network.tabs.isEmpty, "And closes the whole pane, not only its own page")
+
+        // The keyboard: from the browser's page, which goes, back to the chat. From anywhere else it stays where it is.
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        state.terminals.add(chat)
+        state.show(chat)
+        let field = BrowserAddressField()
+        func asked(_ page: SidePane.Page, _ keyboard: NSResponder?) -> Int {
+            let before = state.terminals.focusRequests
+            pane.press(page, state, keyboard: keyboard)
+            return state.terminals.focusRequests - before
+        }
+        check(asked(.browser, field) == 0 && asked(.browser, field) == 1, "Closed with the keyboard in the browser's address, the pane gives it back to the chat")
+        check(asked(.browser, nil) == 0 && asked(.network, field) == 1 && pane.page == .network, "So it does as it turns to the network, and the address goes")
+        check(asked(.browser, NSView()) == 0 && asked(.browser, NSView()) == 0 && pane.page == nil, "A keyboard elsewhere is left where it is")
+        state.terminals.close(chat)
+
+        // Where the browser is off in Settings.
+        check(pane.help(.browser, harness: "Pi") == "Show the browser (⌥⌘B)." && pane.help(.network, harness: "Pi") == "Show the chat’s connections. " + NetworkStatus(network, chat: id).help,
+              "Each sign says what a press does, and the network how the chat stands with it")
         pane.show(.browser)
-        check(pane.page == .browser && browsers.shown.contains(id), "It shows the browser")
+        check(pane.help(.browser, harness: "Pi") == "Hide the browser (⌥⌘B)." && pane.help(.network, harness: "Pi").hasPrefix("Show the chat’s connections. "), "The one in view says that it hides")
         pane.show(.network)
-        check(pane.page == .network, "And the chat's connections in its place")
-        NetworkTab.show(id, false, network: network, browsers: browsers)
-        check(pane.page == nil && pane.next == .network, "Closed, it opens where it was")
-        pane.show(.browser)
-        browsers.shown.remove(id)
-        check(pane.next == .browser, "And after the browser at the browser")
+        check(pane.help(.browser, harness: "Pi") == "Show the browser (⌥⌘B)." && pane.help(.network, harness: "Pi").hasPrefix("Hide the chat’s connections. "), "And so does the network")
+        pane.press(.network, state)
         browsers.policy.enabled = false
-        pane.show(.browser)
-        check(pane.page == nil && pane.next == .network, "With the browser off in Settings it has the connections alone")
-        let help = pane.help(harness: "Pi")
-        check(help.contains("Show the chat’s connections.") && help.contains(NetworkStatus(network, chat: id).help),
-              "The button says what it opens and how the chat stands with the network")
-        network.last.insert(id)
-        network.forget(id)
-        check(network.last.isEmpty, "A chat that is closed leaves nothing behind")
+        pane.press(.browser, state)
+        check(pane.page == nil && !pane.has(.browser) && pane.has(.network) && pane.help(.browser, harness: "Pi") == SidePane.off, "With the browser off in Settings a press on it opens nothing, and its tooltip says why")
+        pane.press(.network, state)
+        check(pane.page == .network, "The connections are there all the same")
     }
 
     // MARK: In the window
@@ -212,9 +240,9 @@ extension Tests {
         /// The chat's name, a button with a menu.
         func title() -> Element? { found.first { $0.role == "AXMenuButton" && $0.frame.minY > window.frame.maxY - 60 } }
         let labels = { window.toolbar?.items.map(\.label) ?? [] }
-        /// The name is first and the side pane's button last, and every item is in view, none in the toolbar's menu.
+        /// The name is first and the side pane's signs last, and every item is in view, none in the toolbar's menu.
         func inView(_ other: NSWindow? = nil) -> Bool { barInView(other ?? window) }
-        /// Chat | Terminal's item, before the side pane's button. Nil where the bar has none.
+        /// Chat | Terminal's item, before the side pane's signs. Nil where the bar has none.
         func picker() -> NSToolbarItem? { surfaceItem(window) }
         /// The engine's capsule's item. Nil while it is not there.
         func capsule() -> NSToolbarItem? { window.toolbar?.items.first { $0.view.map { ToolbarMarker.marks($0, .engine) } ?? false } }
@@ -222,10 +250,12 @@ extension Tests {
         check(window.title == SidebarWords.title(chat) && window.titleVisibility == .hidden && window.subtitle == name
               && title()?.value == "\(window.title), \(name)" && title()?.help == "Pi in ~/Sites/" + name,
               "The window is named after the chat, as its row in the sidebar is; the bar draws the name itself, a button with the folder under it, and says the harness and the path")
-        check(inView() && labels().contains("Side Pane") && !["Keep Mac Awake", "Network", "Browser", "Open Terminal Menu"].contains(where: labels().contains)
+        /// The side pane's two signs, by the page each opens.
+        func sign(_ page: SidePane.Page) -> Element? { paneSign(found, page) }
+        check(inView() && SidePane.Page.allCases.allSatisfy { sign($0)?.value.hasPrefix("Closed") == true } && !["Keep Mac Awake", "Open Terminal Menu"].contains(where: labels().contains)
               && HeaderFact.allCases.allSatisfy { fact($0) == nil } && capsule() == nil && part("oMLX status") == nil
               && button("Start oMLX") == nil && button("Reload") == nil,
-              "On an ordinary day the bar has the name, Chat | Terminal and the side pane's button, and nothing else")
+              "On an ordinary day the bar has the name, Chat | Terminal and the side pane's two signs, both closed, and nothing else: \(sign(.browser)?.value ?? "no browser"), \(sign(.network)?.value ?? "no network")")
         check(lead()?.value == "oMLX, " + large && lead()?.help.hasPrefix("oMLX runs \(large).") == true,
               "The status bar starts with the engine and the model, one pop-up, which says them in its tooltip")
         check(found.filter { $0.text == large || $0.text.hasSuffix(": " + large) }.isEmpty,
@@ -416,6 +446,11 @@ extension Tests {
         // What the plan reckons with is what the views take.
         func taken(_ view: some View) -> CGFloat { NSHostingView(rootView: view).fittingSize.width }
         let pairs = [false, true].map { taken(ChatSurfacePicker(state: state, chat: long, compact: $0)) }
+        let signs = taken(SidePanePicker(state: state, chat: long))
+        check(signs <= SidePanePicker.width && SidePanePicker.width - signs < 4, "The side pane's two signs take what the bar reckons with: \(signs) points of \(SidePanePicker.width)")
+        state.browsers.shown.insert(long.id)
+        check(taken(SidePanePicker(state: state, chat: long)) == signs, "And no more while one of them is chosen, so that nothing moves with a press")
+        state.browsers.shown.remove(long.id)
         check(pairs[0] <= ChatSurfacePicker.width && ChatSurfacePicker.width - pairs[0] < 12 && pairs[1] <= ChatSurfacePicker.compactWidth
               && ChatSurfacePicker.compactWidth - pairs[1] < 12, "Chat | Terminal takes what the bar reckons with, in words, \(pairs[0]) points, and in symbols, \(pairs[1])")
         // A move that waits for the reply's end has its clock on the other mode.
@@ -530,7 +565,7 @@ extension Tests {
         state.select(state.projects[0])
         try await settled()
         found = elements(window)
-        check(window.title == name && window.titleVisibility == .visible && window.subtitle == "The folder isn’t there" && !labels().contains(SidePane.title) && title() == nil
+        check(window.title == name && window.titleVisibility == .visible && window.subtitle == "The folder isn’t there" && ToolbarMarker.item(window, .tools) == nil && title() == nil
               && button("Look Again") != nil && button("Start oMLX") == nil,
               "With no chat shown the system draws the project's name, the bar has nothing of a chat's, and a project whose folder is gone says so in the subtitle and on its page: \(window.subtitle)")
         let there = root.appendingPathComponent("shop")
@@ -539,7 +574,7 @@ extension Tests {
         state.select(state.projects[0])
         try await settled()
         found = elements(window)
-        check(window.title == "shop" && window.subtitle == shortened(there.path) && !labels().contains(SidePane.title)
+        check(window.title == "shop" && window.subtitle == shortened(there.path) && ToolbarMarker.item(window, .tools) == nil
               && part("oMLX status") == nil && button("Start oMLX") != nil,
               "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
         // Its mode is the harness's own while new chats open in the terminal, as they do in these checks.
@@ -617,7 +652,7 @@ extension Tests {
         check(out.isEmpty, "In the narrowest window the longest engine's name, in every trouble, with every fact and a long name, leaves every item in view" + out.map { " · " + $0 }.joined())
     }
 
-    /// The chat's name is the first of the bar's own items and the side pane's button the last, and none of them, nor the bell
+    /// The chat's name is the first of the bar's own items and the side pane's signs the last, and none of them, nor the bell
     /// and New Chat before the name, is in the toolbar's menu.
     static func barInView(_ window: NSWindow) -> Bool {
         guard let toolbar = window.toolbar, let name = ToolbarMarker.item(window, .title), let pane = ToolbarMarker.item(window, .tools),
@@ -626,6 +661,8 @@ extension Tests {
         return HeaderRoom.Probe.hidden(window).isEmpty && items.allSatisfy(visible.contains) && items.last == pane
             && HeaderRoom.Probe.corner(window).allSatisfy(visible.contains)
     }
+    /// The sign that opens a page of the side pane, as VoiceOver finds it: a switch.
+    static func paneSign(_ found: [Element], _ page: SidePane.Page) -> Element? { found.first { $0.text == page.rawValue && $0.role == "AXCheckBox" } }
     /// What the bar has, for a check that fails: every item with its width, whether it is in view, and what VoiceOver finds there.
     static func barSays(_ window: NSWindow) -> String {
         let items = (window.toolbar?.items ?? []).map { item in
@@ -639,7 +676,7 @@ extension Tests {
         let columns = (split(window.contentView?.superview)?.arrangedSubviews ?? []).map { "\(Int($0.convert($0.bounds, to: nil).minX))+\(Int($0.frame.width))" }
         return "window \(Int(window.frame.width)), columns \(columns.joined(separator: " ")): " + items.joined(separator: " | ") + " · says " + words.joined(separator: ", ")
     }
-    /// Chat | Terminal's item: right before the side pane's button, and no capsule of the engine's. Nil where there is none.
+    /// Chat | Terminal's item: right before the side pane's signs, and no capsule of the engine's. Nil where there is none.
     static func surfaceItem(_ window: NSWindow) -> NSToolbarItem? {
         guard let toolbar = window.toolbar, let pane = ToolbarMarker.item(window, .tools), let last = toolbar.items.firstIndex(of: pane),
               let item = toolbar.items[..<last].last(where: { $0.view != nil }), let view = item.view, !ToolbarMarker.marks(view, .engine),

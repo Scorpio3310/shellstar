@@ -42,7 +42,7 @@ enum ProjectNeeds {
     /// Those of the project's folders on the list that are not in its git, in the list's order. Without git, or in a
     /// folder that is no repository, every one that is there: nothing says that it is part of the project.
     @concurrent static func find(in project: String, git: String? = Git.tool()) async -> [String] {
-        let there = names.filter { kind(project + "/" + $0) == .folder }
+        let there = names.filter { kind(project + "/" + $0) == .folder && (parts[$0] == nil || !packages($0, in: project).isEmpty) }
         guard !there.isEmpty, let git, Git.place(for: project) != nil else { return there }
         // It names the ones that git ignores and does not have. Nothing of the repository's own is run for it.
         let command = [git, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "check-ignore", "--"] + there
@@ -73,6 +73,19 @@ enum ProjectNeeds {
         return bytes
     }
 
+    /// The packages that such a folder fetched, by their names. Without any there is nothing in it to take along.
+    private static func packages(_ name: String, in project: String) -> [String] {
+        ["checkouts", "artifacts"].flatMap { (try? fm.contentsOfDirectory(atPath: project + "/" + name + "/" + $0)) ?? [] }.filter { !$0.hasPrefix(".") }
+    }
+
+    /// Brings a folder that git leaves out from the project into a worktree of it. Why it could not, in a sentence.
+    @concurrent static func bring(_ name: String, to worktree: String) async -> String? {
+        let project = ProjectInstructions.owner(worktree)
+        guard project != worktree else { return Fault.none(name).localizedDescription }
+        do { try take(name, from: project, to: worktree) } catch { return error.localizedDescription }
+        return nil
+    }
+
     // MARK: Taking it along
 
     /// Puts one of the project's folders into the copy, at the same name. What stayed behind, by its path in the project:
@@ -89,6 +102,7 @@ enum ProjectNeeds {
                 for part in parts where [.file, .folder].contains(kind(project + "/" + name + "/" + part)) {
                     try clone(project + "/" + name + "/" + part, to: target + "/" + part)
                 }
+                try loosen(target)
             } catch {
                 BenchSandbox.remove(URL(fileURLWithPath: target))
                 throw error
@@ -96,6 +110,24 @@ enum ProjectNeeds {
         } else { try clone(project + "/" + name, to: target) }
         // Swift's build folder holds the packages as repositories, and needs them to be some.
         return prune(target, above: name, repositories: name != ".build").map { name + "/" + $0 }
+    }
+
+    /// A package that Swift checked out has its history in `repositories` beside it, and names it by its whole path: without
+    /// the old place git could read nothing of it. By the way from one to the other it holds wherever the copy goes.
+    private static func loosen(_ build: String) throws {
+        for name in (try? fm.contentsOfDirectory(atPath: build + "/checkouts")) ?? [] {
+            let ways = ["", "/.git", "/.git/objects", "/.git/objects/info"].map { build + "/checkouts/" + name + $0 }, file = ways[3] + "/alternates"
+            // Through no link: what lies behind one is not the copy's.
+            guard ways.allSatisfy({ kind($0) == .folder }), kind(file) == .file, let text = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+            let lines = text.split(separator: "\n").map { line -> String in
+                let parts = line.split(separator: "/")
+                guard line.hasPrefix("/"), parts.count > 2, parts[parts.count - 1] == "objects", parts[parts.count - 3] == "repositories",
+                      kind(build + "/repositories/" + parts[parts.count - 2]) == .folder else { return String(line) }
+                return "../../../../repositories/" + parts[parts.count - 2] + "/objects"
+            }
+            // It can't be written, as git made it: a new one takes its place.
+            do { try (lines.joined(separator: "\n") + "\n").write(toFile: file, atomically: true, encoding: .utf8) } catch { throw Fault.copy(name, EACCES) }
+        }
     }
 
     /// Removes every file under `folder` whose name, or a folder's above it, says that it holds a secret, and says which

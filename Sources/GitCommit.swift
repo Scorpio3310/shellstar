@@ -274,11 +274,17 @@ extension GitWork {
                              variables: ["GIT_INDEX_FILE": copy, "GIT_TRACE2_EVENT": trace], fenced: [place.top, place.common])
         Self.sweep(place, since: began)
         // Whether there is a commit is what the branch says, not how git ended: it may have been stopped right after.
-        let head = await commit("HEAD", place)
-        guard head != now.head, let head, let own = await own(from: now.head, to: head, message: text, certain: made.ok, place) else {
+        // No answer is not a no: a Mac that has run out of open files starts no git for a while.
+        var head = await patient.commit("HEAD", place)
+        for pause in pauses where head == nil && now.head != nil {
+            try? await Task.sleep(for: .seconds(pause))
+            head = await patient.commit("HEAD", place)
+        }
+        if head == nil, now.head != nil { return .failed("git could not say whether it committed. Look at the branch in your terminal.") }
+        guard head != now.head, let head, let own = await patient.own(from: now.head, to: head, message: text, certain: made.ok, place) else {
             return ended(made, trace: trace, place, signing: made.end == .exit(128) ? await signs(place) : false)
         }
-        let settled = await settle(from: now.head, to: own, ticked: Set(files.flatMap(\.paths)), place)
+        let settled = await patient.settle(from: now.head, to: own, ticked: Set(files.flatMap(\.paths)), place)
         return .done(commit: await short(own, place), note: settled ? nil : "git's index was in use, so git status may show these files as staged. Your files are as they were.")
     }
 

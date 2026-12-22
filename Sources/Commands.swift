@@ -116,7 +116,7 @@ enum Command: Int, CaseIterable {
 }
 
 /// The View menu's Show Browser and Hide Browser, for the chat that is shown. The item asks the window's state
-/// itself, by the same rules as the side pane's button.
+/// itself, by the same rules as the side pane's signs.
 @MainActor final class BrowserMenu: NSObject, NSMenuItemValidation {
     static let shortcut = (key: "b", modifiers: NSEvent.ModifierFlags([.command, .option]))
     private let state: @MainActor () -> PickerState?

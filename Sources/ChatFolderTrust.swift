@@ -322,6 +322,24 @@ struct ChatFolderGate {
     }
 }
 
+/// "Trust this folder?", the folder, and what in it can run code, wherever it is asked.
+struct ChatFolderQuestion<Answers: View>: View {
+    let trust: ChatFolderTrust
+    @ViewBuilder let answers: Answers
+    var body: some View {
+        ChatBanner(symbol: "lock.shield", title: "Trust this folder?", text: trust.text, tone: .asking) { answers } detail: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(trust.detail)
+                    .font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(shortened(trust.folder))
+                    .font(.caption.monospaced()).foregroundStyle(ChatInk.secondary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
+        }
+    }
+}
+
 /// Over the Chat view's composer while the harness waits for the person to trust the folder
 /// (`ChatSessionController.folderTrust`): "Trust this folder?", the folder, what in it can run code, Not Now and Trust
 /// and Continue. Nothing runs before the answer.
@@ -330,20 +348,11 @@ struct ChatFolderTrustCard: View {
 
     var body: some View {
         if let trust = conversation.folderTrust {
-            ChatBanner(symbol: "lock.shield", title: "Trust this folder?", text: trust.text, tone: .asking) {
+            ChatFolderQuestion(trust: trust) {
                 Button("Not Now") { conversation.putOffFolder() }
                     .help("Nothing starts. The card asks again with your next message.")
                 ChatMainButton(title: "Trust and Continue", conversation: conversation) { conversation.trustFolder() }
                     .help("Trusts this folder for \(trust.name) in the Chat view, and starts it")
-            } detail: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(trust.detail)
-                        .font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    Text(shortened(trust.folder))
-                        .font(.caption.monospaced()).foregroundStyle(ChatInk.secondary)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                }
             }
         }
     }

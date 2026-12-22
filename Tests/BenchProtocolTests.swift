@@ -166,6 +166,16 @@ extension Tests {
               && outcome(trace { $0.failed = true; $0.error = "boom" }, requests: [reply]) == (.crashed, "boom")
               && outcome(trace { $0.finished = false }, requests: [reply, noModel]).0 == .crashed,
               "The harness's own failure: not found or ended before its first request is a run that did not start; after it, a crash")
+        // oMLX's words where the model wrote a tool call it can't read, after which Pi ended with an error.
+        let unreadable = "Model output contains an unrecoverable tool call."
+        var broken = reply
+        broken.broken = true
+        check(outcome(trace { $0.failed = true; $0.error = unreadable }, 0, requests: [reply, broken])
+                == (.failed, "The engine broke off the model's reply: " + unreadable)
+              && outcome(trace { $0.failed = true; $0.error = "boom" }, requests: [broken, reply]).0 == .crashed
+              && outcome(trace { $0.finished = false }, requests: [reply, broken]).0 == .crashed
+              && outcome(trace(), 0, requests: [reply, broken]) == (.failed, "1 of 3 tests passed."),
+              "A reply the engine broke off, which the harness then ended on, is a failed run and no crash; a harness that crashed after one still crashed")
         let overRecord = Record(started: Date(), method: "POST", path: "/v1/messages", status: 400, refused: BenchProxy.outOfTurns(2), overTurns: true)
         check(outcome(trace { $0.failed = true; $0.error = "400 invalid_request_error" }, requests: [reply, reply, overRecord], turns: 2)
                 == (.failed, "Ran out of turns: the task allows 2 requests to the model.")

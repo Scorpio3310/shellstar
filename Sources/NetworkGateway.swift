@@ -119,6 +119,29 @@ enum NetworkGateway {
         let found = others.compactMap { pid in table.first { $0.pid == pid } }
         return judge(running + found, strangers: found.count < others.count)
     }
+    /// The gateway of the harness that a process runs below. Nil for a process of anything else. By what the kernel says of
+    /// the gateway, as `state` does: Hermes's by its program and its words, OpenClaw's by the port it listens at.
+    static func above(_ entry: ProcessEntry, tool: String, table: [ProcessEntry], gateway: ((ProcessEntry) -> Bool)? = nil) -> ProcessEntry? {
+        guard harnesses.contains(tool) else { return nil }
+        let theirs = gateway ?? (tool == "hermes" ? { HermesBrowser.gateway($0) } : serves(openclaw: port(environment: env, user: NSHomeDirectory())))
+        let known = Dictionary(table.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        var next = known[entry.parent], seen: Set<pid_t> = [entry.pid]
+        while let one = next, one.pid > 1, seen.insert(one.pid).inserted {
+            if theirs(one) { return one }
+            next = known[one.parent]
+        }
+        return nil
+    }
+    private static func serves(openclaw port: Int) -> (ProcessEntry) -> Bool {
+        let user = getuid()
+        return { entry in
+            entry.user == user && !entry.zombie && NetSockets.tcp(of: entry.pid).contains { $0.tcp && $0.localPort == port && $0.remotePort == 0 }
+        }
+    }
+    /// What the list says of a connection whose chat is not sure (`NetOrigin.shared`).
+    static func shared(_ tool: String) -> String {
+        "\(Harness.named(tool).name) runs the commands of all its chats in one gateway, so this may be another chat’s."
+    }
     /// The process that listens at a socket's path: 0 for one that is not known, nil when nobody does.
     static func listener(_ path: String) -> pid_t? {
         var address = sockaddr_un()
@@ -155,10 +178,7 @@ enum NetworkGateway {
     }
     /// OpenClaw's gateway: whoever listens at its port on this Mac.
     static func openclaw(port: Int, table: [ProcessEntry] = ProcessTree.table()) -> State {
-        let user = getuid()
-        let found = table.filter { entry in
-            entry.user == user && !entry.zombie && NetSockets.tcp(of: entry.pid).contains { $0.tcp && $0.localPort == port && $0.remotePort == 0 }
-        }
+        let found = table.filter(serves(openclaw: port))
         return judge(found, strangers: found.isEmpty && answers(port))
     }
     /// Whether anything takes a connection at a port on this Mac.

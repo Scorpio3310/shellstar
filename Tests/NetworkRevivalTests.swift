@@ -13,6 +13,7 @@ extension Tests {
         try await networkWaits(root)
         try await networkBeginsAgain(root)
         try await networkGateways(root)
+        try await networkGatewayCommands(root)
         try await networkGatewayChats(root)
     }
 
@@ -296,6 +297,11 @@ extension Tests {
         state = await window()
         _ = await start { state.launch("new"); await state.settled() }
         state.terminals.chats.first?.note(session: other)
+        /// The person switches Block Internet on, and says Stop and Block where a reply may be under way.
+        func block(_ chat: OpenChat) {
+            state.network.change(chat.id, blocked: true, quiet: false)
+            if let request = state.blockRequest { state.confirmBlock(request, now: true) }
+        }
         func second() async -> OpenChat? {
             for chat in state.terminals.chats.dropFirst() { state.terminals.close(chat) }
             _ = await until { !state.terminals.busy }
@@ -321,7 +327,7 @@ extension Tests {
                 if returned { press(lone) }
                 ways.append(await start {
                     switch way {
-                    case 0: state.network.change(lone.id, blocked: true, quiet: false)
+                    case 0: block(lone)
                     case 1: state.network.change(lone.id, blocked: false, quiet: false)
                     case 2:
                         await state.terminals.halt(lone)
@@ -335,10 +341,19 @@ extension Tests {
             }
             check(ways == ["new:terminal:blocked", "new:terminal:open", "new:terminal:open", "new:terminal:open"] && state.terminals.chats.count == 1,
                   "A chat that said nothing begins anew, \(returned ? "after a Return that began no conversation" : "with nothing pressed"), and never goes on with an older one: \(ways)")
+            // Its program calls it by what was said, though no record has it: Copilot CLI writes one as it ends.
+            lone.name(topic: "Fix the cart")
+            await state.terminals.halt(lone)
+            let named = await start { state.resume(in: lone) }
+            check(named == "continue:terminal:open", "One that is called by what was said in it goes on: \(named)")
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard let lone = state.terminals.chats.first, await until(.seconds(15), { lone.running && screen(lone).contains("RAN:") }) else { return check(false, "A chat opens") }
             // Something was said by now.
             known.withLock { $0 = [Chat(id: session, title: "Its own", time: Date().addingTimeInterval(60)), older] }
             press(lone)
-            let said = await start { state.network.change(lone.id, blocked: true, quiet: false) }
+            let said = await start { block(lone) }
             check(said == "resume:terminal:blocked" && lone.session == session, "Once it has a conversation of its own it goes on with that one: \(said), \(lone.session ?? "none")")
             known.withLock { $0 = [older] }
         }
@@ -356,14 +371,14 @@ extension Tests {
         }
         guard let silent = await second() else { return check(false, "A second chat opens") }
         let old = silent.process
-        let anew = await start { state.network.change(silent.id, blocked: true, quiet: false) }
+        let anew = await start { block(silent) }
         check(anew == "new:terminal:blocked" && state.screen == .projects && state.terminals.chats.count == 2 && state.network.blocked.contains(silent.id) && old.map { !ProcessTree.table().contains($0) } == true,
               "Block Internet on in a chat that nothing was said in, beside another one: it begins anew, blocked, and nothing is asked: \(anew), \(state.screen), \(state.notice)")
         // The same when Return was pressed, as for the question whether the folder is trusted, and no conversation came of it.
         guard let trusting = await second() else { return check(false, "A second chat opens") }
         known.withLock { $0 = [Chat(id: other, title: "The first one", time: Date().addingTimeInterval(60)), Chat(id: session, title: "Yesterday's", time: .distantPast)] }
         press(trusting)
-        let still = await start { state.network.change(trusting.id, blocked: true, quiet: false) }
+        let still = await start { block(trusting) }
         check(still == "new:terminal:blocked" && state.screen == .projects, "also after a Return that began no conversation: \(still), \(state.notice)")
 
         // Something was said, and nobody knows in which conversation.
@@ -371,7 +386,7 @@ extension Tests {
         known.withLock { $0.append(Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))) }
         press(lost)
         var program = lost.process
-        state.network.change(lost.id, blocked: true, quiet: false)
+        block(lost)
         check(await stays(lost, program) && state.notice.contains("does not know which conversation"), "One whose conversation is not known stops, blocked, and the window says so: \(state.notice)")
         state.resume(in: lost)
         _ = await until { !state.launchPending }
@@ -388,7 +403,7 @@ extension Tests {
         guard let chosen = await second() else { return check(false, "A second chat opens") }
         press(chosen)
         program = chosen.process
-        state.network.change(chosen.id, blocked: true, quiet: false)
+        block(chosen)
         _ = await stays(chosen, program)
         let listing = await start { state.launch("resume", chat: session, replacing: chosen); await state.settled() }
         check(listing == "resume:terminal:blocked", "A conversation chosen from the list goes on blocked too: \(listing)")
@@ -399,14 +414,14 @@ extension Tests {
         program = away.process
         state.setChatPlace(.terminal)
         await state.settled()
-        state.network.change(away.id, blocked: true, quiet: false)
+        block(away)
         check(await stays(away, program) && state.notice.contains("New chats open in Terminal"), "New chats that open in Terminal: \(state.notice)")
         state.setChatPlace(.window)
         await state.settled()
         guard let idle = await second() else { return check(false, "A second chat opens") }
         program = idle.process
         state.catalog = Catalog(state: .checking, engine: "oMLX")
-        state.network.change(idle.id, blocked: true, quiet: false)
+        block(idle)
         check(await stays(idle, program) && state.notice.hasPrefix("Block Internet is on, so Claude Code was stopped here."), "An engine whose models are not known: \(state.notice)")
         state.catalog = result
         // Another chat is starting at that moment: this one ends at once, and begins after it.
@@ -415,7 +430,7 @@ extension Tests {
         waits.withLock { $0 = true }
         state.launch("new", tool: "hermes")
         let starting = state.launchPending
-        state.network.change(between.id, blocked: true, quiet: false)
+        block(between)
         let gone = await until { between.over }, waiting = starts().count
         waits.withLock { $0 = false }
         _ = await until { starts().count == waiting + 2 }
@@ -429,7 +444,7 @@ extension Tests {
         state.restart(claw)
         _ = await until { asking.withLock { $0 } > 0 }
         let late = await start {
-            state.network.change(claw.id, blocked: true, quiet: false)
+            block(claw)
             waits.withLock { $0 = false }
         }
         check(late == "new:terminal:blocked", "One that is about to start as it is switched on starts blocked: \(late)")
@@ -439,6 +454,7 @@ extension Tests {
         known.withLock { $0 = [Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))] }
         press(hushed)
         state.network.change(hushed.id, blocked: false, quiet: true)
+        state.switchNow(hushed.id)
         check(await until { hushed.over && state.notice.hasPrefix("Skip Statistics and Updates is on") } && state.network.next(hushed.id) == NetSwitches(quiet: true), "Quiet: \(state.notice)")
         guard let fenced = await second() else { return check(false, "A second chat opens") }
         press(fenced)
@@ -456,7 +472,7 @@ extension Tests {
         unsaid.withLock { $0 = true }
         let trip = Task { await state.move(moving, to: .terminal) }
         _ = await until { moving.moving != nil }
-        state.network.change(moving.id, blocked: true, quiet: false)
+        block(moving)
         await trip.value
         _ = await until { state.shutting[moving.id] != nil }
         await state.shutting[moving.id]?.value
@@ -566,6 +582,58 @@ extension Tests {
         let kept = await until { if case .fenced = NetworkGateway.openclaw(port: port) { true } else { false } }
         check(mine == .open && kept,
               "A gateway at its port is open outside a sandbox, and fenced in one")
+    }
+
+    /// Hermes's gateway is launchd's, so its commands are not below the chat's program, and macOS shows the environment of
+    /// none of its own programs. The chat's proxy takes a command of the gateway's all the same, and nobody else's.
+    private static func networkGatewayCommands(_ root: URL) async throws {
+        guard let own = ProcessTree.executable(of: getpid()) else { return check(false, "This program's file is known") }
+        let bin = root.appendingPathComponent("gateway-bin")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        for name in ["python3", "someone"] { try fm.copyItem(atPath: own, toPath: bin.appendingPathComponent(name).path) }
+        let server = try NetServer(size: 300), reports = NetReports()
+        defer { server.stop() }
+        let words = ["-m", "hermes_cli.main", "gateway", "run"]
+        /// What a program that the gateway runs gets of the chat's proxy, and what the list says of it.
+        func ask(_ tool: String = "hermes", _ program: String = "python3", _ words: [String], blocked: Bool = false, handedOn: Bool = false, under: [String] = []) async throws -> (String, NetFlow?) {
+            var setup = netSetup(reports)
+            let port = server.port, chat = UUID()
+            setup.tool = tool
+            setup.connect = { _, _ in Wire.connect("127.0.0.1", port, patience: 5) }
+            if blocked { reports.blocked.withLock { _ = $0.insert(chat) } }
+            let network = try ChatNetwork(setup), last = reports.latest.last?.id ?? 0
+            defer { network.end() }
+            let process = Process(), output = Pipe(), proxy = network.harnessEnvironment()
+            let curl = "/usr/bin/curl -s -m 20 -o /dev/null -w '%{http_code}' http://\(netHost)/"
+            let set = proxy.filter { $0.key != ChatNetwork.nodeVariable }.map { "\($0.key)='\($0.value)'" }.sorted().joined(separator: " ")
+            let command = [bin.appendingPathComponent(program).path] + words, all = under + command
+            process.executableURL = URL(fileURLWithPath: all[0])
+            process.arguments = Array(all.dropFirst())
+            process.environment = ["PATH": "/usr/bin:/bin", "SHELLSTAR_TEST_STANDIN": "run", "SHELLSTAR_TEST_THEN": (handedOn ? "" : set + " ") + curl + "; true"].merging(handedOn ? proxy : [:]) { $1 }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            // The chat's own program runs beside it, and is no parent of it.
+            _ = try await netChat("/bin/sleep 3", environment: [:]) { leader in
+                network.begin(chat: chat, leader: leader)
+                try? process.run()
+            }
+            let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return (said, await reports.ended(within: 1) { $0.id > last })
+        }
+        let (fine, flow) = try await ask(words)
+        check(fine == "200" && server.requests == 1 && flow?.chain == ["hermes", "sh", "curl"] && flow?.cause == .command("curl") && flow?.detail == nil,
+              "macOS's curl below Hermes's gateway goes through the proxy of the chat it was told of: \(fine), \(String(describing: flow?.chain))")
+        let (every, shared) = try await ask(words, handedOn: true)
+        check(every == "200" && server.requests == 2 && shared?.detail == NetworkGateway.shared("hermes"), "With the proxy from the gateway's own environment it goes too, and the list says that it may be another chat's: \(every), \(shared?.detail ?? "none")")
+        for (what, answer) in [("a Python that is no gateway", try await ask(["-m", "hermes_cli.main", "gateway", "status"])), ("another program with the gateway's words", try await ask("hermes", "someone", words)),
+                               ("the gateway of another harness", try await ask("claude", words)),
+                               ("a gateway that a sandbox keeps off the internet", try await ask(words, under: [NetworkBlock.sandbox, "-p", try NetworkBlock.profile(sockets: [])]))] {
+            check(answer.0 == "403" && answer.1 == nil && server.requests == 2, "Not taken: a command of \(what) (\(answer.0))")
+        }
+        let (stopped, listed) = try await ask(words, blocked: true)
+        check(stopped == "403" && listed?.outcome == .blocked && server.requests == 2, "With Block Internet it gets no further than before (\(stopped))")
     }
 
     private static func networkGatewayChats(_ root: URL) async throws {

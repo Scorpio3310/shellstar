@@ -517,6 +517,7 @@ final class ChatNetwork: Sendable, Equatable {
             var flow = NetFlow(id: NetworkWatch.newID(), chat: chat, run: run, started: started, host: target.host,
                                address: ChatNetwork.joined(target.host, target.port), port: target.port, seenBy: .proxy, chain: origin.chain,
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
+            if origin.shared { flow.detail = NetworkGateway.shared(setup.tool) }
             /// The one place where Block Internet lets anything through that is not on this Mac.
             var pass: NetAllowance?, addresses: [String]?
             func stop(_ why: String) {

@@ -3298,12 +3298,14 @@ final class PickerState {
     /// that writes a conversation down late, or never after a crash, has none by then.
     func whose(_ chat: OpenChat) async -> Whose {
         guard chat.unknown else { return .untold }
-        guard Histories.readable.contains(chat.tool) else { return chat.wrote ? .untold : .nobody }
+        // Called by what was said in it: something was, whether a record says so or not.
+        let silent = SidebarWords.own(chat) == nil
+        guard Histories.readable.contains(chat.tool) else { return chat.wrote || !silent ? .untold : .nobody }
         guard let began = chat.began else { return .untold }
         let read = chatSource(for: chat.tool), folder = chat.folder, others = Set(terminals.beside(chat).compactMap(\.conversationID))
         guard let found = await Histories.reading({ read(folder) }) else { return .untold }
         let since = found.filter { max($0.time, $0.written ?? $0.time) > began.addingTimeInterval(-1) && !others.contains($0.id) }
-        guard let first = since.first else { return .nobody }
+        guard let first = since.first else { return silent ? .nobody : .untold }
         let named = harness(chat.tool).arguments(.resume, session: first.id) != nil
         return since.count == 1 && chat.wrote && newestIsOwn(chat) && named ? .own(first) : .several
     }

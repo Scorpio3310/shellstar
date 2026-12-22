@@ -10,6 +10,9 @@ struct NetOrigin: Sendable, Equatable {
     /// A command the agent ran: the first words of the first program under a shell, such as `npm install`. Nil when
     /// no shell is above the program.
     var command: String?
+    /// It runs below the harness's gateway, which runs the tools of all its chats, and that gateway has this chat's proxy in
+    /// its own environment: it hands it on to every chat's commands, so this one may be another chat's.
+    var shared = false
 }
 
 /// Finds the program behind a connection among a chat's processes, and names the programs above it.
@@ -47,8 +50,14 @@ enum NetChain {
         let own = getuid(), app = getpid()
         for entry in table where entry.user == own && entry.pid != app && entry.pid > 1 && !entry.zombie && !others.contains(entry.pid) {
             guard owns(entry.pid) else { continue }
-            guard ProcessTree.environment(of: entry.pid).contains(mark), !NetworkBlock.fenced(entry.pid) else { return nil }
-            return origin(entry.pid, leader: leader.pid, table: table, tool: tool)
+            guard !NetworkBlock.fenced(entry.pid) else { return nil }
+            if ProcessTree.environment(of: entry.pid).contains(mark) { return origin(entry.pid, leader: leader.pid, table: table, tool: tool) }
+            // macOS shows the environment of none of its own programs, such as its curl and git. One below the gateway of the
+            // chat's harness, which launchd starts, was told of this proxy by the chat it runs for: nothing else names the port.
+            guard let gateway = NetworkGateway.above(entry, tool: tool, table: table) else { return nil }
+            var found = origin(entry.pid, leader: leader.pid, table: table, tool: tool)
+            found.shared = ProcessTree.environment(of: gateway.pid).contains(mark)
+            return found
         }
         return nil
     }

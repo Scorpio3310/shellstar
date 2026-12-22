@@ -705,6 +705,10 @@ A list of tasks that run while nobody is there, each as a chat in the Chat view,
 
 **The file.** `run-later.json` is written before each step that could go wrong; a list that can't be written is not run. As the app starts, `LaterList.recovered` turns what ran into an interruption, and a start that was to come into a line that says so. `PickerState.freeze` closes the list before the chats are ended.
 
+**Its check** is the project's (`ChatChecker`), in the worktree and inside the chat's own fence. A task is over only once the checker rests: the files of its last turn are known, no check runs, and no failure is on its way back. Where the project sends no failures back, a task sends three (`RunLater.tries`), as long as the chat is the list's. "Passed its check" needs a run that saw the last change (`ChatChecker.seen`), whose own output agrees with it, and no changed test, by the chat's record or by what differs from the commit.
+
+**In the sidebar** the tasks that wait stand under their project, after its chats (`SidebarRow.task`). A click shows the task's card in the project's place (`LaterTaskPage`).
+
 **On the engine** a task's chat waits as any other, and always behind the person's (`ChatWaiter.later`). It calls nobody while it works (`OpenChat.unattended`).
 
 ### The views and the history

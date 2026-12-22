@@ -446,12 +446,12 @@ extension Tests {
 
         // The same in Codex's own terminal, with Esc Esc: the last message comes back into its field, and goes changed.
         let known = Set(rollouts())
-        let said = "wait:Hello from the canned model."
-        let typed = await run.terminal(["sleep:4", "First, say hello", "key:return", said, "sleep:1", "Second, say hello", "key:return", said, "sleep:1",
-                                        "key:esc", "key:esc", "sleep:1", "key:return", "sleep:1", " and more", "key:return", said, "sleep:2", "key:ctrl-c", "key:ctrl-c"])
+        // Its terminal draws only what changed, and the same answer again is no change: the steps give each reply its time.
+        let typed = await run.terminal(["sleep:5", "First, say hello", "key:return", "sleep:5", "Second, say hello", "key:return", "sleep:5", "Third, say hello", "key:return", "sleep:5",
+                                        "key:esc", "sleep:1", "key:esc", "sleep:1", "key:return", "sleep:1", " and more", "key:return", "sleep:6"])
         let made = rollouts().filter { !known.contains($0) }, ids = Set(made.compactMap(CodexStore.id(of:)))
         let back = ids.map { id in (ChatHistory.read(harness: "codex", folder: run.project, session: id, codex: root)?.turns).map(users) ?? [] }
-        let gone = typed.fine && back.count == 1 && back.first?.first == "First, say hello" && back.first?.count == 2 && back.first?.last?.hasSuffix("and more") == true
+        let gone = typed.fine && back == [["First, say hello", "Second, say hello", "Third, say hello and more"]] && made.count == 2
         run.say("esc esc in the terminal", gone, "\(back) in \(made.count) files" + (gone ? "" : "\n" + typed.shown))
 
         // A tool of an MCP server: asked about, once, for the chat, and for good. Whether it ran is in the call's own output.

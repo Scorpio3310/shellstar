@@ -32,6 +32,7 @@ import AppKit
 
     @ObservationIgnored private weak var view: NSScrollView?
     @ObservationIgnored private var watches: [any NSObjectProtocol] = []
+    @ObservationIgnored private var insets: [NSKeyValueObservation] = []
     /// Where the column was when it was last looked at.
     @ObservationIgnored private var last = ChatScrollEnd(length: 0, room: 0, offset: 0)
     /// The column is being moved to its end by this.
@@ -74,6 +75,9 @@ import AppKit
         // A wheel without a gesture says only this.
         on(NSScrollView.didLiveScrollNotification, scroll) { $0.scrolled() }
         on(NSScrollView.didEndLiveScrollNotification, scroll) { $0.ended() }
+        // The composer and the bars over it grow, which no notification tells of. SwiftUI says so before the scroll view
+        // has the new inset, and a look at once finds the column still at its end.
+        insets = [follow(scroll, \.contentInsets), follow(clip, \.contentInsets)]
         // The column can have its length by now, and the first frame shows its end then.
         look()
         settle()
@@ -82,10 +86,14 @@ import AppKit
     func stop(_ scroll: NSScrollView?) {
         guard scroll === view else { return }
         for watch in watches { NotificationCenter.default.removeObserver(watch) }
-        watches = []
+        (watches, insets) = ([], [])
         view = nil
         scrolling = false
         leaving = false
+    }
+    private func follow<View: NSView>(_ view: View, _ insets: KeyPath<View, NSEdgeInsets>) -> NSKeyValueObservation {
+        // Not at once: whoever sets the inset puts the column back to where it was after it.
+        view.observe(insets) { [weak self] _, _ in MainActor.assumeIsolated { self?.settle() } }
     }
     private func on(_ name: Notification.Name, _ object: NSObject?, _ work: @escaping @MainActor (ChatScroll) -> Void) {
         guard let object else { return }

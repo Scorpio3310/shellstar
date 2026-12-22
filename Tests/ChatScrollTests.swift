@@ -112,6 +112,7 @@ extension Tests {
         try await chatScrollRead(root, watch)
         try await chatScrollLong(root, watch)
         try await chatScrollNet(watch)
+        try await chatScrollOthers(watch)
     }
 
     // MARK: Conversations
@@ -288,8 +289,20 @@ extension Tests {
         open.conversation.folds.flip(ChatWork.id(turn))
         for _ in 0 ..< 5 { try await open.rest(20) }
         check(off() <= 1, "and folds: \(off()) points off")
-        // Find takes it to its match and opens a bar over the column. At the end, the bar alone lets go of nothing.
+        // The composer grows with what is written, by a few lines and by many, and gets lower again: the end stays over it.
         await open.fake.say(.turnEnded(.endTurn, usage: nil))
+        open.conversation.sends += 1
+        for _ in 0 ..< 10 { try await open.rest(20) }
+        var gaps: [String] = []
+        for lines in [2, 10, 4, 1] {
+            let under = open.column.contentView.contentInsets.bottom
+            open.conversation.draft = (1 ... lines).map { "Line \($0)" }.joined(separator: "\n")
+            for _ in 0 ..< 15 { try await open.rest(20) }
+            gaps.append("\(lines): \(open.end.gap), \(open.column.contentView.contentInsets.bottom - under) more")
+            check(abs(open.end.gap) <= 1 && open.column.contentView.contentInsets.bottom != under, "With \(lines) lines in the composer the column's end stands over it: \(gaps.last!)")
+        }
+        open.conversation.draft = ""
+        // Find takes it to its match and opens a bar over the column. At the end, the bar alone lets go of nothing.
         open.conversation.sends += 1
         for _ in 0 ..< 10 { try await open.rest(20) }
         check(abs(open.end.gap) <= 1, "Sent, it is at its end: \(open.end.gap)")
@@ -300,6 +313,18 @@ extension Tests {
         check(abs(open.end.gap) <= 1, "The find bar opens over a column at its end, which goes on following it: \(open.end.gap)")
         before = [:]
         await open.close()
+
+        // A search opens a short chat, which shows whole: it is at its end, and no button to the latest stands over it.
+        let short = try await ScrolledChat(root, "A short chat", talk(1) { _ in [.user(id: "u", ChatUserMessage(text: "Where is it?")), .text(id: "a", "The columnword is in here.")] },
+                                           size: CGSize(width: 824, height: 640), watch: watch)
+        short.conversation.look(for: "columnword", at: ChatSpot(block: "a", at: 1, text: "The columnword is in here."))
+        for _ in 0 ..< 10 { try await short.rest(20) }
+        enhancedAccessibility(true)
+        try await short.rest(20)
+        let words = elements(short.window).map(\.text)
+        enhancedAccessibility(false)
+        check(short.conversation.find.shown && !words.isEmpty && !words.contains(ChatLatestButton.words), "A short chat that a search opens has no button to the latest over it: \(words.suffix(6))")
+        await short.close()
     }
 
     // MARK: A long one
@@ -356,6 +381,51 @@ extension Tests {
         let known = table.heights.length
         _ = table.rows(of: rows(less.map { "new-" + $0 }), type: .standard)
         check(abs(table.heights.length - known) < 0.01 && table.anchor?.id.hasPrefix("new-") == true, "Rows that come again under other ids keep what is known of them")
+    }
+
+    /// The lists of the other windows: files of a review, files to commit.
+    @MainActor private static func chatScrollOthers(_ watch: ScrollWatch) async throws {
+        final class Made { var rows: Set<Int> = [] }
+        let made = Made(), heights = (0 ..< 3_000).map { CGFloat(28 + ($0 * 37) % 90) }
+        func shown(_ scrolls: Bool, _ count: Int) -> NSWindow {
+            let rows = LongRows(items: Array(0 ..< count), id: { "\($0)" }, guess: { _ in 28 }) { row in Color.clear.frame(height: heights[row]).onAppear { made.rows.insert(row) }.onDisappear { made.rows.remove(row) } }
+            let list = VStack(spacing: 0) { Color.clear.frame(height: 50); rows }
+            let host = NSHostingView(rootView: scrolls ? AnyView(ScrollView { list }) : AnyView(list))
+            host.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+            let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            return window
+        }
+        func rest(_ window: NSWindow) async throws { for _ in 0 ..< 4 { try await Task.sleep(for: .milliseconds(10)); window.contentView?.layoutSubtreeIfNeeded() } }
+        let window = shown(true, 3_000)
+        try await rest(window)
+        func scrolls(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls) }
+        guard let list = scrolls(window.contentView!).first else { return check(false, "The list scrolls") }
+        check(made.rows.contains(0) && made.rows.count < 100, "A list of 3,000 rows builds the first ones: \(made.rows.count)")
+        var most = 0, lengths: Set<CGFloat> = []
+        for time in 0 ..< 2 {
+            var place: CGFloat = 0
+            while place < list.documentView!.frame.height {
+                watch.at("a list of 3,000 rows at \(place)")
+                list.contentView.scroll(to: NSPoint(x: 0, y: place))
+                list.reflectScrolledClipView(list.contentView)
+                try await Task.sleep(for: .milliseconds(1))
+                window.contentView?.layoutSubtreeIfNeeded()
+                most = max(most, made.rows.count)
+                if time > 0 { lengths.insert(list.documentView!.frame.height) }
+                place += 700
+            }
+        }
+        check(most < 100 && lengths == [heights.reduce(50, +)], "and only the ones near what shows, as long as they are together: \(most), \(lengths.sorted().prefix(4)), \(heights.reduce(50, +))")
+        window.contentView = nil
+        window.close()
+        made.rows = []
+        let whole = shown(false, 9)
+        try await rest(whole)
+        check(made.rows.count == 9, "A short one that does not scroll is built whole: \(made.rows.count)")
+        whole.contentView = nil
+        whole.close()
     }
 
     /// A row that is never as tall as it was a moment ago.

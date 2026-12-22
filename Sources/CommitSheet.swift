@@ -322,8 +322,8 @@ struct CommitSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).fontWeight(.medium)
             GitBox {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows) { row in
+                LongRows(items: rows, id: \.id, guess: { $0.note == nil ? 28 : 43 }) { row in
+                    VStack(alignment: .leading, spacing: 0) {
                         if row.id != rows.first?.id { Divider().padding(.leading, 34) }
                         CommitFileRow(row: row, on: row.change.map { model.ticks.contains($0.path) } ?? false) { model.tick(row, $0) }
                     }

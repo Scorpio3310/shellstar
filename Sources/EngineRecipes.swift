@@ -158,7 +158,7 @@ enum Recipe {
     /// `codex` is Codex's own instructions, for the catalog that tells Codex of the engine's models (see `CodexCatalog`).
     static func plan(_ launch: EngineRun.Launch, target: Target, context: Int?, models: [(id: String, limit: Int?)],
                      folder: URL, environment: [String: String], benchmark: Bool = false, profiles: [ModelProfile] = [],
-                     codex instructions: String? = nil) throws -> EngineRun.Plan {
+                     codex instructions: String? = nil, theirs: () -> [OrderedJSON] = { [] }) throws -> EngineRun.Plan {
         let model = launch.model
         let key = target.key.isEmpty ? noKey : target.key
         func profile(_ id: String, limit: Int?) -> ModelProfile {
@@ -211,6 +211,7 @@ enum Recipe {
             if let context {
                 entry.append(.init("limit", .object([.init("context", .literal(String(context))),
                                                      .init("output", .literal(String(output(context, chosen))))])))
+                OpenCodeLimit.reserve(output(context, chosen), in: &config, files: theirs())
             }
             providers[member: provider] = .object([
                 .init("npm", .string("@ai-sdk/openai-compatible")), .init("name", .string(target.name)),

@@ -51,8 +51,8 @@ enum HarnessPort {
     }
 }
 
-/// The person's own services on this Mac that run commands for whoever reaches them. A chat with Block Internet reaches this
-/// Mac, and they run outside its sandbox: what they do for it has the internet. So the profile shuts the ones that nobody
+/// The person's own services on this Mac that run commands for whoever reaches them. A chat that is held, off the internet or in
+/// its folder, reaches this Mac, and they run outside its sandbox: what they do for it is not held. So the profile shuts the ones that nobody
 /// needs for work on this Mac, by their port or by the file that holds their key; where a harness's own is meant, it is
 /// looked at instead (`NetworkGateway`).
 ///
@@ -77,18 +77,29 @@ enum LocalServices {
             case .login: "Login items"
             }
         }
-        /// In the row's details on the Network page.
-        var words: String {
-            switch self {
-            case .docker: "Docker is shut while the internet is blocked: a container would reach it."
-            case .ssh: "SSH to this Mac is shut while the internet is blocked: what runs there would reach it."
-            case .jupyter: "Jupyter servers that run already are shut while the internet is blocked: a notebook there would reach it. One that this chat starts works."
-            case .editor: "The link to your editor is shut while the internet is blocked: the editor can run code that would reach it."
-            case .openclaw: "OpenClaw’s gateway is shut while the internet is blocked: the commands it runs would reach it."
-            case .hermes: "The key of Hermes Agent’s server is shut while the internet is blocked: the commands it runs would reach it."
-            case .harness: "The harness of another chat is shut while the internet is blocked: the commands it runs would reach it."
-            case .login: "No login item can be added while the internet is blocked: it would run later, and reach it."
+        /// In the row's details on the Network page, for a chat that is held in one way or another.
+        func words(_ why: Why) -> String {
+            let (shut, doer) = switch self {
+            case .docker: ("Docker is shut", "a container")
+            case .ssh: ("SSH to this Mac is shut", "what runs there")
+            case .jupyter: ("Jupyter servers that run already are shut", "a notebook there")
+            case .editor: ("The link to your editor is shut", "what the editor runs")
+            case .openclaw: ("OpenClaw’s gateway is shut", "a command it runs")
+            case .hermes: ("The key of Hermes Agent’s server is shut", "a command it runs")
+            case .harness: ("The harness of another chat is shut", "a command it runs")
+            case .login: ("No login item can be added", "what it starts")
             }
+            return shut + " while " + why.rawValue + ": " + doer + " would " + (why == .folder ? "not be." : why == .sites ? "reach them." : "reach it.")
+                + (self == .jupyter ? " One that this chat starts works." : "")
+        }
+    }
+    /// What holds the chat, the strictest first.
+    enum Why: String, CaseIterable, Sendable {
+        case internet = "the internet is blocked", sites = "sites are blocked", network = "the local network is off", folder = "the chat is kept to its folder"
+
+        init?(_ switches: NetSwitches, kept: Bool) {
+            if switches.blocked { self = .internet } else if !switches.rules.sites.isEmpty { self = .sites }
+            else if switches.enclosed { self = .network } else if kept { self = .folder } else { return nil }
         }
     }
     /// The word a rule puts into macOS's log with each refusal: the chat's run and what it was.
@@ -116,11 +127,12 @@ enum LocalServices {
             + (tool == "hermes" ? [] : [try file(HermesBrowser.home(environment: environment, user: home) + "/.env", usual: #"/\.hermes/(profiles/[^/]+/)?\.env$"#, .hermes)])
             // The keys of the notebook servers and kernels that run. The chat's own are in its temporary folder (`runtime`).
             + ["(deny file-read* file-write* " + mark(tag, .jupyter) + (try paths(home + "/Library/Jupyter/runtime")) + ")",
-               // The token of an editor's server, by which Claude Code has it run code.
-               "(deny file-read-data " + mark(tag, .editor) + #"(regex #"/\.claude/ide/[^/]*\.lock$"))"#,
+               editor(tag: tag),
                // What launchd would start as the person signs in the next time.
                "(deny file-write* " + mark(tag, .login) + (try paths(home + "/Library/LaunchAgents")) + ")"]
     }
+    /// The token of an editor's server, by which Claude Code has it run code.
+    static func editor(tag: String?) -> String { "(deny file-read-data " + mark(tag, .editor) + #"(regex #"/\.claude/ide/[^/]*\.lock$"))"# }
     /// The ports a chat that is held does not reach, blocked or kept to its folder: SSH to this very Mac, Docker's where somebody
     /// has opened one, OpenClaw's gateway but for its own chats, and the servers of other harnesses: the app's, and OpenCode's
     /// usual one, at which the person's own may listen. `own`: the port of the chat's harness.
@@ -135,8 +147,9 @@ enum LocalServices {
         if let own { ports[own] = nil }
         return ports
     }
+    /// "localhost" is this Mac by every address it has. The same port of another computer is another matter: git over ssh, for one.
     static func rules(_ ports: [Int: Kind], tag: String? = nil) -> [String] {
-        ports.sorted { $0.key < $1.key }.filter { (1 ... 65_535).contains($0.key) }.map { "(deny network-outbound " + mark(tag, $0.value) + "(remote tcp \"*:\($0.key)\"))" }
+        ports.sorted { $0.key < $1.key }.filter { (1 ... 65_535).contains($0.key) }.map { "(deny network-outbound " + mark(tag, $0.value) + "(remote tcp \"localhost:\($0.key)\"))" }
     }
     /// Where the notebooks of a chat with Block Internet keep the keys of their kernels, in its temporary folder.
     static func runtime(in temporary: String) -> String { "JUPYTER_RUNTIME_DIR=" + temporary + "/jupyter" }
@@ -151,12 +164,12 @@ enum LocalServices {
 }
 
 extension PickerState {
-    /// A command of a blocked chat asked for a service that is shut. The Network page lists it with why, once in a run for each:
+    /// A command of a chat that is held asked for a service that is shut. The Network page lists it with why, once in a run for each:
     /// without that the person sees only that Docker does not work.
     func refusedService(_ chat: UUID, run: UUID, _ kind: LocalServices.Kind, program: String) {
-        guard let row = terminals.chats.first(where: { $0.id == chat }), !network.latest(chat).contains(where: { $0.run == run && $0.service == kind }) else { return }
+        guard let row = terminals.chats.first(where: { $0.id == chat }), let why = LocalServices.Why(network.switches(of: chat), kept: row.fence?.on == true), !network.latest(chat).contains(where: { $0.run == run && $0.service == kind }) else { return }
         let now = Date()
         _ = network.record(NetFlow(id: NetworkWatch.newID(), chat: chat, run: run, started: now, ended: now, host: kind.name, address: kind.name, port: 0, seenBy: .proxy,
-                                   chain: [row.tool, program], cause: .command(program), outcome: .blocked, detail: kind.words, service: kind))
+                                   chain: [row.tool, program], cause: .command(program), outcome: .blocked, detail: kind.words(why), service: kind))
     }
 }

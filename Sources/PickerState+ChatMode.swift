@@ -41,9 +41,15 @@ extension PickerState {
         host.keptTo = { [weak self] chat in
             // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
             // chat that was started without it.
-            guard let self, LooseChats.is(chat.folder), self.keeping(chat).on() else { return nil }
-            return KeptFiles(readable: [chat.folder] + self.fence(of: chat).also, into: chat.folder)
+            guard let self, self.keeping(chat).on() else { return nil }
+            let readable = [chat.folder] + self.fence(of: chat).also
+            if LooseChats.is(chat.folder) { return KeptFiles(readable: readable, into: chat.folder) }
+            // A project's folder is no place for copies. They go into the app's own, where only this conversation's count as
+            // there: another's go with that one.
+            let into = self.copies.folder(chat.folder, harness: chat.tool, session: chat.conversationID, chat: chat.id).path
+            return KeptFiles(readable: readable + [into], into: into, tells: false, aside: true)
         }
+        host.says = { [weak self] words in self?.notice = words }
         host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
             if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }

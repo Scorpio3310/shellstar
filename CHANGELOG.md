@@ -20,6 +20,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **A project's page you write on.** The field for your next task is the first thing on it, with harness, model and engine in it.
 - **A bar that says which chat this is** and where it works, and **Prompts Leave This Mac** or **Internet Blocked** while it is so.
 - **Keep to This Folder.** A project's chats change files only there and can't read your keys or your other projects. Then you can let them work without asking.
+- **Block single sites.** On a chat's Network page, or for every new chat of a project, with a switch for each. Not for Hermes Agent, OpenClaw and Codex.
 - **Undo a turn.** One click puts back the files a turn changed, also the ones its commands changed.
 - **Check After Each Turn.** Your own command, such as `npm test`, says after each turn whether the project still works, and a failure can go back to the chat by itself.
 - **Benchmark your own work.** Keep a turn as a task, and the benchmark says which harness and model solve it on your Mac.

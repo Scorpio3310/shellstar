@@ -585,6 +585,7 @@ extension Tests {
         "ChatConversation.swift": "what an answer that is remembered lets through, for the three whose answers the app words itself",
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",
+        "ChatProcess.swift": "one thing each that a start needs: Pi's first message, Codex's trust in the folder, and OpenCode's package and limit",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
         "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]

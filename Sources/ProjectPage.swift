@@ -35,6 +35,7 @@ struct ProjectPage: View {
     @State private var setting = false
     /// The sheet of Keep to This Folder.
     @State private var keeping = false
+    @State private var networking = false
     @State private var folder: ChatProject?
     @State private var foot: CGFloat?
 
@@ -74,6 +75,7 @@ struct ProjectPage: View {
         .task(id: project.path + "\n" + state.tool) { state.setFence(project.path) }
         .onChange(of: state.fence(for: project.path).choice) { state.followFence() }
         .sheet(isPresented: $keeping) { FenceSheet(state: state) }
+        .sheet(isPresented: $networking) { NetworkSheet(state: state, path: project.path) }
     }
 
     /// What the page's chat is made of.
@@ -142,7 +144,7 @@ struct ProjectPage: View {
             Button(loose ? "Settings…" : "Project Settings…") { setting = true }
                 .buttonStyle(.plain).fixedSize()
                 .popover(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
-                .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder, Check After Each Turn and Launch Options")
+                .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder, Network, Check After Each Turn and Launch Options")
         }
     }
 
@@ -153,6 +155,7 @@ struct ProjectPage: View {
         case .instructions: state.showInstructions()
         case .options: state.show(.options)
         case .fence: keeping = true
+        case .network: networking = true
         case .check: state.showCheck()
         }
     }

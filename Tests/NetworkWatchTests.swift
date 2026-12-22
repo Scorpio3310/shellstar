@@ -42,6 +42,9 @@ extension Tests {
             Thread.detachNewThread { [self] in serve() }
         }
         var requests: Int { state.withLock { $0.requests } }
+        /// What came before the empty line of each request.
+        let said = Mutex<[String]>([])
+        var heads: [String] { said.withLock { $0 } }
         func stop() { state.withLock { $0.stopped = true } }
 
         private func serve() {
@@ -53,6 +56,7 @@ extension Tests {
                 Thread.detachNewThread { [self] in
                     var buffer: [UInt8] = []
                     if case .found = Wire.head(client, &buffer, limit: 64 << 10, patience: 10) {
+                        said.withLock { $0.append(String(decoding: buffer, as: UTF8.self)) }
                         state.withLock { $0.requests += 1 }
                         let body = [UInt8](repeating: UInt8(ascii: "x"), count: size)
                         if delay > 0 {
@@ -470,6 +474,19 @@ extension Tests {
             check(model.map { $0.seenBy == .socket && $0.cause == .model && (scanOnly || $0.received > 40_000) } == true,
                   "One to the engine is the local model's, with its bytes where NetworkStatistics counts them: \(String(describing: model))")
             check(!reports.latest.contains { $0.port == network.port }, "The chat's connections to its own proxy are the proxy's to tell of")
+            // A daemon of the chat's, whose parent is gone and which has a session of its own: macOS's own curl, whose environment
+            // nobody can read, on its way around the proxy. Its parents stay for half a second: one that is quicker than a busy Mac
+            // is for the net, and not known as this chat's (`ProcessKin`).
+            ProcessKin.shared.start()
+            defer { ProcessKin.shared.stop() }
+            let daemon = "/usr/bin/perl -MPOSIX -e 'sub gone { select(undef, undef, undef, 0.5); exit } gone() if fork; setsid(); gone() if fork; exec \"/usr/bin/curl\", \"-s\", \"--noproxy\", \"*\", \"-o\", \"/dev/null\", $ENV{TO}'; sleep 4"
+            _ = try await netChat(daemon, environment: network.harnessEnvironment().merging(["TO": "http://127.0.0.1:\(site.port)/daemon"]) { $1 }) { leader in
+                network.begin(chat: chat, leader: leader)
+                ProcessKin.shared.follow(leader, chat: chat, folder: "/")
+                sockets.watch(network)
+            }
+            let left = reports.latest.filter { $0.port == sitePort }
+            check(left.count == 2 && left.allSatisfy { $0.chat == chat && $0.seenBy == .socket }, "What a chat's daemon reaches around the proxy is counted as the chat's, by \(way): \(left.count)")
             print(String(format: "  Watching with %@ took %.0f ms of processor time in %.1f s, the checks' own work included.", way, spent * 1000, seconds))
             // A chat that runs and sends nothing: what watching it costs, a second.
             func processor() -> Double {

@@ -899,6 +899,9 @@ extension Tests {
         let id = "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d", chatEngine = FakeChatEngine()
         let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
         chat.note(session: id)
+        // As every start in the app tells the network: a chat it was never told of starts blocked, and waits for the sandbox
+        // to be tried out first, which takes seconds on a busy Mac.
+        state.network.set(chat.id, NetSwitches())
         terminals.add(chat)
         // As every start in the app says it: one that nobody spoke of would first try the sandbox.
         state.network.set(chat.id, NetSwitches())
@@ -911,8 +914,10 @@ extension Tests {
         state.show(chat)
         check(state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "A Claude Code chat in its terminal can move to the Chat view")
         state.perform(.chatView)
-        check(await soon { chat.surface == .chat && chat.running } && state.title(.chatView) == "Show in Terminal" && state.enabled(.chatView),
-              "Show in Chat View moves it there, and the item becomes Show in Terminal")
+        // The item is off until the move is through, as another one can't begin before that.
+        let moved = await soon { chat.surface == .chat && chat.running && chat.moving == nil }
+        check(moved && state.title(.chatView) == "Show in Terminal" && state.enabled(.chatView),
+              "Show in Chat View moves it there, and the item becomes Show in Terminal: \(chat.surface), \(chat.phase), moving \(chat.moving.map { "\($0)" } ?? "no"), \(state.title(.chatView)), refusal \(chat.refusal(to: .terminal) ?? "none")")
 
         await chatEngine.say(.usage(ChatUsage(input: 1200, cachedInput: 52_000, output: 310, context: 54 * 1024, window: 128 * 1024)))
         let context = { state.status(of: chat).first { $0.kind == .context } }

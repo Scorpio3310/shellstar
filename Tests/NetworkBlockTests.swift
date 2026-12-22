@@ -124,7 +124,7 @@ extension Tests {
               "The harness whose own it is has it: \(claw.read.sorted()), \(claw.ports), \(hermes.read.sorted())")
         check(claude.written == ["Library/new.txt"], "Nothing is left for launchd to start at the next sign-in: \(claude.written)")
         let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)[NetworkBlock.profileVariable] ?? ""
-        check(profile.contains(#"(deny network-outbound (remote tcp "*:22"))"#) && profile.contains(#"(deny network-outbound (remote tcp "*:2375"))"#), "Nor is SSH to this Mac, or Docker's port")
+        check(profile.contains(#"(deny network-outbound (remote tcp "localhost:22"))"#) && profile.contains(#"(deny network-outbound (remote tcp "localhost:2375"))"#), "Nor is SSH to this Mac, or Docker's port")
         // Another chat's harness that listens for commands: from the pool, or as last looked. The chat's own server, and a dev
         // server that a chat's command started, are reached.
         let mine = HarnessPort.take() ?? 0, theirs = HarnessPort.take() ?? 0
@@ -136,7 +136,7 @@ extension Tests {
         let now = try await seen("claude")
         check(now.ports.isEmpty, "The server of another chat's harness is not reached: \(now.ports)")
         let made = try ChatLaunchPorts.launch(root, tool: "opencode"), given = Int(made.values[HarnessPort.variable] ?? "") ?? 0
-        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote tcp \"*:\(theirs)\")") && made.profile.contains(".harness\") (remote tcp") && !made.profile.contains("(remote tcp \"*:\(given)\")"),
+        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote tcp \"localhost:\(theirs)\")") && made.profile.contains(".harness\") (remote tcp") && !made.profile.contains("(remote tcp \"localhost:\(given)\")"),
               "OpenCode is told its port, and only that one of them is open to it: \(given)")
 
         // Who is refused learns why: the rule puts its word into macOS's log, and the page lists the service with the reason.
@@ -150,13 +150,20 @@ extension Tests {
         log.take(line("Sandbox: cat(4714) deny(1) file-read-data /x\nshellstar-chat-\(run.uuidString).unheard"))
         log.leave(services: run.uuidString)
         log.take(line("Sandbox: ssh(4715) deny(1) network-outbound remote:*:22\nshellstar-chat-\(run.uuidString).ssh"))
-        check(told == ["docker docker", "ssh ssh"] && LocalServices.Kind.allCases.allSatisfy { $0.words.contains("while the internet is blocked") }, "A refused service is told by the run, with the program that asked: \(told)")
+        check(told == ["docker docker", "ssh ssh"] && LocalServices.Kind.docker.words(.internet) == "Docker is shut while the internet is blocked: a container would reach it."
+              && LocalServices.Kind.ssh.words(.sites) == "SSH to this Mac is shut while sites are blocked: what runs there would reach them."
+              && LocalServices.Kind.docker.words(.folder) == "Docker is shut while the chat is kept to its folder: a container would not be.", "A refused service is told by the run, with the program that asked: \(told)")
         let tagged = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path, tag: run.uuidString)[NetworkBlock.profileVariable] ?? ""
         let asked = await BenchProcess.run([NetworkBlock.sandbox, "-p", tagged, "/bin/cat", home.path + "/.openclaw/openclaw.json"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
         check(["docker", "ssh", "jupyter", "editor", "openclaw", "hermes", "harness", "login"].allSatisfy { tagged.contains(run.uuidString + "." + $0 + "\")") } && asked?.ending.status == 1, "macOS takes each rule with its word, and it still holds")
 
+        // A chat kept to its folder has them shut too, by the same word, and only on this Mac: another computer's port 22 is git's.
+        let fence = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: [22: .ssh], run: run.uuidString))
+        check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote tcp \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && !fence.contains("\"*:22\""),
+              "Keep to This Folder shuts them by the same words")
+
         let held = try NetworkBlock.program(in: root.path, home: home.path, temporary: home.path)
-        check(held.command.prefix(2) == [NetworkBlock.sandbox, "-p"] && held.command.last?.contains("*:22") == true && held.environment["TMPDIR"]?.hasSuffix("/shellstar-block/") == true
+        check(held.command.prefix(2) == [NetworkBlock.sandbox, "-p"] && held.command.last?.contains("localhost:22") == true && held.environment["TMPDIR"]?.hasSuffix("/shellstar-block/") == true
               && held.environment["JUPYTER_RUNTIME_DIR"]?.hasSuffix("/shellstar-block/jupyter") == true, "A project's check runs under the same, with a temporary folder of its own")
     }
 

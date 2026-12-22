@@ -142,6 +142,9 @@ extension Tests {
         let model = CommitModel(talk.chat(path, changed), work: work)
         await model.load()
         check(model.title == "Commit to main", "The sheet names the branch: \(model.title)")
+        let away = CommitModel(talk.chat(lab.root.path + "/away", []), work: work)
+        await away.load()
+        check(away.title == "Commit" && away.problem == .words(GitDesk.nowhere) && !away.ready, "A folder that is gone has no branch to name: \(away.title)")
         let own = Dictionary(uniqueKeysWithValues: model.own.map { ($0.shown, $0) })
         let outside = lab.root.path + "/elsewhere.txt"
         check(Set(own.keys) == ["a.txt", "src/New.txt", ".env", "b.txt", "after.txt", "before.txt", outside], "What the chat changed comes first, by whatever name it had for it: \(own.keys.sorted())")
@@ -306,7 +309,7 @@ extension Tests {
         check(chat.project == "coffee-store" && model.title == "Merge Back", "A worktree has the name of its project")
         lab.write("one\n", tree + "/a.txt"); lab.write("t\n", tree + "/t.txt")
         await model.load()
-        check(model.tried?.finding == .uncommitted(2) && model.title == "Merge fix-login into main" && model.says == nil && !model.ready, "What is not committed comes first")
+        check(model.tried?.finding == .uncommitted([GitPath("a.txt"), GitPath("t.txt")]) && model.title == "Merge fix-login into main" && model.says == nil && !model.ready, "What is not committed comes first")
         lab.git("add", ".", in: tree); lab.git("commit", "-qm", "Fix", in: tree)
         lab.write("two\n", shop + "/a.txt"); lab.git("commit", "-qam", "Other", in: shop)
         await model.load()
@@ -415,6 +418,17 @@ extension Tests {
         check(desk.offer(linked) == GitOffer(linked: true, remove: "1 file is not committed."), "The menus say why not: \(String(describing: desk.offer(linked)))")
         talk.working = [tree]
         check(desk.offer(linked) == GitOffer(linked: true, commit: GitDesk.wait, merge: GitDesk.wait, remove: "A chat is working in it."), "And at once while a chat works")
+        talk.working = []
+        var during = linked
+        during.working = { _ in
+            guard talk.sent.isEmpty else { return false }
+            talk.sent = ["once"]
+            lab.write("y\n", tree + "/y.txt")
+            Task { await desk.look(linked) }
+            return false
+        }
+        await desk.look(during)
+        check(desk.glances[tree]?.changes == 2, "Asked for while it is being looked at, a folder is looked at once more: \(desk.glances[tree]?.changes ?? -1)")
     }
 
     /// The window: its menus, its commands, and what it hands on.
@@ -436,6 +450,25 @@ extension Tests {
         state.terminals.turned(chat)
         await lab.until { state.git.glances[tree]?.changes == 1 }
         check(state.enabled(.commit) && state.reason(.removeWorktree) == "1 file is not committed" && !state.enabled(.removeWorktree), "A turn's end has the folder looked at again")
+        // What the person did outside the app, with no turn since: a file, and the folder moved away and back.
+        lab.write("y\n", tree + "/y.txt")
+        state.show(chat)
+        await lab.until { state.git.glances[tree]?.changes == 2 }
+        check(state.reason(.removeWorktree) == "2 files are not committed", "So has showing the chat: \(state.reason(.removeWorktree) ?? "")")
+        try fm.removeItem(atPath: tree + "/y.txt")
+        state.reload()
+        await lab.until { state.git.glances[tree]?.changes == 1 }
+        check(state.enabled(.commit), "And coming back to the app")
+        // The list was read again from the settings, where these two are not.
+        state.projects = [Project(path: shop), Project(path: tree)]
+        try fm.moveItem(atPath: tree, toPath: tree + "-away")
+        state.show(chat)
+        await lab.until { !state.enabled(.commit) }
+        check(!three.contains(where: state.enabled), "In a folder that is gone there is nothing to commit, to merge or to remove")
+        try fm.moveItem(atPath: tree + "-away", toPath: tree)
+        state.show(chat)
+        await lab.until { state.enabled(.commit) }
+        check(state.enabled(.commit), "And with the folder back there is")
 
         // The project is kept to its folder: git's hooks run in the fence, and reach nothing that runs outside it later.
         state.setFence(tree, Fence.Setting(on: true))
@@ -538,7 +571,9 @@ extension Tests {
     /// "You changed this after the chat": the copies that Undo keeps of a turn say it.
     @MainActor private static func gitAfterUndo(_ temp: URL) async throws {
         let lab = try GitLab(temp, "after undo"), shop = lab.repository("shop"), keeper = UndoKeeper(lab.root.appendingPathComponent("Undo"), limits: UndoLimits(), tools: UndoFuzz.tools(lab.root))
-        let state = PickerState(store: Store(lab.root.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
+        let store = Store(lab.root.appendingPathComponent("settings"))
+        try store.record(shop, time: 1_700_000_000, limit: 10)
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
                                 engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }) })
         state.git = GitDesk(work: lab.work)
         let fake = FakeChatEngine(), conversation = ChatSessionController(harness: "claude", folder: shop, model: large, session: nil, copies: keeper) { _ in fake }
@@ -564,6 +599,44 @@ extension Tests {
         let model = CommitModel(state.gitChat(chat), work: lab.work)
         await model.load()
         check(model.own.map(\.shown) == ["a.txt", "b.txt"] && model.own.map(\.note) == ["You changed this after the chat", nil], "The sheet says it of that one: \(model.own.map { ($0.shown, $0.note ?? "") })")
+
+        // A turn whose command changes files, of which the harness says nothing.
+        lab.write("before\n", shop + "/mine.txt")
+        try await conversation.send("Run it")
+        await lab.until { conversation.busy && conversation.turns.count == 2 }
+        lab.write("c2\n", shop + "/c.txt"); lab.write("n\n", shop + "/new.txt"); lab.write("KEY=1\n", shop + "/.env.local")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        await lab.until { !conversation.busy }
+        _ = await conversation.undo.result(of: conversation.turns[1].id)
+        let second = CommitModel(state.gitChat(chat), work: lab.work)
+        await second.load()
+        let notes = Dictionary(uniqueKeysWithValues: second.own.map { ($0.shown, $0.note ?? "") })
+        // a.txt is as the last turn left it: the person's change was there when that turn began.
+        check(notes == ["a.txt": "", "b.txt": "", "c.txt": "By a command, or by you", "new.txt": "By a command, or by you"], "What a command changed is the chat's too: \(notes)")
+        check(Set(second.ticked.map(\.path.text)) == ["a.txt", "b.txt", "c.txt", "new.txt"], "And ticked")
+        check(Set(second.others.map(\.shown)) == [".env.local", "mine.txt"], "Not a secret, nor what was there before the turn: \(second.others.map(\.shown))")
+        await conversation.undo.undo(conversation.turns[1].id, edits: [])
+        if let asking = conversation.undo.asking { await conversation.undo.confirm(asking.plan.ticked) }
+        lab.write("again\n", shop + "/new.txt")
+        let third = CommitModel(state.gitChat(chat), work: lab.work)
+        await third.load()
+        conversation.note(.committed("3f2a91c", subject: "Fix it", linked: true)); conversation.note(.merged("main"))
+        let lines = conversation.turns.flatMap(\.items).filter { if case .notice(let note) = $0.content { note.git != nil } else { false } }
+        check(lines.count == 2 && lines.last?.id == conversation.gitLine, "Only the last line has a next step: \(lines.map(\.id)) \(conversation.gitLine ?? "")")
+        check(Set(third.own.map(\.shown)) == ["a.txt", "b.txt"] && third.others.map(\.shown).contains("new.txt"), "What was undone is not: \(third.own.map(\.shown))")
+
+        // The project's folder is moved away, and the person comes back to the app.
+        let card = ChatChangesCard(state: state, conversation: conversation, turn: conversation.turns[0].id, files: conversation.standing, busy: false)
+        state.reload()
+        await lab.until { !state.projects.isEmpty }
+        check(card.reviews, "A turn's card has Review")
+        try fm.moveItem(atPath: shop, toPath: shop + "-away")
+        // A look that is under way still sees the folder as it was, so it is asked for again.
+        await lab.until { state.reload(); return !state.available(shop) }
+        check(!card.reviews && !card.files.isEmpty, "Not in a folder that is gone, where nothing can be taken back")
+        try fm.moveItem(atPath: shop + "-away", toPath: shop)
+        await lab.until { state.reload(); return state.available(shop) }
+        check(card.reviews, "And again with the folder back")
         await conversation.end()
         state.terminals.endAll()
     }
@@ -637,7 +710,10 @@ extension Tests {
         try merge("Merge", .tried(tried(.clean(tree: ""))))
         try merge("MergeConflicts", .tried(tried(.conflicts(["src/lib/cart.ts", "src/lib/api.ts"].map { GitPath($0) }))))
         try merge("MergeCopied", .tried(tried(.conflicts(["src/lib/cart.ts", "src/lib/api.ts"].map { GitPath($0) }))), copied: true)
-        try merge("MergeUncommitted", .tried(tried(.uncommitted(2))))
+        try merge("MergeUncommitted", .tried(tried(.uncommitted(["src/lib/cart.ts", "docs/Codes.md"].map { GitPath($0) }))))
+        var beside = tried(.clean(tree: ""))
+        beside.left = [GitPath(".env.local")]
+        try merge("MergeSecret", .tried(beside))
         try merge("MergeInTheWay", .tried(tried(.inTheWay([GitPath("src/lib/cart.ts")]))))
         try merge("MergeWorking", .tried(tried(.working)))
         try merge("MergeNothing", .tried(tried(.merged(squashed: false))))

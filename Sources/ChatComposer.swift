@@ -722,10 +722,11 @@ struct ChatModelMenu: View {
         }
     }
 
-    /// "128K · loaded", and the harness's own name for the model where it has one.
+    /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where
+    /// it has one.
     static func note(_ model: Model, _ conversation: ChatSessionController? = nil) -> String {
         let theirs = conversation?.models.first { $0.engineModel == model.id && $0.name != model.id }?.name
-        return [theirs, model.limit.map(Catalog.size), model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
+        return [theirs, model.limit.map(Catalog.size), model.cloud ? Model.elsewhere : model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
             .joined(separator: " · ")
     }
 

@@ -59,7 +59,9 @@ final class ChatWatch {
     /// Rounds in a row in which each engine did not answer, by its identity.
     private(set) var misses: [String: Int] = [:]
     /// What the last round found each engine to be, by its identity. Nothing before the first.
-    private(set) var found: [String: Catalog.State] = [:]
+    private(set) var found: [String: Catalog.State] = [:] { didSet { if found != oldValue { changed(found) } } }
+    /// Told of `found` whenever it changes, for the status bar under a chat on another engine than the window's.
+    var changed: @MainActor ([String: Catalog.State]) -> Void = { _ in }
     /// How hard macOS was pressed for memory at its last word.
     private(set) var pressure = MemoryPressure.normal
     /// What the person has been told about, and still holds. Each is told once, until it is over.
@@ -76,6 +78,10 @@ final class ChatWatch {
 
     /// The window's answer from an engine, which a round takes while it is fresh.
     func hear(_ state: Catalog.State, from engine: String, at date: Date = Date()) { heard[engine] = (date, state) }
+
+    /// What an engine said when it was asked between two rounds, after a chat's request went unanswered or after it was
+    /// started. Nil before its answer is in: what the last round found does not hold any more.
+    func find(_ state: Catalog.State?, of engine: String) { found[engine] = state }
 
     /// Starts or stops the watch: it runs while a chat does.
     func run(_ wanted: Bool) {

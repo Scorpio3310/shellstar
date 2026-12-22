@@ -138,6 +138,14 @@ extension Tests {
         let (_, stranger) = try await netRun("/usr/bin/curl", ["-s", "-o", "/dev/null", "-w", "%{http_code}", "--data-binary", "socks5://127.0.0.1:9",
                                                                kept.address + ChatNetwork.upstreamPath])
         check(stranger == "403", "Only the chat's own programs are answered (\(stranger))")
+        // On a busy Mac a program may ask a while after it has connected. It is told no all the same.
+        guard let slow = Wire.connect("127.0.0.1", kept.port, patience: 5) else { return check(false, "The proxy takes a connection") }
+        try await Task.sleep(for: .milliseconds(900))
+        let asked = Wire.send(slow, Array("POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n".utf8), within: 2)
+        try await Task.sleep(for: .milliseconds(50))
+        let whole = Wire.send(slow, Array("body".utf8), within: 2), answer = Wire.receive(slow, patience: 5).map { String(decoding: $0.prefix(12), as: UTF8.self) }
+        Darwin.close(slow)
+        check(asked && whole && answer == "HTTP/1.1 403", "One that asks late is told so too: \(asked), \(whole), \(answer ?? "nothing")")
 
         let hub = NetworkHub()
         hub.apart(chat, "a SOCKS proxy")

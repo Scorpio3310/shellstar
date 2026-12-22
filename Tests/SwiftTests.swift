@@ -1073,7 +1073,9 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
-        // Its page and its sites alone, and the browser's wall.
+        // Parts of it alone, and the browser's wall.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkwatch" { try await networkWatch(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkplaces" { try await networkPlaces(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkpage" { try await networkViews(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networksites" { try await networkSites(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserwall" { try await browserWall(temp); return }

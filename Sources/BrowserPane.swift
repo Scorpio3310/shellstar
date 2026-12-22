@@ -36,24 +36,8 @@ extension PickerState {
     /// The menu's answer, by the rules of `enabled(_:)`: nothing while a sheet or a question about closing is up.
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
     func toggleBrowser() {
-        guard let chat = terminals.shown, canToggleBrowser else { return }
-        network.last.remove(chat.id)
-        // Behind the chat's connections, the browser comes to the front in their place.
-        if network.tabs.contains(chat.id) {
-            network.tabs.remove(chat.id)
-            browsers.shown.insert(chat.id)
-            return
-        }
-        if browsers.shown.contains(chat.id) {
-            // The keyboard was in the page or its address. It goes back to the terminal, not to nowhere.
-            let focused = BrowserPane.keepsKeys(NSApp?.keyWindow?.firstResponder)
-            browsers.shown.remove(chat.id)
-            // Shown again, the browser is beside the terminal, as it first was.
-            browsers.expanded.remove(chat.id)
-            if focused { terminals.focus() }
-        } else {
-            browsers.shown.insert(chat.id)
-        }
+        guard canToggleBrowser else { return }
+        sidePane?.press(.browser, self)
     }
 }
 

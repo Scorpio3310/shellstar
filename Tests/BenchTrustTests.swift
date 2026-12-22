@@ -276,7 +276,7 @@ extension Tests {
         let paused = coordinator.result!
         check(paused.state == .paused && paused.runs.map(\.outcome) == [.passed, .infra] && coordinator.phase == .paused && !coordinator.holdingAwake
               && paused.problem == "Stub stopped answering. Start it, then choose Resume to go on.",
-              "When the engine goes away the benchmark pauses and says so, and does not use up the runs that are left: \(told(paused))")
+              "When the engine goes away the benchmark pauses and says so, and does not use up the runs that are left: \(told(paused)) after \(stage.state.withLock(\.log))")
         stage.state.withLock { $0.gone = false; $0.leaves = nil }
         coordinator.resume(paused, plan: BenchPlan.resuming(paused, suites: [plan.suite])!)
         await coordinator.settle()

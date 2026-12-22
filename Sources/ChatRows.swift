@@ -179,13 +179,15 @@ final class ChatRowHeights: Sendable {
     /// Rows that are built wherever the column stands: a card that waits for an answer has a half-written one in it.
     @ObservationIgnored private var waiting: [Int] = []
 
-    /// What shows of the rows, from the first one's top, once it is known. Until then it is their end.
+    /// What shows of the rows, from the first one's top, once it is known. Until then it is their end, or their start.
     @ObservationIgnored private var shows: (top: CGFloat, room: CGFloat)?
-    @ObservationIgnored private var ended = true
+    @ObservationIgnored private var ended: Bool
     /// The row that keeps its place in the view, and where it began when the column was last put right by it.
     @ObservationIgnored private(set) var anchor: (id: String, top: CGFloat, height: CGFloat)?
     /// The anchor stands with its middle in its place, not its top: find's match.
     @ObservationIgnored private var middle = false
+
+    init(ended: Bool = true) { self.ended = ended }
 
     private func changed() { told() }
     /// The rows are in another scroll view now, and stand at their end until it says otherwise.
@@ -198,9 +200,18 @@ final class ChatRowHeights: Sendable {
 
     /// Of `placed`, the rows to build now, each with its place.
     func rows(of placed: [ChatBlock.Placed], type: ChatType) -> [Row] {
-        _ = choice
-        let ids = placed.map(\.id), width = heights.width
+        let width = heights.width
         waiting = placed.indices.filter { placed[$0].block.waits }
+        return places(of: placed.map(\.id)) { ChatRowGuess.height(placed[$0], width: width, type: type) }.map { Row(place: $0, entry: placed[$0]) }
+    }
+    struct Row: Identifiable {
+        let place: Int
+        let entry: ChatBlock.Placed
+        var id: String { entry.id }
+    }
+    /// The places of the rows to build now. `guess` is asked once for each row that has not been there before.
+    func places(of ids: [String], guess: (Int) -> CGFloat) -> [Int] {
+        _ = choice
         // The row that keeps its place has gone, folded away: the next one that is still there does, from where it was.
         if let anchor, !ids.isEmpty {
             let kept = Set(ids)
@@ -212,23 +223,18 @@ final class ChatRowHeights: Sendable {
                 }
             }
         }
-        if let renamed = heights.take(ids, guess: { ChatRowGuess.height(placed[$0], width: width, type: type) }) {
+        if let renamed = heights.take(ids, guess: guess) {
             if let anchor, let id = renamed[anchor.id] { self.anchor = (id, anchor.top, anchor.height) }
             choose()
             DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.changed() } }
         }
-        return placed.indices.filter { built.contains($0) || waiting.contains($0) }.map { Row(place: $0, entry: placed[$0]) }
-    }
-    struct Row: Identifiable {
-        let place: Int
-        let entry: ChatBlock.Placed
-        var id: String { entry.id }
+        return ids.indices.filter { built.contains($0) || waiting.contains($0) }
     }
 
     /// The rows from a screen over what shows to a screen under it.
     private func choose() {
         let room = shows?.room ?? 1_000, length = heights.length
-        let top = ended || shows == nil ? length - room : shows!.top + shift
+        let top = ended ? length - room : shows.map { $0.top + shift } ?? 0
         built = heights.places(from: top - room, to: top + room * 2)
     }
 
@@ -357,6 +363,33 @@ struct ChatRows: Layout {
     // The rows have nothing to line up with outside the column.
     func explicitAlignment(of guide: HorizontalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
     func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
+}
+
+/// Many rows of different heights in a scroll view, as the files of a review: `LazyVStack` for them, which can hang the app.
+/// Only the rows near what shows are built, and each is measured once. A list outside of a scroll view is built whole.
+struct LongRows<Item, Row: View>: View {
+    let items: [Item]
+    let id: (Item) -> String
+    /// About how tall a row is, before it is known.
+    let guess: (Item) -> CGFloat
+    @ViewBuilder let row: (Item) -> Row
+    @State private var table = ChatRowTable(ended: false)
+    @State private var scrolls = true
+
+    private struct Built: Identifiable { let place: Int; let id: String }
+
+    var body: some View {
+        let ids = items.map(id), places = table.places(of: ids) { guess(items[$0]) }
+        ChatRows(heights: table.heights) {
+            ForEach((scrolls ? places : Array(ids.indices)).map { Built(place: $0, id: ids[$0]) }) { built in
+                row(items[built.place]).layoutValue(key: ChatRowPlace.self, value: ChatRowPlace(id: built.id, place: built.place))
+            }
+        }
+        .onGeometryChange(for: CGRect?.self) { $0.bounds(of: .scrollView(axis: .vertical)) } action: { shown in
+            scrolls = shown != nil
+            if let shown { table.stand(top: shown.minY, room: shown.height, over: 0, ended: false, moved: true) }
+        }
+    }
 }
 
 /// The column in the middle of its scroll view, with the room around it.

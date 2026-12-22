@@ -745,6 +745,11 @@ enum ChatApprovalWords {
               call.diffs.reduce(0, { $0 + $1.hunks.reduce(0) { $0 + $1.lines.count } }) <= most else { return nil }
         return call.diffs
     }
+    /// What a card says that asks for a change it can't show whole. `beside`: the call has its line over the card.
+    static func elsewhere(_ approval: ChatApproval, call: ChatToolCall?, beside: Bool) -> String? {
+        guard approval.kind == .edit, let call, change(call, of: approval) == nil else { return nil }
+        return "This card can’t show the whole change." + (beside && ChatToolWords.opens(call) ? " Open its line above to read it." : "")
+    }
     /// The most lines of a change that a card shows.
     static let most = 5_000
     /// What the input of a command's call may have for the card to show all of it: the command itself, what

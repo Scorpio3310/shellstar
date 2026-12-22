@@ -358,6 +358,13 @@ extension Tests {
               && column("Edit", .edit, "{}") == beside && column("Edit", .edit, "{}", diffs: [readingChange(3), binary]) == beside
               && column("Edit", .edit, "{}", diffs: [readingChange(ChatApprovalWords.most + 1)]) == beside,
               "What the card can't show whole keeps its line, which opens to all of it")
+        var picture = ChatToolCall(name: "Edit", kind: .edit, title: "a.png", input: "{}", inputState: .whole)
+        picture.diffs = [binary]
+        let wants = ChatApproval(tool: "x", kind: .edit, summary: "Edit a.png")
+        check(ChatApprovalWords.elsewhere(wants, call: picture, beside: true) == "This card can’t show the whole change. Open its line above to read it."
+              && ChatApprovalWords.elsewhere(wants, call: picture, beside: false) == "This card can’t show the whole change.", "And the card says so")
+        picture.diffs = [readingChange(3)]
+        check(ChatApprovalWords.elsewhere(wants, call: picture, beside: true) == nil, "Nothing of the kind where it shows all")
         func said(_ name: String, _ input: String, _ diff: DiffModel) -> String? {
             var call = ChatToolCall(name: name, kind: .edit, title: "", input: input, inputState: .whole)
             call.diffs = [diff]

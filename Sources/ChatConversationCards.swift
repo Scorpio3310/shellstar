@@ -654,7 +654,8 @@ struct ChatApprovalCard: View {
     /// What the card says in a line of its own, where there is something: how the command runs, that it has characters
     /// that do not show, what the answers that are remembered let through, or why there are none.
     private func notes(_ call: ChatToolCall?, command: String?, answers: ChatApprovalWords.Answers, marks: String?) -> [String] {
-        [ChatToolWords.circumstances(call, harness: conversation.harness, folder: conversation.folder),
+        [ChatApprovalWords.elsewhere(approval, call: call, beside: conversation.asker(of: id) == nil),
+         ChatToolWords.circumstances(call, harness: conversation.harness, folder: conversation.folder),
          marks,
          ChatApprovalWords.ruled(approval, answers: answers, harness: conversation.harness),
          ChatApprovalWords.withheld(approval, harness: conversation.harness, command: command) ? ChatApprovalWords.withheldWords : nil]

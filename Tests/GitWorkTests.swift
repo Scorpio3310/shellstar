@@ -752,6 +752,21 @@ extension Tests {
         work = lab.work
         lab.git("config", "--remove-section", "filter.slow", in: shop); try fm.removeItem(atPath: shop + "/.git/info/attributes")
 
+        // So is what they write in a file of the merge's while git is still at it, before there is a merge that could be ended.
+        lab.git("config", "filter.slow.smudge", "slow", in: shop); lab.write("*.slow filter=slow\n", shop + "/.git/info/attributes")
+        for (label, line) in [("under what the merge has of it", "echo mine >> a.txt"), ("over all of it", "echo mine > a.txt")] {
+            lab.program("cd '\(shop)'; \(line); while :; do sleep 0.05; done", lab.bin + "/slow")
+            let whole = lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop)
+            work.mergePatience = .seconds(3)
+            let end = await work.merge(try await work.tryMerge(place)), at = lab.git("rev-parse", "--short", "main", in: shop)
+            check(lab.read(shop + "/a.txt").hasSuffix("mine\n"), "What is written \(label) while git writes the files is not written over: \(end)")
+            let restore = "git -C '\(shop)' restore --source=\(at) -- a.txt"
+            check(end == .half("git stopped half way, and shop could not be put back as it was: look at a.txt. main has not moved: it is at \(at). This brings a.txt back, without what was changed in it since:", command: restore), "And it is told, with what brings the file back: \(end)")
+            lab.run(["/bin/sh", "-c", restore], in: lab.root.path)
+            check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop), "Which it does")
+            work.mergePatience = nil
+        }
+        lab.git("config", "--remove-section", "filter.slow", in: shop); try fm.removeItem(atPath: shop + "/.git/info/attributes")
         // What the person writes while a hook runs is theirs, whatever the hook says then.
         lab.hook("pre-merge-commit", "echo 'gone on' > c.txt; mkdir -p later; echo new > later/new.txt; exit 1", in: shop)
         let meanwhile = await work.merge(try await work.tryMerge(place))
@@ -778,6 +793,15 @@ extension Tests {
         if case .half(let words, command: abort) = held { check(words.contains("git left its lock behind: delete ") && words.hasSuffix("The merge is still open there. This ends it:"), "A lock that stays is named: \(words)") } else { check(false, "\(held)") }
         try fm.removeItem(atPath: shop + "/.git/index.lock"); lab.run(["/bin/sh", "-c", abort], in: lab.root.path)
         check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop) && !fm.fileExists(atPath: shop + "/.git/MERGE_HEAD"), "Without it the command that is told brings the folder back")
+        lab.git("update-ref", "ORIG_HEAD", "HEAD~", in: shop)
+        // The same where git was killed before it noted that a merge is open: only what is staged is left of it.
+        lab.hook("pre-merge-commit", "touch .git/index.lock; kill -9 $PPID", in: shop)
+        let staged = await work.merge(try await work.tryMerge(place)), reset = "git -C '\(shop)' reset"
+        if case .half(let words, command: reset) = staged {
+            check(words.contains("git left its lock behind: delete ") && words.hasSuffix(" What is staged is not as it was. This takes all of it back out, and changes no file:") && !words.contains("look at"), "What is staged, and no file, is told: \(words)")
+        } else { check(false, "\(staged)") }
+        try fm.removeItem(atPath: shop + "/.git/index.lock"); lab.run(["/bin/sh", "-c", reset], in: lab.root.path)
+        check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop), "That command brings the folder back too")
         lab.git("update-ref", "ORIG_HEAD", "HEAD~", in: shop)
         // A Mac on which no git starts any more, as one that has run out of open files: for a moment, and for longer.
         let gone = lab.root.path + "/gone"

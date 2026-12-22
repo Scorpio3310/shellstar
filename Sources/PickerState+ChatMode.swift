@@ -47,6 +47,7 @@ extension PickerState {
             guard let self else { return nil }
             return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
         }
+        host.beforeNext = { [weak self] chat in _ = await self?.switchWaiting(chat) }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
@@ -63,14 +64,18 @@ extension PickerState {
             } else {
                 self.launch("new", tool: chat.tool, words: words, replacing: chat)
             }
-            if aside, self.path != place {
-                if let shown = self.terminals.shown, shown.folder == place { _ = self.adopt(shown) }
-                else if self.projects.contains(where: { $0.path == place }) { self.path = place }
-            }
+            if aside { self.goBack(to: place) }
             // The chat says that it moves until its terminal is there, or the window has said why it is not.
             _ = await self.finished(within: .seconds(5))
         }
         return host
+    }
+
+    /// A chat that started again while the person was elsewhere had its project chosen for it: theirs is chosen again.
+    func goBack(to place: String) {
+        guard path != place else { return }
+        if let shown = terminals.shown, shown.folder == place { _ = adopt(shown) }
+        else if projects.contains(where: { $0.path == place }) { path = place }
     }
 
     /// Whether nothing was ever said in a chat's conversation: the app's record, which takes in every conversation with a
@@ -204,6 +209,8 @@ extension PickerState {
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
         let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
+        // This is the start that a switch of an ended chat waited for. Left there, it would count for a later one.
+        networkRestarts[chat.id] = nil
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
         let files = setup.hooks()?.files ?? store.file("hooks").path
         guard ChatSurface.offered(chat.tool) else { throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view") }

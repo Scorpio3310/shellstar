@@ -215,6 +215,9 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// Switches that wait for a chat's reply to end (`NetworkHub.waiting`): who watches for its end, and the start under way.
+    @ObservationIgnored var switchWatches: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var switchStarts: [UUID: Task<Void, Never>] = [:]
     /// Keep to This Folder of the projects the window has shown, as last read (see PickerState+Fence.swift).
     var fences: [String: Fence.Setting] = [:]
     /// What the kept chats in the Chat view were refused.
@@ -3332,6 +3335,7 @@ final class PickerState {
         browsers.close(chat.id)
         network.forget(chat.id)
         networkRestarts[chat.id] = nil
+        switchWatches.removeValue(forKey: chat.id)?.cancel()
         // Its project's details show what it left: the changed files and the conversation to resume.
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil

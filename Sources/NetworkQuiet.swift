@@ -43,7 +43,7 @@ enum NetworkQuiet {
     /// The variables that only a chat with Quiet gets, and never from the app's own environment: a chat without Quiet
     /// would otherwise be quiet without saying so. `DO_NOT_TRACK` is the person's own, for every program, and stays.
     static var foreign: Set<String> {
-        Set(values.values.flatMap(\.keys)).subtracting(["DO_NOT_TRACK"]).union([wordsVariable, NetworkBlock.profileVariable])
+        Set(values.values.flatMap(\.keys)).subtracting(["DO_NOT_TRACK"]).union([wordsVariable, NetworkBlock.profileVariable, NetworkBlock.setsVariable])
     }
 }
 

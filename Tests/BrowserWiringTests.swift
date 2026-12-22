@@ -197,9 +197,23 @@ extension Tests {
         check(["{}", "[", #""x""#].allSatisfy { vibe($0) == both } && parsed(vibe(" ")[BrowserWiring.vibeVariable]) as? NSArray == [entry],
               "A value that is no JSON list is left alone and nothing is added, and an empty one counts as none")
 
+        // MARK: Qwen Code, Goose, Oh My Pi
+
+        let qwen = BrowserWiring.environment(tool: "qwen", setup: setup, base: [:])
+        check(qwen.count == 3 && words(qwen) == nil && (parsed(qwen[BrowserWiring.qwenVariable]) as? NSDictionary)
+                  == ["shellstar-browser": ["command": setup.helper, "args": arguments, "alwaysLoadTools": true, "timeout": 210_000, "trust": false] as [String: Any]],
+              "Qwen Code's server is for its recipe, which writes the run's settings, with its tools in every request")
+        check(ChatEnvironment.foreign.contains(BrowserWiring.qwenVariable), "A chat started from a chat has none from there")
+        let goose = BrowserWiring.environment(tool: "goose", setup: simple, base: [:]), ompWords = words(BrowserWiring.environment(tool: "omp", setup: simple, base: [:]))
+        check(words(goose) == ["--with-extension", "shellstar-browser:'/A/shellstar-browser' '--mcp' '--socket' '/S/browser.sock'"]
+              && words(BrowserWiring.environment(tool: "goose", setup: setup, base: [:]))?.count == 2,
+              "Goose's terminal is given an extension for its session, named, with every word of its command quoted")
+        check(ompWords == words(BrowserWiring.environment(tool: "pi", setup: simple, base: [:])), "Oh My Pi's terminal is given the skill, as Pi is")
+        try browserWiringSessions(root, setup: setup)
+
         // MARK: Each word on a line of its own
 
-        for tool in ["claude", "codex", "copilot", "pi"] {
+        for tool in ["claude", "codex", "copilot", "pi", "goose", "omp"] {
             let lines = words(BrowserWiring.environment(tool: tool, setup: setup, base: [:])) ?? []
             check(!lines.isEmpty && lines.allSatisfy { !$0.isEmpty && printable($0) },
                   "\(tool)'s words are one a line, none of them empty, with no character that could break one")
@@ -284,6 +298,50 @@ extension Tests {
     }
 
     /// The browser's tools without asking, in each harness's own words.
+    /// The browser for a session in the Chat view: Goose, Oh My Pi and Hermes Agent get the server with it (`BrowserWiring.Session`).
+    private static func browserWiringSessions(_ root: URL, setup: BrowserWiring.Setup) throws {
+        let script = root.appendingPathComponent("session.command"), project = root.appendingPathComponent("session")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: script)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        func launch(_ tool: String, _ browser: BrowserWiring.Setup?) throws -> ChatLaunch {
+            var chat = ChatSetup()
+            chat.script = { script.path }
+            chat.shell = ChatShell(path: "/bin/sh", flags: [])
+            chat.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin"]
+            chat.browser = { browser }
+            return try ChatLaunch.make(mode: .new, path: project.path, model: "M", tool: tool, setup: chat)
+        }
+        func entry(_ env: [Any]) -> NSDictionary {
+            ["name": "shellstar-browser", "command": setup.helper, "args": ["--mcp", "--socket", setup.socket], "env": env]
+        }
+        func said(_ session: BrowserWiring.Session) -> [NSDictionary] {
+            session.servers.compactMap { try? JSONSerialization.jsonObject(with: Data($0.text.utf8)) as? NSDictionary }
+        }
+        var trusting = setup
+        trusting.unasked = true
+        for tool in ["goose", "omp"] {
+            let made = try launch(tool, setup), session = BrowserWiring.session(tool, launch: made, setup: setup)
+            check(said(session) == [entry([])] && !session.unasked && BrowserWiring.session(tool, launch: made, setup: trusting).unasked,
+                  "\(tool)'s session gets the server, and the app answers for it only with Use Browser Tools Without Asking on")
+            check(made.values[BrowserWire.wordsVariable] != nil && made.without(BrowserWire.wordsVariable).values[BrowserWire.wordsVariable] == nil
+                  && made.without(BrowserWire.wordsVariable).values.count == made.values.count - 1, "\(tool)'s words for its terminal are left out then, and nothing else is")
+        }
+        let first = try launch("hermes", trusting), second = try launch("hermes", trusting)
+        defer { for made in [first, second] { if let pass = made.browserPass { HermesBrowser.discard(pass) } } }
+        let one = BrowserWiring.session("hermes", launch: first, setup: trusting), two = BrowserWiring.session("hermes", launch: second, setup: trusting)
+        check(said(one) == [entry([["name": "SHELLSTAR_BROWSER_PASS", "value": first.browserPass?.code ?? ""]])]
+              && first.browserPass != nil && first.browserPass?.code != second.browserPass?.code && said(one) != said(two) && !one.unasked,
+              "Each Hermes chat's session gets a server with the chat's own pass, which its gateway starts outside every chat")
+        for tool in ["claude", "codex", "opencode", "copilot", "vibe", "pi", "qwen"] {
+            check(BrowserWiring.session(tool, launch: try launch(tool, trusting), setup: trusting).servers.isEmpty, "\(tool) is told as it starts, and its session of nothing more")
+        }
+        let untold = try launch("goose", nil)
+        check(BrowserWiring.session("goose", launch: untold, setup: nil).servers.isEmpty && BrowserWiring.session("goose", launch: untold, setup: setup).servers.isEmpty,
+              "While the browser is off, or was as the chat's launch was made, no session gets it")
+        check(BrowserWiring.answered.isSubset(of: BrowserWiring.sessions.union(["pi"])), "The app answers only for harnesses whose steps it can tell")
+    }
+
     private static func browserWiringUnasked(setup: BrowserWiring.Setup, simple: BrowserWiring.Setup, unwritable: BrowserWiring.Setup) {
         func words(_ values: [String: String]) -> [String]? {
             values[BrowserWire.wordsVariable].map { $0.components(separatedBy: "\n") }
@@ -296,7 +354,7 @@ extension Tests {
         trusting.unasked = true
         var trustingSimple = simple
         trustingSimple.unasked = true
-        let tools = ["claude", "codex", "copilot", "opencode", "vibe", "pi", "hermes", "openclaw", "newcomer"]
+        let tools = ["claude", "codex", "copilot", "opencode", "vibe", "pi", "hermes", "openclaw", "newcomer", "qwen", "goose", "omp"]
         func on(_ tool: String, _ base: [String: String] = [:]) -> [String: String] {
             BrowserWiring.environment(tool: tool, setup: trusting, base: base)
         }
@@ -317,8 +375,13 @@ extension Tests {
         check(words(on("copilot")) == ["--additional-mcp-config", "@" + copilotFile, "--allow-tool=shellstar-browser"]
               && words(off("copilot")) == ["--additional-mcp-config", "@" + copilotFile],
               "Copilot CLI is allowed every tool of the browser's server, as one word after its MCP file")
-        check(["pi", "hermes", "openclaw", "newcomer"].allSatisfy { on($0) == off($0) },
-              "Pi and Hermes Agent, which use a command rather than tools, and the harnesses that are not told of the browser get nothing more")
+        check(["pi", "omp", "goose", "hermes", "openclaw", "newcomer"].allSatisfy { on($0) == off($0) },
+              "Pi, Oh My Pi and Goose, for which the app answers in the Chat view, Hermes Agent, which does not ask, and those without the browser get nothing more")
+        func trust(_ values: [String: String]) -> Any? {
+            let servers = (values[BrowserWiring.qwenVariable].flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }) as? [String: [String: Any]]
+            return servers?["shellstar-browser"]?["trust"]
+        }
+        check(trust(on("qwen")) as? Bool == true && trust(off("qwen")) as? Bool == false, "Qwen Code trusts the browser's server alone, only with the setting on")
         var trustingUnwritable = unwritable
         trustingUnwritable.unasked = true
         check(BrowserWiring.environment(tool: "claude", setup: trustingUnwritable, base: [:]) == both
@@ -336,6 +399,8 @@ extension Tests {
                       key == BrowserWire.wordsVariable ? (words(more) ?? []).starts(with: words(less) ?? [])
                           : key == BrowserWiring.opencodeVariable ? (parsed(more[key]) as? NSDictionary)?["mcp"] as? NSDictionary
                               == (parsed(value) as? NSDictionary)?["mcp"] as? NSDictionary
+                          // Qwen Code's setting is a word within its server, which is checked above.
+                          : key == BrowserWiring.qwenVariable ? more[key]?.replacingOccurrences(of: #""trust":true"#, with: #""trust":false"#) == value
                           : more[key] == value
                   }
               },

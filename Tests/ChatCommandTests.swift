@@ -623,7 +623,7 @@ extension Tests {
         let elsewhere = OpenChat.still(folder: folder, model: large, tool: "goose", mode: .new, phase: .running, activity: .idle,
                                        engine: FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .offline) }))
         check(ready.models.map(\.engineModel) == [large] && choices == [large, "minimax-m3:cloud"] && ChatModelMenu.models(state, elsewhere).isEmpty
-              && ChatModelMenu.none(state, elsewhere).hasPrefix("Choose ") && ChatModelMenu.none(state, goose).hasSuffix("lists no models"),
+              && ChatModelMenu.unlisted(state, elsewhere, [])?.hasPrefix("Asking ") == true && ChatModelMenu.unlisted(state, goose, [])?.hasSuffix("lists no models") == true,
               "The model menu has the engine's models, not only the one the harness was started with, and none of another engine's: \(choices)")
         state.catalog = Catalog(state: .timeout)
 
@@ -647,6 +647,19 @@ extension Tests {
         await press(up)
         await press(tab)
         check(conversation.draft == "/" + rows[rows.count - 1] + " ", "Up from the first goes round to the last: \(conversation.draft)")
+        // A draft that waited in the field, as after a move to the terminal and back, goes on at its end: AppKit chooses all
+        // of it as the field gets the keys, and the next letter took its place.
+        window.makeFirstResponder(nil)
+        await typed("Half a thought")
+        let keys = ChatComposerKeys.writing
+        ChatComposerKeys.writing = { window.firstResponder as? NSTextView }
+        composer.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(editable(composer).first ?? field)
+        let after = NSRange(location: 14, length: 0)
+        let placed = await commandSoon { (window.firstResponder as? NSTextView)?.selectedRange() == after }
+        check(placed, "The cursor stands after the draft: \(String(describing: (window.firstResponder as? NSTextView)?.selectedRange()))")
+        ChatComposerKeys.writing = keys
+
         // While an input method composes, the arrows, Tab and Return are its own (review of 21 December: Low 10).
         let usual = ChatComposerKeys.writing
         ChatComposerKeys.writing = { window.firstResponder as? NSTextView }
@@ -803,11 +816,13 @@ extension Tests {
               && names("qwen", skills: true).contains("skills") && !names("qwen").contains("mcp"),
               "Another harness has the panels it can use: \(names("pi")) \(names("goose"))")
         let qwen = ChatSessionController(harness: "qwen", folder: "/Users/person/project", model: "m", permission: ChatPermission(rawValue: "auto-edit")) { _ in FakeChatEngine(harness: "qwen") }
-        check(qwen.permissionModes.map(\.permission.rawValue) == AcpHarness.modes("qwen").map(\.id) && !qwen.permissionModes.isEmpty
+        // Beside them the app's own mode for a chat that is kept to its folder (see FenceWiringTests.swift).
+        func own(_ chat: ChatSessionController) -> [ChatPermissionMode] { chat.permissionModes.filter { $0.permission != .inFolder } }
+        check(own(qwen).map(\.permission.rawValue) == AcpHarness.modes("qwen").map(\.id) && !own(qwen).isEmpty
               && qwen.permissionMode.permission.rawValue == "auto-edit",
               "An ACP agent's composer menu has its own modes: \(qwen.permissionModes.map(\.title))")
         let claude = ChatSessionController(harness: "claude", folder: "/Users/person/project", model: "m") { _ in FakeChatEngine() }
-        check(claude.permissionModes == ChatPermissionMode.modes("claude"), "Claude Code's menu has the app's words for its modes")
+        check(own(claude) == ChatPermissionMode.modes("claude"), "Claude Code's menu has the app's words for its modes")
     }
 }
 

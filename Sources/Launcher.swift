@@ -134,6 +134,18 @@ struct Launcher {
         let store = Store()
         do {
             switch first {
+            // Whether an earlier chat is to be kept off the internet, which no chat in Terminal can be: the harness, the
+            // conversation or an empty word for the newest, and the folder.
+            case "--offline" where args.count == 4:
+                if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline") }
+            // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
+            // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
+            case "--fence" where args.count == 2:
+                let words = try Fence.answer(env, terminal: args[1])
+                FileHandle.standardOutput.write(Data((words.joined(separator: "\0") + "\0").utf8))
+            // Also an earlier chat's own, with the harness and the conversation as for --offline.
+            case "--kept" where args.count == 2 || args.count == 4:
+                if store.fence(for: args[1]).on || args.count == 4 && store.keptInFolder(args[2], args[3], folder: args[1]) { print("kept") }
             // The harness, and the engine whose models are asked for: without one, that of new projects.
             case "--snapshot" where args.count == 2 || args.count == 3:
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }
@@ -282,6 +294,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let awake = KeepAwake()
     /// The app's item in the menu bar, once there is a window to bring back with it.
     private(set) var menuBar: MenuBarItem?
+    /// The small window for a new chat that the shortcut opens over any app.
+    private(set) lazy var quick: QuickChatWindow = {
+        let quick = QuickChatWindow(state: state)
+        quick.chat.summon = { [weak self] in self?.summon(nil) }
+        return quick
+    }()
     /// Where that item gets its place from. The checks hand in none.
     var menuBarPlace: @MainActor () -> NSStatusItem? = { MenuBarItem.system() }
     /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
@@ -332,7 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
-        state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1) }
+        state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1, chat: $2) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -390,6 +408,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
         networkWatch = NetworkWatch.start(hub: state.network)
         networkHistory = HubNetworkHistory(hub: state.network)
+        // The copies kept for Undo: at the start and once a day, what is too old or too much goes.
+        state.undoKeeper = .shared
+        Task(priority: .background) {
+            while !Task.isCancelled {
+                await UndoKeeper.shared.tidy()
+                try? await Task.sleep(for: .seconds(24 * 60 * 60))
+            }
+        }
         #endif
         if !opened { present() }
     }
@@ -410,6 +436,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidResignActive(_ notification: Notification) { state.terminals.away() }
     func applicationDidBecomeActive(_ notification: Notification) {
         renew()
+        // A program that had the shortcut may have quit meanwhile.
+        state.shortcut.retry()
         // Leave to notify may have been given or taken in System Settings meanwhile: the welcome screen says it as it is.
         if let notifier { Task { [state] in state.notificationLeave = await notifier.leave() } }
         // Coming forward for the click on the update notification, the app leaves that window in front.
@@ -504,6 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let menuBar = MenuBarItem(state: state, place: menuBarPlace)
         menuBar.actions = MenuBarItem.Actions(
             show: { [weak self] in self?.summon($0) },
+            newChat: { [weak self] in self?.summon(nil); self?.state.chatWithoutProject() },
             openFolder: { [weak self] in self?.summon(nil); self?.state.perform(.openFolder) },
             settings: { [weak self] in NSApp.activate(ignoringOtherApps: true); self?.showSettings() },
             // The question about running chats is an alert, and an alert of an app that is behind is not seen.
@@ -515,6 +544,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         #if !TESTING
         // Only the copy with the window looks for updates. The checks ask nothing of GitHub by themselves.
         state.updates.begin()
+        // And only that one has the shortcut. The checks take none on the Mac they run on.
+        HotKey.shared.pressed = { [weak self] in self?.quick.toggle() }
+        state.shortcut.begin()
         #endif
     }
     private func noteOcclusion() {
@@ -615,7 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func showCheckSetup(_ sender: Any?) { showCheckSetup(path: nil, tool: nil) }
     /// The Check Setup window, made the first time: for a project and harness, from a chat that stopped, or for the
     /// selected project.
-    func showCheckSetup(path: String?, tool: String?) {
+    func showCheckSetup(path: String?, tool: String?, chat: CheckedChat? = nil) {
         let model = checkSetupModel ?? CheckSetupModel(state: state, probes: checkProbes)
         if checkSetupModel == nil {
             model.front = { [weak self] in
@@ -624,7 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
         checkSetupModel = model
-        model.show(path: path, tool: tool)
+        model.show(path: path, tool: tool, chat: chat)
         let window = checkSetupWindow ?? CheckSetupWindow.make(model: model)
         checkSetupWindow = window
         front(window, false)
@@ -752,6 +784,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         settings?.orderOut(nil)
         updateWindow?.orderOut(nil)
         benchmarkWindow?.orderOut(nil)
+        quick.close()
         leaving = true
         // What is open now is what the next start offers. It is noted before the chats end.
         state.freeze()
@@ -814,5 +847,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         BenchProcess.endAll()
         hooks?.stop()
         networkWatch?.stop()
+        // The conversation being read is finished or left out, and the next start goes on after it.
+        state.inside.quit()
     }
 }

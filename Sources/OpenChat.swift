@@ -111,10 +111,22 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     var browserPass: HermesBrowser.Pass? { shellPass ?? piped?.browserPass }
     @ObservationIgnored private var shellPass: HermesBrowser.Pass?
+    /// The pass this conversation had in the Chat view, once it goes on in the terminal. Hermes's gateway keeps the MCP
+    /// server that the conversation got there, and that server says this pass for as long as the gateway runs.
+    var formerPass: String? { viewPass.flatMap { $0.session == session ? $0.code : nil } }
+    @ObservationIgnored private var viewPass: (session: String, code: String)?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
     var network: ChatNetwork? { shellNetwork ?? piped?.network }
     @ObservationIgnored private var shellNetwork: ChatNetwork?
     @ObservationIgnored private var leader: ProcessEntry?
+    /// Keep to This Folder for the run that goes on, or the last one. Nil before any.
+    var fence: ChatFence?
+    /// What the person chose of it for this chat alone, in its mode menu. Nil: as its project says.
+    var fenceChoice: Fence.Setting?
+    /// The next run starts without it, and only that one: the card of a chat that could not be kept.
+    @ObservationIgnored var unfencedOnce = false
+    /// How the program on pipes ended, until the next one starts.
+    var pipeStatus: Int32? { piped?.status }
     /// The run's program in the Chat view, on pipes, with its proxy and pass (see `ChatPipeRun`).
     @ObservationIgnored private var piped: ChatPipeRun?
     /// The chat's shell while it runs in its terminal, or in the Chat view the program on pipes. Everything the chat
@@ -142,7 +154,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A page on this Mac that the chat's program printed, or that the person clicked in the terminal.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
     /// A file whose path the person clicked in the terminal (see `OpenChats.opensFile`).
-    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?) -> Bool = { _, _, _ in false }
     /// The person pressed Return in the chat's terminal, which sends what they wrote to the program. Only the key
     /// counts: SwiftTerm hands what is typed and pasted to the program directly, past `TerminalGate`, which sees only
     /// the terminal's own replies and mouse reports.
@@ -219,11 +231,16 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard !over, KeptChat.named(id), session != id else { return }
         session = id
     }
+    /// Which conversation it was, told only as its program quit.
+    func learned(session id: String) {
+        guard over, session == nil, KeptChat.named(id) else { return }
+        session = id
+    }
     /// A chat in a given state with no program behind it and none to come. The pictures of the
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
                       attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil,
-                      engine: (any Engine)? = nil) -> OpenChat {
+                      engine: (any Engine)? = nil, session: String? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, engine: engine,
                             font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
@@ -232,6 +249,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.call = call
         chat.activity = activity
         chat.trouble = trouble
+        chat.session = session
         return chat
     }
 
@@ -349,9 +367,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard let self else { return false }
             return self.devServer(self, url, .link)
         }
-        gate?.opensFile = { [weak self] link, runs in
+        gate?.opensFile = { [weak self] link in
             guard let self, let found = ChatTerminal.file(link, folder: self.folder) else { return false }
-            return self.opensFile(self, found.url, found.line, runs)
+            return self.opensFile(self, found.url, found.line)
         }
         gate?.printed = { [weak self] view, start, end in
             guard let self, view === self.view else { return }
@@ -505,6 +523,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private func endNetwork() {
         shellNetwork?.end()
         shellNetwork = nil
+        fence?.end()
     }
 
     // MARK: Chat mode
@@ -566,6 +585,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private func endPipeRun() {
         piped?.end()
         piped = nil
+        fence?.end()
     }
     /// Takes the chat out of Chat mode, and returns what ran it, for the caller to end. The chat has ended, unless it
     /// goes on in its terminal: then it is about to run there.
@@ -575,6 +595,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if next == .terminal { heldComposer = KeptComposer(controller)?.words }
         conversation = nil
         controller.leave()
+        if let id = controller.session, let pass = piped?.browserPass { viewPass = (id, pass.code) }
         endPipeRun()
         if let id = controller.session, KeptChat.named(id) { session = id }
         activity = nil

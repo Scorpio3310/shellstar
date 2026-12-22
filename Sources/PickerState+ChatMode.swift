@@ -29,12 +29,24 @@ extension PickerState {
     /// conversation's id, in the same row, or New Chat there for a conversation the harness had not written down.
     func chatModeHost() -> ChatModeHost {
         var host = ChatModeHost()
-        host.engine = { [weak self] chat, _ in
+        host.engine = { [weak self] chat, start in
             guard let self else { throw ChatEngineError.notRunning }
-            return try self.chatEngine(for: chat)
+            return try self.chatEngine(for: chat, session: start.resume)
         }
+        host.keeping = { [weak self] chat in self?.keeping(chat) ?? ChatKeeping() }
+        host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.keptTo = { [weak self] chat in
+            // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
+            // chat that was started without it.
+            guard let self, LooseChats.is(chat.folder), self.keeping(chat).on() else { return nil }
+            return KeptFiles(readable: [chat.folder] + self.fence(of: chat).also, into: chat.folder)
+        }
+        host.startRefusal = { [weak self] chat in
+            guard let self else { return nil }
+            return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
+        }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
@@ -86,7 +98,10 @@ extension PickerState {
         if chat.moving == nil, notice == OpenChat.stillMoving { notice = "" }
         switch outcome {
         case .refused(let reason): notice = reason
-        case .switched(let note): if let note, surface == .terminal, terminals.shown === chat { notice = note }
+        case .switched(let note):
+            if let note, surface == .terminal, terminals.shown === chat { notice = note }
+            // What the move to the terminal said is said over the composer now, and once is enough.
+            if surface == .chat, notice == ChatSurface.prefill(chat.harness) { notice = "" }
         }
     }
 
@@ -99,8 +114,27 @@ extension PickerState {
             Task { await move(chat, to: surface) }
             return
         }
-        moveRequest = MoveRequest(chat: chat.id, surface: surface, harness: chat.harness.name, known: chat.replying,
+        let request = MoveRequest(chat: chat.id, surface: surface, harness: chat.harness.name, known: chat.replying,
                                   asks: SidebarMood.of(chat) == .waiting, queued: chat.conversation?.queued.count ?? 0)
+        moveRequest = request
+        guard request.known else { return }
+        // Once the reply has ended there is nothing to lose any more, and the question goes: the chat moves, as asked.
+        Task { [weak self, weak chat, wait = terminals.settling] in
+            guard await Self.replied(chat, settling: wait, while: { self?.moveRequest == request }), let self, let chat else { return }
+            moveRequest = nil
+            if !chat.over { await move(chat, to: surface) }
+        }
+    }
+    /// Waits for the end of the chat's reply, well or not, once no message that waited has begun another. False when it
+    /// is no longer waited for.
+    private static func replied(_ chat: OpenChat?, settling wait: Duration, while waiting: @MainActor () -> Bool) async -> Bool {
+        while true {
+            for await replying in Observations({ [weak chat] in chat?.replying ?? false }) where !replying { break }
+            // A message that waited goes a moment later, and a harness may write its reply down after it says that it ended.
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, waiting(), let chat else { return false }
+            if !chat.replying { return true }
+        }
     }
     /// The answer names its request, because the question may have been taken down a moment before it arrives.
     func confirmMove(_ request: MoveRequest, now: Bool) {
@@ -115,18 +149,12 @@ extension PickerState {
         chat.movesLater = true
         let wait = terminals.settling
         chat.leaving = Task { [weak self, weak chat] in
-            while true {
-                for await replying in Observations({ [weak chat] in chat?.replying ?? false }) where !replying { break }
-                // A message that waited goes a moment later, and a harness may write its reply down after it says that it ended.
-                try? await Task.sleep(for: wait)
-                guard !Task.isCancelled, let self, let chat, self.terminals.chats.contains(where: { $0 === chat }) else { return }
-                if chat.replying { continue }
-                chat.leaving = nil
-                chat.movesLater = false
-                // One that ended by itself meanwhile stays where it is and says so.
-                if !chat.over { await self.move(chat, to: surface) }
-                return
-            }
+            let there: @MainActor () -> Bool = { [weak self, weak chat] in self?.terminals.chats.contains(where: { $0 === chat }) == true }
+            guard await Self.replied(chat, settling: wait, while: there), let self, let chat else { return }
+            chat.leaving = nil
+            chat.movesLater = false
+            // One that ended by itself meanwhile stays where it is and says so.
+            if !chat.over { await self.move(chat, to: surface) }
         }
     }
 
@@ -147,14 +175,15 @@ extension PickerState {
     }
 
     /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
-    /// there (see `OpenChat.beginInChat`).
-    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches) -> OpenChat {
+    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone.
+    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil) -> OpenChat {
         notice = ""
         let chat = OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
         terminals.add(chat)
         // Its engine is made with the chat's switches, as it begins.
         network.set(chat.id, switches)
         network.unwatched.remove(chat.id)
+        chat.fenceChoice = fence
         terminals.show(chat, focus: true)
         chat.beginInChat()
         return chat
@@ -173,42 +202,46 @@ extension PickerState {
     /// and the chat's own proxy, with Block Internet and Quiet. The chat knows its processes by the program on pipes, as
     /// it knows a terminal's by its shell (see `ChatPipeRun`). The hooks then add only what a tool call was for, for the
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
-    private func chatEngine(for chat: OpenChat) throws -> any ChatEngine {
-        let runs = chat.engine ?? engine, switches = network.switches(of: chat.id), setup = self.setup
+    private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
+        let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
         let files = setup.hooks()?.files ?? store.file("hooks").path
+        guard ChatSurface.offered(chat.tool) else { throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view") }
+        // Keep to This Folder: each start of the run is asked for with a word of its own, wherever the engine makes it.
+        let kept = try fenceRun(in: chat.folder, tool: chat.tool, session: session, chat: chat, switches: switches)
+        let fence: @Sendable () -> Fence.Word = { kept.map { .kept($0.ask()) } ?? .off }
+        let run = chat.pipeRun()
+        fenced(chat, by: kept)
         switch chat.tool {
         case "claude":
-            let run = chat.pipeRun()
             return ClaudeStreamEngine { start, words in
-                let launch = try ClaudeStreamEngine.launch(start, engine: runs, switches: switches, setup: setup)
+                let launch = try ClaudeStreamEngine.launch(start, engine: runs, switches: switches, fence: fence(), setup: setup)
                 return ClaudeStreamLink(try run.start(launch, words: words, adding: ClaudeStreamEngine.environment))
             }
         case "codex":
-            let run = chat.pipeRun()
             // Codex goes on with a conversation through its app-server, which the engine asks, not on its command line.
-            return CodexAppServerEngine(connect: { start, words in
+            return CodexAppServerEngine(kept: kept != nil, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "codex", engine: runs,
-                                                 switches: switches, setup: setup)
+                                                 switches: switches, fence: fence(), setup: setup)
                 return .pipe(try run.start(launch, words: words))
             })
         case let tool where AcpHarness.harnesses.contains(tool):
-            let run = chat.pipeRun()
             // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
             return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
-                                                 switches: switches, setup: setup)
-                return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder,
-                                                                                                     session: start.resume)))
+                                                 switches: switches, fence: fence(), setup: setup)
+                let browser = BrowserWiring.session(tool, launch: launch, setup: setup.browser())
+                return .pipe(try run.start(browser.servers.isEmpty ? launch : launch.without(BrowserWire.wordsVariable), words: words,
+                                           adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder,
+                                                                                          session: start.resume)), browser: browser)
             })
         case "pi":
-            let run = chat.pipeRun()
             // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.
             return PiRpcEngine(files: files, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
-                                                 switches: switches, setup: setup)
-                return .pipe(try run.start(launch, words: words))
+                                                 switches: switches, fence: fence(), setup: setup)
+                return .pipe(try run.start(launch, words: words), unasked: setup.browser()?.unasked == true)
             })
         default:
             throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view")

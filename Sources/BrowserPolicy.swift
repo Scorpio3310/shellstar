@@ -666,7 +666,7 @@ enum BrowserSettings {
 
     /// The harnesses that ask before each tool call and that Shellstar can tell otherwise. The others either never
     /// ask, or ask only where the person's own configuration says so.
-    static let askingHarnesses = ["Claude Code", "Codex", "Copilot CLI", "Mistral Vibe"]
+    static let askingHarnesses = ["Claude Code", "Codex", "Copilot CLI", "Mistral Vibe", "Qwen Code", "Pi", "Oh My Pi", "Goose"]
     static let unaskedTitle = "Use Browser Tools Without Asking"
     // A harness learns what it may do when it starts, so a change cannot reach the chats already open.
     static let unaskedHelp = "New chats start with the browser's tools allowed in \(listed(askingHarnesses)), so that they do not ask you "
@@ -691,14 +691,14 @@ enum BrowserSettings {
     static let forgetHelp = "Agents ask again before they open a site you allowed always"
 
     static let hermesTitle = "Browser Skill for Hermes Agent"
-    // Hermes takes no MCP server or skill for one chat, and runs its commands outside the chat. See HermesBrowser.
-    static let hermesHelp = "Hermes Agent learns of the browser only from a skill in its own folder. On, \(appName) puts its "
+    // Hermes's terminal takes no MCP server or skill for one chat, and runs its commands outside the chat. See HermesBrowser.
+    static let hermesHelp = "In its terminal, Hermes Agent learns of the browser only from a skill in its own folder. In the Chat view it needs none. On, \(appName) puts its "
         + "shellstar-browser skill in ~/.hermes/skills (or the active profile's), and Hermes chats started here use the browser "
         + "with it. Off removes the skill again. Nothing else of Hermes Agent's changes, and Reset to Defaults leaves the skill as it is. "
         + "Hermes runs the commands of all its sessions in one gateway, outside the chats, so each Hermes chat gives them a script with "
         + "a pass of its own. Another session of that gateway, also one \(appName) did not start, can read that script and use the "
         + "chat's browser while the chat runs."
-    static let hermesDetail = "Adds a skill to Hermes Agent's folder, so its chats use the browser."
+    static let hermesDetail = "Adds a skill to Hermes Agent's folder, for its chats in the terminal."
     static let hermesTheirs = "Hermes Agent already has a skill of its own named shellstar-browser."
 
     /// "A, B and C", as the other help texts write a list.

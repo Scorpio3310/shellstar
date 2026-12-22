@@ -22,6 +22,8 @@ final class LooseDefaults: UserDefaults, @unchecked Sendable {
     override func dictionary(forKey name: String) -> [String: Any]? { values[name] as? [String: Any] }
     override func string(forKey name: String) -> String? { values[name] as? String }
     override func set(_ value: Any?, forKey name: String) { values[name] = value }
+    override func bool(forKey name: String) -> Bool { values[name] as? Bool ?? false }
+    override func set(_ value: Bool, forKey name: String) { values[name] = value }
     override func removeObject(forKey name: String) { values[name] = nil }
 }
 
@@ -230,7 +232,11 @@ struct Tests {
         // Ollama is not there, so a project's details look as they do with oMLX alone, unless a check says otherwise.
         ollama: { _ in false },
         // Nor does oMLX say of the replies its models write, unless a check says otherwise.
-        writing: { _ in nil })
+        writing: { _ in nil },
+        // Nor does any harness's gateway.
+        gateway: { _ in .none },
+        // Every conversation was written down.
+        recorded: { _, _, _ in true })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -274,6 +280,19 @@ struct Tests {
             print((1 ..< 32).filter { sigismember(&blocked, $0) == 1 }.map(String.init).joined(separator: ","))
             exit(0)
         }
+        // Tests/BrowserHarness/run.sh, in a virtual machine: a real harness with the browser. Before the checks' own
+        // variables: the harness reads the throwaway home that the script made.
+        if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-wire" {
+            EndpointKeys.current = MemoryKeys()
+            Task { exit(await BrowserWireCheck(ProcessInfo.processInfo.environment).run() ? 0 : 1) }
+            RunLoop.main.run()
+        }
+        if getenv("SHELLSTAR_TEST_ONLY").map({ String(cString: $0) }) == "browser-live" {
+            EndpointKeys.current = MemoryKeys()
+            _ = TestApp.shared
+            Task { do { try await browserLive() } catch { fatalError("FAILED: \(error)") } }
+            RunLoop.main.run()
+        }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
         scratch.append(temp)
@@ -298,6 +317,8 @@ struct Tests {
         setenv("SHELLSTAR_BENCH_DIR", temp.appendingPathComponent("bench-runs").path, 1)
         // The copies kept for Undo. The chats of the other checks take none: the checks of Undo have a keeper of their own.
         setenv("SHELLSTAR_UNDO_DIR", temp.appendingPathComponent("undo-copies").path, 1)
+        // The folder of the chats without a project, which the sidebar and the project page ask about: never this Mac's.
+        setenv("SHELLSTAR_CHATS_DIR", temp.appendingPathComponent("loose/Chats").path, 1)
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
         // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
         setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
@@ -370,6 +391,9 @@ struct Tests {
         /// =loosechats draws only those of that group.
         /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
+        // The folder of the chats without a project, for as long as the pictures are drawn: what the ones of those chats
+        // leave behind still asks for it in the next appearance.
+        setenv(LooseChats.variable, store.dir.appendingPathComponent("Chats").path, 1)
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
@@ -826,6 +850,14 @@ struct Tests {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "fence" {
+                try renderFence(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "runlater" {
+                try renderRunLater(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "projectcheck" {
                 try renderProjectCheck(suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1006,6 +1038,10 @@ struct Tests {
         // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "security" { try await security(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
+        // SHELLSTAR_TEST_ONLY=browserwaits runs the checks of what the browser waits for alone, which "browser" has too.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserwaits" { try await browserWaits(temp); return }
+        // SHELLSTAR_TEST_ONLY=browserspeed times the browser's steps, and checks nothing: Tests/browser-speed.sh.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserspeed" { try await browserSpeed(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
@@ -1050,6 +1086,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
         // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchown" { try await benchOwn(temp); return }
+        // SHELLSTAR_TEST_ONLY=runlater runs the checks of the list that runs while nobody is there alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "runlater" { try await runLater(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1071,7 +1109,14 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
+        // SHELLSTAR_TEST_ONLY=search runs the checks of Search Inside Chats alone. search-speed says how long it takes with
+        // 100,000 turns, and search-pictures draws it in every state.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search" { try await chatIndex(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-speed" { try await chatIndexSpeed(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-pictures" { try await chatIndexPictures(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
+        // SHELLSTAR_TEST_ONLY=revival runs the checks of Block Internet on every way a chat begins again, and of the gateways.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "revival" { try await networkRevival(temp); return }
         // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
@@ -1726,14 +1771,14 @@ struct Tests {
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Three commands move between open chats, two are about the chat that is shown, two go on finding in it and four
+        // Three commands move between open chats, three are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the eleven that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the twelve that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1907,6 +1952,8 @@ struct Tests {
         try await looseChats(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
+        try await chatIndex(temp)
+        try await runLater(temp)
     }
 
     // MARK: Which version a harness is, and its update
@@ -3389,6 +3436,29 @@ struct Tests {
               "Goose's chats in a folder, by their newest message, under the name Goose or someone gave them, or else the first prompt")
         check(GooseStore.list(for: notes.path, at: goose).map(\.id) == ["20261216_6"] && GooseStore.list(for: shop.path, at: hermes).isEmpty,
               "Not a helper's, a put-away one, one where nothing was said, or one whose id Goose would not take. A database of another kind shows nothing")
+        // Goose keeps the extensions a conversation began with (as 1.63 writes them), and does not start with another of the same name.
+        let keeping = root.appendingPathComponent("goose/keeping.db"), socket = "/S/browser.sock"
+        func kept(_ program: String) -> String {
+            #"{"enabled_extensions.v0":{"extensions":[{"type":"platform","name":"developer"},{"type":"stdio","name":"shellstar-browser","cmd":""# + program
+                + #"","args":["--mcp","--socket","/S/browser.sock"],"envs":{},"timeout":300}]}}"#
+        }
+        sqlite3_close(database(keeping, [
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, extension_data TEXT DEFAULT '{}')",
+            "INSERT INTO sessions VALUES ('20261222_1', '\(kept("/A/shellstar-browser"))'), ('20261222_2', '\(kept("/Old/shellstar-browser"))'), ('20261222_3', '{}'), ('20261222_4', 'x')",
+        ]))
+        let ours = ["--with-extension", "shellstar-browser:'/A/shellstar-browser' '--mcp' '--socket' '/S/browser.sock'"]
+        func words(_ words: [String], at url: URL = keeping) -> [String] {
+            Recipe.gooseWords(words, environment: [BrowserWire.helperVariable: "/A/shellstar-browser", BrowserWire.socketVariable: socket], sessions: url)
+        }
+        let again = ["--resume", "--session-id"]
+        check(words(again + ["20261222_1"] + ours + ["--debug"]) == again + ["20261222_1", "--debug"],
+              "A Goose conversation that has the chat's browser already is not given it again")
+        check(words(again + ["20261222_2"] + ours) == again + ["20261222_2", "--with-extension", "shellstar_browser" + ours[1].dropFirst(17)],
+              "One that keeps it from another place gets this chat's by the browser's other name")
+        check(["20261222_3", "20261222_4", "20261222_9"].allSatisfy { words(again + [$0] + ours) == again + [$0] + ours } && words(ours) == ours
+              && words(again + ["20261222_1"]) == again + ["20261222_1"] && words(again + ["20261222_1"] + ours, at: goose) == again + ["20261222_1"] + ours
+              && words(again + ["20261222_1", "--with-extension", "theirs:npx x"]) == again + ["20261222_1", "--with-extension", "theirs:npx x"],
+              "A new one, one without it, and another extension keep their words")
         check(Histories.moment("2026-12-16 10:00:00") == Date(timeIntervalSince1970: 1_797_415_200) && Histories.moment("2026-12-16T10:00:00Z") == Histories.moment("2026-12-16 10:00:00")
               && Histories.moment("2026-12-16T10:00:00.500+00:00")?.timeIntervalSince1970 == 1_797_415_200.5 && Histories.moment("soon") == nil && Histories.moment(nil) == nil,
               "Times written as text are read in the ways the harnesses write them")
@@ -7024,9 +7094,9 @@ extension Tests {
             _ = (entry.target as? NSObject)?.perform(action, with: entry)
         }
         check(barState.menuBar && barItem.shown && barItem.tally == ChatTally() && barForward == [true]
-              && barTitles() == ["No Open Chats", "-", "Show Shellstar", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
+              && barTitles() == ["No Open Chats", "-", "Show Shellstar", "New Chat", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
               && barItem.entries().first?.isEnabled == false,
-              "The app has an item in the menu bar from the start. With no chat open its menu says so and offers the window, a folder, Settings and Quit")
+              "The app has an item in the menu bar from the start. With no chat open its menu says so and offers the window, a chat, a folder, Settings and Quit")
         let barChat = barState.terminals.open(try ChatLaunch.make(mode: .new, path: quiet.path, model: large, setup: setup), mode: .new, model: large)
         barChat.begin()
         check(await until { screen(barChat).contains("READY") && barItem.tally == ChatTally(running: 1) }, "The item counts a chat that runs")
@@ -7045,7 +7115,7 @@ extension Tests {
         check(await until { barItem.tally == ChatTally(running: 3, working: 1, waiting: 1) },
               "A chat that works and one that waits are counted while the window is closed")
         let barRows = barItem.entries()
-        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show Shellstar", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
+        check(barTitles() == ["Open Chats", barChat.name, barWorking.name, barWaiting.name, "-", "Show Shellstar", "New Chat", "Open Folder…", "-", "Settings…", "Quit Shellstar"]
               && barRows[1].subtitle?.hasPrefix("Running · ") == true && barRows[2].subtitle == "Working · Refactor the parser"
               && barRows[3].subtitle == "Needs attention · approve Bash: npm test"
               && barRows[1 ... 3].allSatisfy { $0.attributedTitle?.containsAttachments == true && $0.title == "\u{FFFC}\t" + barName($0) && $0.image == nil }
@@ -7391,7 +7461,7 @@ extension Tests {
         // A turn that oMLX refused, while nobody looked.
         let stopped = OpenChat.still(folder: folders[1], model: medium, phase: .running, title: "Summarise the logs", attention: true,
                                      call: .stopped("The prompt is too long for this Mac's memory"),
-                                     trouble: .stopped("The prompt is too long for this Mac's memory"))
+                                     trouble: .stopped("The prompt is too long for this Mac's memory"), session: "2b1c0d9e-3f4a-4b5c-8d6e-7f8091a2b3c4")
         let failed = OpenChat.still(folder: folders[2], model: large, mode: .resume, phase: .ended(1))
         let done = OpenChat.still(folder: folders[0], model: large, phase: .ended(0), title: "Explain the build script")
         terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
@@ -7707,8 +7777,11 @@ extension Tests {
         var services = inert
         services.claudeSettings = { path in asked.update { $0.append(path) }; return overrides.get() }
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
-        let window = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result },
-                                 services: services)
+        // A project that has had another harness from the start.
+        let store = Store(root.appendingPathComponent("config")), other = root.appendingPathComponent("other")
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        try store.assign(other.path, harness: "codex")
+        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: services)
         window.catalog = result
         overrides.set(Array(found.suffix(1)))
         window.reload()
@@ -7724,10 +7797,12 @@ extension Tests {
         window.pickHarness("codex")
         await window.settled()
         check(await until { window.claudeOverrides.isEmpty } && window.tool == "codex", "A project that uses another harness has nothing to warn about")
-        let reads = asked.get().count
+        // Asked of the other project: a read for the first one may still be on its way from before its harness changed.
+        window.choose(other.path)
+        await window.settled()
         window.reload()
         try await Task.sleep(for: .milliseconds(100))
-        check(asked.get().count == reads, "And its folder's settings are not read")
+        check(window.path == other.path && window.tool == "codex" && !asked.get().contains(other.path), "And its folder's settings are not read")
     }
 }
 
@@ -7969,11 +8044,17 @@ extension Tests {
               && ChatStopBar.advice(.server, compacting: false, freeing: false) == "Send the prompt again, or go on with another model."
               && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Send the prompt again once it runs.",
               "The line under the reason says what the buttons beside it do")
-        let live = still("claude"), over = still("claude", .ended(1), nil), fine = still("claude", .ended(0), nil)
-        check(window.resumesElsewhere(live) && window.resumesElsewhere(over) && !window.resumesElsewhere(fine)
-              && !window.resumesElsewhere(still("claude", .running, nil))
+        // Chats whose harness said which conversation they are, as it does soon after it starts.
+        func known(_ phase: OpenChat.Phase, _ trouble: ChatCall? = nil) -> OpenChat {
+            OpenChat.still(folder: site.path, model: large, phase: phase, trouble: trouble, session: "2b1c0d9e-3f4a-4b5c-8d6e-7f8091a2b3c4")
+        }
+        check(window.resumesElsewhere(known(.running, stopped)) && window.resumesElsewhere(known(.ended(1))) && !window.resumesElsewhere(known(.ended(0)))
+              && !window.resumesElsewhere(known(.running))
               && !window.resumesElsewhere(OpenChat.still(folder: site.path, model: "", mode: .update, phase: .ended(1))),
               "Resume with Another Model is offered over a turn that stopped and under a run that ended by itself, and not after a good end or an update")
+        let unnamed = still("claude")
+        check(!window.terminals.beside(unnamed).isEmpty && !window.resumesElsewhere(unnamed),
+              "One that has not said which conversation it is, beside another of its harness, could go on with that one's: it is not offered there")
 
         // MARK: Unload Other Models
 
@@ -8736,7 +8817,7 @@ extension Tests {
 
         // New Chat: where the person is, and the other projects in its menu.
         state.show(branch)
-        check(state.newChatPlace?.path == worktree.path && Set(state.newChatPlaces.map(\.name)) == ["alpha", "bravo", "charlie"],
+        check(state.newChatCommand == .newChat && state.newChatPlace?.path == worktree.path && Set(state.newChatPlaces.map(\.name)) == ["alpha", "bravo", "charlie"],
               "From a chat in a worktree a new one begins there; its menu has the projects, and no worktree's folder: \(state.newChatPlaces.map(\.name))")
         let bravo = state.projects.first { $0.path == at("bravo") }!
         state.select(bravo)
@@ -8750,6 +8831,15 @@ extension Tests {
         await state.settled()
         check(commands.last?.contains(at("alpha")) == true && state.path == at("alpha"), "A project chosen there gets the chat")
         for chat in state.terminals.chats { state.terminals.close(chat) }
+
+        let loose = OpenChat.still(folder: LooseChats.folder, model: large, phase: .running, title: "Plan a tasting night")
+        state.terminals.add(loose)
+        state.show(loose)
+        check(state.newChatPlace == nil && state.newChatCommand == .looseChat && !state.newChatPlaces.contains { LooseChats.is($0.path) },
+              "From a chat without a project the next one has none either, and their folder is not among the projects")
+        state.terminals.close(loose)
+        let bare = PickerState(store: Store(dir.appendingPathComponent("bare")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: inert)
+        check(bare.newChatPlace == nil && bare.newChatCommand == (bare.enabled(.looseChat) ? .looseChat : .openFolder), "Before there is anything, it begins a chat without a project or asks for a folder")
 
         // A sign only where something goes on, and each state's sign has a shape of its own.
         func dots(_ mood: SidebarMood) -> Set<Int> {

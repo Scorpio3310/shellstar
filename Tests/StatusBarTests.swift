@@ -11,7 +11,9 @@ extension Tests {
         let root = temp.appendingPathComponent("statusbar", isDirectory: true)
         try await countChecks(root)
         try await silenceChecks(root)
+        try await memoryChecks(root)
         try await otherEngineChecks(root)
+        try await otherListChecks(root)
     }
 
     /// What the bar says, the composer leaves out.
@@ -71,12 +73,13 @@ extension Tests {
     /// A window of the app with one chat in the Chat view, run by `engine`.
     @MainActor private static func windowed(_ root: URL, _ harness: String, session: String? = nil, services: Services = inert, catalog: Catalog,
                                             fetch: (@Sendable () async -> Catalog)? = nil, notify: @escaping @MainActor (ChatNotice) -> Void = { _ in },
-                                            active: @escaping @MainActor () -> Bool = { true }, window: (any Engine)? = nil, runs: (any Engine)? = nil)
+                                            active: @escaping @MainActor () -> Bool = { true }, window: (any Engine)? = nil, runs: (any Engine)? = nil,
+                                            lists: (@Sendable (any Engine, String) async -> Catalog)? = nil)
         throws -> (PickerState, OpenChat, ChatSessionController, FakeChatEngine) {
         let folder = root.appendingPathComponent("site-" + UUID().uuidString.prefix(6), isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let state = PickerState(store: Store(root.appendingPathComponent("config-" + UUID().uuidString.prefix(6))), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _, _ in await fetch?() ?? catalog }, services: services, engines: { window ?? Engines.make($0, store: $1) })
+                                fetch: { if let lists { await lists($0, $1) } else { await fetch?() ?? catalog } }, services: services, engines: { window ?? Engines.make($0, store: $1) })
         state.catalog = catalog
         state.terminals.effects = ChatEffects(active: active, bounce: {}, badge: { _ in }, bell: { _ in }, notify: notify)
         let engine = FakeChatEngine(harness: harness)
@@ -218,8 +221,45 @@ extension Tests {
         for each in state.terminals.chats { state.terminals.close(each) }
     }
 
+    /// A turn that stopped for want of memory has the same ways on over a terminal and in the Chat view: a shorter
+    /// conversation, other models' memory, and another model.
+    @MainActor private static func memoryChecks(_ root: URL) async throws {
+        var catalog = oneModel
+        catalog.models.append(Model(id: large, alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false))
+        let (state, chat, talk, program) = try windowed(root, "claude", catalog: catalog)
+        // Two chats of a harness in one folder, which both know their conversation, the Chat view's from the harness's start.
+        let words = "Prefill memory guard: the prompt needs 21.4 GB, 9.8 GB are free", name = "3c2d1e0f-4a5b-4c6d-8e7f-8091a2b3c4d5"
+        let typed = OpenChat.still(folder: chat.folder, model: medium, phase: .running, trouble: .stopped(TurnError.memoryExceeded), engine: state.engine, session: name)
+        state.terminals.add(typed)
+        try await talk.send("Fix it")
+        check(await until { talk.status == .working }, "The chat asks")
+        await program.say(.turnEnded(.error(words), usage: nil))
+        check(await until { chat.trouble != nil }, "And stops for want of memory")
+        guard let failed = talk.turns.last, let problem = ChatProblem.of(failed.stop) else { return check(false, "The turn has its card") }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func buttons(_ view: some View, _ width: CGFloat) -> [(text: String, frame: CGRect)] {
+            let size = CGSize(width: width, height: 300)
+            let window = LauncherWindow.make(root: view.frame(width: width), size: size, minimum: size)
+            defer { window.contentViewController = nil; window.close() }
+            window.contentView?.layoutSubtreeIfNeeded()
+            return elements(window).filter { $0.role == "AXButton" && !["", "Dismiss"].contains($0.text) }.map { ($0.text, $0.frame) }
+        }
+        let card = { ChatProblemCard(state: state, chat: chat, conversation: talk, turn: failed.id, problem: problem) }
+        let ways = ["Compact", "Unload Other Models…", "Resume with Another Model…"]
+        let bar = buttons(ChatStopBar(state: state, chat: typed, trouble: .stopped(TurnError.memoryExceeded)), 1100).map(\.text)
+        check(bar.filter(ways.contains) == ways, "Over a terminal the bar has all three: \(bar)")
+        let wide = buttons(card(), 760)
+        check(wide.map(\.text) == ["Copy Error"] + ways + ["Try Again"] && Set(wide.map { $0.frame.midY.rounded() }).count == 1, "In the Chat view the card has them, in a row: \(wide.map(\.text))")
+        // Beside an open pane the card is this narrow: two rows, and nothing past its edges.
+        let narrow = buttons(card(), 366)
+        check(Set(narrow.map(\.text)) == Set(wide.map(\.text)) && Set(narrow.map { $0.frame.midY.rounded() }).count == 2
+              && (narrow.map(\.frame.maxX).max() ?? .infinity) - (narrow.map(\.frame.minX).min() ?? 0) <= 366 - 24, "Beside a pane in two rows, within it: \(narrow)")
+        for each in state.terminals.chats { state.terminals.close(each) }
+    }
+
     /// A chat on another engine than the window's: the bar's engine menu is that engine's, says how it is as far as the
-    /// watch knows, starts it, and says what it can't do for it.
+    /// watch knows, and starts it.
     @MainActor private static func otherEngineChecks(_ root: URL) async throws {
         // Start runs the engine's own tool: a stand-in that notes that it ran, waits to be let go, and fails when told to.
         let note = root.appendingPathComponent("other-started").path, go = root.appendingPathComponent("other-go").path
@@ -240,10 +280,8 @@ extension Tests {
         let (state, chat, talk, program) = try windowed(root, "pi", services: services, catalog: known, window: window, runs: runs)
         func facts() -> ChatHeader.Facts { ChatHeader.Facts(state, of: chat) }
         func says() -> String { "\(facts().words), \(facts().engine), \(EngineStatusMenu.state(facts()))" }
-        check(facts().name == "oMLX" && facts().engine == .unknown && facts().window == "Ollama" && EngineStatusMenu.state(facts()) == "Not asked yet",
+        check(facts().name == "oMLX" && facts().engine == .unknown && state.engine.name == "Ollama" && EngineStatusMenu.state(facts()) == "Not asked yet",
               "The menu is the chat's engine's, which is not called running before anything has asked it: \(says())")
-        check(EngineStatusMenu.elsewhere(facts().name, window: facts().window ?? "") == "This window is set to Ollama. It can't reload or check oMLX.",
-              "It says what it can't do for it")
         state.watchChats()
         await state.watch.round()
         check(facts().engine == .running && EngineStatusMenu.state(facts()) == "Running" && facts().action == nil, "The watch has asked it: \(says())")
@@ -288,11 +326,102 @@ extension Tests {
         for (state_, words) in [(Catalog.State.timeout, "oMLX not answering"), (.auth, "Check the oMLX API key")] {
             answer.set(state_)
             await state.watch.round(now: Date().addingTimeInterval(120))
-            check(facts().words == words && facts().action == nil, "Nor does it offer to reload it: \(says())")
+            check(facts().words == words && facts().action == .reload, "Anything else wrong is its own: \(says())")
         }
         let own = OpenChat.still(folder: root.path, model: medium, phase: .running, engine: state.engine)
-        check(ChatHeader.Facts(state, of: own).window == nil && ChatHeader.Facts(state, of: own).name == "Ollama", "A chat on the window's engine has all of the menu")
+        check(ChatHeader.Facts(state, of: own) == ChatHeader.Facts(state) && ChatHeader.Facts(state, of: own).name == "Ollama", "A chat on the window's engine has the window's")
         for each in state.terminals.chats { state.terminals.close(each) }
+    }
+
+    /// The models to choose from in a chat are its own engine's, on each engine with the window on another: never the
+    /// window's, also not while that engine has not answered. The card of a failure acts on that engine as well.
+    @MainActor private static func otherListChecks(_ root: URL) async throws {
+        func model(_ id: String, sees: Bool? = nil, loaded: Bool = false) -> Model {
+            Model(id: id, alias: "", loaded: loaded, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, traits: ModelTraits(vision: sees))
+        }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        // Every engine has the chat's model, and one of its own. Only the window's says that the shared one sees nothing.
+        let kinds: [EngineKind] = [.omlx, .ollama, .endpoint]
+        for (index, kind) in kinds.enumerated() {
+            let set = kinds[(index + 1) % kinds.count], held = Shared(true), silent = Shared(false), asked = Shared(0)
+            func made(_ kind: EngineKind, sees: Bool) -> FakeEngine {
+                let models = [model(medium, sees: sees, loaded: true), model("only-\(kind.rawValue)", loaded: true)]
+                return FakeEngine(kind: kind, capabilities: kind == .endpoint ? [.details] : [.details, .loadUnload, .start], runner: ["/usr/bin/true"],
+                                  answer: { _ in Catalog(state: .ready, models: models) })
+            }
+            let runs = made(kind, sees: true), window = made(set, sees: false), name = runs.name
+            var services = inert
+            services.present = { _ in true }
+            services.health = { $0.identity == runs.identity && silent.get() ? .offline : .ready }
+            let (state, chat, talk, program) = try windowed(root, "pi", services: services, catalog: await window.catalog(for: "pi"), window: window, runs: runs, lists: { engine, tool in
+                guard engine.identity == runs.identity else { return await engine.catalog(for: tool) }
+                asked.update { $0 += 1 }
+                while held.get() { try? await Task.sleep(for: .milliseconds(2)) }
+                return silent.get() ? Catalog(state: .offline, engine: engine.name) : await engine.catalog(for: tool)
+            })
+            func listed() -> [String] { ChatModelMenu.models(state, chat).map(\.id) }
+            func unlisted() -> String { ChatModelMenu.unlisted(state, chat, ChatModelMenu.models(state, chat)) ?? "-" }
+            func sees() -> Bool? { state.profile(of: chat).vision.value }
+
+            // The composer's menu asks for the list as it shows. The panel of /model says the same.
+            let size = CGSize(width: 640, height: 420)
+            let menu = LauncherWindow.make(root: ChatModelMenu(state: state, chat: chat, conversation: talk), size: size, minimum: size)
+            let drawn = LauncherWindow.make(root: ChatModelPanel(state: state, chat: chat, conversation: talk, close: {}), size: size, minimum: size)
+            defer { for each in [menu, drawn] { each.contentViewController = nil; each.close() } }
+            func panel() -> String {
+                drawn.contentView?.layoutSubtreeIfNeeded()
+                return elements(drawn).map(\.text).joined(separator: "|")
+            }
+            check(await until { asked.get() == 1 } && listed().isEmpty && unlisted() == "Asking \(name) for its models…" && sees() == nil,
+                  "\(name), window on \(window.name): until it answers there is nothing of the window's to choose, and it says that it asks: \(listed()), \(unlisted())")
+            let asking = panel()
+            check(asking.contains(medium) && asking.contains("Asking \(name)") && !asking.contains("only-") && !asking.contains(window.name),
+                  "\(name): the panel has the chat's own model and says the same: \(asking)")
+            held.set(false)
+            check(await until { listed() == [medium, "only-\(kind.rawValue)"] } && unlisted() == "-", "\(name): once it has answered, its own models: \(listed())")
+            check(await until { panel().contains("only-\(kind.rawValue)") } && !panel().contains("only-\(set.rawValue)") && !panel().contains("Asking"), "\(name): in the panel too: \(panel())")
+            check(sees() == true && state.capabilities(of: chat).images, "\(name): what its model can do is what its own engine says")
+            check(state.catalog.models.map(\.id) == [medium, "only-\(set.rawValue)"], "\(name): the window's list is as it was")
+            check(ChatHeader.Facts(state, of: chat).engine == .running, "\(name): its answer says that it runs")
+            check(state.others(of: chat).isEmpty, "\(name): the window's other models are not offered for unloading, which would free it no memory")
+            let before = asked.get()
+            state.reload(of: chat)
+            check(await until { asked.get() > before }, "\(name): Reload asks it")
+
+            // It stops: the menu says so in the status bar's words, and the card starts it and checks it.
+            silent.set(true)
+            try await talk.send("Fix it")
+            check(await until { talk.status == .working }, "\(name): asked")
+            await program.say(.turnEnded(.error("Connection error."), usage: nil))
+            let stopped = kind == .endpoint ? "\(name) offline" : "\(name) stopped"
+            check(await until { ChatHeader.Facts(state, of: chat).words == stopped && unlisted() == stopped } && listed().isEmpty && ChatHeader.Facts(state).engine == .running,
+                  "\(name): gone, the menu says it as the bar does: \(unlisted())")
+            guard let failed = talk.turns.last, let problem = ChatProblem.of(failed.stop) else { return check(false, "The turn has its card") }
+            let card = LauncherWindow.make(root: ChatProblemCard(state: state, chat: chat, conversation: talk, turn: failed.id, problem: problem), size: size, minimum: size)
+            defer { card.contentViewController = nil; card.close() }
+            func button(_ text: String) -> Element? {
+                card.contentView?.layoutSubtreeIfNeeded()
+                return elements(card).first { $0.role == "AXButton" && $0.text == text }
+            }
+            if kind != .endpoint {
+                check(await until { button("Start \(name)") != nil } && button("Check Setup…") == nil && button("Start \(window.name)") == nil, "\(name): the card starts the chat's engine")
+            }
+            var checked: [CheckedChat?] = []
+            state.openCheckSetup = { _, _, chat in checked.append(chat) }
+            silent.set(false)
+            if kind == .omlx {
+                // The others' tools run in the person's shell, which no check starts.
+                check(button("Start \(name)")?.press() == true && state.startingElsewhere == [runs.identity] && !state.starting, "\(name): pressed, it is the one that starts")
+            } else {
+                state.reload(of: chat)
+            }
+            check(await until { ChatHeader.Facts(state, of: chat).engine == .running && button("Check Setup…") != nil && listed().count == 2 }, "\(name): it runs again, and its models are back: \(listed())")
+            check(button("Check Setup…")?.press() == true && checked.count == 1 && checked[0]?.engine.identity == runs.identity && checked[0]?.model == medium,
+                  "\(name): Check Setup is asked to check what the chat runs on")
+            check(state.checked(OpenChat.still(folder: chat.folder, model: medium, phase: .running, engine: state.engine)) == nil, "\(name): for a chat on its project's engine it checks the project, as ever")
+            for each in state.terminals.chats { state.terminals.close(each) }
+        }
     }
 
     /// Every ink reads on every ground it stands on.

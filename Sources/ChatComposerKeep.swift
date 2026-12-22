@@ -49,7 +49,7 @@ extension ChatSessionController {
         }
         if let engine = runningEngine {
             do {
-                if try await engine.steer(ChatUserMessage(text: message.text, attachments: Self.seen(message.attachments, by: sight))) {
+                if try await engine.steer(ChatUserMessage(text: message.text, attachments: Self.seen(try await brought(message.attachments), by: sight))) {
                     return
                 }
             } catch {
@@ -171,7 +171,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
         guard conversation.draft.isEmpty, conversation.attachments.isEmpty, conversation.queued.isEmpty else { return }
         conversation.draft = draft.text
         conversation.attachments = draft.attachments
-        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments) }
+        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments, kept: true) }
     }
 }
 

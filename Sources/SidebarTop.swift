@@ -28,16 +28,24 @@ extension PickerState {
         select(project)
         launch("new")
     }
-    /// Where New Chat begins one: where the chat that is shown runs, else in the project that is selected.
+    /// Where New Chat begins one: where the chat that is shown runs, else in the project that is selected. Nil without a
+    /// project, and among the chats that have none.
     var newChatPlace: Project? {
-        if let folder = terminals.shown?.folder { return Project(path: folder) }
-        return selected
+        let place = terminals.shown.map { Project(path: $0.folder) } ?? selected
+        return place.flatMap { LooseChats.is($0.path) ? nil : $0 }
+    }
+    /// What New Chat's click does: a chat where the person is. Before there is a project, one without a project, or where
+    /// that can't begin yet, a folder first.
+    var newChatCommand: Command {
+        if newChatPlace != nil { return .newChat }
+        return terminals.shown == nil && selected == nil && !enabled(.looseChat) ? .openFolder : .looseChat
     }
     /// The other projects its menu offers, the one used last first. A worktree's folder is not one of them.
     var newChatPlaces: [Project] {
         let here = newChatPlace?.path
-        return Array(recentFolders.lazy.filter { $0.path != here && self.available($0.path) && self.sidebarPlace(of: $0.path) == $0.path }
-            .prefix(Self.newChatOffers))
+        return Array(recentFolders.lazy.filter {
+            $0.path != here && !LooseChats.is($0.path) && self.available($0.path) && self.sidebarPlace(of: $0.path) == $0.path
+        }.prefix(Self.newChatOffers))
     }
     static let newChatOffers = 8
 }
@@ -111,6 +119,7 @@ struct SidebarNewChat: View {
                 Button("In a New Worktree…", systemImage: "arrow.triangle.branch") { state.perform(.worktreeChat) }
                     .disabled(!state.enabled(.worktreeChat))
             }
+            Button("Without a Project", systemImage: LooseChats.symbol) { state.perform(.looseChat) }.disabled(!state.enabled(.looseChat))
             let others = state.newChatPlaces
             if !others.isEmpty {
                 Divider()
@@ -123,14 +132,14 @@ struct SidebarNewChat: View {
         } label: {
             Label(Command.newChat.title, systemImage: "square.and.pencil")
         } primaryAction: {
-            // Before there is a project, a chat needs a folder first.
-            state.perform(state.newChatPlace == nil ? .openFolder : .newChat)
+            state.perform(state.newChatCommand)
         }
         .menuIndicator(.hidden)
         // The symbol alone would be read as "compose".
         .accessibilityLabel(Command.newChat.title)
-        .disabled(state.newChatPlace != nil && !state.enabled(.newChat))
-        .help(state.newChatPlace.map { "New Chat in \($0.name) (⌘N). Hold to choose where." } ?? "Open a folder to begin a chat in")
+        .disabled(!state.enabled(state.newChatCommand))
+        .help(state.newChatPlace.map { "New Chat in \($0.name) (⌘N). Hold to choose where." }
+              ?? (state.newChatCommand == .openFolder ? "Open a folder to begin a chat in" : "New Chat Without a Project. Hold to choose where."))
     }
 }
 

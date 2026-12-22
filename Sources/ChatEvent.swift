@@ -19,6 +19,12 @@ struct ChatPermission: RawRepresentable, Hashable, Sendable {
     static let auto = ChatPermission(rawValue: "auto")
     /// Never asks.
     static let bypass = ChatPermission(rawValue: "bypass")
+    /// Don't Ask in This Folder: the app's own mode, for a chat that is kept to its folder. The harness asks first, as in
+    /// `ask`, and the app answers what can't leave the folder, each time once macOS has said that the fence holds. So
+    /// no harness ever runs without asking for it, and where the fence is off the same chat asks the person.
+    static let inFolder = ChatPermission(rawValue: "in-folder")
+    /// What a harness is told of it.
+    var told: ChatPermission { self == .inFolder ? .ask : self }
 }
 
 /// One chat as its program runs it.
@@ -177,8 +183,10 @@ struct ChatToolCall: Equatable, Sendable {
 
     /// The input as a JSON object, once it is whole. It is read each time it is asked for.
     var arguments: [String: Any]? {
-        guard inputState == .whole else { return nil }
-        return (try? JSONSerialization.jsonObject(with: ChatJSON.mended(input))) as? [String: Any]
+        inputState == .whole ? Self.object(input) : nil
+    }
+    static func object(_ input: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: ChatJSON.mended(input))) as? [String: Any]
     }
     /// Whether text is a whole JSON object, which is what every tool call's input is.
     static func whole(_ input: String) -> Bool {
@@ -267,6 +275,8 @@ struct ChatApproval: Equatable, Sendable {
     /// What an answer that is remembered saves or lets through, in the harness's own words, one for each rule: Claude
     /// Code's `Bash(npm run:*)`, the words a command starts with for Codex. Empty where the harness says none.
     var rules: [String] = []
+    /// The app allowed it by itself, as the chat is kept to its folder and in Don't Ask in This Folder.
+    var unasked = false
 
     var pending: Bool { resolution == nil }
 }

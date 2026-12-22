@@ -201,7 +201,7 @@ struct GoOnFileRow: View {
 /// On the card of what a turn changed, in a chat without a project: Go On in a Project…, where a project's card has
 /// Commit….
 struct GoOnButton: View {
-    static let title = "Go On in a Project…"
+    nonisolated static let title = "Go On in a Project…"
     let state: PickerState
     let conversation: ChatSessionController
 
@@ -221,7 +221,7 @@ struct GoneOnLine: View {
     let chat: OpenChat
 
     var body: some View {
-        if let place = state.loose.went[chat.id] { GoneOnWords(name: place.name) { state.showWent(place) } }
+        if let place = state.loose.went[chat.id] { GoneOnWords(name: place.name) { state.showWent(place) }.padding(.top, 14) }
     }
 }
 struct GoneOnWords: View {

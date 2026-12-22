@@ -252,7 +252,9 @@ struct ChatProblemCard: View {
     static let program = ChatProblem.program
 
     var body: some View {
-        if problem.words == nil, !acts {
+        if case .setup(let setup) = problem, let stop = setup.fence {
+            FenceNotice(state: state, chat: chat, problem: setup, stop: stop)
+        } else if problem.words == nil, !acts {
             // Nothing to do or to copy: a line, as a note is.
             Label(problem.title(chat.harness.name), systemImage: problem.symbol)
                 .font(.callout).foregroundStyle(ChatInk.secondary)
@@ -275,16 +277,30 @@ struct ChatProblemCard: View {
     /// The card's buttons: what copies at the front, with its symbol alone where room is short, and the ways on at the end.
     private func ways(short: Bool) -> some View {
         HStack(spacing: 8) {
-            if let words = problem.words, !words.isEmpty {
-                copy("Copy Error", short: short, help: short ? "Copy Error" : "") { words }
-            }
-            if case .unread(let found) = problem {
-                copy("Copy Details", short: short, help: "Copies the versions and the names of what was not understood, and nothing of the conversation") {
-                    state.details(of: found.unread, loss: found.loss, harness: chat.harness)
-                }
-            }
+            copies(short: short)
             Spacer(minLength: 8)
-            actions.fixedSize()
+            HStack(spacing: 8) { lighter; actions }.fixedSize()
+        }
+    }
+    /// The same in two rows, for a turn that stopped for want of memory beside an open pane: what makes room over the rest.
+    private var stacked: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            HStack(spacing: 8) {
+                copies(short: true)
+                Spacer(minLength: 8)
+                HStack(spacing: 8) { lighter }.fixedSize()
+            }
+            HStack(spacing: 8) { actions }.fixedSize()
+        }
+    }
+    @ViewBuilder private func copies(short: Bool) -> some View {
+        if let words = problem.words, !words.isEmpty {
+            copy("Copy Error", short: short, help: short ? "Copy Error" : "") { words }
+        }
+        if case .unread(let found) = problem {
+            copy("Copy Details", short: short, help: "Copies the versions and the names of what was not understood, and nothing of the conversation") {
+                state.details(of: found.unread, loss: found.loss, harness: chat.harness)
+            }
         }
     }
     @ViewBuilder private func copy(_ title: String, short: Bool, help: String, _ words: @escaping () -> String) -> some View {
@@ -316,6 +332,7 @@ struct ChatProblemCard: View {
             ViewThatFits(in: .horizontal) {
                 ways(short: false)
                 ways(short: true)
+                if lacksMemory, conversation.compacts || !others.isEmpty { stacked }
             }
             .disabled(busy)
         }
@@ -337,14 +354,16 @@ struct ChatProblemCard: View {
     }
     /// What stopped the turn: the engine's connection, its memory, or its server.
     private var cause: TurnError.Cause { TurnError.cause(of: problem.reason(engine: nil) ?? "") }
-    /// How the chat's engine is now, by the status bar's own word. Nil for a chat on another engine than the window asks.
-    private var engine: ChatHeader.Facts? {
-        (chat.engine ?? state.engine).identity == state.engine.identity ? ChatHeader.Facts(state) : nil
-    }
+    /// How the chat's engine is now, by the status bar's own word.
+    private var engine: ChatHeader.Facts { ChatHeader.Facts(state, of: chat) }
     /// Whether the app can start the engine that did not answer.
-    private var starts: Bool { silent && engine?.action == .start }
-    /// The engine did not answer and, as far as the window knows, does not yet.
-    private var silent: Bool { cause == .connection && engine.map { $0.engine != .running } ?? false }
+    private var starts: Bool { silent && engine.action == .start }
+    /// The engine did not answer and, as far as the app knows, does not yet.
+    private var silent: Bool { cause == .connection && engine.engine != .running }
+    /// The newest turn stopped for want of memory.
+    private var lacksMemory: Bool {
+        if case .failed = problem { cause == .memory && (turn == Self.program || conversation.newest(turn)) } else { false }
+    }
     /// Models whose memory can be freed for this chat's, after a turn that stopped for want of it.
     private var others: [String] {
         cause == .memory && state.catalog.state == .ready ? state.others(of: chat) : []
@@ -357,9 +376,9 @@ struct ChatProblemCard: View {
         case .failed:
             guard newest else { return nil }
             switch cause {
-            case .connection: return engine?.engine == .running ? "It runs again now." : "Try again once it runs."
-            case .memory: return others.isEmpty ? "Choose a model that needs less memory in the composer, then try again."
-                : "Unload other models to free memory, or choose a smaller one in the composer, then try again."
+            case .connection: return engine.engine == .running ? "It runs again now." : "Try again once it runs."
+            // As the bar over a terminal says it, which has the same ways on.
+            case .memory: return ChatStopBar.advice(.memory, compacting: conversation.compacts, freeing: !others.isEmpty)
             case .server: return "Try again, or choose another model in the composer."
             }
         case .cut: return newest ? "Continue asks the model to go on where it stopped." : nil
@@ -376,26 +395,37 @@ struct ChatProblemCard: View {
         }
     }
 
+    /// What makes room for the model after a turn that stopped for want of memory: a shorter conversation, other models' memory.
+    @ViewBuilder private var lighter: some View {
+        if lacksMemory, conversation.compacts {
+            Button("Compact") { act { try await conversation.compact() } }
+                .help("Has \(chat.harness.name) summarize the conversation so far, so that the prompt gets shorter")
+        }
+        if lacksMemory, !others.isEmpty {
+            Button("Unload Other Models…") { state.requestUnloadOthers(chat) }
+                .help("Unloads \(Phrase.list(others)) to free memory. This chat's model stays loaded.")
+        }
+    }
+
     @ViewBuilder private var actions: some View {
         let newest = turn == Self.program || conversation.newest(turn)
         switch problem {
         case .failed:
-            if newest, !others.isEmpty {
-                Button("Unload Other Models…") { state.requestUnloadOthers(chat) }
-                    .help("Unloads \(Phrase.list(others)) to free memory. This chat's model stays loaded.")
+            if lacksMemory, state.resumesElsewhere(chat) {
+                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                    .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
             }
             // One way on beside Try Again: freeing memory where that is what lacks, else what looks into the engine. While
             // the engine is stopped, starting it is what helps, and Try Again waits for it.
-            if newest, others.isEmpty, !starts, !state.starting, ChatStopBar.offersCheck(cause) {
-                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
-                    .help("Checks this project's engine, model and harness")
+            if newest, others.isEmpty, !starts, !state.starting(for: chat), ChatStopBar.offersCheck(cause) {
+                CheckSetupButton(state: state, chat: chat)
             }
             if newest, let message = conversation.prompt(of: turn) {
                 let again = Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
                 if silent { again } else { again.buttonStyle(.borderedProminent) }
             }
-            if newest, starts, let engine {
-                Button("Start \(engine.name)") { state.startServer() }.buttonStyle(.borderedProminent)
+            if newest, starts {
+                Button("Start \(engine.name)") { state.startServer(of: chat) }.buttonStyle(.borderedProminent)
             }
         case .cut:
             if newest {

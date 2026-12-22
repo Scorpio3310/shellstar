@@ -106,6 +106,16 @@ enum Recipe {
     static var ompChatConfig: [String: Any] {
         ompConfig.merging(["tools": ["approval": NSNull()], "bash": ["patterns": [Any]()]]) { $1 }
     }
+    /// The same for a chat with the app's browser, whose server comes with its session.
+    /// - The browser's helper is known by the chat it runs below: Oh My Pi's shared program would start it outside every chat.
+    /// - Its tools are there from the first message on: Oh My Pi goes on without them after a quarter of a second otherwise.
+    /// - They are tools. Oh My Pi otherwise lists a server's as commands for its shell, and puts such a command in the
+    ///   background while its step waits for the person's answer.
+    static let ompBrowserConfigFile = "omp-chat-browser-config.yml"
+    static var ompBrowserConfig: [String: Any] {
+        ompChatConfig.merging(["tools": ["approval": NSNull(), "commands": false] as [String: Any],
+                               "mcp": ["shared": false, "startupTimeoutMs": 5000] as [String: Any]]) { $1 }
+    }
     /// Whether Oh My Pi starts for the Chat view: its ACP server, `--mode acp`.
     static func ompChat(_ words: [String]) -> Bool {
         words.contains("--mode=acp") || zip(words, words.dropFirst()).contains { $0 == "--mode" && $1 == "acp" }
@@ -113,7 +123,7 @@ enum Recipe {
 
     /// Claude Code's settings for a chat in the window on an engine with a key: the app's hooks' settings with
     /// `apiKeyHelper`, which asks the app for the key through its helper. In the app's folder.
-    static let claudeFile = "claude-endpoint-settings.json"
+    static let claudeFile = "claude-endpoint-settings.json", claudeKeptFile = "claude-kept-endpoint-settings.json"
     /// What Claude Code's `apiKeyHelper` runs: the app's helper, by the variable that names it in a chat with hooks.
     static let keyCommand = HookWiring.command + " key"
 
@@ -318,11 +328,13 @@ enum Recipe {
         // own come after it, and win.
         var asking = false
         if let folder, asks(target, environment: environment) {
-            let hooks = "--settings=" + folder.appendingPathComponent("hooks").appendingPathComponent(HookWiring.claudeFile).path
+            func hooks(_ name: String) -> String { "--settings=" + folder.appendingPathComponent("hooks").appendingPathComponent(name).path }
             let last = words.lastIndex { $0 == "--settings" || $0.hasPrefix("--settings=") }
-            if last == nil || words[last!] == hooks {
-                guard let data = HookWiring.claude(key: keyCommand) else { throw CocoaError(.fileWriteUnknown) }
-                let file = folder.appendingPathComponent(claudeFile)
+            // A chat that is kept to its folder has settings of its own, with the key in a file of its own too.
+            let kept = last.map { words[$0] == hooks(HookWiring.claudeKeptFile) } ?? false
+            if last == nil || kept || words[last!] == hooks(HookWiring.claudeFile) {
+                guard let data = HookWiring.claude(key: keyCommand, kept: kept) else { throw CocoaError(.fileWriteUnknown) }
+                let file = folder.appendingPathComponent(kept ? claudeKeptFile : claudeFile)
                 try write(data, to: file)
                 if let last { words[last] = "--settings=" + file.path } else { words.insert("--settings=" + file.path, at: 0) }
                 asking = true
@@ -374,9 +386,11 @@ enum Recipe {
                     profile: ModelProfile? = nil, describe: (String) -> [String: Any] = { piModel(ModelProfile(id: $0), context: nil) }) throws -> EngineRun.Plan {
         let model = launch.model
         let chat = ompChat(launch.words)
-        let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(chat ? ompChatConfigFile : ompConfigFile)
+        let browser = chat && !(environment[BrowserWire.helperVariable] ?? "").isEmpty
+        let file = folder.appendingPathComponent(ompFile)
+        let config = folder.appendingPathComponent(browser ? ompBrowserConfigFile : chat ? ompChatConfigFile : ompConfigFile)
         try write(Data(ompExtension.utf8), to: file)
-        try write(Data(try text(chat ? ompChatConfig : ompConfig).utf8), to: config)
+        try write(Data(try text(browser ? ompBrowserConfig : chat ? ompChatConfig : ompConfig).utf8), to: config)
         let entry = piModel(profile ?? ModelProfile(id: model, context: context), context: context)
         let named = environment[ompEarlierVariable].flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
         let earlier = chat ? named.filter { $0 != model }.map(describe) : []
@@ -387,6 +401,21 @@ enum Recipe {
         if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
         return EngineRun.Plan(program: "omp", arguments: ["-e", file.path, "--config", config.path, "--model", provider + "/" + model]
                                 + launch.words, environment: values, removed: asking ? [keyVariable] : [])
+    }
+
+    /// Goose's words for a conversation that goes on. Goose keeps the extensions it began with and starts them again, and
+    /// doesn't start at all when it is given another of the same name. So the chat's browser is left out where it is kept
+    /// already. One kept with another path, as the app's from before it moved, won't start: this chat's gets the browser's
+    /// other name.
+    static func gooseWords(_ words: [String], environment: [String: String], sessions: URL = GooseStore.database) -> [String] {
+        guard let at = words.firstIndex(of: "--with-extension"), at + 1 < words.count, words[at + 1].hasPrefix(BrowserWiring.server + ":"),
+              let named = words.firstIndex(of: "--session-id"), named + 1 < words.count,
+              let kept = GooseStore.program(of: BrowserWiring.server, in: words[named + 1], at: sessions) else { return words }
+        var words = words
+        if let helper = environment[BrowserWire.helperVariable], let socket = environment[BrowserWire.socketVariable], kept.first == helper, kept.contains(socket) {
+            words.removeSubrange(at ... at + 1)
+        } else { words[at + 1] = BrowserWiring.identifier + words[at + 1].dropFirst(BrowserWiring.server.count) }
+        return words
     }
 
     /// Goose through its variables, which win over its config.yaml: its OpenAI provider at the engine's address, the model,
@@ -403,10 +432,11 @@ enum Recipe {
         }
         // `goose run`, as the benchmark starts it headless, takes the place of the session, and `goose acp`, as the
         // Chat view starts it, too, with the same tools.
-        let arguments: [String] = switch launch.words.first {
-        case "run": launch.words
-        case "acp": ["acp", "--with-builtin", "developer"] + launch.words.dropFirst()
-        default: ["session", "--with-builtin", "developer"] + launch.words
+        let words = gooseWords(launch.words, environment: environment)
+        let arguments: [String] = switch words.first {
+        case "run": words
+        case "acp": ["acp", "--with-builtin", "developer"] + words.dropFirst()
+        default: ["session", "--with-builtin", "developer"] + words
         }
         return EngineRun.Plan(program: "goose", arguments: arguments, environment: values)
     }
@@ -486,6 +516,11 @@ enum Recipe {
             var providers = settings["modelProviders"] as? [String: Any] ?? [:]
             providers["openai"] = (providers["openai"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != model }
             settings["modelProviders"] = providers
+            // The chat's browser, beside the servers of the Mac's settings here and of the person's and the project's own.
+            if let given = environment[BrowserWiring.qwenVariable],
+               let servers = try? JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any] {
+                settings["mcpServers"] = (settings["mcpServers"] as? [String: Any] ?? [:]).merging(servers) { $1 }
+            }
             if [HookWire.helperVariable, HookWire.socketVariable].allSatisfy({ environment[$0]?.hasPrefix("/") == true }) {
                 var hooks = settings["hooks"] as? [String: Any] ?? [:]
                 for event in qwenEvents {
@@ -504,7 +539,8 @@ enum Recipe {
                 values[qwenDefaultsVariable] = ((theirs as NSString).deletingLastPathComponent as NSString).appendingPathComponent("system-defaults.json")
             }
         }
-        return EngineRun.Plan(program: "qwen", arguments: ["--auth-type", "openai", "--model", model] + launch.words, environment: values)
+        return EngineRun.Plan(program: "qwen", arguments: ["--auth-type", "openai", "--model", model] + launch.words, environment: values,
+                              removed: environment[BrowserWiring.qwenVariable] == nil ? [] : [BrowserWiring.qwenVariable])
     }
 
     /// The most a reply may take: a quarter of the window, as `EngineRun.output` says, and no more than the engine allows.

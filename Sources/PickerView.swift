@@ -14,7 +14,10 @@ struct PickerView: View {
     @State private var sidebarSeen: CGFloat?
 
     private var selection: Binding<String?> {
-        Binding(get: { state.sidebarSelection }, set: { tag in
+        Binding(get: { state.listSelection }, set: { tag in
+            // A row of In Chats is only chosen here: the click that opens it is the row's own.
+            if let hit = state.inside.hits.first(where: { $0.tag == tag }) { state.inside.chosen = hit.id; return }
+            state.inside.chosen = nil
             if let chat = state.terminals.chats.first(where: { SidebarRow.tag($0.id) == tag }) {
                 // A click on a chat is to use it, so the keyboard goes with it.
                 state.show(chat, focus: [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type))
@@ -48,6 +51,11 @@ struct PickerView: View {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
                 else { ProjectDetail(state: state) }
             }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let refusal = state.loose.refusal {
+                        LooseChatsBanner(refusal: refusal) { state.loose.refusal = nil }.padding(.horizontal, 20).padding(.vertical, 8)
+                    }
+                }
                 // Room for the chat beside its pane: the sidebar cannot be dragged into it, and gives way in a narrow window.
                 .navigationSplitViewColumnWidth(min: SidebarRoom.detail(paneOpen), ideal: SidebarRoom.detail(paneOpen))
                 .background(SidebarRoom(open: paneOpen, shown: state.columns != .detailOnly, gaveWay: sidebarGaveWay) { step in
@@ -90,6 +98,7 @@ struct PickerView: View {
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
+        .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))

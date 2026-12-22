@@ -453,6 +453,8 @@ final class ChatNetwork: Sendable, Equatable {
             /// `addresses`: the only ones to connect to. `direct`: not through the person's own proxy.
             case through(Reach, addresses: [String]?, direct: Bool)
             case stop(NetStop, String)
+            /// A name in `.local` that no device answers to.
+            case missing(String)
         }
         /// The reason in a few words that a header can have: fixed ones, never a name that a program asked for.
         static func phrase(_ rule: NetStop) -> String? {
@@ -486,8 +488,13 @@ final class ChatNetwork: Sendable, Equatable {
             // Named for who can switch it: a program, or its model, else looks for the fault at the device.
             let lan = rules.lan ?? !blocked, closed = "Local Network is off for this chat in \(appName), so \(target.host) was not reached. The person can switch it on, on the chat's Network page."
             if blocked {
-                if lan, let near = near(host) { return .through(Reach(host: host, near: true), addresses: near, direct: true) }
-                if !lan, NetSite.device(host) { return .stop(.lan, closed) }
+                if NetSite.device(host) {
+                    guard lan else { return .stop(.lan, closed) }
+                    let found = near(host)
+                    // Nothing found: macOS may have refused to look, which is no block of the chat's.
+                    if found.isEmpty { return setup.held(target.host, target.port) ? .stop(.macos, LocalNetworkAsk.told(target.host)) : .missing(LocalNetworkAsk.missing(target.host)) }
+                    if found.allSatisfy(NetAddress.near) { return .through(Reach(host: host, near: true), addresses: found, direct: true) }
+                }
                 guard let pass = self.offer(target, origin, upstream, chat: chat) else { return .stop(.internet, Self.offline(lan)) }
                 offer(pass)
                 guard setup.allowed(chat, pass) else { return .stop(.internet, Self.offline(lan)) }
@@ -507,6 +514,7 @@ final class ChatNetwork: Sendable, Equatable {
                 return rules.sites.isEmpty ? .through(Reach(host: host), addresses: nil, direct: false)
                     : .stop(.unnamed, "This chat has sites blocked in \(appName): the rest is reached by name, not by number.")
             case .name(let name):
+                if !lan, NetSite.device(host) { return .stop(.lan, closed) }
                 let far = upstream.map { !$0.bypasses(name) } ?? false
                 // The person's own proxy looks the name up itself, and what it finds nobody here sees. Here it is asked for
                 // too, for a name that leads to the local network by any of its addresses.
@@ -516,17 +524,16 @@ final class ChatNetwork: Sendable, Equatable {
                 return .through(Reach(host: host, near: inside), addresses: far ? nil : found, direct: false)
             }
         }
-        /// Where a host on the local network is, for a chat that reaches nothing else beyond this Mac: by its number, or by a
-        /// name of one word in `.local`, which the devices of the network answer for themselves.
-        private func near(_ host: NetSite.Host) -> [String]? {
-            switch host {
-            case .address(let number): return NetAddress.near(number) ? [number] : nil
-            case .name(let name) where name.hasSuffix(".local") && name.split(separator: ".").count == 2:
-                let found = setup.resolve(name)
-                return !found.isEmpty && found.allSatisfy(NetAddress.near) ? found : nil
-            default: return nil
+        /// Where a device on the local network is (`NetSite.device`): by its number, or by a name of one word in `.local`, which the
+        /// devices of the network answer for themselves. One may say an address elsewhere.
+        private func near(_ device: NetSite.Host) -> [String] {
+            switch device {
+            case .address(let number): [number]
+            case .name(let name): setup.resolve(name)
+            case .odd: []
             }
         }
+        private static let unlet = "macOS did not let it through"
 
         /// Whether what a program says first in a tunnel is for the site it asked for. A site let through takes TLS alone,
         /// with its own name; with sites blocked, whatever names another site than the one asked for is refused.
@@ -742,7 +749,9 @@ final class ChatNetwork: Sendable, Equatable {
             }
             let reach: Reach, addresses: [String]?, direct: Bool
             switch gate(target, origin, upstream, chat: chat, offer: { flow.allowance = $0 }) {
+            case .stop(.macos, let why): return stop(502, why, .failed(Self.unlet), .macos)
             case .stop(let rule, let why): return stop(403, why, .blocked, rule)
+            case .missing(let why): return stop(502, why, .refused)
             case .through(let made, let known, let straight): (reach, addresses, direct) = (made, known, straight)
             }
 
@@ -851,6 +860,9 @@ final class ChatNetwork: Sendable, Equatable {
             // This Mac's own names go to its loopback address, whatever a look-up would say.
             let addresses = known ?? (ChatNetwork.numeric(host) ? [host] : ChatNetwork.loopback(host) ? ["127.0.0.1", "::1"] : setup.resolve(host))
             guard !addresses.isEmpty else {
+                if through == nil, NetSite.device(NetSite.host(host)) {
+                    return setup.held(host, port) ? .failed(.failed(Self.unlet), LocalNetworkAsk.told(host), .macos) : .failed(.refused, LocalNetworkAsk.missing(host))
+                }
                 return .failed(.refused, through == nil ? "No such host: \(host)." : "The proxy this Mac uses (\(host)) could not be found.")
             }
             if through == nil { remember(addresses, for: target.host) }
@@ -858,7 +870,7 @@ final class ChatNetwork: Sendable, Equatable {
                 if let fd = setup.connect(address, port) { return .connected(fd, ChatNetwork.joined(address, port)) }
             }
             if through == nil, let near = addresses.first(where: NetFlow.near), setup.held(near, port) {
-                return .failed(.failed("macOS did not let it through"), LocalNetworkAsk.told(host), .macos)
+                return .failed(.failed(Self.unlet), LocalNetworkAsk.told(host), .macos)
             }
             return .failed(.refused, "\(host) refused the connection, or did not answer.")
         }

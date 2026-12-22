@@ -158,6 +158,13 @@ extension Tests {
         check(line.went("site") == 0 && line.held("site") == "Waiting for docs", "One of two over is not enough")
         line.close("docs")
         check(line.went("site") == 1, "A chat that was closed holds nobody")
+        line = LineBench("shop", "docs", "site")
+        _ = line.enter("shop")
+        line.begins("shop")
+        _ = line.enter("docs")
+        _ = line.enter("site")
+        line.close("docs")
+        check(line.turns.waiting.map(\.id) == [line.ids["site"]!] && line.held("site") == "Waiting for shop", "nor one that was closed while it waited")
 
         // Send Anyway, and taking the message back.
         line = LineBench("shop", "docs", "site")
@@ -409,20 +416,21 @@ extension Tests {
         asks.draft = "Mind the time zones"
         try await asks.enter()
         check(asks.held == nil && asks.queued.map(\.text) == ["Mind the time zones"], "What is written during a turn waits for that turn, for nobody else")
+        try await window.write("And the links", in: asks)
         await window.say(shop, .turnEnded(.endTurn, usage: nil))
-        check(await soon { asks.held != nil } && asks.queued.map(\.text) == ["Mind the time zones"] && asks.held?.words == "Waiting for design-system",
-              "At its end the queue waits for the other chat")
+        check(await soon { asks.held != nil } && asks.queued.map(\.text) == ["Mind the time zones", "And the links"]
+              && asks.held?.words == "Waiting for design-system", "At its end the queue waits for the other chat as it stands, message by message")
 
         // The program ends while its message waits, and the one ahead is closed.
         await window.say(shop, .ended(error: "gone"))
-        check(await soon { asks.queued.isEmpty } && asks.draft == "Mind the time zones" && asks.held == nil,
+        check(await soon { asks.queued.isEmpty } && asks.draft == "Mind the time zones\n\nAnd the links" && asks.held == nil,
               "A program that goes gives the message back to the composer")
         try await asks.enter()
         check(await soon { asks.held != nil } && asks.draft.isEmpty, "Sent again, it starts the program and waits again")
         window.chats.close(docs)
         check(await soon { shop.activity == .working }, "A chat ahead that is closed lets it go")
         sent = await window.sent(shop)
-        check(sent == ["send Mind the time zones"] && window.made[shop.id] == 2, "once: \(sent)")
+        check(sent == ["send Mind the time zones\n\nAnd the links"] && window.made[shop.id] == 2, "once: \(sent)")
         window.chats.endAll()
         _ = await soon { !window.chats.busy }
     }
@@ -461,6 +469,12 @@ extension Tests {
               "Send Anyway goes beside the one at work")
         sent = await window.sent(shop)
         check(sent == ["send One\n\nTwo"], "with all that waited, as one message: \(sent)")
+        // Long into its turn, with the other still at work: what goes into a turn that runs is never held.
+        window.chats.turns.now = { Date() + 60 }
+        try await asks.run(ChatCommand(name: "status", description: "", kind: .engine))
+        sent = await window.sent(shop)
+        check(sent.last == "send /status" && asks.held == nil && asks.queued.isEmpty, "A command given while the turn runs goes at once: \(sent)")
+        window.chats.turns.now = { Date() }
         await window.say(shop, .turnEnded(.endTurn, usage: nil))
         _ = await soon { asks.status == .idle && shop.activity != .working }
 
@@ -483,7 +497,7 @@ extension Tests {
         await window.say(shop, .turnEnded(.endTurn, usage: nil))
         check(await soon { asks.queued.isEmpty && asks.busy }, "The command goes after them")
         sent = await window.sent(shop)
-        check(sent == ["send One\n\nTwo", "send Four", "send Three", "send /init short"], "each once, the command alone: \(sent)")
+        check(sent == ["send One\n\nTwo", "send /status", "send Four", "send Three", "send /init short"], "each once, the command alone: \(sent)")
         await window.say(shop, .turnEnded(.endTurn, usage: nil))
         _ = await soon { asks.status == .idle && shop.activity != .working }
 

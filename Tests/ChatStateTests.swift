@@ -2240,6 +2240,35 @@ extension Tests {
         check(await until { daring?.loaded == true && daring?.notice != nil } && daring?.permissionMode.title == ChatPermissionMode.neverAsk
               && daring?.notice == ChatPermissionMode.stillNeverAsk, "A chat kept in Never Ask comes back in it, and says so: \(daring?.notice ?? "nothing")")
 
+        // A chat from last time kept for its draft alone: Mistral Vibe keeps no conversation before the first message, and
+        // refuses to go on with one ("Session not found"). The next message begins one. Where something was said, or it
+        // can't be told, the chat goes on as before.
+        let begun = Shared<[String?]>([]), make = state.terminals.chatMode.engine
+        state.terminals.chatMode.engine = { chat, start in begun.set(begun.get() + [start.resume]); return FakeChatEngine(harness: chat.tool) }
+        func sent(_ harness: String, _ session: String, _ there: ViewChatPresence) async -> (chat: ChatSessionController?, held: String?) {
+            state.stillThere = { _ in there }
+            let left = ChatSessionController(harness: harness, folder: project.path, model: large, session: session) { _ in FakeChatEngine(harness: harness) }
+            left.draft = "Not sent yet"
+            state.terminals.restore([KeptChat(folder: project.path, harness: harness, model: large, session: session, surface: .chat,
+                                              composer: KeptComposer(left))])
+            let chat = state.terminals.chats.last?.conversation
+            _ = await until { chat?.loaded == true }
+            let held = chat?.draft
+            try? await chat?.enter()
+            _ = await until { chat?.turns.isEmpty == false }
+            return (chat, held)
+        }
+        let first = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e1", .gone), folderless = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e2", .unknown)
+        check(first.held == "Not sent yet" && folderless.held == "Not sent yet" && first.chat?.draft == "" && begun.get() == [nil, nil],
+              "A chat kept for its draft alone opens with it, and its message begins a conversation: \(first.held ?? "-") \(begun.get())")
+        let known = "7e6f1860-f0fe-4d6e-91ea-1822725548e3", untold = await sent("copilot", known, .unknown)
+        state.noteViewChats()
+        if let open = state.terminals.chats.first(where: { $0.conversation === untold.chat }) { state.terminals.close(open) }
+        _ = await until { !state.terminals.chats.contains { $0.conversation === untold.chat } }
+        _ = await sent("copilot", known, .gone)
+        check(begun.get() == [nil, nil, known, known], "One that can't be told of, or that something was said in, goes on with its own: \(begun.get())")
+        state.terminals.chatMode.engine = make
+
         // What each harness's records say of a conversation: there, not there, or not to be told.
         let homes = base.appendingPathComponent("homes")
         var places = ViewChatPresence.Places()
@@ -2247,6 +2276,7 @@ extension Tests {
         places.codex = homes.appendingPathComponent("codex")
         places.acp.opencode = homes.appendingPathComponent("opencode.db")
         places.acp.copilot = homes.appendingPathComponent("copilot/session-state")
+        places.acp.vibe = homes.appendingPathComponent("vibe/logs/session")
         let id = "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e72"
         func presence(_ harness: String, _ session: String = id) -> ViewChatPresence {
             ViewChatPresence.of(ViewChat(folder: project.path, harness: harness, session: session, title: "x", time: Date()), places: places)
@@ -2265,6 +2295,12 @@ extension Tests {
         try Data("{}\n".utf8).write(to: places.codex.appendingPathComponent("sessions/2026/12/21/rollout-2026-12-21T10-00-00-\(id).jsonl"))
         check(presence("claude") == .there && presence("codex") == .there && presence("opencode", "ses_other") == .there && presence("copilot") == .there,
               "And there it is")
+        let vibeFolder = places.acp.vibe.appendingPathComponent("unified/" + id)
+        let without = presence("vibe")
+        try FileManager.default.createDirectory(at: vibeFolder, withIntermediateDirectories: true)
+        let unsaved = presence("vibe")
+        try Data("{}".utf8).write(to: vibeFolder.appendingPathComponent("CURRENT"))
+        check(without == .unknown && unsaved == .gone && presence("vibe") == .there, "Mistral Vibe's folder without its CURRENT file was never saved")
         let unreadable = database(places.acp.opencode.deletingLastPathComponent().appendingPathComponent("other.db"), ["CREATE TABLE notes (body TEXT)"])
         sqlite3_close(unreadable)
         places.acp.opencode = places.acp.opencode.deletingLastPathComponent().appendingPathComponent("other.db")

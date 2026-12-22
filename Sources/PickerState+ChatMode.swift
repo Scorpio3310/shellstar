@@ -36,6 +36,7 @@ extension PickerState {
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
+        host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
             // Another chat that starts at this moment comes first: a launch is not asked for twice.
             _ = await self?.finished(within: .seconds(5))
@@ -60,6 +61,19 @@ extension PickerState {
         return host
     }
 
+    /// Whether nothing was ever said in a chat's conversation: the app's record, which takes in every conversation with a
+    /// message, does not have it, and its harness does not either. Mistral Vibe keeps none before the first message, and
+    /// makes the folder it keeps them in only with the first of all (Mistral Vibe 3.2, checked in the VM).
+    private func unsaid(_ chat: OpenChat, _ session: String) async -> Bool {
+        let look = stillThere, entry = ViewChat(folder: chat.folder, harness: chat.tool, session: session, title: "", time: .now)
+        guard !viewChatRecord().contains(where: entry.same) else { return false }
+        let folderless = chat.tool == "vibe"
+        return await Task.detached {
+            let found = look(entry)
+            return found == .gone || folderless && found == .unknown
+        }.value
+    }
+
     /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did. In the
     /// Chat view the conversation says that itself, over the composer, until the next turn has ended.
     func move(_ chat: OpenChat, to surface: ChatSurface) async {
@@ -68,6 +82,8 @@ extension PickerState {
         if surface == .chat, chat.surface == .terminal { await identify(chat) }
         carry(chat, to: surface)
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
+        // What was asked of the chat while it moved can be asked again now.
+        if chat.moving == nil, notice == OpenChat.stillMoving { notice = "" }
         switch outcome {
         case .refused(let reason): notice = reason
         case .switched(let note): if let note, surface == .terminal, terminals.shown === chat { notice = note }
@@ -82,8 +98,6 @@ extension PickerState {
         guard chat.refusal(to: surface) == nil, chat.replying || chat.mayReply else {
             Task { await move(chat, to: surface) }
             return
-        // What was asked of the chat while it moved can be asked again now.
-        if chat.moving == nil, notice == OpenChat.stillMoving { notice = "" }
         }
         moveRequest = MoveRequest(chat: chat.id, surface: surface, harness: chat.harness.name, known: chat.replying,
                                   asks: SidebarMood.of(chat) == .waiting, queued: chat.conversation?.queued.count ?? 0)

@@ -121,6 +121,7 @@ extension OpenChat {
         enterChat(controller, resting: true)
         Task {
             if await !recorded(id) { controller.recorded = false }
+            else if await chatMode.unsaid?(self, id) == true { controller.recorded = false }
             await readHistory(into: controller)
             // It comes back in the mode it was left in, Never Ask too, and says so once (code review 2).
             if controller.permissionMode.title == ChatPermissionMode.neverAsk, controller.notice == nil {

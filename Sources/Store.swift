@@ -198,8 +198,9 @@ enum ViewChatPresence: Sendable, Equatable {
         case "copilot":
             return file(fm.fileExists(atPath: places.acp.copilot.appendingPathComponent(session).path), root: places.acp.copilot)
         case "vibe":
+            // A folder without its CURRENT file was never saved (see `VibeStore`).
             let unified = places.acp.vibe.appendingPathComponent("unified")
-            return file(fm.fileExists(atPath: unified.appendingPathComponent(session).path), root: unified)
+            return file(fm.fileExists(atPath: unified.appendingPathComponent(session).appendingPathComponent("CURRENT").path), root: unified)
         case "qwen":
             let projects = places.acp.qwen.appendingPathComponent("projects")
             let name = session + ".jsonl"

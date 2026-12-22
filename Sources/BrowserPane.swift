@@ -37,6 +37,7 @@ extension PickerState {
     var browserEnabled: Bool { closeRequest == nil && screen == .projects && canToggleBrowser }
     func toggleBrowser() {
         guard let chat = terminals.shown, canToggleBrowser else { return }
+        network.last.remove(chat.id)
         // Behind the chat's connections, the browser comes to the front in their place.
         if network.tabs.contains(chat.id) {
             network.tabs.remove(chat.id)
@@ -53,17 +54,6 @@ extension PickerState {
         } else {
             browsers.shown.insert(chat.id)
         }
-    }
-}
-
-/// The toolbar's Browser button, for the chat that is shown.
-struct BrowserToggle: View {
-    let state: PickerState
-
-    var body: some View {
-        Toggle("Browser", systemImage: "globe", isOn: Binding(get: { state.browserShown }, set: { _ in state.toggleBrowser() }))
-            .disabled(!state.canToggleBrowser)
-            .help(state.browsers.policy.enabled ? "\(state.browserTitle) (⌥⌘B)" : "The browser for agents is off. Settings › Browser for Agents turns it on.")
     }
 }
 
@@ -826,6 +816,11 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
         caption.stringValue = ""
         for part in [edge, stage, glow, caption] as [NSView] { addSubview(part) }
         arrange()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(putAway), name: NSApplication.didHideNotification, object: nil)
+        center.addObserver(self, selector: #selector(brought), name: NSApplication.willUnhideNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowPutAway), name: NSWindow.didMiniaturizeNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowBrought), name: NSWindow.didDeminiaturizeNotification, object: nil)
     }
     required init?(coder: NSCoder) { nil }
 
@@ -853,7 +848,7 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
 
     /// `chat` and `hub` give the page its layer for pointing at elements. The checks of the container alone leave them out.
     func show(_ tab: BrowserTab, chat: OpenChat? = nil, hub: BrowserHub? = nil, label: String) {
-        if self.tab !== tab || hosted == nil || hosted?.superview !== stage {
+        if self.tab !== tab || hosted == nil || !lent && hosted?.superview !== stage {
             // Another tab comes to the front: the keyboard goes with it only if it was in the page.
             let typing = keysLeft || hosted.map { old in (window?.firstResponder as? NSView).map { $0 === old || $0.isDescendant(of: old) } ?? false } ?? false
             keysLeft = false
@@ -900,8 +895,44 @@ final class BrowserPageContainer: NSView, BrowserPageHolder {
             tab?.park()
         }
         (tab, hosted) = (nil, nil)
+        lent = false
         arrange()
     }
+
+    // MARK: Put away
+
+    /// The page is in its tab's own window, as with the pane closed, while the app is hidden or its window in the Dock and
+    /// the agent works in it. WebKit draws nothing in a window put away: a click there would come to nothing the page
+    /// shows by a frame or a transition, and people put the app away just while the agent works.
+    private(set) var lent = false
+    private var keysLent = false
+    /// Whether the window is put away. The checks, which hide nothing, say it themselves.
+    var isAway: (NSWindow?) -> Bool = { NSApp?.isHidden == true || $0?.isMiniaturized == true }
+
+    func lendIfPutAway() {
+        guard !lent, let tab, let hosted, hosted.superview === stage, isAway(window) else { return }
+        keysLent = (window?.firstResponder as? NSView).map { $0 === hosted || $0.isDescendant(of: hosted) } ?? false
+        lent = true
+        if tab.pointer === cursor { tab.pointer = nil }
+        hosted.removeFromSuperview()
+        tab.park()
+    }
+    /// The page comes back under the agent's pointer, at the size it had, with the keyboard if it had it.
+    private func takeBack() {
+        guard lent else { return }
+        lent = false
+        guard let tab, tab.holder === self, let hosted, let cursor else { return }
+        hosted.autoresizingMask = [.width, .height]
+        hosted.frame = CGRect(origin: .zero, size: tab.layout.size ?? stage.bounds.size)
+        stage.addSubview(hosted, positioned: .below, relativeTo: cursor)
+        tab.pointer = cursor
+        if keysLent { window?.makeFirstResponder(hosted) }
+        arrange()
+    }
+    @objc private func putAway() { if tab?.attended == true { lendIfPutAway() } }
+    @objc private func brought() { takeBack() }
+    @objc private func windowPutAway(_ note: Notification) { if let of = note.object as? NSWindow, of === window { putAway() } }
+    @objc private func windowBrought(_ note: Notification) { if let of = note.object as? NSWindow, of === window { takeBack() } }
 
     // MARK: The page's place and size
 

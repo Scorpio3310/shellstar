@@ -1118,9 +1118,12 @@ struct BrowserDoing: Sendable, Equatable {
         remember(tab, snapshot.elements)
         // The whole list is what the agent now knows of the page: the next action's changes are against it, its text's too.
         if scope == nil { tab.view = View(snapshot, generation: page.generation, said: tab.view?.said ?? []) }
+        // Without the text, a long page looks like one that has nothing but its links.
+        let wordy = arguments.all != true && scope == nil && (snapshot.left || snapshot.context.reduce(0) { $0 + $1.count } > 400)
         if arguments.all != true { (snapshot.context, snapshot.anchors) = ([], []) }
         var text = BrowserPolicy.untrusted(snapshot.render(), source: Self.display(page.url))
         if !snapshot.folds.isEmpty { text += "\n" + Left.rows(snapshot.folds.reduce(0) { $0 + $1.rows }).words(say) }
+        if wordy, !snapshot.elements.isEmpty { text += "\n" + Left.text.words(say) }
         if snapshot.elements.isEmpty {
             text += "\nNo controls were found\(scope == nil ? "" : " in \(scope!)"). Read the page with \(say.tool(.text)), or wait for it to load with \(say.tool(.wait))."
         }
@@ -1133,7 +1136,13 @@ struct BrowserDoing: Sendable, Equatable {
             throw Stop(.badRequest, "Say what to find: a role (button, link, textbox…), a name, or a text, for example role button and name Save.")
         }
         let limit = Self.clamp(arguments.amount, standard: 20, 1 ... 200)
-        let found = try await page.find(role: role, name: name, text: text, limit: limit)
+        var found = try await page.find(role: role, name: name, text: text, limit: limit)
+        // The name of a button with a word of its row, `Delete #1042`, as `ref` takes it: no element has those words, or
+        // only the text of a whole table, where they stand next to each other by chance.
+        if found.allSatisfy({ $0.plain == true }), let words = text ?? name, words.contains(where: \.isWhitespace),
+           let one = (try? await page.locate(words, field: false))?.found {
+            found = [one]
+        }
         let what = Self.sought(role: role, name: name, text: text)
         guard !found.isEmpty else {
             if let sight = await sight(tab, say) {
@@ -1263,14 +1272,15 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let mark = mark(tab)
         let put = try await put(text, into: ref, tab, say)
-        var reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen, facts: put.facts, say: say)
-        // The first of a form's fields filled alone: the rest can go in one call. Said once a page.
-        let empty = tab.known.map { list in
-            list.elements.values.filter { ["textbox", "searchbox", "spinbutton"].contains($0.role) && ($0.value ?? "").isEmpty && $0.ref != ref && !$0.states.contains("disabled") }.count
-        } ?? 0
-        if empty >= 2, tab.told != tab.page.generation {
-            tab.told = tab.page.generation
-            reply += "\n\(empty) more fields are empty. \(say.tool(.fill)) fills them in one call with fields: {\"name of a field\": \"its text\", …}."
+        // The first of a form's fields filled alone: what else the form has is named, once a page. A model that was asked for
+        // more than the text sends the form without it otherwise, with the option that was chosen before.
+        let listed = (tab.view?.order ?? []).compactMap { tab.known?.elements[$0] }
+        let left = tab.told == tab.page.generation ? [] : Self.unfilled(listed, besides: [ref])
+        if !left.isEmpty { tab.told = tab.page.generation }
+        var reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen,
+                                 facts: put.facts + (left.isEmpty ? [] : ["Not filled yet: " + left.joined(separator: ", ")]), say: say)
+        if left.count > 1 {
+            reply += "\n\(say.tool(.fill)) fills several in one call, boxes too, with fields: {\"name of a field\": \"its text\", \"name of a box\": true}."
         }
         return Outcome(reply, step: put.step)
     }
@@ -1300,7 +1310,7 @@ struct BrowserDoing: Sendable, Equatable {
             }
         }
         if ready.isEmpty, let first = later.first, let why = missing[first.name] { throw why }
-        let order = (try? await page.snapshot(scope: nil, all: false, limit: 1000))?.elements.map(\.ref) ?? []
+        let listed = (try? await page.snapshot(scope: nil, all: false, limit: 1000))?.elements ?? [], order = listed.map(\.ref)
         let places = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         ready.sort { places[$0.ref] ?? .max < places[$1.ref] ?? .max }
         var filled: [String] = [], facts: [String] = [], chosen = false
@@ -1335,11 +1345,29 @@ struct BrowserDoing: Sendable, Equatable {
                 throw partly(stop, name(field))
             }
         }
+        let left = Self.unfilled(listed, besides: Set(ready.map(\.ref)))
+        if !left.isEmpty { facts.append("Not filled: " + left.joined(separator: ", ")) }
         let reply = await finish(tab, mark, settle: chosen ? Self.long : Self.short,
-                                 done: "Filled \(filled.count == 1 ? "1 field" : "\(filled.count) fields"). The form is not sent: click its button to send it.", effect: chosen, facts: facts, say: say)
+                                 done: "Filled \(filled.count == 1 ? "1 field" : "\(filled.count) fields"). The form is not sent: "
+                                     + (left.isEmpty ? "click its button to send it." : "see whether what is not filled is wanted, then click its button to send it."),
+                                 effect: chosen, facts: facts, say: say)
         return Outcome(reply)
     }
     static let mostFields = 60
+    /// The empty fields, the boxes that are off and the options nobody chose, among those that were filled and up to the form's button. A model that
+    /// fills a form in one call leaves out what is no text, such as the terms, and sees it only when the page refuses.
+    /// They are named, never ticked: whether one is wanted is the agent's to say.
+    nonisolated static func unfilled(_ elements: [PageElement], besides refs: Set<String>) -> [String] {
+        guard let first = elements.firstIndex(where: { refs.contains($0.ref) }), let last = elements.lastIndex(where: { refs.contains($0.ref) }) else { return [] }
+        let end = elements[last...].firstIndex { $0.role == "button" } ?? elements.endIndex
+        let open = elements[first ..< end].filter { element in
+            guard !refs.contains(element.ref), !element.states.contains("disabled") else { return false }
+            if ["checkbox", "switch"].contains(element.role) { return !element.states.contains("checked") }
+            if element.role == "combobox" { return true }
+            return ["textbox", "searchbox", "spinbutton"].contains(element.role) && (element.value ?? "").isEmpty
+        }
+        return open.prefix(6).map { clip(line($0.role), 20) + ($0.name.isEmpty ? "" : " " + quoted($0.name, 40)) + ($0.value.map { $0.isEmpty ? "" : " = " + quoted($0, 40) } ?? "") + " [\($0.ref)]" } + (open.count > 6 ? ["\(open.count - 6) more"] : [])
+    }
 
     /// What putting a value into a field came to, before the page is looked at.
     private struct Put {
@@ -2107,7 +2135,7 @@ struct BrowserDoing: Sendable, Equatable {
         case rows(Int), text, controls(Int)
         func words(_ say: Speech) -> String {
             switch self {
-            case .rows: "The rows of a long table are listed as text, not all of them. To do something in one, give the name of its button with a word of that row as ref, such as Delete #17. Or get the row and its refs with \(say.tool(.find))."
+            case .rows: "The table is long: its rows are listed as text, and not all of them. To act in a row, listed or not, use \(say.tool(.click)) with the button's name and a word of the row as ref, for example Delete #17."
             case .text: "The page has more text than is listed. Read the part you need with \(say.tool(.text)) and find, a word or a heading of it."
             case .controls(let count): "\(count) more lines are not listed: take a \(say.tool(.snapshot)), or look for one thing with \(say.tool(.find))."
             }

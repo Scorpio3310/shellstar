@@ -33,6 +33,12 @@ struct NetEngine: Sendable, Equatable {
         host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
     }
 
+    /// Its address when that is one of this Mac's own in a network, which a list of hosts to reach around a proxy has to
+    /// name beside 127.0.0.1 (`around_proxy` in Shellstar.command). Nil for any other.
+    static func own(_ engine: any Engine) -> String? {
+        of(engine).map(\.host).flatMap { ChatNetwork.here($0) && ChatNetwork.numeric($0) && !["127.0.0.1", "0.0.0.0", "::1"].contains($0) ? $0 : nil }
+    }
+
     /// Where an engine listens, as it says now. Nil when it cannot say.
     static func of(_ engine: any Engine) -> NetEngine? {
         guard let port = engine.port() else { return nil }

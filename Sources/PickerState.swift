@@ -734,6 +734,10 @@ final class PickerState {
     private var following = false
     /// Answers in a row in which oMLX did not say.
     private var silent = 0
+    /// When the engine was last asked for its speed, and for how many looks in a row the shown chat's model wrote and the
+    /// engine didn't say how fast.
+    @ObservationIgnored private var pacedAt: Date?
+    private var unsaid = 0
     private var observing = false
     private var observed = 0
 
@@ -1379,13 +1383,23 @@ final class PickerState {
     /// Asks oMLX how fast its models are right now, for the line under the shown chat. Nothing is
     /// asked while no running chat shows the line with a speed on it where it can be seen, and what was
     /// known then is dropped: it is old at once.
-    func follow() async {
-        guard statusBar, attended, onScreen, statusItems.contains(.speed) || statusItems.contains(.prefill),
+    func follow(at now: Date = Date()) async {
+        let seen = statusBar && attended && onScreen
+        // In the Chat view the app counts too, from what comes: for an engine that doesn't say how fast a model writes.
+        if seen, statusItems.contains(.speed), let meter = terminals.shown?.conversation?.meter {
+            meter.look(at: now)
+            let unsaid = meter.counted?.now == true && paced(terminals.shown) == nil ? min(4, unsaid + 1) : 0
+            if self.unsaid != unsaid { self.unsaid = unsaid }
+        }
+        guard seen, statusItems.contains(.speed) || statusItems.contains(.prefill),
               catalog.state == .ready, let chat = terminals.shown, !chat.over, chat.mode != .update else {
             if !pace.isEmpty { pace = [:] }
             return
         }
         guard !following else { return }
+        // One that keeps saying nothing is asked rarely, however often the app looks at its own count.
+        if silent >= 5, chat.conversation != nil, let pacedAt, 0 ..< 10 ~= now.timeIntervalSince(pacedAt) { return }
+        pacedAt = now
         following = true
         defer { following = false }
         let asked = engine
@@ -1402,9 +1416,23 @@ final class PickerState {
     /// answer, is asked less often. Asking more often than every second would gain nothing: oMLX
     /// averages its speed over three seconds and counts a prompt in chunks of 2,048 tokens.
     var followEvery: Duration {
-        if !pace.isEmpty { return .seconds(1) }
-        if silent >= 5 { return .seconds(10) }
+        let conversation = terminals.shown?.conversation
+        if !pace.isEmpty || conversation?.turnBegan != nil { return .seconds(1) }
+        // In the Chat view the app looks at its own count as well, which asks nobody (see `follow`).
+        if silent >= 5, conversation == nil { return .seconds(10) }
         return terminals.shown?.activity == .working ? .seconds(1) : .seconds(2)
+    }
+    /// How fast the engine says that the chat's model writes now. Nil while it doesn't say.
+    private func paced(_ chat: OpenChat?) -> Double? {
+        guard let chat, (chat.engine ?? engine).identity == engine.identity else { return nil }
+        return StatusItem.pace(launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id], catalog: catalog, live: pace)
+            .flatMap { $0.generation > 0 ? $0.generation : nil }
+    }
+    /// How fast the shown chat's model writes by the app's own count, where its engine doesn't say it: at once for one that
+    /// never does, and for one that does only once it has been silent for longer than it takes to begin.
+    private func counted(_ chat: OpenChat) -> ChatTurnMeter.Counted? {
+        guard let found = chat.conversation?.meter.counted else { return nil }
+        return (chat.engine ?? engine).has(.livePace) && unsaid < 4 ? nil : found
     }
     /// Whether the chat has the bar under it. In the Chat view it stays once the program stopped: the next message starts
     /// it again, and the composer would otherwise move down, and up again with that message. An update run is no
@@ -1436,7 +1464,7 @@ final class PickerState {
             launched: chat.model, facts: chat.conversation?.facts ?? chatFacts[chat.id],
             catalog: here ? catalog : Catalog(state: .checking, engine: chat.engine?.name ?? ""), live: here ? pace : [:],
             recent: here ? recent : [:], typical: here ? speeds : [:], usage: usage, window: window,
-            newest: chat.conversation?.meter.newest, uncounted: uncounted)
+            newest: chat.conversation?.meter.newest, counted: counted(chat), uncounted: uncounted)
         if kinds.contains(where: \.load) { items += StatusItem.load(load.load) }
         return StatusItem.arranged(items, as: kinds)
     }

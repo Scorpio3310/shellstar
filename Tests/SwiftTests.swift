@@ -1083,6 +1083,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sidebar" { try await sidebarList(temp); return }
         // SHELLSTAR_TEST_ONLY=statusbar runs the checks of the bar under a chat, and of the inks, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=writing runs the checks of how fast a model writes, as the app counts it, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "writing" { try await writingPace(); return }
         // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
@@ -1998,6 +2000,7 @@ struct Tests {
         try await terminalUse(temp)
         try await sidebarList(temp)
         try await statusBarChecks(temp)
+        try await writingPace()
         try await composerChecks(temp)
         try await chatTurns(temp)
         try await header(temp)

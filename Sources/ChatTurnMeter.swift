@@ -5,7 +5,8 @@ import SwiftUI
 // says which of these it is doing (`ChatTurnPhase`): from what the engine reports where it reports it (oMLX's
 // `/admin/api/activity`, `EngineTurnActivity`), and otherwise from the events themselves: no first token yet after the
 // model was asked is a prompt being read. Each finished turn gets its figures (`ChatTurnFigures`): time to the first
-// token, the speeds of reading and writing, and how much of the prompt the engine's cache held.
+// token, the speeds of reading and writing, and how much of the prompt the engine's cache held. How fast a reply is being
+// written is counted here too, from its pieces, for the engines that don't say it (`WritingPace`).
 
 /// What the engine says it does for a chat's model at this moment. Only oMLX says: other engines leave it nil.
 struct EngineTurnActivity: Equatable, Sendable {
@@ -169,26 +170,28 @@ struct ChatTurnFigures: Equatable, Sendable {
     /// Prompt tokens read a second, and reply tokens written a second.
     var prefill: Double?
     var generation: Double?
-    /// The reply's tokens: the harness's count, else the engine's, else a guess from its characters.
+    /// The reply's tokens: the harness's count, else the engine's, else the app's own from what came.
     var output: Int?
+    /// The tokens are the app's own count, and the speed goes by them: an estimate, which is marked wherever it shows.
+    var about = false
     /// The part of the prompt that came from the engine's cache, from 0 to 1.
     var cached: Double?
 
     var empty: Bool { firstToken == nil && prefill == nil && generation == nil && output == nil && cached == nil }
 
     /// The figure the reply's row shows: how fast the model wrote, "38 tok/s".
-    var speed: String? { generation.map { Speed.rounded($0) + " tok/s" } }
+    var speed: String? { generation.map { Speed(generation: $0, about: about).text } }
     /// All of them in words, for the row's tooltip: "First word after 21 s · read the prompt at 1,450 tok/s · wrote
     /// 1,204 tokens at 38 tok/s · 92% of the prompt from the cache".
     var detail: String {
         var parts: [String] = []
         if let firstToken { parts.append("First word after " + Self.seconds(firstToken)) }
         if let prefill { parts.append("read the prompt at " + Speed.rounded(prefill) + " tok/s") }
-        let tokens = output.map { $0 == 1 ? "1 token" : "\($0.grouped) tokens" }
-        switch (tokens, generation) {
-        case let (tokens?, speed?): parts.append("wrote \(tokens) at " + Speed.rounded(speed) + " tok/s")
+        let tokens = output.map { (about ? "about " : "") + ($0 == 1 ? "1 token" : "\($0.grouped) tokens") }
+        switch (tokens, speed) {
+        case let (tokens?, speed?): parts.append("wrote \(tokens) at " + speed)
         case let (tokens?, nil): parts.append("wrote " + tokens)
-        case let (nil, speed?): parts.append("wrote at " + Speed.rounded(speed) + " tok/s")
+        case let (nil, speed?): parts.append("wrote at " + speed)
         case (nil, nil): break
         }
         if let cached { parts.append("\(Int((cached * 100).rounded()))% of the prompt from the cache") }
@@ -210,6 +213,14 @@ final class ChatTurnMeter {
     /// How fast the newest finished turn went, for the status bar, which says what the line under that reply says. Kept
     /// apart from `figures`, so that the bar is drawn again once a turn and not with every word of it.
     var newest: Speed?
+    /// How fast the model writes, as the app counts it, while a turn runs. Set by `look` alone, at most once a second and
+    /// only when it reads differently, so that the bar isn't drawn again with every word.
+    private(set) var counted: Counted?
+    struct Counted: Equatable, Sendable {
+        var speed: Speed
+        /// It writes at this moment. Otherwise this is how fast it wrote a moment ago, before a tool or a prompt.
+        var now: Bool
+    }
     /// What the engine says now, while a turn runs.
     private(set) var engine: EngineTurnActivity?
     /// The figures of each finished turn of this run, by the turn's id.
@@ -223,13 +234,29 @@ final class ChatTurnMeter {
     /// When the model began to answer the current request, and when it last wrote.
     @ObservationIgnored private var answering: Date?
     @ObservationIgnored private var wrote: Date?
-    /// Seconds spent writing over the turn's requests, and the characters written.
+    /// Seconds spent writing over the turn's requests.
     @ObservationIgnored private var writing: TimeInterval = 0
-    @ObservationIgnored private var characters = 0
+    /// What the app counted of what came, the seconds in which it did, and when the current request's came first and last:
+    /// a call that the harness sends whole is in neither.
+    @ObservationIgnored private var written = WrittenCount()
+    @ObservationIgnored private var coming: TimeInterval = 0
+    @ObservationIgnored private var came: (first: Date, last: Date)?
+    /// The text of the item that comes in, as its next piece may go on with a word.
+    @ObservationIgnored private var text = TokenCount()
+    @ObservationIgnored private var item: String?
+    /// How fast it comes in.
+    @ObservationIgnored private var pace = WritingPace()
+    /// The current request: what the app counted of it and how long it was written, and whether it called a tool.
+    @ObservationIgnored private var request: (count: WrittenCount, seconds: TimeInterval, called: Bool) = (WrittenCount(), 0, false)
+    /// The requests whose tokens the harness told and whose writing took time: a call that comes whole took none.
+    @ObservationIgnored private var timed = (tokens: 0, seconds: 0.0)
+    /// Who writes: the harness and the model, by which `scales` knows how the app's count stands to the model's own.
+    @ObservationIgnored var writer = (harness: "", model: "")
+    @ObservationIgnored private let scales: TokenScales
     /// Seconds the turn's requests waited for their first token, together.
     @ObservationIgnored private var waited: TimeInterval = 0
     /// What the harness counted of the turn's requests: the current one, the one before it, and all but the current one.
-    @ObservationIgnored private var counted: ChatUsage?
+    @ObservationIgnored private var told: ChatUsage?
     @ObservationIgnored private var earlier: ChatUsage?
     @ObservationIgnored private var total = ChatUsage()
     /// What the engine said during the turn: the prompt it read last, and the last speeds.
@@ -240,25 +267,34 @@ final class ChatTurnMeter {
     /// When the prompt that is being read will be.
     @ObservationIgnored private(set) var reads = ChatReadingEnd()
 
+    init(scales: TokenScales = .shared) { self.scales = scales }
+
     /// Notes an event at `now`, with the turn it went into.
     func take(_ event: ChatEvent, turn open: String?, at now: Date = Date()) {
         clock.take(event, at: now)
-        var inner = event
-        while case .child(_, let next) = inner { inner = next }
+        var inner = event, own = true
+        while case .child(_, let next) = inner { (inner, own) = (next, false) }
         if let open, open != turn { begin(open, at: now) }
         switch inner {
-        case .textDelta(_, let text), .thinkingDelta(_, let text), .thinkingSummaryDelta(_, let text):
+        case .textDelta(let id, let piece), .thinkingDelta(let id, let piece), .thinkingSummaryDelta(let id, let piece), .toolInputDelta(let id, let piece):
             answered(at: now)
-            characters += text.count
-        case .text, .thinking, .toolStarted, .toolInputDelta:
+            // A subagent writes beside the chat's own model, or while that waits for it.
+            if own { count(piece, of: id, at: now) }
+        case .toolStarted:
             answered(at: now)
+            if own { request.called = true }
+        case .text, .thinking:
+            answered(at: now)
+        case .messageStopped:
+            if own { pace.rest() }
         case .toolFinished, .approvalResolved, .questionResolved:
             close(at: now)
+            if own { pace.rest() }
             if turn != nil { asked = now }
         case .usage(let usage):
             // Said again as a request goes on, and once more after a compaction: the last word on each request counts.
             let request = ChatUsage(input: usage.input, cachedInput: usage.cachedInput, output: usage.output)
-            if turn != nil, request != ChatUsage(), request != earlier { counted = request }
+            if turn != nil, request != ChatUsage(), request != earlier { told = request }
         case .turnEnded(_, let usage):
             finish(usage, at: now)
         case .ended:
@@ -283,6 +319,35 @@ final class ChatTurnMeter {
         }
     }
 
+    /// Looks how fast the model writes, by what has come: once a second, while somebody sees it.
+    func look(at now: Date = Date()) {
+        guard turn != nil else { return }
+        guard let speed = writes(at: now) else {
+            if counted?.now == true { counted?.now = false }
+            return
+        }
+        // Within a twenty-fifth it is the same speed: an estimate can't tell them apart, and the figure stands still.
+        if let counted, abs(speed.generation - counted.speed.generation) <= counted.speed.generation / 25 {
+            if !counted.now { self.counted?.now = true }
+        } else {
+            counted = Counted(speed: speed, now: true)
+        }
+    }
+    /// How fast the model writes at `now` by the app's own count. Nil while that can't be told.
+    func writes(at now: Date) -> Speed? {
+        guard turn != nil else { return nil }
+        return pace.speed(at: now, of: written, by: scales[writer.harness, writer.model]).map { Speed(generation: $0, about: true) }
+    }
+    private func count(_ piece: String, of id: String, at now: Date) {
+        guard turn != nil else { return }
+        if item != id { (item, text) = (id, TokenCount()) }
+        let come = WrittenCount.piece(text.add(piece))
+        written += come
+        request.count += come
+        came = (came?.first ?? now, now)
+        pace.add(come, at: now)
+    }
+
     /// The seconds since the model was asked, while it has not begun to answer.
     func waiting(at now: Date) -> TimeInterval? { asked.map { now.timeIntervalSince($0) } }
 
@@ -294,9 +359,16 @@ final class ChatTurnMeter {
         answering = nil
         wrote = nil
         writing = 0
-        characters = 0
+        written = WrittenCount()
+        coming = 0
+        came = nil
+        item = nil
+        pace = WritingPace()
+        request = (WrittenCount(), 0, false)
+        timed = (0, 0)
+        if counted != nil { counted = nil }
         waited = 0
-        counted = nil
+        told = nil
         earlier = nil
         total = ChatUsage()
         read = nil
@@ -318,18 +390,29 @@ final class ChatTurnMeter {
     }
     /// A request's answer is over: its writing time counts.
     private func close(at now: Date) {
-        if let answering, let wrote { writing += max(0, wrote.timeIntervalSince(answering)) }
+        if let answering, let wrote, case let took = max(0, wrote.timeIntervalSince(answering)) {
+            writing += took
+            request.seconds += took
+        }
+        if let came { coming += max(0, came.last.timeIntervalSince(came.first)) }
+        came = nil
         answering = nil
         wrote = nil
     }
     /// The count of the request before goes to the turn's, once the next one is answered or the turn is over.
     private func settle() {
-        guard let request = counted else { return }
+        guard let told else { return }
         func sum(_ a: Int?, _ b: Int?) -> Int? { a == nil && b == nil ? nil : (a ?? 0) + (b ?? 0) }
-        total = ChatUsage(input: sum(total.input, request.input), cachedInput: sum(total.cachedInput, request.cachedInput),
-                          output: sum(total.output, request.output))
-        earlier = request
-        counted = nil
+        total = ChatUsage(input: sum(total.input, told.input), cachedInput: sum(total.cachedInput, told.cachedInput),
+                          output: sum(total.output, told.output))
+        if let tokens = told.output, tokens > 0 {
+            if request.seconds >= 0.25 { timed = (timed.tokens + tokens, timed.seconds + request.seconds) }
+            // What a call takes around its input doesn't show, nor the input where the harness sends it whole.
+            if !request.called { scales[writer.harness, writer.model].learn(tokens, from: request.count) }
+        }
+        request = (WrittenCount(), 0, false)
+        earlier = told
+        self.told = nil
     }
     private func finish(_ said: ChatUsage?, at now: Date) {
         close(at: now)
@@ -338,6 +421,7 @@ final class ChatTurnMeter {
             turn = nil
             asked = nil
             if engine != nil { engine = nil }
+            if counted != nil { counted = nil }
         }
         guard let turn else { return }
         // Claude Code's result adds up the turn's requests, Pi's end has the last one's alone, and Codex's none.
@@ -346,16 +430,22 @@ final class ChatTurnMeter {
                               output: most(said?.output, total.output))
         // A first token in no time is one whose wait the meter did not see, as words said all at once.
         var result = ChatTurnFigures(firstToken: firstToken.flatMap { $0 >= 0.1 ? $0 : nil })
-        let output = usage.output.flatMap { $0 > 0 ? $0 : nil } ?? tokens ?? (characters > 0 ? max(1, characters / 4) : nil)
+        let known = usage.output.flatMap { $0 > 0 ? $0 : nil } ?? tokens
+        let own = scales[writer.harness, writer.model].tokens(written, of: written)
+        let output = known ?? (own > 0 ? max(1, Int(own.rounded())) : nil)
         result.output = output
-        result.generation = generation ?? output.flatMap { writing >= 1 ? Double($0) / writing : nil }
+        result.about = known == nil && output != nil
+        // The engine's own speed, else that of the requests whose tokens are known and whose writing was seen, else of all.
+        let took = result.about ? coming : writing
+        result.generation = generation ?? (timed.seconds >= 1 ? Double(timed.tokens) / timed.seconds
+                                           : output.flatMap { took >= 1 ? Double($0) / took : nil })
         let input = usage.input ?? 0, cached = usage.cachedInput ?? 0
         if input + cached > 0, usage.cachedInput != nil { result.cached = Double(cached) / Double(input + cached) }
         else if let read, let held = read.cached, read.total > 0 { result.cached = Double(held) / Double(read.total) }
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens.
         result.prefill = prefill ?? (input > 0 && waited >= 0.5 ? Double(input) / waited : nil)
         if !result.empty { figures[turn] = result }
-        if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill) }
+        if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill, about: result.about) }
     }
 }
 

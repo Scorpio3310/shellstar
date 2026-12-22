@@ -318,6 +318,12 @@ struct StatusItem: Identifiable, Equatable {
         return ". The chat has read \(Chat.size(usage.input)) tokens and written \(Chat.size(usage.output)) so far"
     }
 
+    /// What the engine says of the chat's model at this moment, by any of its names.
+    static func pace(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace]) -> Pace? {
+        let said = facts?.model ?? "", known = model(launched: launched, facts: facts, catalog: catalog)
+        return known.flatMap { live[$0.id] ?? ($0.alias.isEmpty ? nil : live[$0.alias]) } ?? live[known?.id ?? (said.isEmpty ? launched : said)]
+    }
+
     /// A context whose window is known and whose count is not. Only a new chat's is empty for certain, and has an empty
     /// meter; any other has the window alone until it is counted.
     struct Uncounted: Equatable {
@@ -331,11 +337,12 @@ struct StatusItem: Identifiable, Equatable {
     /// speeds of the last hours, `typical` those of a week. `window` is the context window the harness counts against,
     /// where it says one, which stands over the one the engine lists for the model.
     /// `newest` is the speed of the chat's newest reply, where the app timed it itself, as in the Chat view: it stands over
-    /// the usual ones, so that the bar and the line under that reply say one speed. `uncounted` is the window of a chat
+    /// the usual ones, so that the bar and the line under that reply say one speed. `counted` is how fast the model writes by
+    /// the app's own count, where the engine doesn't say it (`WritingPace`). `uncounted` is the window of a chat
     /// whose context nothing has counted yet, or since it was compacted.
     static func line(launched: String, facts: ChatFacts?, catalog: Catalog, live: [String: Pace] = [:],
                      recent: [String: Speed] = [:], typical: [String: Speed] = [:], usage: HookUsage? = nil,
-                     window: Int? = nil, newest: Speed? = nil, uncounted: Uncounted? = nil) -> [StatusItem] {
+                     window: Int? = nil, newest: Speed? = nil, counted: ChatTurnMeter.Counted? = nil, uncounted: Uncounted? = nil) -> [StatusItem] {
         let said = facts?.model ?? ""
         let known = model(launched: launched, facts: facts, catalog: catalog)
         let name = known?.id ?? (said.isEmpty ? launched : said)
@@ -372,15 +379,22 @@ struct StatusItem: Identifiable, Equatable {
         }
         // While the model works, each number is what oMLX measures right now. One that is not being
         // measured keeps what it usually is, so the line holds its shape between a prompt and its reply.
-        let now = known.flatMap { live[$0.id] ?? ($0.alias.isEmpty ? nil : live[$0.alias]) } ?? live[name]
+        let now = pace(launched: launched, facts: facts, catalog: catalog, live: live)
         let fresh = speed(recent), usual = fresh ?? speed(typical)
-        let measured = newest.map { Speed(generation: $0.generation, prompt: $0.prompt ?? usual?.prompt) } ?? usual
+        let measured = newest.map { Speed(generation: $0.generation, prompt: $0.prompt ?? usual?.prompt, about: $0.about) } ?? usual
         let span = newest != nil ? "with the newest reply" : fresh != nil ? "in the last hours" : "over the last 7 days"
+        // An estimate says whose it is.
+        let ours = " Shellstar counts them as the words come, as \(catalog.engine) doesn't say"
         if let now, now.generation > 0 {
             items.append(StatusItem(kind: .speed, text: Speed.rounded(now.generation) + " tok/s",
                                     help: "Tokens generated a second right now, over every reply the model is writing", live: true))
+        } else if let counted, counted.now || measured == nil {
+            // What it wrote at a moment ago stays while a tool runs, where nothing better is known: the line holds its shape.
+            items.append(StatusItem(kind: .speed, text: counted.speed.text, help: "About how many tokens the model writes a second "
+                + (counted.now ? "right now." : "in this turn.") + ours, live: counted.now))
         } else if let measured {
-            items.append(StatusItem(kind: .speed, text: measured.text, help: "Tokens generated a second, as \(catalog.engine) measured \(span)"))
+            items.append(StatusItem(kind: .speed, text: measured.text, help: measured.about ? "About how many tokens the model wrote a second \(span)." + ours
+                : "Tokens generated a second, as \(newest == nil ? catalog.engine : "Shellstar") measured \(span)"))
         }
         if let now, now.prompt > 0 {
             items.append(StatusItem(kind: .prefill, text: Speed.rounded(now.prompt) + " tok/s",

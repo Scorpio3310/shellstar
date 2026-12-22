@@ -230,7 +230,11 @@ struct Tests {
         // Ollama is not there, so a project's details look as they do with oMLX alone, unless a check says otherwise.
         ollama: { _ in false },
         // Nor does oMLX say of the replies its models write, unless a check says otherwise.
-        writing: { _ in nil })
+        writing: { _ in nil },
+        // Nor does any harness's gateway.
+        gateway: { _ in .none },
+        // Every conversation was written down.
+        recorded: { _, _, _ in true })
     nonisolated static let now = Date()
     /// What the stand-in for oMLX answers next. Empty means it does not answer in time.
     nonisolated static let replies = Mutex<[Catalog]>([])
@@ -1077,6 +1081,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
+        // SHELLSTAR_TEST_ONLY=revival runs the checks of Block Internet on every way a chat begins again, and of the gateways.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "revival" { try await networkRevival(temp); return }
         // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.

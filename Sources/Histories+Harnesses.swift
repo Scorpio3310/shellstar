@@ -374,7 +374,7 @@ enum CopilotStore {
                     index += 1
                 }
                 value = block.joined(separator: " ")
-            } else if !value.isEmpty {
+            } else if !value.isEmpty, value != "null", value != "~" {
                 // A long value goes on in the lines under it, broken where it had a space.
                 while index < lines.count, lines[index].first == " " {
                     value += " " + lines[index].trimmingCharacters(in: .whitespaces)

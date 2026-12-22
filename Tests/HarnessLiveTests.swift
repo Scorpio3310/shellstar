@@ -1372,19 +1372,20 @@ extension Tests {
         run.say("ultracode", chat.ultracode == true && chat.effortStanding.now == "low" && run.told("Ultracode is on") && !run.told("Ultracode is off"),
                 "on \(chat.ultracode.map(String.init) ?? "not to be had") effort \(chat.effortStanding.now ?? "-")")
         var crews: [String] = [], rested = false
+        func workflow() -> ChatToolCall? { chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content, call.name == "Workflow" { call } else { nil } }.last }
         let watching = Task { @MainActor in
             while !Task.isCancelled {
                 if let words = chat.transcript.crew?.words, crews.last != words { crews.append(words) }
-                // Its end is after all of them are done.
-                if let last = crews.last, !last.hasPrefix("3 agents done"), !chat.busy { rested = true }
+                // The turn's end is after the workflow's.
+                if !crews.isEmpty, !chat.busy, workflow()?.status != .done { rested = true }
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
         let turns = chat.turns.count
         var went = await run.turn(chat, "[workflow 3 sleep 1; echo agent >> agents.txt] Do it")
         watching.cancel()
-        let made = run.file("agents.txt")?.split(separator: "\n").count ?? 0, call = chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content, call.name == "Workflow" { call } else { nil } }.last
-        run.say("workflow", went.ended && made == 3 && went.asked == 4 && chat.turns.count == turns + 1 && crews.contains { $0.contains("at work") } && crews.last?.contains("3") == true && !rested && call?.status == .done,
+        let made = run.file("agents.txt")?.split(separator: "\n").count ?? 0, call = workflow()
+        run.say("workflow", went.ended && made == 3 && went.asked == 4 && chat.turns.count == turns + 1 && crews.contains { $0.contains("at work") } && crews.last?.contains("done") == true && !rested && call?.status == .done,
                 "asked \(went.asked) made \(made) turns \(chat.turns.count - turns) said \(crews) rested before its end \(rested) call \(call.map { "\($0.status) \($0.title)" } ?? "-") \(run.last(chat))")
         let session = chat.session
         let stopping = Task { @MainActor in await run.turn(chat, "[workflow 2 echo begun >> begun-agents.txt; sleep 8; echo ended >> ended-agents.txt] Do it") }

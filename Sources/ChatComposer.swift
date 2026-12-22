@@ -958,7 +958,7 @@ struct ChatModelItems: View {
 extension ChatEffort {
     static let ultracode = "Ultracode"
     /// What it does and what it costs, always under it. `here`: the model runs on this Mac.
-    static func splits(here: Bool) -> String { "Splits a big task among several agents" + (here ? ". Slow on this Mac" : "") }
+    static func splits(here: Bool) -> String { "Splits big tasks among agents" + (here ? ". Slow on this Mac" : "") }
 
     /// What another effort costs, in the model's menu. Models' templates put the effort at the head of the prompt, so
     /// that after a change nothing the engine kept of the prompt fits any more. On a model that runs on this Mac,

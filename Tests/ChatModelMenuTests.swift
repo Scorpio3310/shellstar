@@ -127,7 +127,7 @@ extension Tests {
                 item.isSeparatorItem ? "—" : (item.state == .on ? "✓ " : "") + item.title.replacing("\n", with: " / ") + (item.subtitle.map { " / " + $0 } ?? "")
             }
         }
-        let words = "Ultracode / Splits a big task among several agents. Slow on this Mac"
+        let words = "Ultracode / Splits big tasks among agents. Slow on this Mac"
         // A program of its own for each start.
         let programs = (0 ..< 2).map { _ in FakeChatEngine(efforts: levels, standing: .init(now: "high", own: "high", returns: true)) }, splitting = programs[0]
         var next = programs[...]
@@ -144,7 +144,7 @@ extension Tests {
         check(task.ultracode == true && ChatModelMenu.after(task) == "Low · Ultracode" && ChatModelMenu.after(task, least: true) == "Low"
               && ChatModelMenu.after(effort: nil, ultracode: true, least: true) == "Ultra" && ChatModelMenu.after(effort: "Low", ultracode: false, least: false) == "Low",
               "The button says both, and in the narrowest column one word")
-        check(ChatEffort.splits(here: false) == "Splits a big task among several agents", "Only a model on this Mac makes it slow")
+        check(ChatEffort.splits(here: false) == "Splits big tasks among agents", "Only a model on this Mac makes it slow")
         // Each start of the program begins with it: a conversation gone on with has it off otherwise.
         await task.end()
         check(last(task).last == "✓ " + words, "With nothing running it still says so")

@@ -499,7 +499,7 @@ extension Tests {
         check(told == ["began", "1 agent at work, 2 waiting", "2 agents at work, 1 waiting", "2 agents at work, 1 done", "1 agent at work, 2 done", "3 agents done", "–", "ended endTurn"],
               "A turn is open until its workflow is done, and says how many agents work, wait and are done: \(told)")
         let run = workflow.chat.recordedCalls.first { $0.name == "Workflow" }
-        check(run?.status == .done && run?.title == "Canned fan-out" && run?.output == "", "Its call is done when it is, without the note to the model: \(run.map { "\($0.status) \($0.title) \($0.output)" } ?? "none")")
+        check(run.map(ChatToolWords.prose) == true && run?.status == .done && run?.title == "Canned fan-out" && run?.output == "", "Its call is done when it is, without the note to the model: \(run.map { "\($0.status) \($0.title) \($0.output)" } ?? "none")")
         let asks = workflow.chat.turns.flatMap(\.items).filter { if case .approval = $0.content { true } else { false } }
         check(asks.count == 4 && asks.dropFirst().allSatisfy { $0.parent == "toolu_1" } && asks[0].parent == nil,
               "What a workflow's agents ask is asked under its call: \(asks.map { $0.parent ?? "-" })")

@@ -898,6 +898,8 @@ extension Tests {
             for (model, vision) in [("demo-eyes", ChatVision.sees), ("demo-blind", .blind), ("demo-model", .unknown)] where !own || model == "demo-model" {
                 let path = door + "/picture-\(kind)-\(model).png", two = chat(model, vision)
                 try picture(path)
+                two.begin()
+                _ = await run.until { two.running || !two.active }
                 let before = run.asked, went = await run.turn(two, "What is in this picture?", with: [ChatAttachment(path: path, kind: .image)])
                 let request = run.asked(after: before), copy = two.copies[path]?.path ?? path, there = placed(copy, request)
                 let shown = ["data:image/", "\"media_type\": \"image/"].contains(where: request.contains)

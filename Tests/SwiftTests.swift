@@ -1071,6 +1071,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=chatmodel runs the checks of the Chat view's model, its reducer and its pipes alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatmodel" { try await chatModel(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
+        // SHELLSTAR_TEST_ONLY=keychain runs the checks of a Keychain that asks the person, or refuses, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychain" { try await keychain(temp); return }
         // SHELLSTAR_TEST_ONLY=chatclaude runs the checks of Claude Code's stream for the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatclaude" { try await chatClaude(); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
@@ -1985,6 +1987,7 @@ struct Tests {
         try await watching(temp)
         try await updater(temp)
         try await engines(temp)
+        try await keychain(temp)
         try await terminal(temp)
         try await terminalUse(temp)
         try await sidebarList(temp)

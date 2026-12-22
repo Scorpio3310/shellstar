@@ -452,6 +452,8 @@ struct Tests {
         state.path = state.projects[0].path
         state.saved = [state.path:large]
         state.chats = sample
+        // SHELLSTAR_RENDER_ONLY=words draws a question answered from the composer, into build/words.
+        if only == "words" { try renderWords(state); return }
         func children(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap { children($0) }
         }
@@ -1123,6 +1125,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychain" { try await keychain(temp); return }
         // SHELLSTAR_TEST_ONLY=chatclaude runs the checks of Claude Code's stream for the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatclaude" { try await chatClaude(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "ownwords" { try await chatOwnWords(); return }
         // SHELLSTAR_TEST_ONLY=settings runs the Settings window's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "settings" { try await settingsWindow(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "header" { try await header(temp); return }

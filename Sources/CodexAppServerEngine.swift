@@ -453,6 +453,29 @@ actor CodexAppServerEngine: ChatEngine {
         settleLingering()
     }
 
+    /// The person's own words go into the turn as their message (`turn/steer`), before the answer with what they had ticked:
+    /// the model reads them right behind it, in the same request, and Codex's records have them. The question of a subagent,
+    /// whose turn is another one, and one of a turn that takes no message have them as Codex's terminal gives a note
+    /// ("user_note: …"), with the first question that has no answer. Files have no place there.
+    func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool {
+        guard let child = questions[question]?.child else { throw ChatEngineError.unknown(question) }
+        let went = child ? false : try await steer(message)
+        guard went || message.attachments.isEmpty else { return false }
+        // It can have gone while the message went, as with a turn that ended.
+        guard let asked = questions[question] else { return went }
+        var said: [String: [String]] = [:]
+        for (id, words) in zip(asked.ids, ticked) where !words.isEmpty { said[id] = words }
+        if !went, let place = asked.ids.first(where: { said[$0] == nil }) ?? asked.ids.last { said[place, default: []].append(Self.note + message.text) }
+        guard write(try CodexAppServer.answer(asked.request, userInput: said)) else { throw ChatEngineError.notRunning }
+        questions[question] = nil
+        emit(.questionResolved(id: question, .said(with: ticked)))
+        if !went { emit(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true))) }
+        settleLingering()
+        return true
+    }
+    /// What Codex's terminal writes before words that go with a question's answer.
+    static let note = "user_note: "
+
     /// The efforts Codex is asked for on `turn/start`. Codex sends the word to the provider as `reasoning.effort`
     /// whatever it is, and keeps it for the turns after; `model/list` has only Codex's own models, never the local one
     /// the chat uses. These are the words every Responses server knows, and the provider decides what each does.

@@ -16,6 +16,8 @@ struct ModelTraits: Equatable, Sendable {
     var thinking: Bool?
     /// Its thinking can be turned off: oMLX's "off" level.
     var switchable: Bool?
+    /// Whether it thinks when nobody asks it to or not to: oMLX's `thinking_default`.
+    var unasked: Bool?
     /// The reasoning efforts it takes, in the engine's words, least first. "off" and "on" are not efforts.
     var efforts: [String] = []
     /// The most it writes in one reply, as the engine allows.
@@ -36,6 +38,7 @@ struct ModelTraits: Equatable, Sendable {
             traits.thinking = !levels.isEmpty || thinking == true
             traits.switchable = levels.contains("off")
         }
+        traits.unasked = thinking
         traits.output = output.flatMap { $0 > 0 ? $0 : nil }
         return traits
     }

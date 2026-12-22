@@ -39,7 +39,7 @@ GROUPS = {
     "harnesses": "chats", "updates": "updates", "additions": "additions", "histories": "chats",
     "otherHistories": "chats", "application": "application", "stops": "stops", "claudeSettings": "claudesettings",
     "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal", "terminalUse": "terminaluse",
-    "sidebarList": "sidebar", "statusBarChecks": "statusbar", "composerChecks": "composer",
+    "sidebarList": "sidebar", "statusBarChecks": "statusbar", "composerChecks": "composer", "chatTurns": "turns",
     "header": "header", "settingsWindow": "settings",
     "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "browser": "browser", "hooks": "hooks",
     "chatClaude": "chatclaude", "network": "network",

@@ -31,7 +31,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **A failure is said once,** in plain words, with the step that helps: "oMLX did not answer", and **Start oMLX**.
 - **Nothing gets lost on the way.** Resume opens the right conversation, and moving a chat between its two views asks before it stops a reply and keeps your draft.
 - **Easier to read.** Each step is one quiet line, a finished turn's work folds into one, a long command shows its newest lines and its time, and ⌘+ and ⌘− change the whole conversation.
-- **A browser for ten harnesses.** Qwen Code, Oh My Pi and Goose have it too, and Hermes Agent without a skill. A step is answered as soon as the page is ready, not after a fixed wait, and a whole form goes in at once.
+- **A browser for ten harnesses.** Qwen Code, Oh My Pi and Goose have it too, and Hermes Agent needs no skill for it in the Chat view. A step is answered as soon as the page is ready, not after a fixed wait, and a whole form goes in at once.
 - **A calmer composer.** One card over it with at most one notice, a word on the button when it does something else than send, and a few ideas to begin a new chat with.
 - **A status bar in words:** "Writes 58 tok/s", "Memory 38 of 64 GB".
 - **Quicker.** Long code and long conversations keep up with the model, and the marks of a chat at work hardly cost the Mac anything.

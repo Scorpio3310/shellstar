@@ -4,7 +4,8 @@ import Foundation
 // Files from elsewhere for a chat that is kept to its folder (Keep to This Folder): its harness can't read what the person
 // adds from the Desktop. So a file is copied to where the harness can, as its message goes, and the harness is told of the
 // copy; the person's own is only read. A picture that goes inside the message needs none. A chat without a project gets
-// the copy in its folder, and says so. A project's folder is the person's, and no place for copies.
+// the copy in its folder, and says so. A project's folder is the person's, and no place for copies: they go aside, into the
+// app's own folder (ChatCopies.swift), and the composer says before the message goes that it is a copy that goes.
 
 /// What a kept chat can read, and where copies of what it can't go (`ChatModeHost.keptTo`).
 struct KeptFiles: Equatable, Sendable {
@@ -14,6 +15,21 @@ struct KeptFiles: Equatable, Sendable {
     var into: String
     /// The conversation says which name a copy has: the person finds it there.
     var tells = true
+    /// The folder for copies is the app's, and not the chat's. It is made when the first copy goes there, only the person's
+    /// own account can read what is in it, and the chat can't write there.
+    var aside = false
+
+    /// Whether a file is somewhere the chat can't read.
+    func shuts(_ path: String) -> Bool {
+        let real = ChatChanges.resolved(path)
+        return !readable.contains { ChatChanges.within(real, ChatChanges.resolved($0)) }
+    }
+    /// Whether it only looks as if a file lay in a folder of the chat's: a link there leads out of it. The chat could have put
+    /// it there, to be handed what it can't read under a name that the person takes for the project's.
+    func planted(_ path: String) -> Bool {
+        let path = ChatChanges.plain(path)
+        return shuts(path) && readable.contains { ChatChanges.within(path, ChatChanges.plain($0)) || ChatChanges.within(path, ChatChanges.resolved($0)) }
+    }
 }
 
 enum LooseFiles {
@@ -45,21 +61,32 @@ enum LooseFiles {
     }
 
     /// Copies a file into the folder, under its own name or, where that is taken, one of its own. `known`: the copy an
-    /// earlier message had of it, which goes again while neither file has changed since.
-    static func bring(_ path: String, named wanted: String, into folder: String, known: Copy? = nil) throws(Refusal) -> Copy {
+    /// earlier message had of it, which goes again while neither file has changed since. `aside`: the folder is the app's
+    /// (`KeptFiles.aside`). `inside`: the folder that the file must lie in, whatever a link says by the time it is opened.
+    static func bring(_ path: String, named wanted: String, into folder: String, known: Copy? = nil, aside: Bool = false, inside: String? = nil) throws(Refusal) -> Copy {
+        // The fence keeps the keys shut even inside a folder that a chat may read, and a copy would open them. The path of one
+        // may come from the conversation, which the chat writes: a message with it, written again, would hand it over.
+        let key = Refusal(words: "\(wanted) is where keys are kept, and a chat that is kept to its folder never reads those.")
+        guard !Fence.isKey(path) else { throw key }
         let source = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard source >= 0 else { throw Refusal(words: errno == ENOENT ? "\(wanted) is no longer there." : "Can't read \(wanted).") }
         defer { close(source) }
         var info = stat()
-        guard fstat(source, &info) == 0 else { throw Refusal(words: "Can't read \(wanted).") }
-        if info.st_mode & S_IFMT == S_IFDIR {
-            throw Refusal(words: "\(wanted) is a folder, and this chat can read only its own. Open it as a project instead.")
-        }
+        // Asked again of the file that is open: a link may lead elsewhere by now.
+        var name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fstat(source, &info) == 0, fcntl(source, F_GETPATH, &name) == 0 else { throw Refusal(words: "Can't read \(wanted).") }
+        let opened = String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        guard !Fence.isKey(opened) else { throw key }
+        if let inside, !Fence.within(Fence.real(opened), Fence.real(inside)) { throw Refusal(words: planted(wanted)) }
+        if info.st_mode & S_IFMT == S_IFDIR { throw Refusal(words: shut(wanted, aside: aside)) }
         guard info.st_mode & S_IFMT == S_IFREG else { throw Refusal(words: "Can't read \(wanted).") }
         let original = Stamp(info)
         if let known, known.original == original, lstat(known.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, Stamp(info) == known.copy { return known }
 
-        func failed(_ code: Int32) -> Refusal { Refusal(words: "\(wanted) could not be copied into this chat's folder. " + LooseChats.words(code, folder)) }
+        func failed(_ code: Int32) -> Refusal {
+            Refusal(words: "\(wanted) could not be copied " + (aside ? "for this chat. " : "into this chat's folder. ") + LooseChats.words(code, folder))
+        }
+        if aside { do { try ChatCopies.make(folder) } catch { throw failed((error as NSError).domain == NSPOSIXErrorDomain ? Int32((error as NSError).code) : EACCES) } }
         let root = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard root >= 0 else { throw failed(errno) }
         defer { close(root) }
@@ -77,7 +104,7 @@ enum LooseFiles {
             defer { close(made) }
             // A locked file would stay locked, and nobody could change or remove its copy.
             fchflags(made, 0)
-            fchmod(made, 0o644)
+            fchmod(made, aside ? 0o600 : 0o644)
             guard fstat(made, &info) == 0 else { throw failed(errno) }
             return Copy(path: folder + "/" + name, original: original, copy: Stamp(info))
         }
@@ -120,6 +147,53 @@ enum LooseFiles {
             .filter { !LooseCopy.runs([$0]) && !instructions.contains($0.lowercased()) }
     }
 
+    /// Why a folder from elsewhere does not go.
+    static func shut(_ name: String, aside: Bool) -> String {
+        aside ? "\(name) is a folder outside this project, and the chat can't read it. Allow it under Keep to This Folder, or add the files it needs."
+            : "\(name) is a folder, and this chat can read only its own. Open it as a project instead."
+    }
+    /// Why a link in the chat's folder that leads out of it does not go.
+    static func planted(_ name: String) -> String { "\(name) is a link that leads out of this chat's folder. Add the file it leads to." }
+    /// What of a message can't go to a kept chat, and why, before it does: whole folders from elsewhere, and links that lead out.
+    static func shut(_ urls: [URL], for kept: KeptFiles?) -> (refused: Set<URL>, words: [String]) {
+        guard let kept else { return ([], []) }
+        var refused: Set<URL> = [], words: [String] = []
+        for url in urls {
+            var directory: ObjCBool = false
+            let why = kept.planted(url.path) ? planted(url.lastPathComponent)
+                : fm.fileExists(atPath: url.path, isDirectory: &directory) && directory.boolValue && kept.shuts(url.path) ? shut(url.lastPathComponent, aside: kept.aside) : nil
+            if let why { refused.insert(url); words.append(why) }
+        }
+        return (refused, words)
+    }
+    /// What the composer says of files that go as copies, before they do. A copy in the chat's own folder is told of by its
+    /// name there, once it is made.
+    static func ahead(_ names: [String]) -> String? {
+        switch names.count {
+        case 0: nil
+        case 1: "\(names[0]) goes as a copy: the chat can't change your file."
+        default: "\(names.count) files go as copies: the chat can't change yours."
+        }
+    }
+
+    /// Files dropped on a chat's terminal, as their paths can be typed for a harness that is kept to its folder, and what the
+    /// window says of them. `known`: the copies made before, by the files' own paths.
+    @concurrent static func given(_ urls: [URL], for kept: KeptFiles, known: [String: Copy]) async -> (urls: [URL], copies: [String: Copy], words: String?) {
+        var given: [URL] = [], made: [String: Copy] = [:], names: [(name: String, copy: String)] = []
+        var (refused, why) = shut(urls, for: kept)
+        for url in urls where !refused.contains(url) {
+            guard url.isFileURL, kept.shuts(url.path) else { given.append(url); continue }
+            do throws(Refusal) {
+                let copy = try bring(url.path, named: url.lastPathComponent, into: kept.into, known: known[url.path], aside: kept.aside)
+                given.append(URL(fileURLWithPath: copy.path))
+                made[url.path] = copy
+                names.append((url.lastPathComponent, copy.name))
+            } catch { refused.insert(url); why.append(error.words) }
+        }
+        let said = why + [names.isEmpty ? nil : kept.aside ? ahead(names.map(\.name)) : words(names)].compactMap { $0 }
+        return (given, made, said.isEmpty ? nil : said.joined(separator: " "))
+    }
+
     /// What the conversation says of copies, once each: which name each has there.
     static func words(_ copies: [(name: String, copy: String)]) -> String {
         func said(_ one: (name: String, copy: String), _ word: String) -> String { one.name == one.copy ? one.name : "\(one.name)\(word) as “\(one.copy)”" }
@@ -136,18 +210,17 @@ extension ChatSessionController {
     /// harness one whose model can't see it. The rest go as they are.
     func brought(_ attachments: [ChatAttachment]) async throws -> [ChatAttachment] {
         guard let kept = keptTo() else { return attachments }
-        let roots = kept.readable.map(ChatChanges.resolved)
         var given = attachments, told: [(name: String, copy: String)] = []
         for index in given.indices {
             let one = given[index]
-            guard !one.path.isEmpty, one.kind == .file || sight == .blind || harness == "codex",
-                  case let real = ChatChanges.resolved(one.path), !roots.contains(where: { ChatChanges.within(real, $0) }) else { continue }
+            guard needsCopy(one, kept) else { continue }
+            if kept.planted(one.path) { throw LooseFiles.Refusal(words: LooseFiles.planted((one.path as NSString).lastPathComponent)) }
             // A pasted picture has a made-up name on the disk, and one that says what it is in the message.
             let file = (one.path as NSString).lastPathComponent, kind = (file as NSString).pathExtension
             let name = one.kind == .file || one.name == nil ? file
                 : ((one.name! as NSString).pathExtension.isEmpty ? one.name! : (one.name! as NSString).deletingPathExtension) + (kind.isEmpty ? "" : "." + kind)
-            let path = one.path, folder = kept.into, known = copies[path]
-            let copy = try await Task.detached { try LooseFiles.bring(path, named: name, into: folder, known: known) }.value
+            let path = one.path, known = copies[path]
+            let copy = try await Task.detached { try LooseFiles.bring(path, named: name, into: kept.into, known: known, aside: kept.aside) }.value
             given[index].path = copy.path
             if copy != known {
                 copies[path] = copy
@@ -156,5 +229,16 @@ extension ChatSessionController {
         }
         if kept.tells, !told.isEmpty { toldOf = (toldOf ?? []) + told }
         return given
+    }
+    /// Whether the harness opens an attachment itself, from a place that is shut to it.
+    private func needsCopy(_ one: ChatAttachment, _ kept: KeptFiles) -> Bool {
+        !one.path.isEmpty && (one.kind == .file || sight == .blind || harness == "codex") && kept.shuts(one.path)
+    }
+    /// What the composer says, before the message goes, of the person's files that go as copies. A picture that was pasted, or
+    /// made smaller, is the app's own already.
+    var copying: String? {
+        guard !attachments.isEmpty, let kept = keptTo(), kept.aside else { return nil }
+        let own = ChatAttachments.folder.path
+        return LooseFiles.ahead(attachments.filter { needsCopy($0, kept) && !ChatChanges.within($0.path, own) }.map(\.title))
     }
 }

@@ -374,6 +374,8 @@ final class PickerState {
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
     /// Run Later. Read from its file the first time it is asked for, and nothing in it starts by itself.
+    /// The tasks on the list as it was written last, to know which went (`laterPort`).
+    @ObservationIgnored var laterListed: Set<UUID> = []
     @ObservationIgnored private(set) lazy var later = RunLater.open(store.file(LaterFile.name), port: laterPort())
     /// Keeps the Mac awake for the list. The checks hand in their own.
     @ObservationIgnored var laterHold: @MainActor (Bool) -> Void = {
@@ -2746,6 +2748,18 @@ final class PickerState {
         // A chat that comes back to work is noted again.
         for record in gone { viewNoted[record.harness + "\u{0}" + record.session] = nil }
         write(viewChats: viewChatRecord().filter { record in !gone.contains { $0.same(record) } })
+        // And with them the copies of the files that went with their messages.
+        let copies = copies
+        enqueue { await Task.detached { for record in gone { copies.forget(record.harness, record.session) } }.value }
+    }
+    /// The copies of files from elsewhere for the chats that are kept to their project.
+    var copies: ChatCopies { ChatCopies(store) }
+    /// At the start and once a day: the copies that belong to no conversation and no task any more.
+    func sweepCopies() async {
+        let known = Set(viewChatRecord().map { ChatCopies.key($0.harness, $0.session) }
+                        + terminals.chats.compactMap { chat in chat.conversationID.map { ChatCopies.key(chat.tool, $0) } })
+        let tasks = Set(later.list.tasks.map(\.id)), copies = copies
+        await Task.detached(priority: .background) { copies.sweep(known: known, tasks: tasks) }.value
     }
     private func write(viewChats list: [ViewChat]) {
         let sorted = Array(list.sorted { $0.time > $1.time }.prefix(Store.mostViewChats))

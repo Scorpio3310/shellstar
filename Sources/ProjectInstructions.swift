@@ -19,15 +19,23 @@ enum ProjectInstructions {
     static var claudeBridge: [String: Any] { ["cc-plugin-agents-md@builtin": ["options": ["instructionFiles": "claude-md-and-agents-md"]]] }
     static let claudeBridgeJSON = #""pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}"#
 
-    /// The folder whose instructions a chat's folder has: a worktree's are its repository's, at the same place in it.
+    /// The folder whose instructions a chat's folder has: a worktree's are its repository's, at the same place in it. So are
+    /// its check, whether its chats are kept to it, and the copies of files that they may read (`ChatCopies.place`). So the
+    /// folder's word alone is not enough: a `.git` file that came with a download can name any repository on this Mac.
     static func owner(_ path: String) -> String {
         guard let place = Git.place(for: path) else { return path }
         let data = place.data.pathComponents
         // A worktree's data is in <repository>/.git/worktrees/<name>.
-        guard data.count > 3, data[data.count - 2] == "worktrees", data[data.count - 3] == ".git" else { return path }
+        guard data.count > 3, data[data.count - 2] == "worktrees", data[data.count - 3] == ".git", names(place.data, place.top) else { return path }
         let repository = NSString.path(withComponents: Array(data.dropLast(3)))
         let inside = String(path.dropFirst(place.top.path.count))
         return repository + inside
+    }
+    /// Whether git's data of a worktree names the folder back: its `gitdir` has the path of the folder's `.git`.
+    private static func names(_ data: URL, _ top: URL) -> Bool {
+        guard let said = try? String(contentsOf: data.appendingPathComponent("gitdir"), encoding: .utf8) else { return false }
+        let back = said.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !back.isEmpty && Fence.real(back.hasPrefix("/") ? back : data.path + "/" + back) == Fence.real(top.path + "/.git")
     }
 
     /// What `tool` makes of the folder's files. `readsClaude`: the person chose to have CLAUDE.md read in every harness

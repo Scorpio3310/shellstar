@@ -40,6 +40,9 @@ struct ChatAttachmentTray: View {
                 if let blindness {
                     ChatAttachmentNote(symbol: "eye.slash", text: blindness, warning: true)
                 }
+                if let copying = conversation.copying {
+                    ChatAttachmentNote(symbol: "doc.on.doc", text: copying, warning: false)
+                }
                 if let note = conversation.attachmentNote {
                     ChatAttachmentNote(symbol: "exclamationmark.triangle.fill", text: note, warning: false) { conversation.attachmentNote = nil }
                 }

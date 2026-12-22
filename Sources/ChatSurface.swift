@@ -175,6 +175,8 @@ struct ChatModeHost {
     /// What a chat that is kept to its folder can read, and where copies of what it can't go
     /// (`ChatSessionController.keptTo`).
     var keptTo: (@MainActor (_ chat: OpenChat) -> KeptFiles?)?
+    /// Says something of a chat in its terminal, which has no place for the app's words: the window's line of notices.
+    var says: (@MainActor (String) -> Void)?
     /// What the chat's conversation asks of Keep to This Folder. Nil: nothing is kept.
     var keeping: (@MainActor (_ chat: OpenChat) -> ChatKeeping)?
     /// Whether the chat begins in Don't Ask in This Folder, as its project says.

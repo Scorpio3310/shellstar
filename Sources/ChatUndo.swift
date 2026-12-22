@@ -23,10 +23,12 @@ final class ChatUndo {
 
     /// The turns that changed files, oldest first, and by their ids in the chat.
     private(set) var kept: [UndoTurn] = []
-    private(set) var turns: [String: UndoTurn] = [:]
+    private(set) var turns: [String: UndoTurn] = [:] { didSet { stamp += 1 } }
+    /// Counts what changes in what is known here of the turns' files.
+    private(set) var stamp = 0
     /// The ones that changed files, or may have, and can't be undone (`UndoTurn.missing`), which nothing else counts with:
     /// their cards say why.
-    private(set) var without: [String: UndoTurn] = [:]
+    private(set) var without: [String: UndoTurn] = [:] { didSet { stamp += 1 } }
     @ObservationIgnored private var lost: [UndoTurn] = []
     /// The turns whose last picture has taken a second already: their cards say that Undo is being prepared.
     private(set) var preparing = Set<String>()
@@ -48,6 +50,10 @@ final class ChatUndo {
     @ObservationIgnored private let keeper: UndoKeeper
     @ObservationIgnored private let chat = UUID().uuidString
     @ObservationIgnored private(set) lazy var store = keeper.store(folder)
+    /// Of the kept turns, by their own ids: every file of one that changed more than a turn keeps the names of, and what each
+    /// file's change was, once Review asked.
+    var names: [UUID: [UndoFile]] = [:] { didSet { stamp += 1 } }
+    var lines: [UUID: [UndoPath: ChatReadLines]] = [:] { didSet { stamp += 1 } }
     /// The message whose turn has not ended, since when, when it had gone, and whether its turn has begun.
     @ObservationIgnored private var going: (ticket: UndoTicket, turn: UndoTurn, sent: Date?, began: Bool)?
     /// The messages that wait for that one to go, so that none overtakes it.
@@ -101,6 +107,7 @@ final class ChatUndo {
         let known = Set((self.kept + lost).map(\.id)), new = kept.filter { !known.contains($0.id) }
         self.kept = (new.filter { $0.missing == nil } + self.kept).sorted { $0.ended < $1.ended }
         lost += new.filter { $0.missing != nil }
+        for turn in new { name(turn) }
         arrange(shown)
     }
 
@@ -226,19 +233,26 @@ final class ChatUndo {
         if case .success(let turn?) = answer, let reason = turn.missing {
             lost.append(turn)
             without[id] = turn
+            name(turn)
             answer = .failure(reason)
             if turn.session == nil, let session { adopt(session) }
         }
         answers[id] = answer
         switch answer {
-        case .success(let turn?): put(turn, as: id)
+        case .success(let turn?):
+            put(turn, as: id)
+            name(turn)
         case .success(nil): break
         case .failure(let reason): if reason.lasts { off = reason }
         }
         for waiter in waiters.removeValue(forKey: id) ?? [] { waiter.resume(returning: answer) }
     }
     private func put(_ turn: UndoTurn, as id: String? = nil) {
-        if let index = kept.firstIndex(where: { $0.id == turn.id }) { kept[index] = turn } else {
+        if let index = kept.firstIndex(where: { $0.id == turn.id }) {
+            // Its last picture was taken again: what was read of it is of the one before.
+            if kept[index].after != turn.after { (names[turn.id], lines[turn.id]) = (nil, nil) }
+            kept[index] = turn
+        } else {
             kept.append(turn)
             // The conversation may have got its id since.
             if turn.session == nil, let session { adopt(session) }
@@ -384,7 +398,9 @@ final class ChatUndo {
     func undo(_ id: String, edits: [DiffModel]) async {
         guard working == nil, !busy, let turn = turns[id] else { return }
         refused[id] = nil
-        let said = Array(Set(edits.flatMap { [$0.path, $0.oldPath].compactMap(\.self) })).sorted()
+        // In the order it said them, which is the sheet's too.
+        var had = Set<String>()
+        let said = edits.flatMap { [$0.path, $0.oldPath].compactMap(\.self) }.filter { had.insert($0).inserted }
         await work(id) {
             switch await store.plan(turn.id, said: said) {
             case .failure(let reason): refused[id] = reason.words
@@ -437,7 +453,7 @@ final class ChatUndo {
         }
     }
     /// The files have moved, and the newest picture is of before that: the next turn begins at one that is right.
-    private func look() { if keeper.keeps { store.schedule { _ = $0.warm() } } }
+    func look() { if keeper.keeps { store.schedule { _ = $0.warm() } } }
     func redo(_ id: String) async {
         guard working == nil, !busy, let turn = turns[id] else { return }
         refused[id] = nil
@@ -635,13 +651,23 @@ struct ChatTurnChanges: Equatable {
     /// `files` are the ones the harness said it edited, `turn` what the pictures say. `busy` is a chat with a turn at
     /// work, `preparing` a turn whose last picture is still being taken, and `off` why the folder as a whole has no Undo.
     @MainActor init(_ files: [DiffModel], _ turn: UndoTurn?, folder: String, busy: Bool = false, working: Bool = false, slow: Bool = false, trouble: String? = nil,
-                    preparing: Bool = false, off: UndoReason? = nil) {
+                    preparing: Bool = false, off: UndoReason? = nil, taken: ChatTaken = ChatTaken(), back: Set<String> = []) {
         self.trouble = trouble
         // The disk may hold a name in other letters than the harness says it in.
         func key(_ path: String) -> UndoPath { UndoPath(path).folded }
-        var rows = files.map { file in
-            Row(path: ChatRevert.relative(file.path, folder: folder), added: file.added, removed: file.removed,
-                badge: ChatChanges.outside(file.path, folder: folder) ? ChatFileBadge.outsideWords : nil, diff: file)
+        // The pictures' own numbers, as Undo and Review have them, less what was taken back in Review.
+        let gone = Set(turn.map { turn in turn.files.filter { taken.whole(turn.id, $0.path) }.map { key($0.shown) } } ?? [])
+            .union(back.map { key(ChatRevert.relative($0, folder: folder)) })
+        let known = turn.flatMap { $0.missing == nil ? Dictionary($0.files.map { (key($0.shown), $0) }) { first, _ in first } : nil } ?? [:]
+        func count(_ file: UndoFile) -> (added: Int?, removed: Int?) {
+            let back = turn.flatMap { taken.turns[$0.id]?.parts[file.path] }
+            return (file.added.map { max(0, $0 - (back?.added ?? 0)) }, file.removed.map { max(0, $0 - (back?.removed ?? 0)) })
+        }
+        var rows = files.filter { !gone.contains(key(ChatRevert.relative($0.path, folder: folder))) }.map { file in
+            let path = ChatRevert.relative(file.path, folder: folder), seen = taken.said.contains(file.path) ? nil : known[key(path)]
+            let lines = seen.map(count) ?? (file.added, file.removed)
+            return Row(path: path, added: lines.added, removed: lines.removed,
+                       badge: ChatChanges.outside(file.path, folder: folder) ? ChatFileBadge.outsideWords : nil, diff: file, kept: seen?.path)
         }
         let said = Set(files.flatMap { [$0.path, $0.oldPath].compactMap { $0 } }.map { key(ChatRevert.relative($0, folder: folder)) })
         guard let turn else {
@@ -649,10 +675,10 @@ struct ChatTurnChanges: Equatable {
             set(rows)
             return
         }
-        let unsaid = turn.files.filter { !said.contains(key($0.shown)) }
-        rows += unsaid.map { Row(path: $0.shown, added: $0.added, removed: $0.removed, kept: $0.path) }
+        let unsaid = turn.files.filter { !said.contains(key($0.shown)) && !gone.contains(key($0.shown)) }
+        rows += unsaid.map { Row(path: $0.shown, added: count($0).added, removed: count($0).removed, kept: $0.path) }
         // More files than a turn keeps the names of are counted all the same.
-        var hidden = max(0, turn.count - turn.files.count)
+        var hidden = taken.turns[turn.id]?.all == true ? 0 : max(0, turn.count - turn.files.count)
         // A turn that changed nothing but what is never copied has a card too, without Undo.
         if rows.isEmpty { rows = turn.aside.map { Row(path: $0.shown) } }
         let whose = turn.cut == true ? "By a command it ran, or by you until \(appName) was opened again."
@@ -665,7 +691,7 @@ struct ChatTurnChanges: Equatable {
             // The files that stayed first, by name. The turn may have no row for one, as it keeps the names of a few hundred alone.
             let known = Dictionary(rows.map { (key($0.path), $0) }) { first, _ in first }
             var seen = Set<UndoPath>()
-            let named = undone.stayed.sorted().filter { seen.insert(key(turn.shown($0))).inserted }.map { path in
+            let named = undone.stayed.sorted().filter { !taken.whole(turn.id, $0) && seen.insert(key(turn.shown($0))).inserted }.map { path in
                 known[key(turn.shown(path))] ?? Row(path: turn.shown(path), kept: path)
             }
             let left = named + rows.filter { !back.contains(key($0.path)) && !stayed.contains(key($0.path)) && ($0.badge != nil || aside.contains(key($0.path))) }
@@ -675,7 +701,7 @@ struct ChatTurnChanges: Equatable {
                 hidden = 0
                 foot = Self.aside(turn.aside)
             }
-        } else if turn.count == 0 || turn.missing != nil { undo = .none } else {
+        } else if turn.count == 0 || turn.missing != nil || !gone.isEmpty && gone.count >= turn.files.count && hidden == 0 { undo = .none } else {
             undo = .can
             if turn.switched { blocked = UndoReason.switched.words }
         }
@@ -705,9 +731,12 @@ struct ChatTurnChanges: Equatable {
     }
 }
 extension ChatUndo {
-    /// The card of a turn, by its id in the chat.
-    func card(_ id: String, files: [DiffModel], busy: Bool) -> ChatTurnChanges {
-        ChatTurnChanges(files, turns[id] ?? without[id], folder: folder, busy: busy, working: working == id, slow: slow, trouble: refused[id],
-                        preparing: preparing.contains(id), off: off)
+    /// The card of a turn, by its id in the chat. `files` is what is left of what the harness said, and `said` all of it, where
+    /// parts were taken back by that: the pictures still have a file of which nothing is left.
+    func card(_ id: String, files: [DiffModel], said: [DiffModel] = [], busy: Bool, taken: ChatTaken = ChatTaken()) -> ChatTurnChanges {
+        ChatTurnChanges(files, (turns[id] ?? without[id]).map(named), folder: folder, busy: busy, working: working == id, slow: slow, trouble: refused[id],
+                        preparing: preparing.contains(id), off: off, taken: taken, back: Self.back(said, but: files))
     }
+    /// The files of which nothing is left.
+    static func back(_ said: [DiffModel], but left: [DiffModel]) -> Set<String> { Set(said.map(\.path)).subtracting(left.map(\.path)) }
 }

@@ -1148,9 +1148,16 @@ struct BrowserDoing: Sendable, Equatable {
         if let ref = try await place(arguments.ref, tab, say) {
             let target = try await aim(ref, tab)
             try await obstacle(target, ref, tab, say, acting: "clicked")
+            // Its list is the system's menu, which no reply shows: a click said that nothing changed, and the form went on
+            // with the option it had.
+            if target.tag.lowercased() == "select" {
+                throw Stop(.failed, "\(ref) is a select, so it was not clicked. Choose in it with \(say.tool(.fill)): give the option you want as text.")
+            }
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
             let name = target.name.isEmpty ? recalled(tab, ref)?.name ?? "" : target.name
             let role = target.role.isEmpty ? recalled(tab, ref)?.role ?? "" : target.role
+            // Of several with its name, which one it was: read now, as the click may take it away.
+            let beside = Self.word(recalled(tab, ref)?.near)
             if !name.isEmpty { refine("Clicking " + Self.curly(name, 40), tab) }
             page.mark(target)
             let awaiting = await expectable(arguments.waitFor, page)
@@ -1161,7 +1168,8 @@ struct BrowserDoing: Sendable, Equatable {
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
             let named = !name.isEmpty && !role.isEmpty
             let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).", effect: true,
-                                    facts: named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [],
+                                    facts: (named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [])
+                                        + (beside.map { ["It stands beside: " + Self.quoted($0, 80)] } ?? []),
                                     awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, follow: true, say: say)
             return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
@@ -1250,7 +1258,15 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let mark = mark(tab)
         let put = try await put(text, into: ref, tab, say)
-        let reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen, facts: put.facts, say: say)
+        var reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen, facts: put.facts, say: say)
+        // The first of a form's fields filled alone: the rest can go in one call. Said once a page.
+        let empty = tab.known.map { list in
+            list.elements.values.filter { ["textbox", "searchbox", "spinbutton"].contains($0.role) && ($0.value ?? "").isEmpty && $0.ref != ref && !$0.states.contains("disabled") }.count
+        } ?? 0
+        if empty >= 2, tab.told != tab.page.generation {
+            tab.told = tab.page.generation
+            reply += "\n\(empty) more fields are empty. \(say.tool(.fill)) fills them in one call with fields: {\"name of a field\": \"its text\", …}."
+        }
         return Outcome(reply, step: put.step)
     }
     /// A whole form: each field as `fill` alone does it, seen by the person one by one, in the order they stand on the page.

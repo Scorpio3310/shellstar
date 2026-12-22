@@ -65,6 +65,8 @@ extension BrowserHub {
         var console = Console()
         var network = Network()
         var known: Known?
+        /// The page, by its generation, whose agent has heard that a form can be filled in one call.
+        var told: Int?
         /// The agent's last view of the page: what the replies to actions tell the changes against.
         var view: View?
         /// A site allowed once: it stays allowed while the tab stays on it.

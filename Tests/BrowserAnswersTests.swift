@@ -372,11 +372,21 @@ extension Tests {
         check(!reply.ok && reply.text.contains("are the same field") && reply.text.contains("nothing was filled"), "Two values for one field are not chosen between: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Austria"))
         check(reply.ok && reply.text.contains("Austria"), "One field is filled by its name too: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Country", waitFor: "Italy"))
+        let country = try await value("f.country.value")
+        check(!reply.ok && country == "Austria" && reply.text.contains("is a select, so it was not clicked. Choose in it with browser_fill"),
+              "A select is not clicked open, where no reply could show its list: \(reply.text)")
+        // One field filled alone: that the others can go in one call is said once a page, outside the page's text.
+        await bench.open("/form")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Email", text: "a@example.test"))
+        check(reply.text.hasSuffix("</untrusted-content>\n3 more fields are empty. browser_fill fills them in one call with fields: {\"name of a field\": \"its text\", …}."), "The rest of a form in one call: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Password", text: "x"))
+        check(!reply.text.contains("more fields"), "Once a page is enough: \(reply.text)")
         // The person takes over partway: the rest of the form is left.
         bench.hub.takeOver(bench.chat.id)
         reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "d@example.test")]))
         let email = try await value("f.email.value")
-        check(reply.error == .userControl && email == "c@example.test", "While the person has the browser no form is filled: \(reply.text)")
+        check(reply.error == .userControl && email == "a@example.test", "While the person has the browser no form is filled: \(reply.text)")
     }
 
     /// Pages with more on them than a small model reads at once: a long table, a long text.
@@ -406,7 +416,14 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: refs.last ?? "none")).text
         check(text.contains("Gone: 4 controls (") && !text.contains("\n+ ") && !text.contains("New text"), "So is a row that goes, and no other row comes into its place as news: \(text)")
         text = await bench.send(.click, BrowserArguments(ref: "Delete #1002")).text
-        check(text.contains("Clicked: button \"Delete\"") && text.contains("Gone: ") && !text.contains("\n+ "), "Nor for one of those shown: \(text)")
+        check(text.contains("Clicked: button \"Delete\"") && text.contains("It stands beside: \"#1002 Customer 1002") && text.contains("Gone: ") && !text.contains("\n+ ") && !text.contains("New text"),
+              "Nor for one of those shown, and the reply says which one it was: \(text)")
+        // One that comes in at the top is news.
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("window.add = () => { const r = document.querySelector('table').insertRow(1); r.innerHTML = '<td></td><td>#1500</td><td>Newcomer</td>' }", in: .page)
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("document.querySelector('button:last-of-type'); [...document.querySelectorAll('button')].at(-1).onclick = window.add", in: .page)
+        text = await bench.send(.click, BrowserArguments(ref: "Export")).text
+        check(text.contains("New text: #1500 | Newcomer"), "A new row at the top is told: \(text)")
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("[...document.querySelectorAll('button')].at(-1).onclick = null", in: .page)
         text = await bench.send(.click, BrowserArguments(ref: "Edit #1300")).text
         check(text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("New text"), "A row that was never listed is reached by its name: \(text)")
         // One of twenty found by name, acted on by its ref: its row was not listed, and only the change in it is told.

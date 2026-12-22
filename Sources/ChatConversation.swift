@@ -977,7 +977,7 @@ enum ChatApprovalWords {
     /// One line for an approval that has been answered: "Allowed this command for this chat".
     static func resolved(_ approval: ChatApproval, harness: String) -> String {
         switch approval.resolution {
-        case .chosen(.once): "Allowed once"
+        case .chosen(.once): approval.unasked ? "Allowed in this folder" : "Allowed once"
         case .chosen(let option) where option != .deny:
             title(option, harness: harness, kind: approval.kind).hasPrefix("Always Allow ")
                 ? "Always allowed" + title(option, harness: harness, kind: approval.kind).dropFirst("Always Allow".count).lowercased()
@@ -1167,6 +1167,12 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
                 ChatPermissionMode(permission: .plan, title: plan, note: "Reads and plans, and changes nothing", symbol: "list.bullet.clipboard"),
                 ChatPermissionMode(permission: .auto, title: auto, note: "Claude Code decides what needs asking", symbol: "checkmark.shield"),
                 ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Claude Code’s Bypass Permissions: " + never.lowercased(), symbol: "exclamationmark.shield")]
+    }
+
+    /// The app's own mode of a chat that is kept to its folder, with its lock while macOS says that the fence holds.
+    static func inFolder(held: Bool) -> ChatPermissionMode {
+        ChatPermissionMode(permission: .inFolder, title: "Don’t Ask in This Folder", note: "Edits and commands run; web pages and MCP tools ask",
+                           symbol: "hand.raised.slash", mark: held ? Fence.lockMark : nil)
     }
 
     static func named(_ permission: ChatPermission, harness: String) -> ChatPermissionMode {

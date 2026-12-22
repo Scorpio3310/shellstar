@@ -134,6 +134,13 @@ struct Launcher {
         let store = Store()
         do {
             switch first {
+            // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
+            // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
+            case "--fence" where args.count == 2:
+                let words = try Fence.answer(env, terminal: args[1])
+                FileHandle.standardOutput.write(Data((words.joined(separator: "\0") + "\0").utf8))
+            case "--kept" where args.count == 2:
+                if store.fence(for: args[1]).on { print("kept") }
             // The harness, and the engine whose models are asked for: without one, that of new projects.
             case "--snapshot" where args.count == 2 || args.count == 3:
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }
@@ -332,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
         state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
-        state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1) }
+        state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1, chat: $2) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -615,7 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func showCheckSetup(_ sender: Any?) { showCheckSetup(path: nil, tool: nil) }
     /// The Check Setup window, made the first time: for a project and harness, from a chat that stopped, or for the
     /// selected project.
-    func showCheckSetup(path: String?, tool: String?) {
+    func showCheckSetup(path: String?, tool: String?, chat: CheckedChat? = nil) {
         let model = checkSetupModel ?? CheckSetupModel(state: state, probes: checkProbes)
         if checkSetupModel == nil {
             model.front = { [weak self] in
@@ -624,7 +631,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
         checkSetupModel = model
-        model.show(path: path, tool: tool)
+        model.show(path: path, tool: tool, chat: chat)
         let window = checkSetupWindow ?? CheckSetupWindow.make(model: model)
         checkSetupWindow = window
         front(window, false)

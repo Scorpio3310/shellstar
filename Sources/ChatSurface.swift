@@ -62,7 +62,7 @@ enum ChatSurface: String, Codable, Sendable {
     /// `CodexAppServerEngine.terminalPolicy`), and the effort as a setting, as the app's hooks are given to it: it has
     /// no option for that. A word that is not plain is left out.
     static func terminalWords(_ harness: String, permission: ChatPermission, effort: String?) -> [String] {
-        let effort = effort.flatMap { ChatHistory.plain($0) ? $0 : nil }
+        let effort = effort.flatMap { ChatHistory.plain($0) ? $0 : nil }, permission = permission.told
         var words: [String] = []
         switch harness {
         case "claude":
@@ -88,7 +88,9 @@ enum ChatSurface: String, Codable, Sendable {
     /// Chat view in, while its terminal is still in the mode it was started in for that one. Codex's terminal has
     /// the nearest it has to some modes, as Read Only for Ask First, and the records say that one.
     static func returning(_ read: ChatPermission?, left: ChatPermission?, harness: String) -> ChatPermission? {
-        guard harness == "codex", let read, let left, let started = CodexAppServerEngine.terminalPolicy(left),
+        // The terminal knows Don't Ask in This Folder as asking first.
+        if left == .inFolder, harness == "claude", read == .ask { return left }
+        guard harness == "codex", let read, let left = left == .inFolder ? .ask : left, let started = CodexAppServerEngine.terminalPolicy(left),
               CodexAppServerEngine.permission(started) == read else { return read }
         return left
     }
@@ -162,6 +164,10 @@ struct ChatModeHost {
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
     /// Nil asks nothing: the app sets it.
     var trust: ChatFolderGate?
+    /// What the chat's conversation asks of Keep to This Folder. Nil: nothing is kept.
+    var keeping: (@MainActor (_ chat: OpenChat) -> ChatKeeping)?
+    /// Whether the chat begins in Don't Ask in This Folder, as its project says.
+    var unasked: (@MainActor (_ chat: OpenChat) -> Bool)?
     /// The Chat view could not follow the chat's harness, for the app to remember (see `HarnessUnread`).
     var lost: (@MainActor (_ chat: OpenChat, ChatUnread.Loss) -> Void)?
 }

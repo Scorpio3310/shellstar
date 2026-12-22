@@ -22,6 +22,15 @@ import WebKit
     /// The pane shows the agent's tab whenever that changes, until the person picks another tab.
     fileprivate(set) var following = true
     @ObservationIgnored fileprivate var nextNumber = 1
+    /// An address that did not open, for the field (`BrowserHub.unreached`).
+    struct Unreached: Equatable {
+        let tab: String, typed: String
+        /// What the pane says of it. Once that has gone, the address has too.
+        let line: String
+    }
+    var unreached: Unreached?
+    /// Counts the person's own steps, so that an older one that failed has nothing more to say.
+    @ObservationIgnored var entered = 0
     /// Closed tabs, the newest last, for Reopen Closed Tab.
     @ObservationIgnored fileprivate(set) var closed: [BrowserHub.ClosedTab] = []
     /// What happened to the tabs that the agent has not been told yet.
@@ -282,11 +291,10 @@ extension BrowserHub {
             record.failing = nil
             if self.tabProblems[chat] == failing.words { self.tabProblems[chat] = nil }
         }
-        tab.failed = { [weak self, weak record] url, why in
-            // The agent's own step says it in its reply.
-            guard let self, let record, record.acting == 0 else { return }
-            self.unopened(record, url, why)
-            record.failing = self.tabProblems[chat].map { (record.tab.generation, $0) }
+        tab.failed = { [weak self, weak record] url, why, asked in
+            // Where a click of the agent's led is in its reply. A page it asked for itself the person reads of, too.
+            guard let self, let record, asked || record.acting == 0 else { return }
+            self.told(record, url, why)
         }
         tab.patient = { [weak record] in record.map { $0.awaited > 0 && $0.acting == 0 } ?? false }
         tab.opening = { [weak self, weak record] configuration, action in

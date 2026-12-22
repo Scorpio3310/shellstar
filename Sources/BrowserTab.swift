@@ -524,8 +524,9 @@ private struct Unchecked: @unchecked Sendable {
     var persons: (() -> Bool)?
     /// Whether the page that is about to load is waited for as the person's own is.
     var patient: (() -> Bool)?
-    /// A page that a link or a script of the page's was to open did not come. What `open` and the like load says so itself.
-    var failed: ((URL, String) -> Void)?
+    /// A page did not come, and why. `asked`: by `open` or the like, which throws it as well; else a link or a script of the
+    /// page's was to open it.
+    var failed: ((_ url: URL, _ why: String, _ asked: Bool) -> Void)?
     /// Block Internet kept a load of the page's back.
     var keptOut: ((URL) -> Void)?
     /// A page is there, in place of the one before.
@@ -1737,8 +1738,10 @@ private struct Unchecked: @unchecked Sendable {
             }
             if now >= deadline {
                 if watch.committed { break }
+                let words = "The page did not open within \(BrowserHub.span(limit)).", there = webView.url
                 webView.stopLoading()
-                throw BrowserError.timeout("The page did not open within \(BrowserHub.span(limit)).")
+                if let there { failed?(there, words, true) }
+                throw BrowserError.timeout(words)
             }
             await change(within: .milliseconds(20))
         }
@@ -2115,9 +2118,9 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             }
         }
         let failing = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
-        if !followed, !Self.cancelled(error), (error as NSError).domain != "WebKitErrorDomain" {
-            record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))")
-            if let failing { failed?(failing, Self.words(of: error)) }
+        if !calledOff {
+            if !followed { record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))") }
+            if let failing { failed?(failing, Self.words(of: error), followed) }
         }
         activity()
         refresh()

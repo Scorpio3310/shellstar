@@ -293,8 +293,6 @@ struct BrowserPane: View {
     /// Folded at first: the newest step in one line leaves the page its room.
     @AppStorage("browserStepsShown") private var stepsShown = false
     @State private var page = BrowserPageWatch()
-    /// Why what the person last asked for from the toolbar did not happen.
-    @State private var problem: String?
     /// What the person's last clear removed, for a few seconds.
     @State private var notice: String?
     /// Counts the requests to put the keyboard into the page.
@@ -338,7 +336,7 @@ struct BrowserPane: View {
                 BrowserToolbar(state: state, chat: chat, page: page, focus: hub.addressFocus[chat.id] ?? 0,
                                site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url,
                                                                settings: { state.openSettings(pane: .browser) }) { notice = $0 }),
-                               go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
+                               go: { step in Task { await hub.take(step, in: chat) } }, submit: { open($0, hub: hub) })
                     .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
                     // In front of the tabs and the page, for the callout under the agent's mark.
                     .zIndex(1)
@@ -348,10 +346,9 @@ struct BrowserPane: View {
                         .padding(.top, -BrowserTabStrip.bleed).padding(.bottom, 8 - BrowserTabStrip.bleed)
                 }
                 BrowserDevServerBar(state: state, chat: chat)
-                if let problem = problem ?? hub.tabProblems[chat.id] ?? hub.problem {
+                if let problem = hub.tabProblems[chat.id] ?? hub.problem {
                     BrowserProblem(text: problem) {
-                        if self.problem == nil, hub.tabProblems[chat.id] == nil { hub.dismissProblem() }
-                        self.problem = nil
+                        if hub.tabProblems[chat.id] == nil { hub.dismissProblem() }
                         hub.tabProblems[chat.id] = nil
                     }
                     .modifier(BrowserBannerPlace())
@@ -412,12 +409,9 @@ struct BrowserPane: View {
         }
         .onChange(of: tab.map(ObjectIdentifier.init), initial: true) {
             page.follow(tab?.webView)
-            // What went wrong in one tab is not about the next, nor what was looked for.
-            problem = nil
+            // What was looked for in one tab is not about the next.
             hub.closeFind(chat.id)
         }
-        // A page that opened after all says more than a failure that came before it.
-        .onChange(of: page.url) { problem = nil }
         // The person went to another chat, or away from the chats: a question over this pane can no longer be seen
         // or answered, so it goes and the agent goes on, as when the pane is hidden.
         .onDisappear { if standIn == nil { hub.unpause(chat.id) } }
@@ -425,46 +419,10 @@ struct BrowserPane: View {
         .accessibilityLabel("Browser")
     }
 
-    /// The person's step from the toolbar. It is allowed whatever the policy says: the person asked for it.
-    private func go(_ step: BrowserToolbar.Step, hub: BrowserHub) {
-        problem = nil
-        if step == .stop {
-            hub.frontTab(chat.id)?.webView.stopLoading()
-            return
-        }
-        Task {
-            do {
-                try await hub.steer(chat) { tab in
-                    switch step {
-                    case .back: try await tab.back()
-                    case .forward: try await tab.forward()
-                    case .reload: try await tab.reload()
-                    case .stop: break
-                    }
-                }
-            } catch { problem = Self.words(error) }
-        }
-    }
     private func open(_ typed: String, hub: BrowserHub) {
-        problem = nil
         guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        Task {
-            problem = await navigate(typed, hub: hub)
-            // The keyboard goes to the page that opened, unless the person has put it somewhere else meanwhile.
-            if problem == nil { pageFocus += 1 }
-        }
-    }
-    /// The one place that opens what the person typed. It returns the words to show when that fails, nil when it worked.
-    private func navigate(_ typed: String, hub: BrowserHub) async -> String? {
-        guard let url = Self.address(typed) else {
-            return "Type an address, such as localhost:3000 or example.com. The browser does not search the web."
-        }
-        do {
-            try await hub.steer(chat) { try await $0.open(url) }
-            return nil
-        } catch {
-            return Self.words(error).map { "Could not open \(Self.display(url)). " + $0 }
-        }
+        // The keyboard goes to the page that opened, unless the person has put it somewhere else meanwhile.
+        Task { if await hub.enter(typed, in: chat) { pageFocus += 1 } }
     }
 
     /// What the pane says before any page, in words for the harness at hand. `hermesSkill`: whether Hermes Agent has
@@ -482,16 +440,6 @@ struct BrowserPane: View {
         default: "\(harness.name) opens pages here. You can also type an address above."
         }
     }
-    /// What went wrong, for the person. A page that is slow to load goes on loading, and says so itself.
-    static func words(_ error: Error) -> String? {
-        guard let error = error as? BrowserError else { return nil }
-        switch error {
-        case .navigation(let words), .unsupported(let words), .script(let words), .dialog(let words), .timeout(let words):
-            return words.isEmpty ? "Something went wrong." : words.hasSuffix(".") ? words : words + "."
-        case .noElement, .staleRef: return nil
-        }
-    }
-
     /// What the person typed, as an address: a URL with its scheme, a path on this Mac, or a host with a port
     /// and a path perhaps. Hosts on this Mac, development names and explicit ports are plain http, others https.
     /// Words that are no address give nil: the browser does not send them to a search engine.

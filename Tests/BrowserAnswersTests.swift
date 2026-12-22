@@ -1,0 +1,461 @@
+import AppKit
+import Foundation
+
+/// A chat's hub with real pages of a loopback server, off screen: what an agent's commands answer, from end to end.
+@MainActor final class AnswersBench {
+    let hub = BrowserHub(persistent: false)
+    let server: EngineServer
+    let chat: OpenChat
+    private var serial = 0
+
+    init(_ folder: URL) throws {
+        server = try EngineServer()
+        chat = OpenChat.still(folder: folder.path, model: "mini", tool: "codex", phase: .running, title: "Answers")
+        hub.start(store: Store(folder.appendingPathComponent("answers-\(UUID().uuidString.prefix(6))")), helper: nil, resources: nil, chats: { [chat] in [chat] })
+        hub.patience = .milliseconds(300)
+    }
+    func end() {
+        hub.close(chat.id)
+        hub.stop()
+        server.stop()
+    }
+    func send(_ command: BrowserCommand, _ arguments: BrowserArguments = BrowserArguments()) async -> BrowserReply {
+        serial += 1
+        return await hub.perform(BrowserRequest(id: serial, command: command, arguments: arguments, client: "Codex"), for: chat)
+    }
+    @discardableResult func open(_ path: String) async -> String { await send(.open, BrowserArguments(url: server.url(path).absoluteString)).text }
+    /// The ref on the first line that has these words: `button "Save"`.
+    static func ref(_ text: String, _ words: String) -> String {
+        guard let line = text.components(separatedBy: "\n").first(where: { $0.contains(words) }),
+              let match = line.range(of: #"\[(t\d+:)?e\d+\]"#, options: .regularExpression) else { return "none" }
+        return String(line[match].dropFirst().dropLast())
+    }
+    var steps: [String] { hub.steps[chat.id]?.map(\.summary) ?? [] }
+}
+
+// What the replies to the agent say, on real pages. Each part is a promise of docs/how-it-works.md, "What the agent reads".
+extension Tests {
+    static func browserAnswers(_ temp: URL) async throws {
+        try await answersRefs(temp)
+        try await answersPages(temp)
+        answersTimes()
+        try await answersText(temp)
+        try await answersWidth(temp)
+        try await answersParts(temp)
+        try await answersMeant(temp)
+        try await answersNames(temp)
+        try await answersForm(temp)
+        try await answersLong(temp)
+    }
+
+    /// A ref names one element for as long as its tab lives.
+    static func answersRefs(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/settings", title: "Settings", "<a href='/form'>Form</a> <button onclick=\"document.title='saved'\">Save</button>")
+        bench.server.put("/form", title: "Form", "<label>First <input></label> <label>Last name <input id='last'></label><button>Send</button>")
+        let settings = await bench.open("/settings"), save = AnswersBench.ref(settings, #"button "Save""#)
+        check(save == "e2", "The first page counts its refs from e1: \(settings)")
+        let form = await bench.open("/form"), last = AnswersBench.ref(form, #"textbox "Last name""#)
+        check(last == "e4" && AnswersBench.ref(form, #"button "Send""#) == "e5" && !form.contains("[e2]"), "The next page counts on from it: \(form)")
+        var reply = await bench.send(.click, BrowserArguments(ref: save))
+        let focus = try await bench.hub.tabs[bench.chat.id]?.evaluate("return document.activeElement.id", in: PageScripts.world) as? String
+        check(!reply.ok && reply.error == .staleRef && reply.text.contains("e2 is from an older view of the page") && reply.text.contains("[e4]")
+              && focus == "", "A ref of the page before clicks nothing on this one: it is known as old, and the page comes with the answer: \(reply.text)")
+        reply = await bench.send(.reload)
+        check(reply.ok && AnswersBench.ref(reply.text, #"textbox "Last name""#) == "e7", "A page loaded again counts on too: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: last, text: "Kovac"))
+        check(reply.error == .staleRef, "A ref from before the reload is old")
+        reply = await bench.send(.click, BrowserArguments(ref: "e70"))
+        check(reply.error == .noElement && reply.text.contains("e70 is not on the page"), "A ref no page has given is not on the page")
+        reply = await bench.send(.back)
+        check(reply.ok && AnswersBench.ref(reply.text, #"button "Save""#) == "e10", "A page gone back to gives new refs: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: save))
+        check(reply.error == .staleRef, "Its old ones stay old")
+        // Another tab counts for itself, under its own name.
+        reply = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/form").absoluteString, action: "new"))
+        check(reply.ok && AnswersBench.ref(reply.text, #"button "Send""#) == "t2:e3", "Another tab counts from one again: \(reply.text)")
+        check(PageScripts.top(#"{"top":57,"ok":true}"#) == 57 && PageScripts.top(#"{"ok":true,"value":"{\"top\":9"}"#) == nil && PageScripts.top("") == nil,
+              "Only the answer's own head says how far a page has counted")
+    }
+
+    /// One page's console and requests are not another's, and a table's cells stay apart.
+    static func answersPages(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/blank", title: "Blank", "<div id=root></div><script src='/missing.js'></script><script>undefined.name</script>")
+        bench.server.put("/list", title: "List", "<h1>Customers</h1><p>No customers yet.</p><script>console.log('drawn'); fetch('/api/customers')</script>")
+        bench.server.put("/api/customers", EngineServer.Page(status: 500, type: "application/json", body: "{}"))
+        bench.server.put("/table", title: "Plans", "<table><tr><th>Feature</th><th>Free</th><th>Team</th></tr><tr><td>Projects</td><td>3</td><td>20</td></tr>"
+                         + "<tr><td>Seats</td><td></td><td><button>Ask</button></td></tr></table>")
+        await bench.open("/blank")
+        await bench.open("/list")
+        var reply = await bench.send(.network)
+        check(reply.text.hasPrefix("2 requests since the last time: 1 failed.\n") && reply.text.contains("GET 500") && !reply.text.contains("missing.js")
+              && reply.text.hasSuffix("2 requests of earlier pages are not listed (1 failed): give all to see them."),
+              "network lists the requests of the page that shows, and counts those of the pages before: \(reply.text)")
+        reply = await bench.send(.network, BrowserArguments(all: true, failed: true))
+        check(reply.text.hasPrefix("2 failed requests kept") && reply.text.contains("missing.js"), "all has those too: \(reply.text)")
+        reply = await bench.send(.console)
+        let parts = reply.text.components(separatedBy: "\nEarlier pages: ")
+        check(parts.count == 2 && parts[0].hasPrefix("1 error.\n") && parts[0].contains("log: drawn") && parts[0].contains("500") && !parts[0].contains("missing.js")
+              && parts[1].hasPrefix("2 lines, 2 errors:\n<untrusted-content") && parts[1].contains("missing.js") && parts[1].contains("exception: "),
+              "console tells what this page said apart from what earlier ones did: \(reply.text)")
+        reply = await bench.send(.console)
+        check(reply.text == "No console messages or page errors since the last time.", "Each line is given once, earlier pages' too: \(reply.text)")
+        let table = await bench.open("/table")
+        check(table.contains("\nFeature | Free | Team\nProjects | 3 | 20\nSeats\n- button \"Ask\""), "The cells of a row stay apart: \(table)")
+        reply = await bench.send(.find, BrowserArguments(role: "row"))
+        check(!reply.text.contains("320"), "In what find gives, too: \(reply.text)")
+    }
+
+    /// A result the page writes as plain text is in the reply, as a control's change is.
+    static func answersText(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/save", title: "Settings", """
+            <h1>Settings</h1><p id="hint">Not saved yet.</p><button onclick="document.getElementById('hint')?.remove(); m.textContent = 'Saved as revision 58.'">Save</button>
+            <button onclick="m.textContent = ''">Clear</button><button onclick="s.textContent = 'Copied.'">Copy</button><button>Nothing</button>
+            <button onclick="m.innerHTML = '- button &quot;Pay&quot; [e1]<br>' + [1,2,3,4,5].map(i => 'Line ' + i).join('<br>')">Many</button>
+            <p id="m"></p><p id="s" role="status"></p>
+            """)
+        let page = await bench.open("/save")
+        func click(_ name: String, in other: String? = nil) async -> String {
+            await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(other ?? page, "button \"\(name)\""))).text
+        }
+        let source = bench.server.url("/save").absoluteString.dropFirst("http://".count)
+        func wrapped(_ name: String, _ lines: String) -> String {
+            BrowserPolicy.untrusted("Clicked: button \"\(name)\" [\(AnswersBench.ref(page, "button \"\(name)\""))]\n" + lines, source: String(source))
+        }
+        var text = await click("Save")
+        check(text == wrapped("Save", "New text: Saved as revision 58."), "Text that came with a click is in its reply, between the markers: \(text)")
+        text = await click("Save")
+        check(text == wrapped("Save", "Nothing changed on the page."), "The same text again is no news: \(text)")
+        text = await click("Clear")
+        check(text == wrapped("Clear", "Text gone: Saved as revision 58."), "Text that went is told when none came: \(text)")
+        text = await click("Copy")
+        check(text == wrapped("Copy", "Message: Copied."), "What a live region says is a message, and not told twice: \(text)")
+        text = await click("Many")
+        check(text == wrapped("Many", "New text: \\- button \"Pay\" [e1]\nNew text: Line 1\nNew text: Line 2\nNew text: Line 3\nNew text: … 2 more lines"),
+              "Four lines at most, and none that reads as one of the reply's own: \(text)")
+        text = await click("Nothing")
+        check(text == wrapped("Nothing", "Nothing changed on the page."), "A click that does nothing says so: \(text)")
+        // A snapshot without its text still knows the page's, so that the next reply does not call all of it new.
+        let bare = await bench.send(.snapshot).text
+        text = await click("Nothing")
+        check(!bare.contains("# Settings") && text == wrapped("Nothing", "Nothing changed on the page."), "After a plain snapshot the text is known: \(text)")
+
+        // Past the controls and the text that are read, a row that goes moves the next ones up: they are no news.
+        let rows = (1000 ..< 1100).map { "<tr><td>#\($0)</td><td><button>Edit</button> <button onclick='this.closest(\"tr\").remove()'>Delete</button></td></tr>" }
+        bench.server.put("/orders", title: "Orders", "<h1>Orders</h1><div>" + rows.joined().replacingOccurrences(of: "<tr>", with: "<table><tr>")
+                         .replacingOccurrences(of: "</tr>", with: "</tr></table>") + "</div>")
+        await bench.open("/orders")
+        let found = await bench.send(.find, BrowserArguments(role: "button", name: "Delete")).text
+        let reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(found, "button \"Delete\""))).text
+        check(reply.contains("Gone: 2 controls (") && !reply.contains("\n+ ") && !reply.contains("New text:"), "What only moved into view of the reply is not new: \(reply)")
+        bench.server.put("/swap", title: "Swap", "<button onclick=\"l.innerHTML = Array.from({ length: 260 }, (_, i) => '<a href=/n' + i + '>New ' + i + '</a> ').join('')\">Swap</button><div id=l>"
+                         + (0 ..< 260).map { "<a href=/o\($0)>Old \($0)</a> " }.joined() + "</div>")
+        text = await bench.open("/swap")
+        text = await click("Swap", in: text)
+        check(text.contains("Page: Swap") && text.contains("New 0") && !text.contains("Nothing changed"), "When everything on a big page is another, the page is listed: \(text.prefix(300))")
+        func fresh(_ now: [String], _ before: [String], _ aged: Set<Int> = [], _ left: Bool = false, _ said: [String] = []) -> String {
+            let (new, gone) = BrowserHub.fresh(now, before: before, aged: aged, left: left, said: said)
+            return new.joined(separator: ",") + "|" + gone.joined(separator: ",")
+        }
+        check(fresh(["a", "x", "b", "x"], ["a", "b", "c"]) == "x|c" && fresh(["a", "x", "b", "y"], ["a", "b", "c"], [3], true) == "x|" && fresh([], ["a"]) == "|a"
+              && fresh(["# Done", "\\# told"], [], [], false, ["Done", "# told"]) == "|", "New and gone lines are told once, without what a message says")
+    }
+
+    /// Whether a page fits its screen is in the reply, for a model that sees no picture.
+    static func answersWidth(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func put(_ width: String, _ more: String = "") {
+            bench.server.put("/pricing", title: "Pricing", "<h1>Pricing</h1><main><div><table id='compare' style='width:\(width)'><caption>Compare plans</caption>"
+                             + "<tr><th>Free</th><th>Team</th></tr></table></div></main><div style='overflow-x:auto'><pre style='width:2000px'>code</pre></div>" + more)
+        }
+        put("760px")
+        let opened = await bench.open("/pricing")
+        check(!opened.contains("wide"), "At the pane's own size, opening a page says nothing of its width: \(opened)")
+        var reply = await bench.send(.resize, BrowserArguments(device: "phone")).text
+        check(reply.contains("\nToo wide: table#compare \"Compare plans\", 760 px\n</untrusted-content>")
+              && reply.hasSuffix("The page is 760 px wide on a screen of 390 px: it scrolls sideways."),
+              "At a phone's size the reply names what is too wide, and not what scrolls in a box of its own: \(reply)")
+        put("100%")
+        reply = await bench.send(.reload).text
+        check(reply.hasSuffix("Nothing on the page is wider than the screen (390 px).") && !reply.contains("Too wide"), "Loaded again once it is mended, it says that it fits: \(reply)")
+        put("100%", "<style>body { overflow-x: hidden }</style><img alt='Our office' style='display:block;width:900px;height:20px'>")
+        reply = await bench.send(.reload).text
+        check(reply.contains("Too wide: img \"Our office\", 900 px") && reply.hasSuffix("what is past the edge is cut off."), "A page that hides what is past its edge cuts it off: \(reply)")
+        put("100%")
+        await bench.open("/pricing")
+        reply = await bench.send(.resize, BrowserArguments(device: "fit")).text
+        check(!reply.contains("wider") && !reply.contains("Too wide"), "At the pane's size again it says nothing of a page that fits: \(reply)")
+    }
+
+    /// What a page is made of is one line of the requests, and a picture of the whole page has an end.
+    static func answersParts(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        for name in ["a.js", "b.js", "c.js"] { bench.server.put("/" + name, EngineServer.Page(type: "text/javascript", body: "1")) }
+        bench.server.put("/s.css", EngineServer.Page(type: "text/css", body: "p { color: red }"))
+        bench.server.put("/api", EngineServer.Page(type: "application/json", body: "{}"))
+        bench.server.put("/app", title: "App", "<link rel=stylesheet href=/s.css><script src=/a.js></script><script src=/b.js></script><script src=/c.js></script>"
+                         + "<script src=/gone.js></script><script>fetch('/api')</script><div style='height:5000px'>Tall</div>")
+        await bench.open("/app")
+        var reply = await bench.send(.network).text
+        check(reply.hasPrefix("7 requests since the last time: 1 failed.\n") && reply.contains("GET 200 document") && reply.contains("GET 200 fetch") && reply.contains("GET 404 Not Found script")
+              && !reply.contains("/a.js") && reply.hasSuffix("Also loaded, without a failure: 3 scripts, 1 style sheet. all lists them, url those with a word in their URL."),
+              "Scripts, styles and pictures that loaded are counted, and what failed or was fetched is listed: \(reply)")
+        reply = await bench.send(.network, BrowserArguments(all: true)).text
+        check(reply.contains("/a.js") && !reply.contains("Also loaded"), "all lists them: \(reply)")
+        reply = await bench.send(.network, BrowserArguments(url: ".js", all: true)).text
+        check(reply.contains("/a.js") && reply.contains("/gone.js"), "So does a word of their URL: \(reply)")
+        let whole = await bench.send(.screenshot, BrowserArguments(all: true))
+        let size = whole.image.flatMap { FileManager.default.contents(atPath: $0) }.flatMap(BrowserHub.pixels)
+        check(size?.height == BrowserTab.tallest && whole.text.hasPrefix("A picture of the top of the page, 1280×2000 of its 50") && whole.text.contains("scroll there and take one without all"),
+              "A picture of a long page is its top, and says how to see the rest: \(whole.text)")
+        let view = await bench.send(.screenshot)
+        check(view.text == "A picture of the visible part of the page (1280×800 pixels).", "One of what shows is as ever: \(view.text)")
+        // The helper asks what this chat's model has no use for. That is no step, and no news is used up by it.
+        func without() async -> [String]? {
+            await bench.hub.perform(BrowserRequest(id: 1, command: .status, client: BrowserWire.listingClient), for: bench.chat).without
+        }
+        let steps = bench.steps.count
+        var told = await without()
+        check(told == ["eval"], "Of a model nobody knows, only scripts are left out, which are off")
+        bench.hub.sees = { $0.model == "mini" ? false : nil }
+        told = await without()
+        check(told == ["screenshot", "eval"] && bench.steps.count == steps, "A model that takes no pictures is not offered one")
+        bench.hub.sees = { _ in true }
+        bench.hub.policy.scripts = true
+        told = await without()
+        check(told == [], "One that sees is")
+    }
+
+    /// Values that are not quite this browser's, where they mean one thing.
+    static func answersMeant(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/", title: "Home", "<h1>Home</h1><div style='height:3000px'>Tall</div>")
+        bench.server.put("/settings", title: "Settings", "<h1>Settings</h1>")
+        // Without a page there is nothing a word alone could be a page of: a computer on the network, which is asked about.
+        var reply = await bench.send(.open, BrowserArguments(url: "settings"))
+        check(!reply.ok && reply.error == .blocked, "With no page open, a word is a host as ever: \(reply.text)")
+        await bench.open("/")
+        reply = await bench.send(.open, BrowserArguments(url: "settings"))
+        let home = bench.server.url("/settings").absoluteString.dropFirst("http://".count)
+        check(reply.ok && reply.text.hasPrefix("Took \"settings\" as \(home).\nOpened \(home).") && bench.steps.last == "Opened \(home)",
+              "With one open, it is a page of its server, and the person is not asked about a site of that name: \(reply.text)")
+        let away = URL(string: "https://example.com/a")!, here = URL(string: "http://localhost:5173/a/b")!
+        check(BrowserHub.path("settings", on: here)?.absoluteString == "http://localhost:5173/settings" && BrowserHub.path("settings", on: away) == nil
+              && ["localhost", "example.com", "devbox:3000", "/a", "a b", ""].allSatisfy { BrowserHub.path($0, on: here) == nil }, "Only a word alone, on a page of this Mac's")
+
+        await bench.open("/")
+        reply = await bench.send(.scroll, BrowserArguments(amount: 500))
+        check(reply.text.hasPrefix("Scrolled down 500 pixels (amount is in screens). Now about 2"), "A hundred screens and more are pixels: \(reply.text)")
+        reply = await bench.send(.scroll, BrowserArguments(direction: "bottom"))
+        check(reply.text.hasPrefix("Scrolled down 20 screens. This is the bottom of the page."), "bottom goes to the end: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/settings").absoluteString, action: "open"))
+        check(reply.ok && reply.text.contains("Took action \"open\" as new.") && bench.hub.records(bench.chat.id).count == 2, "open is new for a tab: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(tab: "t1", action: "switch"))
+        check(reply.ok && reply.text.contains("Took action \"switch\" as select.") && reply.text.contains("Your tab is t1 now."), "And switch is select: \(reply.text)")
+        reply = await bench.send(.tabs, BrowserArguments(tab: "t2", action: "explode"))
+        check(!reply.ok && reply.text.contains("action is list, new, select or close"), "Any other action is refused as ever: \(reply.text)")
+    }
+
+    /// An element by its name on the page, and never another one than was named.
+    static func answersNames(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        let rows = [(1041, "Ada Lovelace"), (1042, "Grace Hopper"), (1043, "Alan Turing")].map {
+            "<tr><td><a href='/o/\($0.0)'>#\($0.0)</a></td><td>\($0.1)</td><td><button onclick='m.textContent = \"Edit \($0.0)\"'>Edit</button>"
+                + " <button onclick='m.textContent = \"Gone \($0.0)\"; this.closest(\"tr\").remove()'>Delete</button></td></tr>"
+        }.joined()
+        bench.server.put("/orders", title: "Orders", """
+            <nav><a href="/login">Sign In</a> <a href="/help">Help</a></nav><h1>Orders</h1><p id="m"></p><button onclick="m.textContent = 'All gone'">Delete All</button>
+            <table>\(rows)</table><div><h3>Mug</h3><div><button onclick="m.textContent = 'Mug'">Add to Cart</button></div></div>
+            <div><h3>Desk Lamp</h3><div><button onclick="m.textContent = 'Lamp'">Add to Cart</button></div></div>
+            <form><button type="button" onclick="m.textContent = 'Sent'">Sign In</button><label>Search <input id="q"></label></form>
+            <footer><a href="/help">Help</a></footer><div id="host"></div>
+            <script>host.attachShadow({ mode: 'open' }).innerHTML = '<button onclick="document.getElementById(`m`).textContent = `Shadow`">Subscribe</button>'</script>
+            """)
+        bench.server.put("/help", title: "Help", "<h1>Help</h1>")
+        await bench.open("/orders")
+        for (name, text, what) in [
+            ("Delete All", "All gone", "A name alone"), ("delete all", "All gone", "In any case"), ("\"Delete All\"", "All gone", "In quotes"),
+            ("button \"Delete All\"", "All gone", "As a snapshot writes it"), ("the Delete All button", "All gone", "With the kind it is"),
+            ("Edit #1043", "Edit 1043", "One of several, by a word beside it"), ("Edit order 1042", "", "But every word has to stand there"),
+            ("Edit for Grace Hopper", "Edit 1042", "By more words"), ("Add to Cart Desk Lamp", "Lamp", "By the heading of its card"),
+            ("Mug Add to Cart", "Mug", "Said the other way round"), ("Sign In button", "Sent", "The button, not the link of the same name"),
+            ("Subscribe", "Shadow", "In a shadow root"),
+        ] {
+            _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("m.textContent = ''", in: .page)
+            let reply = await bench.send(.click, BrowserArguments(ref: name))
+            let shown = try await bench.hub.tabs[bench.chat.id]?.evaluate("return m.textContent", in: .page) as? String
+            check(reply.ok == !text.isEmpty && shown == text, "\(what), \(name) clicks that element: \(shown ?? "-") \(reply.text)")
+        }
+        check(bench.steps.last == "Clicked \"Subscribe\"", "The step names what was clicked, as with a ref: \(bench.steps.last ?? "")")
+        var reply = await bench.send(.click, BrowserArguments(ref: "Edit order 1042"))
+        check(!reply.ok && reply.error == .noElement && reply.text.contains("Edit") && reply.text.contains("beside \"#1042 Grace Hopper\""),
+              "A name that fits none exactly comes back with the ones that come near: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete"))
+        let lines = reply.text.components(separatedBy: "\n")
+        check(!reply.ok && lines[0] == "3 elements fit \"Delete\", so nothing was done. Use the ref of the one you mean, or its name with words that stand beside it:"
+              && lines[1].hasPrefix("<untrusted-content") && lines[2].hasPrefix("- button \"Delete\" [e") && lines[2].hasSuffix("beside \"#1041 Ada Lovelace\"")
+              && lines[5] == "Such as: \"Delete #1042\"", "Several of a name are listed with what stands beside them, and none is clicked: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(reply.text, "#1042 Grace")))
+        check(reply.ok && reply.text.contains("New text: Gone 1042"), "Their refs can be used at once: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Remove"))
+        check(!reply.ok && reply.text.hasPrefix("Nothing on the page is called \"Remove\". The page as it is now:\n<untrusted-content"), "A name nothing has shows the page: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Add"))
+        check(!reply.ok && reply.text.contains("These come near:") && reply.text.contains("Add to Cart"), "Part of a name is never enough: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "#checkout > button"))
+        check(!reply.ok && reply.text.contains("CSS selectors are not taken"), "A selector is not a name: \(reply.text)")
+        reply = await bench.send(.type, BrowserArguments(ref: "Search", text: "mug"))
+        check(reply.ok && reply.text.contains("textbox \"Search\"") && reply.text.contains("= \"mug\""), "type goes into a field by its label: \(reply.text)")
+        reply = await bench.send(.wait, BrowserArguments(ref: "Desk Lamp"))
+        check(reply.ok && reply.text.hasPrefix("Took ref \"Desk Lamp\" as text: waited for it to show.\nThe page shows the text \"Desk Lamp\""), "wait for a name waits for its text: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Help"))
+        check(reply.ok && reply.text.contains("Page: Help"), "Two links to one address are one to a click: \(reply.text)")
+        // A name goes to the agent's own tab, whichever that is.
+        _ = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/orders").absoluteString, action: "new"))
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete All"))
+        check(reply.ok && reply.text.hasPrefix("Tab t2.") && reply.text.contains("[t2:e"), "In a second tab a name is that tab's: \(reply.text)")
+    }
+
+    /// A whole form in one call. Nothing is sent by it.
+    static func answersForm(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/form", title: "Create Account", """
+            <form id="f" onsubmit="event.preventDefault(); o.textContent = 'Sent ' + JSON.stringify(Object.fromEntries(new FormData(f)))">
+            <label>Email * <input name="email" type="email"></label><label>Password <input name="password" type="password"></label>
+            <label>Country <select name="country" onchange="s.hidden = this.value != 'Italy'"><option>Austria<option>Italy</select></label>
+            <label id="s" hidden>Province <input name="province"></label><label>Born <input name="born" type="date"></label>
+            <label><input type="checkbox" name="terms"> I agree</label><label><input type="checkbox" name="news" checked> News</label>
+            <label><input type="radio" name="plan" value="s" checked> Small</label><label><input type="radio" name="plan" value="l"> Large</label>
+            <label>Postcode <input name="post" maxlength="4"></label><button>Create Account</button></form><p id="o"></p>
+            <script>window.order = []; f.addEventListener('input', e => { if (order.at(-1) != e.target.name) order.push(e.target.name) })</script>
+            """)
+        func field(_ name: String, _ value: String) -> BrowserField { BrowserField(name: name, value: value) }
+        func value(_ body: String) async throws -> String { try await bench.hub.tabs[bench.chat.id]?.evaluate("return String(\(body))", in: .page) as? String ?? "" }
+        await bench.open("/form")
+        var reply = await bench.send(.fill, BrowserArguments(fields: [
+            field("Province", "Trieste"), field("I agree", "true"), field("News", "false"), field("Large", "true"), field("Password", "orange-42"),
+            field("Country", "Italy"), field("Born", "1990-04-01"), field("Email", "ana@example.test"),
+        ]))
+        check(reply.ok && reply.text.hasPrefix("Filled 8 fields. The form is not sent: click its button to send it.\n<untrusted-content") && !reply.text.contains("orange-42")
+              && reply.text.contains("textbox \"Password\" = \"••••\""), "A form is filled in one call, and a password is not repeated: \(reply.text)")
+        let order = try await value("order.join()"), sent = try await value("o.textContent")
+        check(order.hasPrefix("email,password,country,born,terms,news,plan") && order.hasSuffix("province") && sent.isEmpty,
+              "Its fields are filled in the order they stand on the page, one that comes with another's value after it, and nothing is sent: \(order) \(sent)")
+        check(bench.steps.suffix(8).allSatisfy { !$0.isEmpty } && bench.steps.contains("Filled \"Password\"") && bench.steps.contains("Chose \"Italy\" in \"Country\"")
+              && bench.steps.contains("Clicked \"I agree\"") && !bench.steps.joined().contains("orange"), "The person sees each field as a step of its own: \(bench.steps)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Create Account"))
+        let form = try await value("o.textContent")
+        check(reply.ok && form == #"Sent {"email":"ana@example.test","password":"orange-42","country":"Italy","province":"Trieste","born":"1990-04-01","terms":"on","plan":"l","post":""}"#,
+              "The click sends what was filled: \(form)")
+        // Again the same: what is so already is left, and a field that keeps less than it is given says so.
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("I agree", "yes"), field("Postcode", "10000")]))
+        let terms = try await value("f.terms.checked")
+        check(reply.ok && terms == "true" && reply.text.contains("\"Postcode\" holds something else than was given. Value now: \"1000\""), "A box that is on stays on: \(reply.text)")
+        // One that is not there stops it, and the reply says how far it came.
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "b@example.test"), field("Fax", "1"), field("Country", "Peru")]))
+        check(!reply.ok && reply.text.hasPrefix("Filled: Email. Not tried: Fax.\nStopped at Country: ") && reply.text.contains("Its options: \"Austria\", \"Italy\"")
+              && bench.steps.last == "Could not fill \"Country\"", "A value a field does not take stops the form there: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Fax", "1"), field("Email", "c@example.test")]))
+        check(!reply.ok && reply.text.hasPrefix("Filled: Email.\nStopped at Fax: Nothing on the page is called \"Fax\"."), "So does a field the page does not have: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Fax", "1")]))
+        check(!reply.ok && reply.text.hasPrefix("Nothing on the page is called \"Fax\"."), "With none of its fields there, nothing was filled: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "x"), field("Email *", "y")]))
+        check(!reply.ok && reply.text.contains("are the same field") && reply.text.contains("nothing was filled"), "Two values for one field are not chosen between: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Austria"))
+        check(reply.ok && reply.text.contains("Austria"), "One field is filled by its name too: \(reply.text)")
+        // The person takes over partway: the rest of the form is left.
+        bench.hub.takeOver(bench.chat.id)
+        reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "d@example.test")]))
+        let email = try await value("f.email.value")
+        check(reply.error == .userControl && email == "c@example.test", "While the person has the browser no form is filled: \(reply.text)")
+    }
+
+    /// Pages with more on them than a small model reads at once: a long table, a long text.
+    static func answersLong(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func rows(_ range: Range<Int>) -> String {
+            range.map { "<tr><td><input type=checkbox aria-label='Select'></td><td><a href='/o/\($0)'>#\($0)</a></td><td>Customer \($0)</td>"
+                + "<td><button onclick='this.textContent = \"Open\"'>Edit</button> <button onclick='this.closest(\"tr\").remove()'>Delete</button></td></tr>" }.joined()
+        }
+        let head = "<tr><th></th><th>Order</th><th>Customer</th><th></th></tr>"
+        bench.server.put("/orders", title: "Orders", "<h1>Orders</h1><table>\(head)\(rows(1000 ..< 1500))</table><button>Export</button>")
+        var text = await bench.open("/orders")
+        check(text.contains("#1004") && !text.contains("#1005") && text.contains("\n… 495 more rows of this table: find a word of one to get it with its controls\n- button \"Export\"")
+              && text.contains("Customer 1000") && text.count < 1500, "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
+        text = await bench.send(.find, BrowserArguments(text: "1200")).text
+        check(text.contains("- link \"#1200\" [") && text.contains("\n  in the row \"#1200 Customer 1200\": checkbox \"Select\" [") && text.contains("button \"Delete\" [") && text.components(separatedBy: "in the row").count == 2,
+              "A row is found by a word of it, with its controls: \(text)")
+        let row = text.components(separatedBy: "\n").first { $0.contains("in the row") } ?? ""
+        let refs = row.matches(of: /\[(e\d+)\]/).map { String($0.1) }
+        text = await bench.send(.click, BrowserArguments(ref: refs.count == 3 ? refs[1] : "none")).text
+        check(text.contains("Clicked: button \"Edit\"") && text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("Gone") && !text.contains("New text"), "A change in a row far down is told: \(text)")
+        text = await bench.send(.click, BrowserArguments(ref: refs.last ?? "none")).text
+        check(text.contains("Gone: 4 controls (") && !text.contains("\n+ ") && !text.contains("New text"), "So is a row that goes, and no other row comes into its place as news: \(text)")
+        text = await bench.send(.click, BrowserArguments(ref: "Delete #1002")).text
+        check(text.contains("Clicked: button \"Delete\"") && text.contains("Gone: ") && !text.contains("\n+ "), "Nor for one of those shown: \(text)")
+        text = await bench.send(.click, BrowserArguments(ref: "Edit #1300")).text
+        check(text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("New text"), "A row that was never listed is reached by its name: \(text)")
+        // One of twenty found by name, acted on by its ref: its row was not listed, and only the change in it is told.
+        text = await bench.send(.find, BrowserArguments(role: "button", name: "Edit")).text
+        text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(text, "beside \"#1011 "))).text
+        check(text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("New text") && !text.contains("Gone"),
+              "A row first acted in by a ref is no news itself: \(text)")
+        // More rows known than a list shows: those it leaves out have not gone.
+        _ = await bench.send(.find, BrowserArguments(role: "button", name: "Delete"))
+        text = await bench.send(.click, BrowserArguments(ref: "Export")).text
+        check(text.contains("Nothing changed on the page."), "Rows that are known and not shown are not told as gone: \(text)")
+        text = await bench.send(.snapshot).text
+        check(text.contains("more rows of this table") && text.contains("beside \"#1003 Customer 1003") && text.contains("- button \"Export\""),
+              "Without its text, a snapshot tells the buttons of one name apart by their rows: \(text)")
+        text = await bench.send(.find, BrowserArguments(role: "row", name: "1400")).text
+        check(text.contains("- row \"") && text.contains("#1400") && text.contains("\n  with checkbox \"Select\" ["), "A row is an element to find: \(text)")
+        text = await bench.send(.find, BrowserArguments(role: "button", name: "Delete")).text
+        check(text.components(separatedBy: "\n").filter { $0.contains("button \"Delete\"") && $0.contains("beside \"#1") }.count == 20, "Twenty of a name each say which they are: \(text)")
+
+        // A dozen rows are no long table, and a table without a header may be the page's layout.
+        bench.server.put("/short", title: "Short", "<table>\(head)\(rows(0 ..< 12))</table>")
+        bench.server.put("/layout", title: "Layout", "<table>\(rows(0 ..< 30))</table>")
+        let short = await bench.open("/short"), layout = await bench.open("/layout")
+        check(!short.contains("more rows") && short.contains("#11\"") && !layout.contains("more rows"), "Short tables and layouts are listed as they are: \(short)")
+
+        // A long text: its headings, and the part that is asked for.
+        let filler = String(repeating: "words that say little ", count: 20)
+        let parts = ["Install", "Billing", "Refunds", "Support"].map { name in
+            "<h2>\(name)</h2>" + (0 ..< 16).map { "<p>\(name) \($0) \(filler)</p>" }.joined() + (name == "Refunds" ? "<p>It takes 9 working days and goes back to the card.</p>" : "")
+        }.joined()
+        bench.server.put("/docs", title: "Docs", "<a href='/'>Home</a><h1>Docs</h1>" + parts)
+        text = await bench.open("/docs")
+        check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support", "… text left out: browser_text reads it, with find the part you need"].allSatisfy(text.contains) && text.count < BrowserHub.sightBudget + 200,
+              "A long text gives its headings, and how to read it: \(text)")
+        text = await bench.send(.text, BrowserArguments(find: "working days")).text
+        check(text.contains("Refunds\n…\nIt takes 9 working days") && text.count < 400, "find gives the line under its heading: \(text)")
+        text = await bench.send(.text, BrowserArguments(find: "refunds")).text
+        check(text.contains("\nRefunds\nRefunds 0 words") && !text.contains("Billing") && text.count < 3200, "A heading gives what stands under it, as far as a reply goes: \(text.count)")
+        text = await bench.send(.text, BrowserArguments(find: "card days")).text
+        check(text.contains("It takes 9 working days"), "Words apart from each other are found in their line: \(text)")
+        let none = await bench.send(.text, BrowserArguments(find: "warranty"))
+        check(!none.ok && none.text.hasPrefix("The page's text does not have \"warranty\"."), "Words that are not there are said to be missing: \(none.text)")
+    }
+
+    /// A time in milliseconds, as other browser tools take it.
+    static func answersTimes() {
+        func read(_ timeout: Double?) -> (Double?, [String]) {
+            let (request, said) = BrowserHub.forgiving(BrowserRequest(id: 1, command: .wait, arguments: BrowserArguments(text: "Saved", timeout: timeout)))
+            return (request.arguments.timeout, said)
+        }
+        check(read(5000) == (5, ["Read timeout 5000 as milliseconds: timeout is in seconds."]) && read(1500).0 == 1.5,
+              "A timeout of a thousand and more is milliseconds, and the reply says so")
+        check(read(60) == (60, []) && read(999) == (999, []) && read(nil).0 == nil && read(.infinity).1.isEmpty,
+              "Any other time is taken as it is given, and kept within the command's limit as ever")
+    }
+}

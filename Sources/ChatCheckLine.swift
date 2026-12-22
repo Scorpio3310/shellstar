@@ -96,7 +96,7 @@ struct ChatCheckLine: View {
 
     private var opened: some View {
         VStack(alignment: .leading, spacing: 9) {
-            ChatOutputView(output: run.output.isEmpty ? "It printed nothing." : run.output, failed: run.failed, tail: true, command: run.check.command)
+            ChatOutputView(output: run.output.isEmpty ? "It printed nothing." : run.output, tail: true, command: run.check.command)
             if acts {
                 HStack(spacing: 8) {
                     Button("Run Again", action: actions.runAgain)

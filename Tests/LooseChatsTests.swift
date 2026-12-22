@@ -367,7 +367,13 @@ extension Tests {
         }
         func path(_ project: String) -> String { root.appendingPathComponent(project).path }
         func ready() async { state.setNewChats(.chat); await state.settled(); await state.survey(); await state.settled() }
-        func end() async { state.terminals.endAll(); _ = await soon { !self.state.terminals.busy } }
+        /// Every chat has ended and is closed.
+        func end() async {
+            state.terminals.endAll()
+            _ = await soon { !self.state.terminals.busy }
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await soon { !self.state.terminals.busy }
+        }
         func start(_ words: LooseWords? = nil) async -> (chat: OpenChat?, took: Bool) {
             if case .started(let chat, let took) = await state.startLoose(words) { (chat, took) } else { (nil, false) }
         }
@@ -450,6 +456,7 @@ extension Tests {
         flock(lock, LOCK_UN)
         close(lock)
         let late = await saving.chat
+        await used.state.settled()
         check(late == nil && used.state.path == used.path("shop") && used.state.terminals.chats.count == 1, "nor when it is left while its choices are saved")
         await used.end()
 
@@ -481,6 +488,7 @@ extension Tests {
         check(took && sent && chat?.surface == .chat && chat?.conversation?.draft == "", "The small window's words are the new chat's first message, in the Chat view wherever new chats begin")
         let whole = await soon { chat?.conversation?.transcript.turns.flatMap(\.items).contains { if case .user(let message) = $0.content { message.attachments.map(\.path) == [file.path] } else { false } } == true }
         check(whole && users.count <= 1 && mac.engines.count == 1, "with its files, once")
+        await mac.end()
         // Two at once, while the engine is still being asked: one has its words, and the other keeps them.
         let working = mac.state.catalog, count = mac.engines.count
         mac.state.catalog = Catalog(state: .checking)
@@ -491,7 +499,7 @@ extension Tests {
         let took2 = await [one.took, two.took]
         _ = await soon { await mac.engines.last?.asked.contains { $0.hasPrefix("send") } == true }
         let asked = await mac.engines.last?.asked.filter { $0.hasPrefix("send") } ?? []
-        check(took2.filter { $0 }.count == 1 && asked.count == 1 && mac.engines.count == count + 1, "Asked for twice before the engine answers, one chat starts with one message: \(took2) \(asked)")
+        check(took2.filter { $0 }.count == 1 && asked.count == 1 && mac.engines.count == count + 1, "Asked for twice before the engine answers, one chat starts with one message: \(took2) \(asked) \(mac.state.notice)")
         await mac.end()
 
         mac.state.pickHarness("openclaw")
@@ -812,18 +820,20 @@ extension Tests {
         let height = await soon { content.layoutSubtreeIfNeeded(); return panel.frame.height > 90 }, top = panel.frame.maxY
         check(height, "The window has grown with it: \(panel.frame.height)")
         (panel.firstResponder as? NSTextView)?.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        // What is left of an Esc that an input method had: the window hears of it last.
+        panel.cancelOperation(nil)
+        check(ChatComposerKeys.composing() && window.shown, "Esc while an input method composes is the input method's")
+        (panel.firstResponder as? NSTextView)?.insertText("か", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check(await soon { quick.composer.draft == "What goes well?\nか" }, "What it composed is in the text once it is chosen: \(quick.composer.draft.debugDescription)")
         panel.sendEvent(key(53, [], "\u{1B}"))
-        try? await Task.sleep(for: .milliseconds(100))
-        check(window.shown, "Esc while an input method composes is the input method's")
-        (panel.firstResponder as? NSTextView)?.unmarkText()
-        quick.composer.draft = "What goes well?"
-        _ = await ready()
-        panel.sendEvent(key(53, [], "\u{1B}"))
-        check(await soon { !window.shown } && quick.composer.draft == "What goes well?" && mac.state.terminals.chats.isEmpty, "Esc closes it and keeps the words")
+        check(await soon { !window.shown } && quick.composer.draft == "What goes well?\nか" && mac.state.terminals.chats.isEmpty, "Esc closes it and keeps the words")
         window.toggle()
-        check(await ready() && abs(panel.frame.maxY - top) < 60, "It opens again with them")
+        check(await ready() && abs(panel.frame.maxY - top) < 60, "It opens again with them: \(panel.frame), \(top), \((panel.firstResponder as? NSTextView)?.selectedRange() ?? NSRange()), \(quick.composer.draft)")
         panel.sendEvent(key(36, [], "\r"))
         check(await soon { !window.shown && !quick.sending && quick.empty } && mac.state.terminals.chats.count == 1, "Return sends them: \(mac.state.notice)")
+        window.toggle()
+        check(await soon { content.layoutSubtreeIfNeeded(); return field(content)?.stringValue == "" }, "The next time the field is empty: \(field(content)?.stringValue ?? "-")")
+        window.close()
         await mac.end()
     }
 }

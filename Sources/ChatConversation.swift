@@ -482,7 +482,7 @@ struct ChatToolSummary: Equatable, Sendable {
     static func of(_ call: ChatToolCall) -> ChatToolSummary? {
         switch call.status {
         case .pending, .running: return nil
-        case .cancelled: return ChatToolSummary(text: "Stopped", tone: .plain)
+        case .cancelled: return ChatToolSummary(text: call.unanswered ? "Not run" : "Stopped", tone: .plain)
         case .runsOn: return ChatToolSummary(text: "Still running", tone: .plain)
         case .ranOn: return ChatToolSummary(text: "Was still running", tone: .plain)
         case .done, .failed: break
@@ -562,8 +562,8 @@ enum ChatToolWords {
         if let words = ChatMCPTool.words(call) { return words.verb }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
-        // Nor did one the person denied: it says what it would have done, as a card asks it.
-        if call.denied {
+        // Nor did one the person denied, or never answered: it says what it would have done, as a card asks it.
+        if call.denied || call.unanswered {
             switch call.kind {
             case .execute: return "Run"
             case .edit: return change(call)

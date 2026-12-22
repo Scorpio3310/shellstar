@@ -92,8 +92,10 @@ final class ChatSessionController {
     /// part way, an error, the times. Never shown alone, only put over the turns the records or the harness say, each
     /// time they say them.
     @ObservationIgnored private(set) var marks: [ChatTurn] = []
-    /// The earlier turns were read from the harness's records: the column marks where they end ("Earlier, from the last
-    /// session").
+    /// The turn that the column marks as the last from an earlier start of the app ("Earlier, from the last session").
+    /// What this run of the app adds stands below the mark, however often the harness starts again meanwhile.
+    private(set) var seam: String?
+    /// The earlier turns were read from the harness's records.
     private(set) var restored = false
     /// The last turn read from the records, while there is one.
     var restoredTurn: String? { restored ? earlier.last?.id : nil }
@@ -430,6 +432,8 @@ final class ChatSessionController {
         }
         earlier = carry(marks, into: carry(kept, into: history.turns))
         restored = !earlier.isEmpty
+        // Back from its terminal, a chat has turns of this run of the app in its records too.
+        seam = kept.isEmpty ? earlier.last?.id : nil
         before = history.usage
         // The conversation goes on in the mode and at the effort its records say it was last in, as in its terminal.
         if let mode = history.permission { follow(mode) }
@@ -457,6 +461,7 @@ final class ChatSessionController {
         }
         for (old, new) in places where old != new { meter.figures[new] = meter.figures[new] ?? meter.figures[old] }
         checker?.renamed(places)
+        if let named = seam.flatMap({ places[$0] }) { seam = named }
         for turn in turns {
             guard let began = turn.began, seen[turn.id] == nil else { continue }
             seen[turn.id] = began
@@ -953,6 +958,8 @@ final class ChatSessionController {
             kept.append(cut)
         }
         earlier = kept
+        // It went back to before the mark: what is left is all from before.
+        if !earlier.contains(where: { $0.id == seam }) { seam = seam == nil ? nil : earlier.last?.id }
         transcript.forget(from: nil)
     }
     func answer(_ id: String, with answers: [[String]]) async throws { try await live().answer(id, with: answers) }

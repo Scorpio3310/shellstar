@@ -484,6 +484,10 @@ extension Tests {
             if run.harness == "codex" { await liveOutlived(run); await liveUnallowed(run) }
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "quit" {
+            await liveQuit(run)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "speed" {
             await liveSpeed(run)
             try run.finish(shape: nil, compared: false)
@@ -691,6 +695,30 @@ extension Tests {
             if served { run.say("beside a server \(round)", serves() && calls().first?.status == .runsOn, "its line: \(words(calls().first))") }
             await run.end(chat)
         }
+    }
+
+    /// The app quits while a chat asks whether a command may run. Read from the harness's records, as after the next start, the
+    /// command has not run and nothing of the harness's own error stands there.
+    @MainActor private static func liveQuit(_ run: LiveRun) async {
+        let harness = run.harness, chat = run.chat(), command = harness == "hermes" ? "rm -rf never" : "echo never > never.txt"
+        // One that the person denies comes first: that is another thing, and has to read so.
+        _ = await run.turn(chat, "[\(harness == "claude" ? "bash" : "cmd") \(harness == "hermes" ? "rm -rf denied" : "echo denied > denied.txt")] Do it", .deny)
+        let turning = Task { try? await chat.send("[\(harness == "claude" ? "bash" : "cmd") \(command)] Do it") }
+        let asks = await run.until(.seconds(60)) { chat.turns.last?.items.contains { if case .approval(let asked) = $0.content { asked.pending } else { false } } == true }
+        let session = chat.session
+        await run.end(chat)
+        turning.cancel()
+        try? await Task.sleep(for: .seconds(3))
+        var acp = AcpHistory.Places()
+        acp.hermes = homeURL.appendingPathComponent(".hermes/state.db")
+        let history = session.flatMap { id in
+            harness == "hermes" ? AcpHistory.read(harness: harness, session: id, folder: run.project, places: acp)
+                : ChatHistory.read(harness: harness, folder: run.project, session: id, claude: homeURL.appendingPathComponent(".claude/projects"), pictures: nil)
+        }
+        let calls = (history?.turns ?? []).flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+        let lines = calls.map { "\(ChatToolWords.verb($0)) \($0.title), \(ChatToolSummary.of($0)?.text ?? "nothing"), \($0.output.debugDescription)" }
+        run.say("quit while it asked", asks && run.file("never.txt") == nil && calls.last.map { ![.failed, .done].contains($0.status) || $0.denied } != false,
+                "asked \(asks), \(history == nil ? "no records" : "\(history!.turns.count) turns, ended \(history!.turns.last?.stop.map { "\($0)" } ?? "open")"), its line: \(lines.isEmpty ? "none" : lines.joined(separator: " | "))")
     }
 
     /// A build that takes longer than Codex's model waits for it: it still runs when the turn has ended, says so, and then how

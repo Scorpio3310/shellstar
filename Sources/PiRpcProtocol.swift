@@ -344,6 +344,9 @@ enum PiChat {
         return (real(up, depth: depth + 1) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
     }
 
+    /// What the extension tells Pi of a call that does not run, because nobody answered or because the person said no. Pi
+    /// keeps the words as the call's result.
+    static let unanswered = "Stopped before it was allowed.", denied = "The person did not allow this."
     static let source = #"""
     // Shellstar's extension for Pi in its Chat view. Before Pi runs a command or changes a file, it asks you in the Chat
     // view, as the chat's mode says: Ask First asks before both, Accept Edits only before commands and changes outside
@@ -409,8 +412,8 @@ enum PiChat {
         if (choice === "allow_always") { allowed.add(name); return }
         if (choice === "allow_once") return
         // No answer: the person stopped the turn while it asked.
-        if (choice === undefined) return { block: true, reason: "Stopped before it was allowed." }
-        return { block: true, reason: "The person did not allow this." }
+        if (choice === undefined) return { block: true, reason: "\#(unanswered)" }
+        return { block: true, reason: "\#(denied)" }
       })
     }
 

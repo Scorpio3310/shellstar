@@ -186,6 +186,10 @@ struct ChatToolCall: Equatable, Sendable {
     var denied = false
     /// The person has stopped it: however it ends now, it reads "Stopped".
     var stopped = false
+    /// It never ran: the question whether it may was still open when its turn ended, as at a quit. It reads "Not run".
+    var unanswered = false
+    /// What such a call says in the place of the harness's own error.
+    static let neverAnswered = "This did not run. Its question was still open when the turn ended."
 
     init(name: String, kind: Kind, title: String, input: String = "", inputState: Input = .streaming, status: Status = .pending) {
         self.name = name; self.kind = kind; self.title = title
@@ -245,6 +249,7 @@ struct ChatToolUpdate: Equatable, Sendable {
     var locations: [ChatLocation]?
     var denied: Bool?
     var stopped: Bool?
+    var unanswered: Bool?
 }
 
 /// One step of the model's plan, from Claude Code's to-do list or Codex's plan.

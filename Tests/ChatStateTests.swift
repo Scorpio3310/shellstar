@@ -532,7 +532,36 @@ extension Tests {
               && controller.turns[1].stop == .error("502: ECONNREFUSED") && controller.seen["load-1"] == began && controller.took["load-1"] == 41,
               "Said again by the harness, the turns still say they were stopped or failed, with their times: \(controller.turns.map { ($0.id, $0.stop) })")
         check(ChatBlock.of(controller.turns).contains { if case .problem = $0 { true } else { false } }, "The failed turn keeps its error card")
+        check(controller.seam == "load-2", "The mark for the last session stays under its last turn, by the id it has now: \(controller.seam ?? "none")")
         await controller.end()
+
+        // "Earlier, from the last session" is about the app's start. What the harness starts again for, as Block Internet, leaves it
+        // where it was: over what the person has written since.
+        let resumed = ChatSessionController(harness: "claude", folder: root.path, model: "m", session: "7e6f1860-f0fe-4d6e-91ea-1822725548e7") { _ in FakeChatEngine(harness: "claude") }
+        resumed.load(ChatHistory(turns: [story, failed]))
+        check(resumed.seam == failed.id, "Opened after a start of the app, the mark is under the last turn")
+        resumed.begin()
+        _ = await until { resumed.phase == .running }
+        try await resumed.send("And now?")
+        check(await until { resumed.turns.count == 3 } && resumed.seam == failed.id, "The person writes on: \(resumed.seam ?? "none")")
+        await resumed.restart()
+        _ = await until { resumed.phase == .running }
+        check(resumed.turns.count == 3 && resumed.seam == failed.id, "The harness started again, and the mark is where it was: \(resumed.seam ?? "none") of \(resumed.turns.map(\.id))")
+        resumed.forget(from: "history-vibe-3")
+        check(resumed.turns.map(\.id) == [story.id] && resumed.seam == story.id, "Gone back to before it, what is left is from before: \(resumed.seam ?? "none")")
+        await resumed.end()
+        let fresh = ChatSessionController(harness: "claude", folder: root.path, model: "m") { _ in FakeChatEngine(harness: "claude") }
+        fresh.begin()
+        _ = await until { fresh.phase == .running }
+        try await fresh.send("Hello")
+        await fresh.restart()
+        _ = await until { fresh.phase == .running }
+        check(!fresh.turns.isEmpty && fresh.seam == nil, "A chat of this run of the app has none, however often its harness starts")
+        await fresh.end()
+        let back = ChatSessionController(harness: "claude", folder: root.path, model: "m", session: "7e6f1860-f0fe-4d6e-91ea-1822725548e8") { _ in FakeChatEngine(harness: "claude") }
+        back.keep(ChatLeft(session: "7e6f1860-f0fe-4d6e-91ea-1822725548e8", turns: [story]))
+        back.load(ChatHistory(turns: [story, failed]))
+        check(back.seam == nil && back.restoredTurn == failed.id, "Nor one that comes back from its terminal")
     }
 
     /// QA round 5, R1 and R2: Codex and Copilot keep no reply the person stopped, and Qwen no error, so after a relaunch

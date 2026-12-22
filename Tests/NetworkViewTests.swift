@@ -324,6 +324,20 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         check(off.seen[1] == ["Try Again", "Cancel", "Allow Anyway"] && off.tried == 2 && off.allowed == ["chat false"], "One that can't be tried can be tried again: \(off)")
         let left = try await ask([.unreachable("It didn’t answer.")], ["Allow for This Chat", "Cancel"], project: nil)
         check(left.allowed.isEmpty && left.closed == 1 && left.seen[0] == ["Allow for This Chat"], "and Cancel lets nothing through: \(left)")
+        // Where nothing answers, not even the search for the name: one can leave, and what comes after that lets nothing through.
+        var waiting: CheckedContinuation<NetTry, Never>?, allowed = [String](), closed = 0
+        window.contentView = NSHostingView(rootView: NetQuestion(site: npm.host, whom: [npm], harness: "Claude Code", project: "coffee-store", tryOut: { _ in await withCheckedContinuation { waiting = $0 } },
+                                                                 allow: { allowed.append("\($0) \($1)") }, close: { closed += 1; window.contentView = nil }))
+        try await settle(window)
+        elements(window).first { $0.text == "Allow for This Chat" }?.press()
+        try await settle(window)
+        let tries = elements(window).filter { $0.role == "AXButton" }
+        check(tries.map(\.text) == ["Cancel"] && waiting != nil, "While the site is tried there is Cancel: \(tries.map(\.text))")
+        tries.first?.press()
+        try await settle(window)
+        waiting?.resume(returning: .fine)
+        try await Task.sleep(for: .milliseconds(200))
+        check(closed == 1 && allowed.isEmpty, "and an answer that comes after it lets nothing through: \(allowed)")
 
         // The row: its name, how it stands, and the one thing to do, each without opening it.
         func row(_ flow: NetFlow, word: NetPlaceRow.Word? = nil, _ step: NetPlaceRow.Step) async throws -> (NetPlaceRow.Step?, [Element]) {

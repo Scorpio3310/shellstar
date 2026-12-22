@@ -52,11 +52,15 @@ struct NetQuestion: View {
                     }
                 }
             case .tries:
-                HStack(spacing: 7) {
-                    ProgressView().controlSize(.small)
-                    Text("Trying \(NetName.cut(site, 30))…").font(.system(size: 12)).foregroundStyle(ChatInk.secondary).lineLimit(1)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 7) {
+                        ProgressView().controlSize(.small)
+                        Text("Trying \(NetName.cut(site, 30))…").font(.system(size: 12)).foregroundStyle(ChatInk.secondary).lineLimit(1)
+                    }
+                    .frame(minHeight: 24)
+                    // On a network that never answers the search for the name alone takes macOS half a minute.
+                    wide("Cancel", close)
                 }
-                .frame(minHeight: 24)
             case .shares(let scope):
                 HStack(spacing: 6) {
                     wide("Cancel", close)

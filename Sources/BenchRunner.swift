@@ -455,6 +455,9 @@ struct BenchRun: Equatable, Sendable, Codable, Identifiable {
     /// update themselves. Nil where they were not known, and in a result from before runs kept their own.
     var version: String?
     var engineVersion: String?
+    /// The tokens after which its last reply was cut off, by the limit the harness asked for. Nil where it was not cut off,
+    /// or is not known: `BenchStats.cutOff` reads a result from before it was kept.
+    var cut: Int?
 
     var id: String { "\(task)/\(harness)/\(self.repeat)" }
     var score: Double? { verdict.score }
@@ -541,8 +544,8 @@ final class BenchStream: Sendable {
     private let clock: BenchClock
     private let began: Duration
 
-    init(harness: String, tests: [String] = [], reading descriptor: Int32, log: URL, clock: BenchClock = .awake) {
-        state = Mutex((BenchParser(harness: harness, tests: tests), Data()))
+    init(harness: String, tests: [String] = [], folder: String? = nil, reading descriptor: Int32, log: URL, clock: BenchClock = .awake) {
+        state = Mutex((BenchParser(harness: harness, tests: tests, folder: folder), Data()))
         self.descriptor = descriptor
         fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         self.log = FileHandle(forWritingAtPath: log.path)
@@ -668,6 +671,9 @@ struct BenchRunner: Sendable {
         await BenchHarness.options($0, shell: $1, environment: $2)
     }
 
+    /// Takes what a run left that its figures don't say, once it is scored. The coordinator keeps it beside the result.
+    var notes: (@Sendable (BenchNotes, BenchRun) -> Void)?
+
     /// One cell to run.
     struct Cell: Sendable, Equatable {
         var run: String
@@ -717,6 +723,7 @@ struct BenchRunner: Sendable {
         let kept = BenchRunner.keep(outside.files)
         defer { BenchRunner.restore(kept) }
         try BenchSandbox.makeFolders(folders)
+        BenchSandbox.bring(harness.id, to: folders)
         try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) },
                                       outside: outside.files, root: root)
             .write(to: folders.profile, atomically: true, encoding: .utf8)
@@ -750,7 +757,7 @@ struct BenchRunner: Sendable {
         }
         close(ends[1])
         close(errors)
-        let stream = BenchStream(harness: harness.id, tests: tests, reading: ends[0], log: folders.events, clock: clock)
+        let stream = BenchStream(harness: harness.id, tests: tests, folder: folders.work.path, reading: ends[0], log: folders.events, clock: clock)
         let peaks = BenchPeaks()
         let clock = clock, began = clock.now()
         peaks.thermal(heat())
@@ -925,7 +932,8 @@ struct BenchRunner: Sendable {
         if (cell.task.verify.groups ?? []).contains("keep"), verdict.tampered == nil, !verdict.timedOut, let keep = verdict.group("keep") {
             record.regression = keep.total - keep.tests
         }
-        if let review = await BenchSandbox.review(folders, git: git) {
+        let review = await BenchSandbox.review(folders, git: git)
+        if let review {
             record.diff = review.diff
             record.elided = review.elided
             if let expected = cell.task.expectedFiles { record.scope = BenchScope(changed: review.paths, expected: expected) }
@@ -943,6 +951,7 @@ struct BenchRunner: Sendable {
         record.compactions = trace.compactions
         record.turns = trace.turns
         record.stop = trace.stop
+        record.cut = BenchRunner.cut(execution.requests)
         record.steps = trace.steps
         // Out of turns: the proxy refused a request past the task's limit, or the harness stopped at its own.
         let turnsOut = ending.spent || trace.stop == "error_max_turns" || execution.requests.contains { $0.overTurns == true }
@@ -967,6 +976,10 @@ struct BenchRunner: Sendable {
             // for each tool call and one more at most: at most, so that only another client's requests can pass it.
             let made = trace.reported.calls ?? trace.turns ?? (trace.tools.calls + 1)
             record.contended = BenchRunner.contended(served: server.requests, made: made)
+        }
+        if let notes, outcome.counts {
+            let log = outcome == .passed ? nil : try? String(contentsOf: folders.verifyLog, encoding: .utf8)
+            notes(BenchNotes(change: review?.patch, output: log.map { BenchNotes.output($0, verdict: verdict) }, words: trace.words, thinking: trace.thinking), record)
         }
         await BenchSandbox.tidy(folders, passed: outcome == .passed, keeping: keeping)
         return record
@@ -1083,6 +1096,9 @@ struct BenchRunner: Sendable {
         if trace.failed, requests?.last(where: { BenchProxy.generating.contains($0.path) })?.broken == true {
             return (.failed, "The engine broke off the model's reply: " + (said ?? "it gave no reason."))
         }
+        // A reply that ran into the limit its harness had asked for ends the run, however the harness then puts it.
+        let cut = BenchRunner.cut(requests ?? [])
+        if cut != nil || trace.cutOff { return (.failed, BenchStats.cutOff(cut) + ".") }
         if trace.failed || !trace.finished || ending.status != 0 {
             // What the harness said last, where its trace says nothing: most often why it stopped.
             let status = trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."
@@ -1111,6 +1127,14 @@ struct BenchRunner: Sendable {
                     || line.hasPrefix("sandbox-exec: execvp() of '" + word + "' failed")
             }
         }
+    }
+
+    /// The tokens after which the run's last reply was cut off by the limit its request asked for, as the proxy counted them.
+    /// Only a request that offers tools is the agent's own: a title or a summary beside it has a small limit and meets it.
+    static func cut(_ requests: [BenchProxy.Record]) -> Int? {
+        let last = requests.last { BenchProxy.generating.contains($0.path) && (200 ..< 300).contains($0.status) && ($0.sampling?.tools ?? 0) > 0 }
+        guard let last, let written = last.completion, let most = last.sampling?.maxTokens, most > 0, written >= most else { return nil }
+        return written
     }
 
     /// Whether the engine served clearly more requests than the harness made: another client used it meanwhile.

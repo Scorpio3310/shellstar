@@ -14,6 +14,15 @@ struct BenchTools: Equatable, Sendable, Codable {
     var commandFailed = 0
     /// Refused for want of permission: a setup error, with every permission given.
     var denied = 0
+    /// Each tool by its name: its calls, and those that came back as an error, but for a command that exited with one and
+    /// a call the tool could not take. Nil where the harness does not say each call, and in a result from before it was kept.
+    var each: [String: Use]?
+    struct Use: Equatable, Sendable, Codable {
+        var calls = 0
+        var failed = 0
+        /// The last error's first line.
+        var error: String?
+    }
 }
 
 /// The tokens a harness says it used. Nil where it does not say.
@@ -76,6 +85,10 @@ struct BenchTrace: Equatable, Sendable, Codable {
     /// Seconds from the start to the first event that carried usage: the first reply.
     var firstReply: Double?
     var steps: [BenchStep] = []
+    /// The end of what the model wrote last, at most `BenchNotes.mostWords` characters, and whether that was its thinking.
+    /// Nil where the stream does not say it.
+    var words: String? = nil
+    var thinking: Bool? = nil
     /// Whether its steps are only what it says as it ends, one for each tool it used, and not each call: OpenClaw's.
     /// What it ran, and how often, is not known.
     var summary = false
@@ -98,6 +111,9 @@ struct BenchTrace: Equatable, Sendable, Codable {
         return use
     }
 
+    /// Whether the stream says that the last reply ended at its limit of tokens, not of itself.
+    var cutOff: Bool { Self.cutOff(stop) }
+    static func cutOff(_ stop: String?) -> Bool { stop == "length" || stop == "max_tokens" }
     /// Whether the error says the engine ran out of memory: oMLX's memory guard answers 507, or says so.
     var memory: Bool {
         if errorStatus == 507 { return true }
@@ -132,9 +148,17 @@ struct BenchParser: Sendable {
     private var row = 0
     /// The lines of OpenClaw's document so far, until it closes.
     private var gathered: String?
+    /// Goose's reply so far, which comes a few tokens at a time, all with the message's id.
+    private var gooseReply: (id: String, text: String) = ("", "")
+    /// Whether OpenCode's step under way has said anything: it does not show its thinking.
+    private var opencodeSaid = false
+    /// The run's folder, which a command need not name: a harness that begins each with `cd` and the folder's long path
+    /// would leave no room for the command.
+    private let folder: String?
 
-    init(harness: String, tests: [String] = []) {
+    init(harness: String, tests: [String] = [], folder: String? = nil) {
         kind = harness
+        self.folder = folder
         trace = BenchTrace(harness: harness)
         trace.summary = harness == "openclaw"
         self.tests = tests
@@ -186,7 +210,8 @@ struct BenchParser: Sendable {
         case "opencode":
             // OpenCode has no result event. It ended well when its last step stopped of itself and no error came.
             result.finished = result.stop != nil || opencodeError
-            if opencodeError || (result.stop != nil && result.stop != "stop") { result.failed = true }
+            // A reply cut off at its limit is the model's end, not OpenCode's: it exits as well as after any other.
+            if opencodeError || (result.stop != nil && result.stop != "stop" && !result.cutOff) { result.failed = true }
         case "pi", "omp":
             if ["error", "aborted"].contains(result.stop ?? "") { result.failed = true }
         case "vibe":
@@ -221,6 +246,15 @@ struct BenchParser: Sendable {
         trace.largestPrompt = max(trace.largestPrompt ?? 0, prompt)
         if trace.firstReply == nil { trace.firstReply = seconds }
     }
+    /// What the model wrote, its reply or its thinking: the last of it is kept.
+    private mutating func say(_ text: String?, thinking: Bool = false) {
+        guard let text else { return }
+        // Some engines leave the mark that ends the thinking at the reply's start.
+        let plain = text.replacingOccurrences(of: "</think>", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !plain.isEmpty else { return }
+        trace.words = plain.count > BenchNotes.mostWords ? "…" + plain.suffix(BenchNotes.mostWords - 1) : plain
+        trace.thinking = thinking
+    }
     private mutating func add(_ value: Int?, to path: WritableKeyPath<BenchTokens, Int?>) {
         guard let value else { return }
         trace.reported[keyPath: path] = (trace.reported[keyPath: path] ?? 0) + value
@@ -230,6 +264,7 @@ struct BenchParser: Sendable {
     private mutating func step(_ kind: BenchStep.Kind, _ text: String, at seconds: Double, id: String?, name: String,
                                input: Any? = nil, command: String? = nil) {
         trace.tools.calls += 1
+        if self.kind != "oracle" { trace.tools.each = trace.tools.each ?? [:]; trace.tools.each![Self.line(name, 60), default: .init()].calls += 1 }
         var step = BenchStep(kind: kind, text: Self.line(text), at: seconds)
         if let command, Self.runsTests(command, patterns: tests) {
             step.test = true
@@ -320,6 +355,11 @@ struct BenchParser: Sendable {
             return
         }
         trace.tools.errors += 1
+        // A call that did not fit the tool, or an edit whose text was not there, is the model's: it says nothing of the tool.
+        if category == .other || category == .denied {
+            trace.tools.each?[Self.line(name, 60)]?.failed += 1
+            trace.tools.each?[Self.line(name, 60)]?.error = Self.line(error, 120)
+        }
         switch category {
         case .invalid: trace.tools.invalid += 1
         case .edit: trace.tools.editFailed += 1
@@ -363,16 +403,42 @@ struct BenchParser: Sendable {
         return nil
     }
 
+    /// A command as a person at work in the run's folder would have typed it: without the shell that Codex wraps each in,
+    /// without a `cd` to where it is already, and with paths from there.
+    static func plain(_ command: String, in folder: String?) -> String {
+        // The first line is all that is shown; the paths before it can be long.
+        var text = String(command.prefix(4000))
+        if let shell = text.range(of: #"^\s*/(usr/)?bin/(zsh|bash|sh) -l?c +"#, options: .regularExpression) {
+            let inner = text[shell.upperBound...]
+            if let quote = inner.first, quote == "'" || quote == "\"" {
+                text = String(inner.dropFirst())
+                if text.last == quote { text.removeLast() }
+                text = quote == "'" ? text.replacingOccurrences(of: #"'\''"#, with: "'").replacingOccurrences(of: #"'"'"'"#, with: "'")
+                    : text.replacingOccurrences(of: #"\""#, with: "\"")
+            }
+        }
+        guard let folder, folder.count > 1 else { return text }
+        let copy = URL(fileURLWithPath: folder).lastPathComponent
+        for run in Set([folder, BenchSandbox.real(folder)]).sorted(by: { $0.count > $1.count }) {
+            let work = NSRegularExpression.escapedPattern(for: run), cell = NSRegularExpression.escapedPattern(for: String(run.dropLast(copy.count)))
+            text = text.replacingOccurrences(of: work + "/(?=[A-Za-z0-9_.])", with: "", options: .regularExpression)
+                .replacingOccurrences(of: work + "/?(?![A-Za-z0-9_.-])", with: ".", options: .regularExpression)
+                .replacingOccurrences(of: cell + "(?=[a-z])", with: "../", options: .regularExpression)
+        }
+        // More than one at times, as `cd . && cd . && ls`.
+        while let start = text.range(of: #"^\s*cd\s+(["']?)\.\1\s*(&&|;|\n)\s*"#, options: .regularExpression) { text.removeSubrange(start) }
+        return text
+    }
+
     /// The step for a tool and its arguments, in plain words: "Ran `python3 -m unittest`", "Edited pager.py".
-    static func describe(_ name: String, _ input: [String: Any]) -> (BenchStep.Kind, String) {
+    static func describe(_ name: String, _ input: [String: Any], in folder: String? = nil) -> (BenchStep.Kind, String) {
         func path(_ keys: String...) -> String? {
             for key in keys { if let value = input[key] as? String, !value.isEmpty { return (value as NSString).lastPathComponent } }
             return nil
         }
         switch name.lowercased() {
         case "bash", "shell", "exec", "exec_command", "run_shell_command", "developer__shell":
-            let command = Self.command(input) ?? ""
-            return (.ran, "Ran `" + line(command, 80) + "`")
+            return (.ran, "Ran `" + line(plain(Self.command(input) ?? "", in: folder), 80) + "`")
         case "edit", "multiedit", "str_replace", "apply_patch", "patch", "replace", "search_replace":
             return (.edited, "Edited " + (path("file_path", "filePath", "path") ?? "a file"))
         case "write", "write_file", "create":
@@ -389,7 +455,7 @@ struct BenchParser: Sendable {
             }
         case "grep", "glob", "find", "ls", "list", "search", "grep_search", "search_file_content", "list_directory", "tree":
             let what = (input["pattern"] as? String) ?? (input["path"] as? String) ?? ""
-            return (.searched, "Searched" + (what.isEmpty ? "" : " " + line(what, 60)))
+            return (.searched, "Searched" + (what.isEmpty ? "" : " " + line(plain(what, in: folder), 60)))
         default:
             return (.tool, "Used " + name)
         }
@@ -417,9 +483,13 @@ struct BenchParser: Sendable {
             if let id = message["id"] as? String, !synthetic, !empty, replies.insert(id).inserted {
                 call(prompt: prompt, at: seconds)
             }
+            for case let block as [String: Any] in (message["content"] as? [Any]) ?? [] where !synthetic {
+                say(block["text"] as? String)
+                say(block["thinking"] as? String, thinking: true)
+            }
             for case let block as [String: Any] in (message["content"] as? [Any]) ?? [] where block["type"] as? String == "tool_use" {
                 let name = block["name"] as? String ?? "tool", input = block["input"] as? [String: Any] ?? [:]
-                let (kind, text) = Self.describe(name, input)
+                let (kind, text) = Self.describe(name, input, in: folder)
                 step(kind, text, at: seconds, id: block["id"] as? String, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
             }
         case "user":
@@ -462,6 +532,10 @@ struct BenchParser: Sendable {
         switch type {
         case "step_start":
             trace.turns = (trace.turns ?? 0) + 1
+            opencodeSaid = false
+        case "text":
+            say(part["text"] as? String)
+            opencodeSaid = true
         case "step_finish":
             let tokens = part["tokens"] as? [String: Any] ?? [:], cache = tokens["cache"] as? [String: Any] ?? [:]
             let input = Self.int(tokens["input"]), read = Self.int(cache["read"]), write = Self.int(cache["write"])
@@ -471,10 +545,12 @@ struct BenchParser: Sendable {
             add(Self.int(tokens["output"]), to: \.output)
             call(prompt: (input ?? 0) + (read ?? 0) + (write ?? 0), at: seconds)
             trace.stop = part["reason"] as? String
+            // Cut off in a thinking that it does not show: what an earlier step said is not what was written last.
+            if trace.cutOff, !opencodeSaid { trace.words = nil; trace.thinking = nil }
         case "tool_use":
             let name = part["tool"] as? String ?? "tool", state = part["state"] as? [String: Any] ?? [:]
             let id = part["callID"] as? String, input = state["input"] as? [String: Any] ?? [:]
-            let (kind, text) = Self.describe(name, input)
+            let (kind, text) = Self.describe(name, input, in: folder)
             step(kind, text, at: seconds, id: id, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
             let metadata = state["metadata"] as? [String: Any]
             let exit = Self.int(metadata?["exit"]) ?? Self.int(metadata?["exitCode"])
@@ -510,6 +586,10 @@ struct BenchParser: Sendable {
                 call(prompt: (input ?? 0) + (read ?? 0) + (write ?? 0), at: seconds)
             }
             trace.stop = stop
+            for case let block as [String: Any] in (message["content"] as? [Any]) ?? [] {
+                say(block["text"] as? String)
+                say(block["thinking"] as? String, thinking: true)
+            }
             if stop == "error" || stop == "aborted" {
                 trace.failed = true
                 let said = message["errorMessage"] as? String ?? stop ?? "error"
@@ -519,7 +599,7 @@ struct BenchParser: Sendable {
             }
         case "tool_execution_start":
             let name = object["toolName"] as? String ?? "tool", input = object["args"] as? [String: Any] ?? [:]
-            let (kind, text) = Self.describe(name, input)
+            let (kind, text) = Self.describe(name, input, in: folder)
             step(kind, text, at: seconds, id: object["toolCallId"] as? String, name: name, input: input,
                  command: kind == .ran ? Self.command(input) : nil)
         case "tool_execution_end":
@@ -554,6 +634,7 @@ struct BenchParser: Sendable {
         case "item.completed":
             let id = item["id"] as? String
             let kind = item["type"] as? String ?? ""
+            if kind == "agent_message" || kind == "reasoning" { say(item["text"] as? String, thinking: kind == "reasoning") }
             guard ["command_execution", "file_change", "mcp_tool_call"].contains(kind) else { return }
             // An item that only shows up completed was not counted as it started.
             if let id, pending[id] == nil { codexStep(item, id: id, at: seconds) }
@@ -599,12 +680,20 @@ struct BenchParser: Sendable {
                     trace.turns = (trace.turns ?? 0) + 1
                     if trace.firstReply == nil { trace.firstReply = seconds }
                 }
+                for case let part as [String: Any] in content {
+                    if let text = part["text"] as? String {
+                        let id = message["id"] as? String ?? ""
+                        gooseReply = (id, String(((id == gooseReply.id ? gooseReply.text : "") + text).suffix(BenchNotes.mostWords * 2)))
+                        say(gooseReply.text)
+                    }
+                    say(part["thinking"] as? String, thinking: true)
+                }
                 for case let part as [String: Any] in content where part["type"] as? String == "toolRequest" {
                     let request = part["toolCall"] as? [String: Any] ?? [:]
                     let value = request["value"] as? [String: Any] ?? [:]
                     let name = value["name"] as? String ?? "tool", input = value["arguments"] as? [String: Any] ?? [:]
                     let id = part["id"] as? String
-                    let (kind, text) = Self.describe(name, input)
+                    let (kind, text) = Self.describe(name, input, in: folder)
                     step(kind, text, at: seconds, id: id, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
                     // A call the model wrote that Goose could not read comes as an error in place of the call; its
                     // answer, if one comes, says it again.
@@ -659,6 +748,9 @@ struct BenchParser: Sendable {
             if trace.firstReply == nil { trace.firstReply = seconds }
             let outcome = object["outcome"] as? [String: Any]
             vibeEnded = object["generationStatus"] as? String == "completed" && outcome?["type"] as? String != "discarded"
+            say(Self.text(object["content"]))
+        case "reasoning":
+            say(Self.text(object["content"]) ?? object["text"] as? String, thinking: true)
         case "effect":
             vibeEnded = false
             let detail = object["detail"] as? [String: Any] ?? [:], state = object["state"] as? [String: Any] ?? [:]
@@ -666,7 +758,7 @@ struct BenchParser: Sendable {
             let name = detail["toolName"] as? String ?? "tool", input = detail["input"] as? [String: Any] ?? [:]
             if let id, !vibeCalls.contains(id) {
                 vibeCalls.insert(id)
-                let (kind, text) = Self.describe(name, input)
+                let (kind, text) = Self.describe(name, input, in: folder)
                 step(kind, text, at: seconds, id: id, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
             }
             let output = state["output"] as? [String: Any]
@@ -712,6 +804,7 @@ struct BenchParser: Sendable {
             let request = data["apiCallId"] as? String ?? data["messageId"] as? String ?? UUID().uuidString
             if replies.insert(request).inserted { copilotCalls += 1 }
             if let output = Self.int(data["outputTokens"]) { copilotOutput = (copilotOutput ?? 0) + output }
+            if object["agentId"] == nil { say(data["content"] as? String) }
             for case let request as [String: Any] in data["toolRequests"] as? [Any] ?? [] {
                 copilotStep(request["toolCallId"] as? String, name: request["name"] as? String, arguments: request["arguments"], at: seconds)
             }
@@ -771,7 +864,7 @@ struct BenchParser: Sendable {
         let name = name ?? "tool"
         // Its arguments are an object, or the model's own words where they were not JSON.
         let input = arguments as? [String: Any] ?? [:]
-        let (kind, text) = Self.describe(name, input)
+        let (kind, text) = Self.describe(name, input, in: folder)
         step(kind, text, at: seconds, id: id, name: name, input: arguments ?? input, command: kind == .ran ? Self.command(input) : nil)
     }
 
@@ -813,6 +906,7 @@ struct BenchParser: Sendable {
         trace.finished = true
         let status = object["status"] as? String
         trace.stop = status
+        say(object["final"] as? String)
         if object["ok"] as? Bool == false || (status != nil && status != "ok") { trace.failed = true }
         if let error = object["error"] as? [String: Any] {
             trace.failed = true
@@ -868,7 +962,7 @@ struct BenchParser: Sendable {
         switch kind {
         case "command_execution":
             let command = item["command"] as? String ?? ""
-            step(.ran, "Ran `" + Self.line(command, 80) + "`", at: seconds, id: id, name: kind, input: command, command: command)
+            step(.ran, "Ran `" + Self.line(Self.plain(command, in: folder), 80) + "`", at: seconds, id: id, name: kind, input: command, command: command)
         case "file_change":
             step(.edited, "Edited files", at: seconds, id: id, name: kind, input: item["changes"] ?? "")
         default:

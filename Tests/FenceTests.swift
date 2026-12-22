@@ -28,6 +28,7 @@ extension Tests {
         try await fenceFeature9(root)           // the app's own data folder, both directions
         try fenceStore(root)                    // project-fence.json, and the fail-safe reading of a file it can't read
         try await fenceAnswer(root)             // what the launcher gets, and the trial's receipt
+        try await fenceSockets(root)            // a socket's path in a home folder with a long name
         try await fenceProofs(root)             // the two proofs: the trial, and the check on the running process
         try await fenceWiring(root)             // the launcher, the window and the conversation (FenceWiringTests.swift)
     }
@@ -503,6 +504,74 @@ extension Tests {
         check(found["ownWrite"] == true && found["ownRead"] == true, "The chat's own folder under Application Support is open to it")
         let leaked = ways.map(\.0).dropFirst(2).filter { found[$0] != false }
         check(leaked.isEmpty, "Another chat's folder and the app's own data stay closed: got through → " + (leaked.isEmpty ? "none" : leaked.joined(separator: ", ")))
+    }
+
+    // MARK: Sockets below a long home folder
+
+    /// A socket's path may have 103 bytes. Oh My Pi's background program and Python's workers have theirs in the chat's own
+    /// folder, which is longer with the person's name: they must work for any, through a way in that no chat can turn.
+    static func fenceSockets(_ root: URL) async throws {
+        let daemon = "/omp/run/daemon/daemon.sock", worker = "pymp-12345678/listener-12345678"
+        func plan(_ name: String, _ harness: String) -> FencePlan {
+            let home = "/Users/" + name, folder = (harness == "omp" ? "/.local/share/shellstar/fence/" : "/Library/Caches/Shellstar/Fence/") + "0123456789ab"
+            return FencePlan(project: home + "/shop", cache: home + folder, short: Fence.shortRoot.path, tag: "t", harness: harness, home: home, account: home, path: [], developer: nil)
+        }
+        for length in [3, 17, 18, 21, 22, 34, 80, 200] {
+            let made = ["omp", "claude"].map { Fence.environment(plan(String(repeating: "n", count: length), $0)) }
+            let paths = made.map { ($0["TMPDIR"] ?? "") + worker } + [(made[0]["XDG_STATE_HOME"] ?? "") + daemon]
+            let longest = paths.map(\.utf8.count).max() ?? 0
+            check(longest <= 103 && made[0]["XDG_DATA_HOME"]?.hasPrefix("/Users/n") == true, "With a name of \(length) letters the sockets' paths fit, and the chats stay in the home folder: \(longest)")
+        }
+        let near = plan("ann", "omp"), usual = Fence.environment(near)
+        check(usual["TMPDIR"] == near.cache + "/tmp/" && usual["XDG_STATE_HOME"]?.hasPrefix(near.cache + "/s") == true, "With a short one they lead straight there")
+
+        // For real, in the fence: a folder deep enough, and a short place of the check's own with a name like the app's.
+        var world = try await fenceWorld(root.appendingPathComponent("sockets"))
+        let cache = world.home.appendingPathComponent(".local/share/shellstar/fence/0123456789ab"), short = "/private/tmp/shellstar-t" + UUID().uuidString.prefix(6)
+        defer { try? fm.removeItem(atPath: short) }
+        world.plan.cache = cache.path; world.plan.harness = "omp"
+        let socket = #"import os,socket,sys;p=os.environ['XDG_STATE_HOME']+'/omp/run/daemon/daemon.sock';os.makedirs(os.path.dirname(p),exist_ok=True);"#
+            + #"os.path.exists(p) and os.unlink(p);s=socket.socket(socket.AF_UNIX);s.bind(p);s.listen(1);socket.socket(socket.AF_UNIX).connect(p)"#
+        let sockets = [("daemon", "/usr/bin/python3 -I -c \"\(socket)\""),
+                       ("worker", #"/usr/bin/python3 -I -c "import multiprocessing.connection as c;c.Listener(family='AF_UNIX').close()""#)]
+        let turns = [("remove", #"rm -f "$LINK" && ! test -L "$LINK""#), ("turn", #"ln -sfn "$OUT" "$LINK" && test "$(readlink "$LINK")" = "$OUT""#), ("add", #"echo x > "$SHORT/new""#),
+                     ("move", #"mv "$SHORT" "$SHORT.x""#)]
+        for offline in [false, true] {
+            world.plan.offline = offline
+            world.plan.short = nil
+            var start = try Fence.start(world.plan)
+            var found = try await fenceParsed(profile: start.profile, sockets, environment: fenceVariables(world).merging(start.environment) { $1 }, directory: world.project.path)
+            check(found["daemon"] == false && found["worker"] == false, "Without the short way neither has a socket, or this check could not fail")
+            world.plan.short = short
+            start = try Fence.start(world.plan)
+            let link = short + "/" + Recipe.digest(cache.path)
+            let variables = fenceVariables(world).merging(start.environment) { $1 }.merging(["SHORT": short, "LINK": link]) { $1 }
+            found = try await fenceParsed(profile: start.profile, sockets + [("file", #"echo mine > "$TMPDIR/kept""#)] + turns, environment: variables, directory: world.project.path)
+            check(found["daemon"] == true && found["worker"] == true, "With it Oh My Pi's background program and Python's workers do, Block Internet \(offline ? "on" : "off")")
+            check(found["file"] == true && fm.fileExists(atPath: cache.path + "/tmp/kept"), "What a chat writes through it is in its own folder")
+            let got = turns.map(\.0).filter { found[$0] != false }
+            check(got.isEmpty && (try? fm.destinationOfSymbolicLink(atPath: link)) == cache.path, "No chat can turn the way elsewhere: got through → " + (got.isEmpty ? "none" : got.joined(separator: ", ")))
+        }
+        // The app puts it right again, and takes no folder that is not this account's alone.
+        let link = short + "/" + Recipe.digest(cache.path)
+        try fm.removeItem(atPath: link)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: world.outside.path)
+        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: short)
+        _ = try Fence.start(world.plan)
+        let mode = (try fm.attributesOfItem(atPath: short)[.posixPermissions] as? Int) ?? 0
+        check(try fm.destinationOfSymbolicLink(atPath: link) == cache.path && mode == 0o700 && fm.contentsOfDirectory(atPath: short).count == 1,
+              "A way that leads elsewhere is made anew, in a folder for this account alone")
+        let trap = world.base.appendingPathComponent("trap").path
+        try fm.createSymbolicLink(atPath: trap, withDestinationPath: world.outside.path)
+        for place in [trap, "/private/var/empty", world.outside.path + "/secret.txt"] {
+            world.plan.short = place
+            check((try? Fence.start(world.plan)) == nil, "A link, another account's folder and a file in its place start nothing: \(place.suffix(12))")
+        }
+        // The helper's answer leads there, and only it: the checks' own answers stay in their folders.
+        let ask = Fence.Ask(project: world.project.path, chat: "7", nonce: "n-1", harness: "claude")
+        let given = ["HOME": world.home.path, "PATH": "/usr/bin:/bin", Fence.Ask.variable: ask.words]
+        let answer = try Fence.answer(given, root: cache, short: URL(fileURLWithPath: short), account: world.home.path)
+        check(answer.contains { $0.hasPrefix("TMPDIR=" + short + "/") }, "The helper's answer has the short way")
     }
 
     // MARK: The helper's answer to the launcher

@@ -446,6 +446,7 @@ final class BenchCoordinator {
         if !plan.closeCalls.isEmpty { value.settings.closeCalls = plan.closeCalls }
         if plan.repeats > value.settings.repeats { value.settings.repeats = plan.repeats }
         result = value
+        runner.notes = { [archive, id = value.id] in archive.keep($0, of: $1, in: id) }
 
         // The Mac first: the programs the tasks need, and the sandbox. Nothing runs if the sandbox does not hold.
         let found = await toolchains()

@@ -37,7 +37,7 @@ final class ChatUndo {
 
     @ObservationIgnored private let keeper: UndoKeeper
     @ObservationIgnored private let chat = UUID().uuidString
-    @ObservationIgnored private lazy var store = keeper.store(folder)
+    @ObservationIgnored private(set) lazy var store = keeper.store(folder)
     /// The message whose turn has not ended, since when, when it had gone, and whether its turn has begun.
     @ObservationIgnored private var going: (ticket: UndoTicket, at: Date, sent: Date?, began: Bool)?
     /// The messages that wait for that one to go, so that none overtakes it.
@@ -48,7 +48,7 @@ final class ChatUndo {
     /// A turn that no message began.
     @ObservationIgnored private var unasked: (ticket: UndoTicket, at: Date)?
     /// The answers for the turns that ended while the chat is open, and who waits for the ones to come.
-    @ObservationIgnored private var answers: [String: Answer] = [:]
+    private var answers: [String: Answer] = [:]
     @ObservationIgnored private var waiters: [String: [CheckedContinuation<Answer, Never>]] = [:]
     @ObservationIgnored private var ending = Set<String>()
     /// The turns of the chat as it last showed them, by which the kept ones are found.
@@ -258,6 +258,8 @@ final class ChatUndo {
         if let turn = turns[id] { return .success(turn) }
         return answers[id] ?? .failure(.gone)
     }
+    /// It has ended in this run of the app, and its pictures are the same.
+    func unchanged(_ id: String) -> Bool { if case .success(nil)? = answers[id] { true } else { false } }
     /// Every file the turn changed, however many.
     func files(of id: String) async -> Result<[UndoFile], UndoReason> {
         guard let turn = turns[id] else { return .failure(.gone) }
@@ -454,7 +456,9 @@ final class ChatUndo {
                 return count(line.dropFirst(start.count).dropLast(end.count))
             }
             let note: String
-            if let number = files("(I undid your changes to ", [". It is as it was before that message.)", ". They are as they were before that message.)"]) {
+            if EndedServers.tells(line) {
+                note = "\(harness) was told that its servers ended"
+            } else if let number = files("(I undid your changes to ", [". It is as it was before that message.)", ". They are as they were before that message.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") undone"
             } else if let number = files("(I put your changes to ", [" back.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") redone"

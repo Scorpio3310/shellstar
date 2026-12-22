@@ -111,6 +111,39 @@ extension BenchStats {
         }
     }
 
+    /// A tool of a harness's that failed every time it was called: a fault of the benchmark's own until shown otherwise.
+    struct DeadTool: Equatable, Sendable {
+        var harness: String
+        /// The tool by its name, or "search" in a result from before each tool was counted.
+        var tool: String
+        var calls: Int
+        /// What it said, where that is known.
+        var error: String?
+    }
+    /// How often a tool must have been called, in all of a harness's runs, before failing every time says something.
+    static let fewestCalls = 3
+    /// The tools that failed every time, of each harness over all its runs. Tools for the web are left out: a run has no
+    /// network, by design and for every harness alike. In a result from before each tool was counted only the searches can
+    /// be told, by the steps: OpenCode's failed in every run then, as it had no ripgrep.
+    static func deadTools(_ result: BenchResult) -> [DeadTool] {
+        result.harnesses.flatMap { harness -> [DeadTool] in
+            let runs = result.runs(of: harness.id)
+            var uses: [String: BenchTools.Use] = [:]
+            for (name, use) in runs.compactMap(\.tools.each).flatMap({ $0 }) {
+                uses[name, default: .init()].calls += use.calls
+                uses[name]!.failed += use.failed
+                uses[name]!.error = use.error ?? uses[name]!.error
+            }
+            let older = runs.filter { $0.tools.each == nil }.flatMap(\.steps).filter { $0.kind == .searched }
+            if uses.isEmpty, !older.isEmpty {
+                uses["search"] = .init(calls: older.count, failed: older.count(where: \.failed), error: older.last(where: \.failed)?.result)
+            }
+            return uses.filter { name, use in use.calls >= fewestCalls && use.failed == use.calls && !name.lowercased().contains("web") }
+                .map { DeadTool(harness: harness.id, tool: $0.key, calls: $0.value.calls, error: $0.value.error) }
+                .sorted { ($0.calls, $1.tool) > ($1.calls, $0.tool) }
+        }
+    }
+
     /// The smallest gap in success, as a share, that a plan tells as Clear four times in five: `smallestGap`, which reckons
     /// as if the test were a normal one, times what the exact test over so few tasks needs beyond it. The factors come of
     /// 1,200 made-up results for each gap in steps of 5 points, with the default variances. Between the counts of tasks

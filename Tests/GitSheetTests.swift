@@ -462,7 +462,7 @@ extension Tests {
         try commit("CommitEvery", chat) { $0.show(place: tree, state: state, own: every, others: [], ticks: ticks, message: words) }
         var terminal = chat
         (terminal.changed, terminal.check, terminal.send) = (nil, { GitCheck(command: "npm test", result: .stale) }, nil)
-        try commit("CommitTerminal", terminal) { $0.show(place: tree, state: state, own: [], others: every.filter { $0.change != nil } + others + (1 ... 6).map { row(file("src/pages/page-\($0).tsx", $0)) }, ticks: []) }
+        try commit("CommitTerminal", terminal) { $0.show(place: tree, state: state, own: [], others: every.filter { $0.change != nil } + others + (1 ... 6).map { (page: Int) in row(file("src/pages/page-\(page).tsx", page)) }, ticks: []) }
         for (name, unfinished) in [("CommitMerging", GitState.Unfinished.merge), ("CommitNothing", nil)] as [(String, GitState.Unfinished?)] {
             try commit(name, chat) { $0.show(place: tree, state: GitState(branch: "fix-login", head: "3f2a91c", unfinished: unfinished, changes: []), own: unfinished == nil ? [] : own, others: [], ticks: []) }
         }

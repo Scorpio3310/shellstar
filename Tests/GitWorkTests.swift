@@ -744,6 +744,15 @@ extension Tests {
         check(lab.read(shop + "/c.txt").count == 135_000 && !fm.fileExists(atPath: shop + "/gone/only.txt") && folder(shop + "/gone"), "Their file is whole, and what they had deleted is not back")
         lab.write("not committed\n", shop + "/c.txt"); chmod(shop + "/c.txt", 0o644)
         work = lab.work
+        // A git that is stopped after it set the folder back, and before it put the person's changes on again, leaves a file
+        // there that they had deleted, or an index that is not theirs. A hook does it here, so that it happens every time.
+        for (label, damage) in [("A deleted file that comes back", "echo d > gone/only.txt"), ("An index that is another", "git update-index --assume-unchanged b.txt")] {
+            lab.hook("pre-merge-commit", damage + "; echo ran > \"\(lab.root.path)/damaged\"; exit 1", in: shop)
+            try await fails(label) { if case .refused(hook: "pre-merge-commit", _) = $0 { true } else { false } }
+            check(fm.fileExists(atPath: lab.root.path + "/damaged"), label + ": the hook did it")
+            try fm.removeItem(atPath: lab.root.path + "/damaged"); try fm.removeItem(atPath: shop + "/.git/hooks/pre-merge-commit")
+        }
+        check(!fm.fileExists(atPath: shop + "/gone/only.txt") && folder(shop + "/gone"), "What was deleted is deleted again, and its folder stays")
         // A folder that can't be written in.
         lab.write("k\n", shop + "/locked/k.txt"); lab.git("add", "locked", in: shop); lab.git("commit", "-qm", "K", in: shop)
         lab.git("merge", "-q", "--no-edit", "main", in: tree); lab.write("l\n", tree + "/locked/l.txt"); lab.git("add", ".", in: tree); lab.git("commit", "-qm", "L", in: tree)

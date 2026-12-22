@@ -230,11 +230,13 @@ extension GitWork {
     ///
     /// `seen` is what the person was shown. If the branch, the last commit or one of the files is not as it was there,
     /// nothing is committed.
-    func commit(_ files: [GitChange], message: String, as seen: GitState, in place: GitPlace) async -> GitCommitEnd {
-        await GitQueue.shared.alone(place) { await commitAlone(files, message: message, as: seen, in: place) }
+    ///
+    /// `going`: stops it, also while a hook hangs.
+    func commit(_ files: [GitChange], message: String, as seen: GitState, in place: GitPlace, going: GitRun? = nil) async -> GitCommitEnd {
+        await GitQueue.shared.alone(place) { await commitAlone(files, message: message, as: seen, in: place, going) }
     }
 
-    private func commitAlone(_ files: [GitChange], message: String, as seen: GitState, in place: GitPlace) async -> GitCommitEnd {
+    private func commitAlone(_ files: [GitChange], message: String, as seen: GitState, in place: GitPlace, _ going: GitRun?) async -> GitCommitEnd {
         let text = Self.message(message)
         guard !files.isEmpty, !text.isEmpty, !files.contains(where: { $0.kind == .nested }) else { return .failed(Self.nothing) }
         let now: GitState
@@ -264,7 +266,11 @@ extension GitWork {
                                  input: Data(fresh.flatMap { $0.pathspec + [0] }))
             guard told.ok else { return .failed(told.fault("git could not add the new files.")) }
         }
-        let made = await run(["-C", place.top,
+        guard going?.stopped != true else { return .failed(GitAnswer.halted + " Nothing was committed.") }
+        going?.follow(trace)
+        var committing = self
+        committing.going = going
+        let made = await committing.run(["-C", place.top,
                               // Tidying up would go by this index, in the background, after it is gone.
                               "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "i18n.commitEncoding=utf-8",
                               // Without a name and an email git makes them up from the account and the Mac's name.
@@ -290,7 +296,7 @@ extension GitWork {
 
     /// Why nothing was committed.
     private func ended(_ made: GitAnswer, trace: String, _ place: GitPlace, signing: Bool) -> GitCommitEnd {
-        if made.end == .late { return .failed(GitAnswer.late + " Nothing was committed.") }
+        if made.end == .late { return .failed(made.unfinished(GitTrace.running(trace)) + " Nothing was committed.") }
         let said = String(decoding: made.said, as: UTF8.self)
         if case .exit = made.end, let hook = GitTrace.refused(trace) { return .refused(hook: hook, output: GitAnswer.lines(made.said)) }
         if said.contains("Please tell me who you are") { return .failed(Self.nameless) }
@@ -481,20 +487,27 @@ enum GitTrace {
     /// The hooks that can keep a commit or a merge from being made.
     static let refusing: Set = ["pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "reference-transaction"]
 
-    static func refused(_ path: String) -> String? {
-        guard let data = fm.contents(atPath: path) else { return nil }
-        var hooks: [String: String] = [:], found: String?
+    static func refused(_ path: String) -> String? { hooks(path).refused }
+    /// The hook that has begun and not ended: what git is at, or was stopped at.
+    static func running(_ path: String) -> String? { hooks(path).running }
+    private static func hooks(_ path: String) -> (refused: String?, running: String?) {
+        guard let data = fm.contents(atPath: path) else { return (nil, nil) }
+        var hooks: [String: String] = [:], found: String?, last: String?
         for line in data.split(separator: 10) {
             guard let event = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any], let sid = event["sid"] as? String else { continue }
             // A git that a hook runs writes here too, and has the name of the git above it before a slash in its own.
             guard !sid.contains("/"), let child = (event["child_id"] as? Int).map({ sid + " \($0)" }) else { continue }
             switch event["event"] as? String {
-            case "child_start": hooks[child] = event["child_class"] as? String == "hook" ? event["hook_name"] as? String : nil
-            case "child_exit": if let hook = hooks[child], refusing.contains(hook), event["code"] as? Int != 0 { found = hook }
+            case "child_start":
+                hooks[child] = event["child_class"] as? String == "hook" ? event["hook_name"] as? String : nil
+                last = hooks[child] == nil ? nil : child
+            case "child_exit":
+                if let hook = hooks[child], refusing.contains(hook), event["code"] as? Int != 0 { found = hook }
+                if last == child { last = nil }
             default: break
             }
         }
-        return found
+        return (found, last.flatMap { hooks[$0] })
     }
     /// The code a merge ended with. Nil when git was stopped before it could write that down, which it does last.
     static func ended(_ path: String) -> Int? {

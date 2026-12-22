@@ -96,7 +96,11 @@ extension PickerState {
             let setting = store.fence(for: project.path)
             return (folder: project.path, fence: setting.on ? Self.gitFence(project.path, also: setting.also, offline: false) : nil)
         }
-        Task { await git.recover(folders) }
+        Task {
+            await git.recover(folders)
+            // The menus go by how the folders stood while there was one.
+            lookAtGit()
+        }
     }
 
     /// What the menu bar's Chat menu says of the chat shown. Nil for every other command, and where there is nothing to say.

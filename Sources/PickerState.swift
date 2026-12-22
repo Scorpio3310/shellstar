@@ -414,6 +414,7 @@ final class PickerState {
     /// Where a task's worktree is made, and what the list looks at of this Mac. The checks hand in their own.
     @ObservationIgnored var laterGround = LaterGround()
     @ObservationIgnored var laterMac: @MainActor ([String]) -> LaterMac = { LaterMac.now($0) }
+    @ObservationIgnored var laterMoment: @MainActor () -> LaterMoment = { LaterMoment.now() }
     /// The task whose card is shown in the project's place, until something else is.
     var laterShown: LaterTask.ID?
     /// The list Run Later comes back once the sheet that it opened has closed.
@@ -3803,7 +3804,7 @@ final class PickerState {
         case .looseChat: return !launching && (!projects.isEmpty || LooseChats.ready(requirements))
         case .goOn: return chat.map { LooseChats.is($0.folder) && goOnRefusal($0) == nil } == true
         // The branch of a project that is shown is known. A chat's project is looked at when it is asked for.
-        case .worktreeChat: return present && available(target) && !LooseChats.is(target) && !launching && !worktreeBusy && (chat != nil || repository != nil)
+        case .worktreeChat: return present && available(target) && !LooseChats.is(target) && !launching && !worktreeBusy && (chat != nil || repository != nil) && git.pending(in: target) == nil
         case .updateHarness: return selected != nil && chat == nil && updatable(harness) && !launching
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)

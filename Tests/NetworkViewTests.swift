@@ -388,6 +388,12 @@ extension Tests {
         func says(_ browser: String, _ connections: String) -> Bool { sign(.browser)?.value.hasPrefix(browser) == true && sign(.network)?.value.hasPrefix(connections) == true }
         check(says("Closed", "Closed") && sign(.browser)?.help == "Show the browser (⌥⌘B)." && sign(.network)?.help == "Show the chat’s connections. Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
               "While a chat is shown the bar has a sign for the browser and one for the network, both closed; the network's tooltip says how the chat is doing with it")
+        /// Each sign's tooltip, from the left: a view of its own over the sign.
+        func tips() -> [String] {
+            let views = ToolbarMarker.item(window, .tools)?.view?.descendants.compactMap { $0 as? BarTip.Tip } ?? []
+            return views.filter { $0.bounds.width > 20 && $0.bounds.height > 20 }.sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }.map { $0.toolTip ?? "" }
+        }
+        check(tips() == [sign(.browser)?.help, sign(.network)?.help], "Each sign has its own tooltip, over itself: \(tips())")
         check(found.filter { SidePane.Page.allCases.map(\.rawValue).contains($0.text) && ["AXButton", "AXCheckBox", "AXRadioButton"].contains($0.role) }.count == 2, "Each page has one sign, in the bar and nowhere else")
         func inView() -> Bool { barInView(window) && surfaceItem(window) != nil }
         check(inView(), "Chat | Terminal and the side pane's signs are in view")
@@ -421,7 +427,8 @@ extension Tests {
               "The network's sign turns to the chat's connections beside the terminal, the browser behind them")
         try await settled()
         found = elements(window)
-        check(says("Closed", "Open") && sign(.network)?.help.hasPrefix("Hide the chat’s connections. ") == true && inView(), "The signs say so then")
+        check(says("Closed", "Open") && sign(.network)?.help.hasPrefix("Hide the chat’s connections. ") == true && inView() && tips() == [sign(.browser)?.help, sign(.network)?.help],
+              "The signs say so then, and so do their tooltips: \(tips())")
         let headline = under(found.first { $0.text == "5 sites were reached" })
         check(abs(headline - address) < 2, "The Network page begins there too, its headline on the line where the address was, so that nothing jumps: \(headline) and \(address) points")
         check(found.contains { $0.text == "5 sites were reached" } && found.contains { $0.text.hasPrefix("↑ 332 KB ↓ 11.5 MB. The model runs on this Mac.") }, "The page answers first: how many sites were reached, and how much went")

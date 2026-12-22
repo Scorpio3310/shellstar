@@ -228,7 +228,9 @@ struct ChatRunState: Equatable, Sendable {
             if let turn = transcript.turns.last, turn.id == watched, let stop = turn.stop {
                 watched = nil
                 (next, reason) = Self.ending(stop)
-            } else if activity == nil {
+            } else if activity == nil || watched != nil {
+                // The turn that was at work went with its conversation, as /clear's own does: nobody says how it ended.
+                watched = nil
                 next = .idle
             }
         }

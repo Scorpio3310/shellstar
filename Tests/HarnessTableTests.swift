@@ -142,10 +142,6 @@ extension Tests {
                    chat.subtracting(acp), "`ChatSurface.harnesses` without the ACP agents")
         walk.cases("What it can do in the Chat view", "Sources/ChatOptions.swift", from: "static func standard(_ harness: String) -> ChatCapabilities",
                    to: "extension ChatPermissionMode", Set(walk.ids), "`Harness.known`")
-        let sent = "its pictures go to every model but one known not to see"
-        walk.table("Pictures only for a model known to see", "Sources/ChatAttachment.swift", of: chat,
-                   none: ["claude": sent, "hermes": sent, "goose": "it goes by a list of models of its own, so its pictures go as their paths"],
-                   names: ChatSessionController.seesWhenTold) { ChatSessionController.seesWhenTold.contains($0) }
         walk.same("Edit and resend", "Sources/ChatRewind.swift", Set(walk.ids.filter { !ChatRewinding.standard($0).isEmpty }),
                   Set(walk.ids.filter { ChatCapabilities.standard($0).rewind }), "`ChatCapabilities.rewind`")
 

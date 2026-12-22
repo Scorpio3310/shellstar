@@ -25,7 +25,7 @@ extension Tests {
         func made(_ name: String, in folder: URL, _ way: String) {
             let found = ["file-", "folder-", "run-"].map { mode(folder.appendingPathComponent($0 + name).path) }
             let mask = (try? String(contentsOf: folder.appendingPathComponent("mask-" + name), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "none"
-            check(found == ["644", "755", "755"] && mask == "0022", "\(way): a file, a folder and a program it makes are the person's as from Terminal: \(found) \(mask)")
+            check(found == ["644", "755", "755"] && Int(mask, radix: 8) == 0o022, "\(way): a file, a folder and a program it makes are the person's as from Terminal: \(found) \(mask)")
         }
         let shell = ChatShell(path: "/bin/sh", flags: [])
 

@@ -1734,12 +1734,10 @@ private struct Unchecked: @unchecked Sendable {
             last = now
             if watch.finished { break }
             if let failure = watch.failure {
-                // Of a device that macOS keeps the app from, WebKit says that it is not there.
                 guard let url = watch.unreached else { throw failure }
-                let known = BrowserWall.device(url) ? await held?(url) == true : false
-                let told = known ? BrowserError.navigation(LocalNetworkAsk.words) : failure
-                failed?(url, Self.words(of: told), true)
-                throw told
+                let told = await why(url, Self.words(of: failure))
+                failed?(url, told, true)
+                throw BrowserError.navigation(told)
             }
             // Nothing in progress any more: a refusal before the load began, or a move within the same document.
             let idle = current == nil && deciding == 0 && now - watch.begun > .milliseconds(100)
@@ -1759,6 +1757,13 @@ private struct Unchecked: @unchecked Sendable {
         }
         let left = min(deadline - clock.now, timeout, Self.afterLoad)
         if left > .zero { await settle(timeout: left) }
+    }
+
+    /// Why a page did not come. Of a device that macOS keeps the app from, WebKit says only that it is not there, or that nobody
+    /// has its name.
+    private func why(_ url: URL, _ words: String) async -> String {
+        guard BrowserWall.device(url), await held?(url) == true else { return words }
+        return LocalNetworkAsk.words
     }
 
     private func until(_ limit: Duration, _ done: () -> Bool) async {
@@ -1910,6 +1915,10 @@ private struct Unchecked: @unchecked Sendable {
             }
         }
         let error = error as NSError
+        // macOS's own words for a name that nobody has are "DNS lookup error." and longer ones that say as little.
+        if error.domain == NSURLErrorDomain, [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(error.code) {
+            return (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL).map(BrowserWall.device) == true ? "No device on your network has that name." : "That name was not found."
+        }
         return error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
     }
     private static func cancelled(_ error: Error) -> Bool {
@@ -2133,8 +2142,18 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let failing = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
         // One that was asked for says it itself, once it is known what kept it (`follow`).
         if !followed, !calledOff {
-            record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))")
-            if let failing { failed?(failing, Self.words(of: error), false) }
+            let words = Self.words(of: error)
+            func say(_ why: String) {
+                record("error", "Could not open \(Self.short(failing)): \(why)")
+                if let failing { failed?(failing, why, false) }
+            }
+            // A device is asked about first; of any other the words are known.
+            if let failing, BrowserWall.device(failing) {
+                Task { [weak self] in
+                    guard let told = await self?.why(failing, words), self?.closed == false else { return }
+                    say(told)
+                }
+            } else { say(words) }
         }
         activity()
         refresh()

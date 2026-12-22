@@ -714,6 +714,8 @@ extension Tests {
         state = await app(vault)
         guard var row = state.terminals.chats.first else { return check(false, "It is listed again") }
         check(state.network.blocked.contains(row.id) && state.network.next(row.id) == NetSwitches(blocked: true) && state.network.untold.isEmpty, "The app started again, it is blocked all the same, its local network too: \(state.network.next(row.id))")
+        let mended = await until { store.openChats().first?.blocked == true && store.openChats().first?.lan != true && store.chatSwitches().list.first?.own.blocked == true }
+        check(mended, "and both files say so again, the window's rows too: \(store.openChats().map { [$0.blocked as Any, $0.lan as Any] }), \(store.chatSwitches().list.map(\.own))")
         let resumed = await start { state.resume(in: row); await state.settled() }
         check(resumed == "blocked", "and its program starts in the sandbox: \(resumed)")
         row.note(session: session)

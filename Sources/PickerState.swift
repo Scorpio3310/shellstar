@@ -2301,6 +2301,7 @@ final class PickerState {
             revive(kept, ran: ran?.blocked ?? [], older: ran?.used == true)
             if ran?.untold == true { notice = Self.unsaidSwitches }
             keptChats = keepable()
+            mendRows(kept)
             // What each conversation is called, where its harness keeps records the launcher reads.
             for chat in terminals.chats where chat.dormant {
                 guard let session = chat.session, chat.harness.keepsTranscripts else { continue }
@@ -2386,6 +2387,18 @@ final class PickerState {
         if remembered % 5 == 1 { await identify() }
         guard restoresChats, !frozen else { return }
         write(keepable())
+    }
+    /// Writes the rows anew where their file says something else of a chat's switches than what counts, as after another program
+    /// has written in it.
+    private func mendRows(_ filed: [KeptChat]) {
+        guard restoresChats, !frozen, let now = keptChats else { return }
+        let lies = filed.contains { row in
+            guard let session = row.session, let own = now.first(where: { $0.harness == row.harness && $0.session == session }) else { return false }
+            return own.blocked != row.blocked || own.sites != row.sites || own.lan != row.lan
+        }
+        guard lies else { return }
+        keptChats = filed
+        write(now)
     }
     private func write(_ list: [KeptChat]) {
         guard list != keptChats else { return }

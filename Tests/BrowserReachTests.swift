@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 import WebKit
 
 // An address that leads nowhere, by each way there is to it: the pane says what happened, and what the person typed stays
@@ -146,6 +147,10 @@ extension Tests {
         // A device on the local network that macOS keeps the app from: WebKit only says that it is not there, and the pane has
         // the reason that is known a moment later.
         let device = "http://[::ffff:7f00:1]:\(port)/"
+        // This Mac by another number, which stands in for one.
+        let before = BrowserWall.device
+        BrowserWall.device = ("::ffff:7f00:1", #"\\[::ffff:7f00:1\\]"#)
+        defer { BrowserWall.device = before }
         hub.held = { _, _ in true }
         _ = await open(device)
         let kept = try await said(LocalNetworkAsk.words)
@@ -159,7 +164,7 @@ extension Tests {
         // The others in macOS's own words, as its errors have them.
         guard let tab = hub.frontTab(id) else { return }
         hub.takeOver(id)
-        for (code, words) in [(NSURLErrorCannotFindHost, "could not be found"), (NSURLErrorTimedOut, "timed out"), (NSURLErrorServerCertificateUntrusted, "certificate"), (NSURLErrorNotConnectedToInternet, "offline")] {
+        for (code, words) in [(NSURLErrorCannotFindHost, "That name was not found."), (NSURLErrorDNSLookupFailed, "That name was not found."), (NSURLErrorTimedOut, "timed out"), (NSURLErrorServerCertificateUntrusted, "certificate"), (NSURLErrorNotConnectedToInternet, "offline")] {
             hub.tabProblems[id] = nil
             let told = Bundle(identifier: "com.apple.CFNetwork")?.localizedString(forKey: "Err\(code)", value: nil, table: nil) ?? "-"
             tab.webView(tab.webView, didFailProvisionalNavigation: nil,
@@ -167,5 +172,19 @@ extension Tests {
             let line = hub.tabProblems[id] ?? "nothing"
             check(line.hasPrefix("shop.example did not open. ") && line.localizedCaseInsensitiveContains(words), "Said in words: \(line)")
         }
+        // A device by its name, in a load that nobody waits for, such as a link's: macOS refuses to look it up, or no device has it.
+        // WebKit says "DNS lookup error." of both.
+        for (no, words) in [(true, LocalNetworkAsk.words), (false, "No device on your network has that name.")] {
+            for code in [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed] {
+                hub.tabProblems[id] = nil
+                let asked = Mutex<[String]>([])
+                hub.held = { host, port in asked.withLock { $0.append("\(host):\(port)") }; return no }
+                tab.webView(tab.webView, didFailProvisionalNavigation: nil,
+                            withError: NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSURLErrorFailingURLErrorKey: URL(string: "http://lb-device.local:18790/")!, NSLocalizedDescriptionKey: "DNS lookup error."]))
+                let came = await until { hub.tabProblems[id] != nil }
+                check(came && hub.tabProblems[id] == "lb-device.local:18790 did not open. " + words && asked.withLock { $0 } == ["lb-device.local:18790"], "A device's name (\(code), \(no ? "macOS says no" : "nobody has it")): \(hub.tabProblems[id] ?? "nothing"), \(asked.withLock { $0 })")
+            }
+        }
+        hub.held = { _, _ in false }
     }
 }

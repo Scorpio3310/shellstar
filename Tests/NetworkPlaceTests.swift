@@ -58,7 +58,7 @@ extension Tests {
         let answer = NetworkAnswer(summary, blocked: false), row = NetPlace.list([model], harness: "Claude Code").first
         check(answer.title == "Your prompts leave this Mac" && answer.line == "The model runs at gpu.example.net. What the chat reads and writes goes there: 90 KB so far." && answer.looks,
               "The page says it first, in the colour that asks for a look: \(answer)")
-        check(row?.who == .model && row?.name == "gpu.example.net" && row?.why == "Your prompts and the replies", "and lists what goes there: \(String(describing: row))")
+        check(row?.model == true && row?.part == .out && row?.name == "gpu.example.net" && row?.why == "Your prompts and the replies", "and lists what goes there: \(String(describing: row))")
         hub.record(flow(2, "registry.npmjs.org", sent: 10, cause: .command("npm install")))
         summary = hub.summary(chat)
         status = NetworkStatus(summary: summary, blocked: false, watched: true)

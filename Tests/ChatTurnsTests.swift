@@ -83,6 +83,7 @@ extension Tests {
         try turnsLeft(temp)
         try await turnsInChats(temp)
         try await turnsQueue(temp)
+        try await turnsWrongRow(temp)
         try await turnsKept(temp)
         try await turnsSetting(temp)
     }
@@ -432,6 +433,35 @@ extension Tests {
         check(await soon { shop.activity == .working }, "A chat ahead that is closed lets it go")
         sent = await window.sent(shop)
         check(sent == ["send Mind the time zones\n\nAnd the links"] && window.made[shop.id] == 2, "once: \(sent)")
+        window.chats.endAll()
+        _ = await soon { !window.chats.busy }
+    }
+
+    /// A chat whose row says Working with no turn open keeps nobody waiting: neither one that asks after that, nor one that
+    /// waits already. Its engine doesn't say whether it answers anybody, and no second passes (`Window`).
+    private static func turnsWrongRow(_ temp: URL) async throws {
+        let window = Window(folders: temp)
+        let (docs, reads) = window.open("design-system"), (shop, asks) = window.open("coffee-store")
+        _ = await soon { reads.running && asks.running }
+        try await window.write("Update the button docs", in: reads)
+        _ = await soon { docs.activity == .working }
+        try await window.write("Refuse codes that have ended", in: asks)
+        check(asks.held?.words == "Waiting for design-system", "One waits for a turn that is open")
+        await window.say(docs, .turnEnded(.endTurn, usage: nil))
+        _ = await soon { docs.activity == .done }
+        reads.heard(.activity(.working, reason: nil))
+        check(docs.activity == .working && !reads.busy, "The row is wrong now")
+        check(await soon(.seconds(3)) { shop.activity == .working } && asks.held == nil, "The one that waited goes all the same")
+        await window.say(shop, .turnEnded(.endTurn, usage: nil))
+        _ = await soon { shop.activity == .done }
+        try await window.write("And the links", in: asks)
+        check(await soon(.seconds(3)) { shop.activity == .working } && asks.held == nil && docs.activity == .working, "and so does the next message, at once")
+        // The other way round: a turn that is open holds the engine, whatever the row says.
+        shop.conversation?.heard(.activity(.done, reason: nil))
+        try await window.write("Update the link docs", in: reads)
+        check(reads.held?.words == "Waiting for coffee-store" && shop.activity == .done, "A turn that is open is waited for, though its row says Done: \(reads.held?.words ?? "-")")
+        await window.say(shop, .turnEnded(.endTurn, usage: nil))
+        check(await soon(.seconds(3)) { reads.held == nil && reads.busy }, "until it ends")
         window.chats.endAll()
         _ = await soon { !window.chats.busy }
     }

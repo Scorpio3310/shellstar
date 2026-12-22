@@ -187,7 +187,7 @@ The globe at the end of the toolbar opens a browser beside the chat (⌥⌘B). T
 The arrows beside the globe open the Network page: whether anything leaves your Mac, which sites the chat has reached and why, and how much went each way.
 
 - **Block Internet** runs the harness and what it starts in a sandbox that reaches only this Mac and the local model. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it.
-- **Your Sites** blocks single sites instead, for one chat or for a project's new chats.
+- **Your Sites** lets single sites through while the internet is blocked, or blocks single ones while it is open, for one chat or for a project's new chats. A stopped attempt has **Allow…** beside it.
 - **Skip Statistics and Updates** asks the harness, through its own switches, to do without both.
 
 **Keep to This Folder** is a sandbox for a project's chats: they change files only there and in temporary folders, and read neither your keys nor your other projects. Then they can also work without asking. [What it holds, and what it doesn't](docs/guide.md#keep-to-this-folder), is in the guide.

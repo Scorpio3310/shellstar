@@ -475,7 +475,8 @@ struct BrowserPane: View {
         guard !name.isEmpty else { return nil }
         let numbers = name.split(separator: ".", omittingEmptySubsequences: false)
         let ip = authority.hasPrefix("[") || numbers.count == 4 && numbers.allSatisfy { UInt8($0) != nil }
-        let local = name == "localhost" || name.hasSuffix(".localhost") || name.hasSuffix(".test") || ip
+        // A word alone is an address where this Mac answers for it, as with `127.0.0.1 shop` in /etc/hosts.
+        let local = name == "localhost" || name.hasSuffix(".localhost") || name.hasSuffix(".test") || ip || !name.contains(".") && LocalNames.here(name)
         guard local || port != nil || name.contains(".") else { return nil }
         return URL(string: (local || port != nil ? "http://" : "https://") + text)
     }

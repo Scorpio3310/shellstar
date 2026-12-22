@@ -125,16 +125,33 @@ enum NetworkBlock {
             let project = folder.flatMap { Fence.holdsHome($0, home: home) || Fence.holdsKeys($0, home: home) ? nil : $0 }
             let gateway = tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current, environment: env.merging(["TMPDIR": temporary]) { $1 }) : []
             result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 },
-                                                  shut: LocalServices.lines(tool: tool, home: home, tag: tag)
+                                                  shut: (switches.blocked ? try keychains([home, NetworkKeychain.account]) : []) + LocalServices.lines(tool: tool, home: home, tag: tag)
                                                       + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: own, closed: true), tag: tag))
             result[setsVariable] = (["TMPDIR=" + temporary + "/", LocalServices.runtime(in: temporary)] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
         }
         return result
     }
 
+    /// The app's record of what is blocked, and of what the person lets through, is in the login keychain (`NetworkKeychain`), and a program
+    /// writes that file itself: it could put another in its place. So a blocked chat's programs don't write in its folder, nor move it. They
+    /// read there as before. What a harness would keep there is its sign-in, which it can't get without the internet; and it isn't shut for
+    /// a chat that has only some sites blocked, where it can.
+    static func keychains(_ homes: [String]) throws -> [String] {
+        func quoted(_ folder: String, _ kind: String) throws -> [String] {
+            try Set([folder, BenchSandbox.real(folder)]).sorted().map {
+                guard let quoted = try? BenchSandbox.quoted($0) else { throw Fault.unsafe($0) }
+                return "(\(kind) \(quoted))"
+            }
+        }
+        let homes = Set(homes).sorted()
+        return ["(deny file-write* " + (try homes.flatMap { try quoted($0 + "/Library/Keychains", "subpath") }.joined(separator: " ")) + ")",
+                "(deny file-write-unlink " + (try homes.flatMap { try quoted($0 + "/Library", "literal") + quoted($0, "literal") }.joined(separator: " ")) + ")"]
+    }
+
     /// The command and the variables for a program that the app runs for such a chat, such as its project's check.
-    static func program(in folder: String, home: String = homeURL.path, temporary: String? = nil) throws -> (command: [String], environment: [String: String]) {
-        let made = try environment(tool: "", switches: NetSwitches(blocked: true), sockets: [], folder: folder, home: home, temporary: temporary)
+    /// `blocked`: the chat has Block Internet, and not only some sites or the local network shut.
+    static func program(in folder: String, blocked: Bool = true, home: String = homeURL.path, temporary: String? = nil) throws -> (command: [String], environment: [String: String]) {
+        let made = try environment(tool: "", switches: blocked ? NetSwitches(blocked: true) : NetSwitches(rules: NetRules(lan: false)), sockets: [], folder: folder, home: home, temporary: temporary)
         let sets = (made[setsVariable] ?? "").split(separator: "\n").map { $0.split(separator: "=", maxSplits: 1).map(String.init) }.filter { $0.count == 2 }
         return ([sandbox, "-p", made[profileVariable] ?? ""], Dictionary(sets.map { ($0[0], $0[1]) }) { $1 })
     }
@@ -279,8 +296,6 @@ extension NetworkHub {
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
         if switches.enclosed { enclosed.insert(chat) } else { enclosed.remove(chat) }
         if rules[chat] ?? NetRules() != switches.rules { rules[chat] = switches.rules.isEmpty ? nil : switches.rules }
-        // A site let through is so while the rest is blocked. Blocked again, the chat begins with none.
-        if !switches.blocked { allowed[chat] = nil }
         // Whatever started the chat's programs, it took what waited (`next`).
         if waiting[chat] != nil { said.insert(chat) }
         waiting[chat] = nil

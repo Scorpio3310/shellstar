@@ -18,9 +18,14 @@ struct ProjectNetwork: Codable, Equatable, Sendable {
     var isEmpty: Bool { blocked == nil && quiet == nil && lan != true && list.isEmpty }
     /// As it is kept: by name, each once, and only what can stand in a list. Of a site said twice, off counts.
     var sound: ProjectNetwork {
-        var made = self, seen: [String: Bool] = [:]
-        for site in list { if let name = NetSite.listed(site.name) { seen[name] = (seen[name] ?? true) && site.on } }
-        made.sites = seen.isEmpty ? nil : seen.map { OwnSite(name: $0.key, on: $0.value) }.sorted { $0.name < $1.name }
+        var made = self, seen: [String: OwnSite] = [:]
+        for site in list {
+            guard let name = NetSite.listed(site.name) else { continue }
+            let other = seen[name], on = site.on && other?.on ?? true
+            let pass = on && NetAllowance.name(name) != nil ? site.pass?.joined(other?.pass) ?? other?.pass : nil
+            seen[name] = OwnSite(name: name, on: on, pass: pass?.isEmpty == true ? nil : pass)
+        }
+        made.sites = seen.isEmpty ? nil : seen.values.sorted { $0.name < $1.name }
         if made.lan != true { made.lan = nil }
         return made
     }
@@ -29,7 +34,23 @@ struct ProjectNetwork: Codable, Equatable, Sendable {
         let off = list.filter { !$0.on }
         return ProjectNetwork(blocked: blocked == true ? true : nil, quiet: quiet == true ? true : nil, sites: off.isEmpty ? nil : off)
     }
-    mutating func set(_ name: String, on: Bool) { sites = list.filter { $0.name != name } + [OwnSite(name: name, on: on)] }
+    /// As a file may have it: without what is let through beside Block Internet. Any program of a chat can write in the settings
+    /// folder, so nothing of that is read there, and nothing written.
+    var filed: ProjectNetwork {
+        var made = self
+        made.sites = sites?.map { OwnSite(name: $0.name, on: $0.on) }
+        return made
+    }
+    /// What is let through beside Block Internet.
+    var passes: [String: SitePass] { Dictionary(list.compactMap { site in site.on ? site.pass.map { (site.name, $0) } : nil }) { first, _ in first } }
+    mutating func set(_ name: String, on: Bool) {
+        let pass = on ? list.first { $0.name == name }?.pass : nil
+        sites = list.filter { $0.name != name } + [OwnSite(name: name, on: on, pass: pass)]
+    }
+    mutating func allow(_ name: String, _ pass: SitePass) {
+        let pass = pass.joined(list.first { $0.name == name }?.pass)
+        sites = list.filter { $0.name != name } + [OwnSite(name: name, on: true, pass: pass)]
+    }
     mutating func remove(_ name: String) { sites = list.filter { $0.name != name } }
 }
 
@@ -37,40 +58,21 @@ struct ProjectNetwork: Codable, Equatable, Sendable {
 /// the settings folder, also with Block Internet, which holds only the network.
 protocol NetworkVault: Sendable {
     func read() -> NetworkVaultWord
-    /// Nil takes it away. False when it was refused.
+    /// Nil takes it away. False when it was refused, or is locked now (`open`).
     func write(_ data: Data?) -> Bool
+    /// Whether it can be read and written now, as far as it is known without asking for anything.
+    var open: Bool { get }
 }
+extension NetworkVault { var open: Bool { true } }
 enum NetworkVaultWord: Equatable, Sendable {
     case holds(Data)
     case empty
     /// Something is there and can't be read: the Keychain is locked, or the person said no.
     case refused
-}
-
-/// One item in the login keychain, which the app alone may read without asking. Nothing of it is ever written to a log.
-struct NetworkKeychain: NetworkVault {
-    private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: (Bundle.main.bundleIdentifier ?? appName) + ".network", kSecAttrAccount as String: "projects"]
-    }
-    func read() -> NetworkVaultWord {
-        var asked = query, found: CFTypeRef?
-        asked[kSecReturnData as String] = true
-        asked[kSecMatchLimit as String] = kSecMatchLimitOne
-        switch SecItemCopyMatching(asked as CFDictionary, &found) {
-        case errSecSuccess: return (found as? Data).map(NetworkVaultWord.holds) ?? .refused
-        case errSecItemNotFound: return .empty
-        default: return .refused
-        }
-    }
-    func write(_ data: Data?) -> Bool {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
-        guard let data else { return true }
-        var item = query
-        item[kSecValueData as String] = data
-        item[kSecAttrLabel as String] = "\(appName) network settings of projects"
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
+    /// Another program has put its own in the app's place. Nothing of it is read.
+    case replaced
+    /// Nobody can read there now, as while the screen is locked. That says nothing of what is there.
+    case locked
 }
 
 /// What the vault has of one conversation: what the person closed for it, and whether they opened the local network beside that.
@@ -99,6 +101,16 @@ struct HeldChat: Equatable, Sendable {
     /// What the vault says of a conversation: this, nothing, or that nobody knows, as it has not answered or can't be read.
     enum ChatWord: Equatable { case said(ProjectNetwork), nothing, unknown }
     private(set) var reading = Reading.reading
+    /// It could not be read because another program wrote it.
+    private(set) var replaced = false
+    /// The vault is locked: it is read, or written, as soon as it is open (`opened`). What was read before still counts, and of what
+    /// was not nobody knows.
+    private(set) var locked = false
+    /// Something was said that isn't written yet.
+    private var unwritten = false
+    @ObservationIgnored private var watching: Task<Void, Never>?
+    /// How often it is looked whether the vault is open, while something waits for that.
+    @ObservationIgnored var patience = Duration.seconds(10)
     private var sure: [String: ProjectNetwork] = [:]
     private var copy: [String: ProjectNetwork] = [:]
     /// The conversations, by `ChatSwitches.key`.
@@ -143,11 +155,16 @@ struct HeldChat: Equatable, Sendable {
     private func heard(_ word: NetworkVaultWord) {
         let (pending, early, chatsSaid, newSaid) = (pending, early, chatsSaid, newSaid)
         (self.pending, self.early, self.chatsSaid, self.newSaid) = ([], [:], [:], nil)
-        defer { answered() }
+        defer { if word != .locked { answered() } }
+        locked = word == .locked
         switch word {
+        // As before: what was read stays, and what was not is still waited for.
+        case .locked:
+            (self.pending, self.early, self.chatsSaid, self.newSaid) = (pending, early, chatsSaid, newSaid)
+            waitForOpen()
         case .empty: reading = .read
-        case .refused:
-            reading = .refused
+        case .refused, .replaced:
+            (reading, replaced) = (.refused, word == .replaced)
             (self.pending, self.early, self.chatsSaid, self.newSaid) = (pending, early, chatsSaid, newSaid)
         case .holds(let data):
             guard let (found, talks, blocks) = Self.decode(data) else { reading = .refused; return }
@@ -163,7 +180,7 @@ struct HeldChat: Equatable, Sendable {
                 change(&made)
                 made = made.sound
                 sure[owner] = made
-                copy[owner] = made.isEmpty ? nil : made
+                copy[owner] = made.isEmpty ? nil : made.filed
             }
             mendCopy()
         }
@@ -171,7 +188,7 @@ struct HeldChat: Equatable, Sendable {
     /// The file is for whoever can't ask the vault. One that says something else, as another program has written it, is put right.
     /// What it has of projects that the vault has nothing of stays, for the person to say whether it is theirs.
     private func mendCopy() {
-        let right = copy.filter { sure[$0.key] == nil }.merging(sure.filter { !$0.value.isEmpty }) { _, mine in mine }
+        let right = copy.filter { sure[$0.key] == nil }.merging(sure.filter { !$0.value.isEmpty }.mapValues(\.filed)) { _, mine in mine }
         guard copy != right else { return }
         copy = right
         let store = store, before = writing
@@ -201,6 +218,8 @@ struct HeldChat: Equatable, Sendable {
         guard let said = word(sure), said != word(stored) else { return .kept }
         return refuses ? .unkept : .waiting
     }
+    /// Whether what is said of a conversation is stored, or counts only until the app quits.
+    var keepingChats: Keeping { refuses || reading == .refused ? .unkept : unwritten ? .waiting : .kept }
     /// The whole of a doubted one, to be looked at: nothing goes by it.
     func doubted(_ folder: String) -> ProjectNetwork? {
         guard reading != .reading else { return nil }
@@ -222,7 +241,7 @@ struct HeldChat: Equatable, Sendable {
     /// Waits for the first look at the vault, but not for a person who is asked about it: a chat starts with what is closed.
     func ready(within limit: Duration = .seconds(2)) async {
         let end = ContinuousClock.now + limit
-        while reading == .reading, ContinuousClock.now < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        while reading == .reading, !locked, ContinuousClock.now < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     /// The person's word on a project, which is theirs from now on.
@@ -236,7 +255,7 @@ struct HeldChat: Equatable, Sendable {
         guard sure[owner] != made else { return }
         if reading != .read { pending.append((owner, change)); early[owner] = made }
         sure[owner] = made
-        copy[owner] = made.isEmpty ? nil : made
+        copy[owner] = made.isEmpty ? nil : made.filed
         write()
     }
     /// The answer to a doubted one: it is taken as it stands, or with all its sites off.
@@ -303,22 +322,70 @@ struct HeldChat: Equatable, Sendable {
             // person has just changed something, and no more after that.
             if let self, let vault, self.reading == .refused, !self.refuses {
                 let again = await Self.away(queue) { vault.read() }
-                if again != .refused { self.heard(again) } else { self.refuses = true; self.trouble(Self.untaken(said)) }
+                if again == .locked { self.locked = true } else if again != .refused, again != .replaced { self.heard(again) } else {
+                    (self.refuses, self.replaced) = (true, again == .replaced)
+                    self.trouble(self.replaced ? Self.replacedWords : Self.untaken(said))
+                }
             }
             guard let (sure, chats, blocks, copy, refused) = self.map({ ($0.sure, $0.chats, $0.newBlocked, $0.copy, $0.refuses) }) else { return }
-            let (kept, filed) = await Self.away(queue) {
-                // The copy first: when the app quits while the vault still waits for the person, what it closes isn't lost.
-                let filed = (try? store.keep(networkSites: copy.isEmpty ? nil : Self.encode(copy))) != nil
-                return (refused || (vault.map { $0.write(sure.isEmpty && chats.isEmpty && !blocks ? nil : Self.encode(sure, chats, blocks)) } ?? true), filed)
+            let waits = vault != nil && (self?.reading == .reading || self?.locked == true)
+            let (kept, filed, open) = await Self.away(queue) { Self.put((sure, chats, blocks), copy: copy, in: vault, store, refused: refused, waits: waits) }
+            guard open else {
+                guard let self else { return }
+                (self.locked, self.unwritten) = (true, true)
+                self.waitForOpen()
+                if !filed { self.trouble(Self.unfiled) }
+                return
             }
+            self?.unwritten = false
             if kept, !refused { self?.stored = sure }
             if !kept {
                 self?.refuses = true
                 self?.trouble(Self.untaken(said))
             }
-            else if !filed { self?.trouble("This project’s network settings could not be written to the settings folder.") }
+            else if !filed { self?.trouble(Self.unfiled) }
         }
     }
+    /// `kept`: the vault has it. `filed`: so has the file. `open`: the vault was there to be asked.
+    private nonisolated static func put(_ all: (sure: [String: ProjectNetwork], chats: [String: HeldChat], newBlocked: Bool), copy: [String: ProjectNetwork], in vault: (any NetworkVault)?, _ store: Store,
+                                        refused: Bool, waits: Bool) -> (kept: Bool, filed: Bool, open: Bool) {
+        // The copy first: when the app quits while the vault still waits for the person, what it closes isn't lost.
+        let filed = (try? store.keep(networkSites: copy.isEmpty ? nil : encode(copy))) != nil
+        guard let vault else { return (true, filed, true) }
+        if refused { return (true, filed, true) }
+        guard !waits, vault.open else { return (false, filed, false) }
+        let nothing = all.sure.isEmpty && all.chats.isEmpty && !all.newBlocked
+        let kept = vault.write(nothing ? nil : encode(all.sure, all.chats, all.newBlocked))
+        // It may have been locked in the meantime.
+        return (kept, filed, kept || vault.open)
+    }
+    /// Reads what could not be read, and writes what was said meanwhile, once the vault is open. Nobody is asked to open it.
+    private func waitForOpen() {
+        guard watching == nil, let vault else { return }
+        watching = Task { [weak self, queue] in
+            while !Task.isCancelled {
+                guard let patience = self?.patience else { return }
+                try? await Task.sleep(for: patience)
+                guard await Self.away(queue, { vault.open }) else { continue }
+                await self?.opened()
+                guard let self, self.locked else { return }
+            }
+        }
+    }
+    private func opened() async {
+        guard let vault else { return }
+        if reading == .reading {
+            let word = await Self.away(queue) { vault.read() }
+            guard word != .locked else { return }
+            watching = nil
+            heard(word)
+        } else { (watching, locked) = (nil, false) }
+        if unwritten { write() }
+    }
+    private static let unfiled = "This project’s network settings could not be written to the settings folder."
+    /// Keychain Access lists it by its service.
+    static let replacedWords = "Another program has put an item of its own in place of \(appName)’s in the Keychain. Until you delete it, chats begin blocked and what you switch counts until \(appName) quits. "
+        + "In Keychain Access, delete “\(NetworkKeychain().service)”, then start \(appName) again."
     private static func untaken(_ said: Said) -> String {
         switch said {
         case .project: "The Keychain did not take this project’s network settings. They count until \(appName) quits."
@@ -345,6 +412,11 @@ struct HeldChat: Equatable, Sendable {
         }
         return (all.filter { $0.key.hasPrefix("/") && printable($0.key) }.mapValues(\.sound), chats, all[newMark]?.blocked == true)
     }
+    /// The same record with nothing in it that is let through.
+    nonisolated static func withoutPasses(_ data: Data) -> Data? {
+        guard let (projects, chats, newBlocked) = decode(data) else { return nil }
+        return encode(projects.mapValues(\.filed), chats.mapValues { HeldChat(folder: $0.folder, network: $0.network.filed) }, newBlocked)
+    }
     /// For the Terminal menu, whose chats can't be kept off anything: whether the vault says that a conversation is, or without a
     /// name one of the harness in a folder. It has a program of its own, which waits for the answer but not for the person: nil
     /// when there is none in time, or the vault can't be read.
@@ -354,7 +426,7 @@ struct HeldChat: Equatable, Sendable {
         case .holds(let data):
             guard let chats = decode(data)?.chats else { return nil }
             return session.isEmpty ? chats.contains { $0.key.hasPrefix(ChatSwitches.key(tool, "")) && $0.value.folder == folder } : chats[ChatSwitches.key(tool, session)] != nil
-        case .refused, nil: return nil
+        case .refused, .replaced, .locked, nil: return nil
         }
     }
     /// The same of a new chat in a folder, for which its project may close something.
@@ -362,7 +434,7 @@ struct HeldChat: Equatable, Sendable {
         switch await answer(vault, within: limit) {
         case .empty: false
         case .holds(let data): decode(data).map { closes(folder, in: $0.projects) }
-        case .refused, nil: nil
+        case .refused, .replaced, .locked, nil: nil
         }
     }
     /// And whether new chats are to begin blocked, wherever they are.
@@ -370,7 +442,7 @@ struct HeldChat: Equatable, Sendable {
         switch await answer(vault, within: limit) {
         case .empty: false
         case .holds(let data): decode(data)?.newBlocked
-        case .refused, nil: nil
+        case .refused, .replaced, .locked, nil: nil
         }
     }
     private nonisolated static func answer(_ vault: any NetworkVault, within limit: Duration) async -> NetworkVaultWord? {
@@ -382,6 +454,6 @@ struct HeldChat: Equatable, Sendable {
     }
     private nonisolated static func read(_ place: URL) -> [String: ProjectNetwork] {
         guard let size = try? place.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 4 << 20, let data = try? Data(contentsOf: place) else { return [:] }
-        return decode(data)?.projects ?? [:]
+        return decode(data)?.projects.mapValues(\.filed) ?? [:]
     }
 }

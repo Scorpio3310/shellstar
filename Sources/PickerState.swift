@@ -325,6 +325,7 @@ final class PickerState {
         network.restart = { [weak self] in self?.switchNetwork($0, $1) }
         network.ruled = { [weak self] in self?.rulesChanged($0) }
         network.unruled = { [weak self] in self?.unruled($0) ?? true }
+        network.allowsNone = { [weak self] id in self?.terminals.chats.first { $0.id == id }.flatMap { self?.allowRefused($0) } }
         network.usual = { [weak self] id in
             guard let self, let chat = self.terminals.chats.first(where: { $0.id == id }) else { return nil }
             return self.usualSwitches(in: chat.folder)
@@ -340,6 +341,8 @@ final class PickerState {
             // With Local Network on it reaches the devices there, as the chat's commands do.
             browsers.near = Set($0.filter { $0.value.lan == true }.keys)
         }
+        // What the person lets through beside Block Internet opens there as well.
+        network.doors = { [browsers] in browsers.passes = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         network.serves = { [weak self] chat, run, began in
             guard let self else { return }
@@ -3132,7 +3135,7 @@ final class PickerState {
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own
-                        network.listed[started.id] = listed(own, in: project.path)
+                        network.listed[started.id] = listed(own, in: project.path, chat.map { networks.word(harness.id, $0) } ?? .nothing)
                         if let chat, networks.word(harness.id, chat) == .unknown { network.untold[started.id] = .init(own: filedSwitches(harness.id, chat)) }
                         keep(started, own)
                     } else if switched == nil, started !== replacing { beginsNew(started, in: project.path, heir: heir) }
@@ -3488,7 +3491,7 @@ final class PickerState {
             carriedContext[replacing.id] = nil
             contextCounters[replacing.id] = nil
             // Another conversation in the row is another chat: a site let through for the one before stays behind.
-            if mode != .resume || session == nil || session != replacing.conversationID { network.allowed[replacing.id] = nil }
+            if mode != .resume || session == nil || session != replacing.conversationID { takePasses(replacing.id, tool, session) }
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)

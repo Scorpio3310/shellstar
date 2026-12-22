@@ -9,6 +9,7 @@ extension Tests {
         networkHub()
         try await networkAllow(temp)
         try await networkRules(temp)
+        try await localNames(temp)
         try await networkServers(temp)
         try await networkWatch(temp)
         try await networkViews(temp)

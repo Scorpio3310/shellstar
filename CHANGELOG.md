@@ -3,9 +3,13 @@
 ## 1.0.1
 
 - **Block Internet closes more.** A chat with it no longer reaches a name server on this Mac, such as the one Laravel Valet and Herd install, nor your own proxy here, and its Network page lists it when a program tries. What it shuts on this Mac, such as SSH and Docker, is now shut in every way a chat can ask for it, and so it is for a chat that is kept to its folder.
+- **Allow single sites with Block Internet on.** Click **Allow…** at a site the chat was kept from, or use **Add Site…**: for this chat, or always in its project. It counts at once. The app tries the site first and tells you when its provider would let other sites through with it.
+- **Your own local names just work.** With Block Internet on, a chat reaches `shop.test` and the like: the names in your `/etc/hosts`, and those of Laravel Valet, Herd or your own `dnsmasq`.
+- **The Network page says more:** that Claude Code renews its sign-in, and which plugin an MCP server comes from.
 - **Ultracode for Claude Code.** A switch in the model's menu has it split a big task among several agents by itself. It stays on for the chat, also when you change the effort, which turned it off before. On a Mac with one engine for all of them a workflow runs one to four agents at a time, by its memory.
 - **A chat is at work until its agents are.** Claude Code's subagents and workflows go on in the background after its reply, and the chat looked finished meanwhile. Now it says how many agents work and how many are done, other chats wait their turn, Stop ends them all, and Undo takes back what they changed.
-- **Commands while a turn runs.** `/status`, `/context`, `/usage`, `/cost`, `/model` and `/effort` answer at once in the Chat view. What only the harness can do, such as `/compact` or `/clear`, says that it waits for the end of the turn, and **Send Now** stops the turn for it. Before, some of them seemed to do nothing. The `/` menu runs what you typed, also with the pointer resting on another row.
+- **Commands while a turn runs.** `/status`, `/context`, `/usage`, `/cost`, `/model` and `/effort` answer at once in the Chat view. What only the harness can do, such as `/compact` or `/clear`, says that it waits for the end of the turn, and **Send Now** stops the turn for it. Before, some of them seemed to do nothing. The `/` menu runs what you typed, also with the pointer resting on another row. What you type fast and send no longer stays in the field.
+- **After `/clear` a chat is idle.** Its row in the sidebar went on saying Working with nothing at work.
 
 ## 1.0.0
 

@@ -1524,6 +1524,17 @@ extension Tests {
         _ = await run.turn(again, "After going on, say hello")
         _ = await run.until { again.ultracode != nil }
         run.say("ultracode, gone on", again.ultracode == true && again.session == session, "on \(again.ultracode.map(String.init) ?? "not to be had")")
+        // Commands of Claude Code's own that no model answers: what the chat's row hears after each.
+        var row: ChatActivity?, stuck: [String] = [], ends: [String] = []
+        again.heard = { if case .activity(let next, _) = $0 { row = next } }
+        for text in ["/context", "/cost", "/status", "/effort low", "/model", "/compact", "/help", "/nosuch thing", "/clear", "/clear", "Say hello"] {
+            row = nil
+            try? await again.send(text)
+            let free = await run.until(.seconds(20)) { row != nil && row != .working && !again.busy }
+            if !free { stuck.append(text) }
+            ends.append("\(text) \(row.map { "\($0)" } ?? "-")")
+        }
+        run.say("commands no model answers", stuck.isEmpty, "stuck \(stuck) \(ends)")
         await run.end(again)
     }
 

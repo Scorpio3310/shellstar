@@ -543,13 +543,16 @@ extension PickerState {
     }
     /// What of a chat's list holds nothing: the sites that are on, and those that its project has. A file that was thrown away took
     /// the second with it, and then what the project has blocked too is the project's.
-    func listed(_ own: OwnSwitches, in folder: String) -> ChatSites? {
+    /// What is let through beside Block Internet is the Keychain's word alone (`word`), and only where no file closes it.
+    func listed(_ own: OwnSwitches, in folder: String, _ word: NetworkBook.ChatWord) -> ChatSites? {
         var own = own
         if own.given == nil {
             let both = Set(own.sites ?? []).intersection(networks.of(folder).network.off)
             if !both.isEmpty { own.given = both.sorted() }
         }
-        return own.listed
+        var made = own.listed ?? ChatSites()
+        if case .said(let mine) = word { for (name, pass) in mine.passes where own.sites?.contains(name) != true { made.allow(name, pass, given: made.given.contains(name)) } }
+        return made.on.isEmpty && made.given.isEmpty ? nil : made
     }
     /// How new chats begin (Block Internet in New Chats). The settings folder's file is no proof that they begin open: any program
     /// of a chat can write there. On in the file or in the Keychain is on, and off only where the Keychain can be asked.
@@ -576,13 +579,14 @@ extension PickerState {
         if word == .unknown || own.blocked == nil && newChatsUntold(in: chat.folder) {
             network.untold[chat.id] = .init(own: filed, older: older, new: word != .unknown)
         } else if own.blocked == nil, older { network.older.insert(chat.id) }
-        network.listed[chat.id] = listed(own, in: chat.folder)
+        network.listed[chat.id] = listed(own, in: chat.folder, word)
     }
     /// What of a chat's switches the Keychain is to have. What the person has just switched stands as it is now. Else what the
     /// chat runs with is added, and nothing taken off: the harness may have gone on with another conversation by itself.
     private func holdSwitches(_ chat: OpenChat, _ session: String) {
         guard network.untold[chat.id] == nil else { return }
-        let now = (network.own[chat.id] ?? OwnSwitches()).vouched
+        var now = (network.own[chat.id] ?? OwnSwitches()).vouched
+        for (name, pass) in network.list(chat.id).passes { now.allow(name, pass) }
         // What was switched in a chat that has gone on with an earlier conversation since was not said of that one.
         let known = network.heldAs.updateValue(session, forKey: chat.id) == session || networks.word(chat.tool, session) == .nothing
         if network.said.remove(chat.id) != nil, known { return networks.hold([(chat.tool, session, HeldChat(folder: chat.folder, network: now))]) }
@@ -592,6 +596,9 @@ extension PickerState {
             made.blocked = made.blocked ?? before.blocked
             made.lan = before.lan
             made.sites = Set((made.sites ?? []) + before.list).sorted { $0.name < $1.name }
+        } else {
+            // A conversation that begins has what the person let the chat reach, by the project's word or by the chat's.
+            for (name, pass) in now.passes { made.allow(name, pass) }
         }
         networks.hold([(chat.tool, session, HeldChat(folder: chat.folder, network: made))])
     }

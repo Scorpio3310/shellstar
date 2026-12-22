@@ -674,10 +674,10 @@ extension Tests {
         }
         func quit(_ state: PickerState) async {
             await state.remember()
-            state.noteSwitches()
+            // As the app does it: what is written after this is not about what was open.
+            state.freeze()
             await state.settled()
             await state.networks.settled()
-            state.terminals.leaving = true
             state.terminals.endAll()
             _ = await until { !state.terminals.busy }
         }
@@ -716,6 +716,37 @@ extension Tests {
         check(state.network.blocked.contains(row.id) && state.network.next(row.id) == NetSwitches(blocked: true) && state.network.untold.isEmpty, "The app started again, it is blocked all the same, its local network too: \(state.network.next(row.id))")
         let mended = await until { store.openChats().first?.blocked == true && store.openChats().first?.lan != true && store.chatSwitches().list.first?.own.blocked == true }
         check(mended, "and both files say so again, the window's rows too: \(store.openChats().map { [$0.blocked as Any, $0.lan as Any] }), \(store.chatSwitches().list.map(\.own))")
+
+        // What the person lets through is in the Keychain alone. The chat's program can add a site to its list in the files, and it opens nothing.
+        let runs = starts().count, any = { (name: String) in NetAllowance(host: name, commands: true)! }
+        state.allow([any("www.example.org")], in: row, always: false, shares: false)
+        state.allow(NetAllowance.both("pypi.org"), in: row, always: true, shares: true)
+        check(state.network.lets(row.id, any("example.org")) && starts().count == runs && state.allowRefused(row) == nil, "A site is let through at once, and the chat doesn't start again for it")
+        await quit(state)
+        let written = files.compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }.joined()
+        let planted = try await forge([#"s/"on" *: *\[/"on":["evil.example",/g"#, #"s/"on" *: *false/"on":true,"pass":{"commands":true,"harness":true,"shares":false}/g"#])
+        check(written.contains("example.org") && !written.contains("\"pass\"") && !written.contains("commands") && planted, "The files don't say that it is let through")
+        state = await app(vault)
+        guard let again = state.terminals.chats.first else { return check(false, "It is listed again") }
+        row = again
+        let stands = Dictionary(state.stands(row).map { ($0.name, $0) }) { first, _ in first }
+        check(stands["example.org"]?.word == .allowed([any("example.org")]) && stands["example.org"]?.always == false && stands["pypi.org"]?.word == .allowed(NetAllowance.both("pypi.org"))
+              && stands["pypi.org"]?.shares == true && stands["pypi.org"]?.always == true && state.network.lets(row.id, any("example.org")), "After the app's next start the chat has what the person let through: \(stands)")
+        check(stands["evil.example"].map { $0.word == .unsaid } ?? true && !state.network.lets(row.id, any("evil.example")) && state.network.blocked.contains(row.id), "and not what its own program wrote: \(stands["evil.example"] as Any)")
+        check(state.stands(project: folder.path).map(\.name) == ["pypi.org"] && state.networks.of(folder.path).network.passes["pypi.org"] == SitePass(commands: true, harness: true, shares: true), "A project's new chats have what was let through always: \(state.stands(project: folder.path))")
+        let unread = await app(NetworkVaultStandIn(.refused))
+        let blind = unread.terminals.chats.first
+        check(blind.map { unread.network.allowed[$0.id] == nil && unread.network.blocked.contains($0.id) } == true, "With a Keychain that can't be read nothing is let through")
+        unread.terminals.leaving = true
+        unread.terminals.endAll()
+        NetworkBook.vault = vault
+        for name in ["example.org", "pypi.org", "evil.example"] { state.takeBack(name, in: row) }
+        state.takeBack("pypi.org", project: folder.path)
+        await quit(state)
+        state = await app(vault)
+        guard let cleared = state.terminals.chats.first else { return check(false, "It is listed again") }
+        row = cleared
+        check(state.stands(row).isEmpty && state.stands(project: folder.path).isEmpty && state.network.blocked.contains(row.id), "Taken back, nothing of it is left: \(state.stands(row))")
         let resumed = await start { state.resume(in: row); await state.settled() }
         check(resumed == "blocked", "and its program starts in the sandbox: \(resumed)")
         row.note(session: session)
@@ -828,7 +859,9 @@ extension Tests {
         check(state.network.blocked.contains(hangs.id) && state.network.untold[hangs.id] != nil, "The answer opens no chat that runs: its page says why it is blocked")
         await quit(state)
         state = await app(NetworkVaultStandIn())
-        check(state.terminals.chats.first.map { state.network.next($0.id).blocked } == false, "and the next time it is open, as it was")
+        let rows = state.terminals.chats.map { "next \(state.network.next($0.id).blocked), own \(state.network.own[$0.id]?.blocked as Any), untold \(state.network.untold[$0.id] as Any), older \(state.network.older.contains($0.id))" }
+        check(state.terminals.chats.first.map { state.network.next($0.id).blocked } == false,
+              "and the next time it is open, as it was: \(rows), restored \(state.chatsRestored), Keychain \(state.networks.reading), files \(store.openChats().map(\.blocked)) \(store.chatSwitches().list.map(\.own.blocked))")
         await quit(state)
         // Block Internet in New Chats, by the same rule.
         for name in [Store.chats, Store.chatSwitches, NetworkBook.file, NetworkPolicy.file] { try? fm.removeItem(at: store.file(name)) }

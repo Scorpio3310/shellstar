@@ -158,6 +158,8 @@ final class ChatNetwork: Sendable, Equatable {
         var upstream: NetUpstream? = nil
         /// How a name is looked up. The checks hand in one that knows only their own names.
         var resolve: @Sendable (String) -> [String] = ChatNetwork.lookUp
+        /// Where a name leads that this Mac itself answers for. Nil for any other, which nobody is asked about.
+        var named: @Sendable (String) -> [String]? = LocalNames.addresses
         /// Hears of each connection as it opens, carries bytes and ends.
         var report: @Sendable (NetFlow) -> Void = { _ in }
         /// Whether the chat runs with Block Internet, asked at each request.
@@ -329,7 +331,7 @@ final class ChatNetwork: Sendable, Equatable {
 
     // MARK: Serving
 
-    private final class Core: Sendable {
+    final class Core: Sendable {
         struct State {
             var chat: UUID?
             var leader: ProcessEntry?
@@ -482,7 +484,7 @@ final class ChatNetwork: Sendable, Equatable {
             "Block Internet is on for this chat in \(appName): only this Mac" + (lan ? ", the local model and devices on the local network" : " and the local model") + " are reachable."
         }
         /// The one place where it is decided what of a chat's connections goes on. In a chat that runs in the sandbox there is
-        /// no other way out. This Mac is always reached. The rules go by names: with a site blocked, a number is refused, which
+        /// no other way out. This Mac is always reached, also by the names it answers for itself (`LocalNames`). The rules go by names: with a site blocked, a number is refused, which
         /// could be that site's, and so is what only a look-up would take for one.
         ///
         /// With Block Internet no name is looked up but one the person let through, and those the local network answers
@@ -490,15 +492,26 @@ final class ChatNetwork: Sendable, Equatable {
         func gate(_ target: Target, _ origin: NetOrigin, _ upstream: NetUpstream?, chat: UUID, offer: (NetAllowance) -> Void) -> Gate {
             let blocked = setup.blocked(chat), rules = setup.rules(chat), host = NetSite.host(target.host)
             guard !ChatNetwork.here(target.host) else { return .through(Reach(host: host), addresses: nil, direct: false) }
+            // Named for who can switch it: a program, or its model, else looks for the fault at the device.
+            let lan = rules.lan ?? !blocked, closed = "Local Network is off for this chat in \(appName), so \(target.host) was not reached. The person can switch it on, on the chat's Network page."
+            // A name of this Mac's own files is this Mac, on any port, or the device they send it to. It is connected to what was
+            // found here, so it can't turn into another place afterwards.
+            if blocked || setup.sealed || !rules.isEmpty, case .name(let name) = host, rules.covering(name) == nil, let found = setup.named(name) {
+                if found.isEmpty { return .missing("The name server on this Mac does not know \(target.host).") }
+                if found.allSatisfy(ChatNetwork.mine) { return .through(Reach(host: host), addresses: found, direct: true) }
+                if !setup.sealed, found.allSatisfy({ ChatNetwork.mine($0) || NetAddress.near($0) }) {
+                    return lan ? .through(Reach(host: host, near: true), addresses: found, direct: true) : .stop(.lan, closed)
+                }
+            }
             if setup.sealed, !blocked {
                 return .stop(.internet, "Keep to This Folder is on for this chat in \(appName), which closes the internet to \(Harness.named(setup.tool).name) and its commands.")
             }
             if !blocked, rules.isEmpty { return .through(Reach(host: host), addresses: nil, direct: false) }
             if case .name(let name) = host, let site = rules.covering(name) {
+                // One that the person blocked by its own name they may let through instead.
+                if blocked, let pass = self.offer(target, origin, upstream, chat: chat) { offer(pass) }
                 return .stop(.site, "The person blocked \(site) for this chat, on its Network page in \(appName). Don't try another way. If you need it, say so in the chat.")
             }
-            // Named for who can switch it: a program, or its model, else looks for the fault at the device.
-            let lan = rules.lan ?? !blocked, closed = "Local Network is off for this chat in \(appName), so \(target.host) was not reached. The person can switch it on, on the chat's Network page."
             if blocked {
                 if NetSite.device(host) {
                     guard lan else { return .stop(.lan, closed) }
@@ -531,6 +544,7 @@ final class ChatNetwork: Sendable, Equatable {
                 // The person's own proxy looks the name up itself, and what it finds nobody here sees. Here it is asked for
                 // too, for a name that leads to the local network by any of its addresses.
                 let found = lan && far ? [] : setup.resolve(name)
+                if !found.isEmpty, found.allSatisfy(ChatNetwork.mine) { return .through(Reach(host: host), addresses: found, direct: true) }
                 let inside = !found.allSatisfy(setup.global)
                 if inside, !lan { return .stop(.lan, closed) }
                 return .through(Reach(host: host, near: inside), addresses: far ? nil : found, direct: false)
@@ -548,11 +562,11 @@ final class ChatNetwork: Sendable, Equatable {
         private static let unlet = "macOS did not let it through"
 
         /// Whether what a program says first in a tunnel is for the site it asked for. A site let through takes TLS alone,
-        /// with its own name; with sites blocked, whatever names another site than the one asked for is refused.
+        /// with its own name and no other hidden behind it; with sites blocked, whatever names another site than the one asked for is refused.
         static func fits(_ hello: NetHello, _ reach: Reach) -> Bool {
             if let pass = reach.pass { return hello == .tls(pass.host) }
             switch hello {
-            case .tls(let said), .http(let said):
+            case .tls(let said), .hidden(let said), .http(let said):
                 guard let said else { return true }
                 if case .name(let name) = reach.host { return said == name }
                 return !reach.near ? said == Self.word(reach.host) : true
@@ -599,15 +613,15 @@ final class ChatNetwork: Sendable, Equatable {
         }
 
         /// What the person could let through of a connection that Block Internet stops. Nil for one that can't be: only a
-        /// tunnel to port 443 of a site by its name is; not to where the chat's model runs, nor to a site that the harness
-        /// is known to use for itself, when it asked itself. Not through the person's own proxy either, which looks the name
+        /// tunnel to port 443 of a site by its name is; not to where the chat's model runs, nor to where the harness is
+        /// known to send its statistics or to look for updates, when it asked itself. Not through the person's own proxy either, which looks the name
         /// up where nobody here sees it. And not for a harness whose tools run in a gateway: what they ask for does not come
         /// this way, and letting it through would do nothing.
         func offer(_ target: Target, _ origin: NetOrigin, _ upstream: NetUpstream?, chat: UUID) -> NetAllowance? {
             guard target.tunnel, target.port == 443, !NetworkGateway.harnesses.contains(setup.tool),
                   let pass = NetAllowance(host: target.host, commands: origin.command != nil),
-                  setup.rules(chat).covering(pass.host) == nil, setup.engine.map({ NetAllowance.name($0.host) != pass.host }) ?? true, upstream.map({ $0.bypasses(pass.host) }) ?? true,
-                  pass.commands || NetCauses.known(tool: setup.tool, host: pass.host)?.kind != .harness else { return nil }
+                  setup.rules(chat).covering(pass.host).map({ $0 == pass.site }) ?? true, setup.engine.map({ NetAllowance.name($0.host) != pass.host }) ?? true, upstream.map({ $0.bypasses(pass.host) }) ?? true,
+                  pass.commands || !NetCauses.aside(tool: setup.tool, host: pass.host) else { return nil }
             return pass
         }
 
@@ -659,6 +673,8 @@ final class ChatNetwork: Sendable, Equatable {
             /// CONNECT: a tunnel. Otherwise the request's head as it goes on, and its first line's path.
             var tunnel: Bool
         }
+        /// How long a request says it is, as far as the proxy reads one: any program of the chat can write anything there.
+        static func length(_ head: BenchProxy.Head) -> Int { min(max(head.value("content-length").flatMap { Int($0) } ?? 0, 0), 16 << 10) }
         static func target(_ head: BenchProxy.Head) -> Target? {
             let method = head.words[0].uppercased(), uri = head.words[1]
             if method == "CONNECT" {
@@ -731,7 +747,7 @@ final class ChatNetwork: Sendable, Equatable {
             let head = BenchProxy.Head.parse(buffer[..<end]).flatMap { $0.words.count == 3 && $0.words[2].hasPrefix("HTTP/1.") ? $0 : nil }
             var early = Array(buffer[(end + 4)...])
             if let head, head.words[0] == "POST", head.words[1] == ChatNetwork.upstreamPath {
-                let length = min(head.value("content-length").flatMap { Int($0) } ?? 0, 16 << 10)
+                let length = Core.length(head)
                 while early.count < length, let more = Wire.receive(client, patience: 5) { early += more }
                 return learn(client, String(decoding: early.prefix(length), as: UTF8.self), chat: chat)
             }

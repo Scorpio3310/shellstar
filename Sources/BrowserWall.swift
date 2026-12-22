@@ -31,11 +31,55 @@ import WebKit
         self.folder = folder
         self.sites = sites
         self.near = near
-        identifier = sites.map { "sites-" + Recipe.digest($0.sorted().joined(separator: "\n")).prefix(16) } ?? (near ? Self.identifier + "-and-network" : Self.identifier)
-        source = sites.map(Self.rules) ?? Self.rules(near: near)
+        (names, whole) = sites == nil ? LocalNames.patterns : ([], true)
+        others = sites == nil ? Self.others(LocalNames.book()) : []
+        (identifier, source) = Self.made(sites, near, names, others)
     }
-    let identifier: String
-    private let source: String
+    private(set) var identifier: String
+    private var source: String
+    /// The names this Mac answers for, as the rules have them, and whether that is all of them (`LocalNames.patterns`).
+    private var names: [String], whole: Bool
+    /// What of them the files say otherwise about.
+    private var others: [Other]
+    /// Goes up as the names change, and the rules with them.
+    private(set) var edition = 0
+    private static func made(_ sites: Set<String>?, _ near: Bool, _ names: [String], _ others: [Other]) -> (String, String) {
+        if let sites { return ("sites-" + Recipe.digest(sites.sorted().joined(separator: "\n")).prefix(16), rules(sites)) }
+        // The names are in the identifier: WebKit keeps compiled rules by it, also past the app's end.
+        let all = names + others.map { ($0.open ? "+" : "-") + $0.pattern }, added = all.isEmpty ? "" : "-" + Recipe.digest(all.joined(separator: "\n")).prefix(16)
+        return ((near ? identifier + "-and-network" : identifier) + added, rules(near: near, names: names, others: others))
+    }
+    /// A name, or a domain, that the pattern of a domain covers and that leads somewhere else than that domain: `192.0.2.1 old.test`
+    /// in `/etc/hosts` beside `/etc/resolver/test`. macOS goes by the line for the very name, then by the longest domain.
+    struct Other: Equatable {
+        let pattern: String, open: Bool
+    }
+    /// In the order the rules need them, as the last that matches counts: the domains, shorter ones first, then the names.
+    nonisolated static func others(_ book: LocalNames.Book) -> [Other] {
+        func written(_ name: String) -> String { name.replacingOccurrences(of: ".", with: #"\\."#) }
+        let domains = book.domains.sorted { ($0.name.count, $0.name) < ($1.name.count, $1.name) }.flatMap { domain -> [Other] in
+            let over = book.domains.filter { !$0.name.isEmpty && domain.name.hasSuffix("." + $0.name) }.max { $0.name.count < $1.name.count }
+            guard let over, over.servers.isEmpty != domain.servers.isEmpty else { return [] }
+            return ["", #"[a-z0-9._-]+\\."#].map { Other(pattern: $0 + written(domain.name), open: !domain.servers.isEmpty) }
+        }
+        let names = book.names.keys.sorted().compactMap { name -> Other? in
+            guard let domain = book.domain(of: name), case let own = LocalNames.here(name, in: book), own == domain.servers.isEmpty,
+                  name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0)) }) else { return nil }
+            return Other(pattern: written(name), open: own)
+        }
+        return domains + names
+    }
+    /// Takes in what has changed in `/etc/hosts` and `/etc/resolver`.
+    func refresh() {
+        guard sites == nil else { return }
+        let now = LocalNames.patterns, others = Self.others(LocalNames.book())
+        whole = now.whole
+        guard now.names != names || others != self.others else { return }
+        (names, self.others) = (now.names, others)
+        (identifier, source) = Self.made(nil, near, names, others)
+        (list, making) = (nil, nil)
+        edition += 1
+    }
     /// The wall of a chat with these sites blocked, beside this one.
     func beside(_ sites: Set<String>) -> BrowserWall { BrowserWall(folder: folder, sites: sites) }
     /// The one with the local network open.
@@ -49,14 +93,25 @@ import WebKit
             return try? await store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: source)
         }
         making = task
-        let made = await task.value
+        let mine = edition, made = await task.value
+        // The names changed while these were made.
+        guard mine == edition else { return await rules() }
         list = made
         if made == nil { making = nil }
         return made
     }
 
     /// Whether a page or a part of one may load behind this wall.
-    func allows(_ url: URL) -> Bool { sites.map { Self.bar(url, $0) == nil } ?? Self.allows(url, near: near) }
+    func allows(_ url: URL) -> Bool {
+        if let sites { return Self.bar(url, sites) == nil }
+        return Self.allows(url, near: near) && !crowded(url)
+    }
+    /// Whether an address goes by a name of `/etc/hosts` that the rules don't have, as there are too many.
+    func crowded(_ url: URL) -> Bool {
+        guard sites == nil, !whole, let host = url.host(percentEncoded: false)?.lowercased(), !BrowserTab.loopback(host), LocalNames.here(host) else { return false }
+        // The rules are text in JSON, where a backslash is two.
+        return !names.contains { host.range(of: "^" + $0.replacingOccurrences(of: #"\\"#, with: #"\"#) + "$", options: .regularExpression) != nil }
+    }
 
     /// What keeps an address out of the browser of a chat with sites blocked.
     enum Bar: Equatable {
@@ -113,15 +168,16 @@ import WebKit
     /// at all.
     nonisolated static func allows(_ url: URL, near: Bool = false) -> Bool {
         switch url.scheme?.lowercased() {
-        case "http", "https", "ws", "wss": BrowserTab.loopback(url.host(percentEncoded: false) ?? "") || near && device(url)
+        case "http", "https", "ws", "wss": BrowserTab.here(url.host(percentEncoded: false) ?? "") || near && device(url)
         case "file", "about", "data", "blob", "javascript": true
         default: false
         }
     }
     /// The same for WebKit: everything is blocked but what follows. An address is matched up to the slash after its host
     /// and port, so that a name in front of an @ is no way past.
-    nonisolated static func rules(near: Bool) -> String {
-        var hosts = [#"localhost"#, #"[a-z0-9._-]+\\.localhost"#, #"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"\\[::1\\]"#]
+    /// `names`: those this Mac answers for. `others`: what of them leads elsewhere after all, or here.
+    nonisolated static func rules(near: Bool, names: [String] = [], others: [Other] = []) -> String {
+        var hosts = [#"localhost"#, #"[a-z0-9._-]+\\.localhost"#, #"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"\\[::1\\]"#] + names
         if near { hosts += nearby + [#"[a-z0-9_-]+\\.local\\.?"#] }
         #if TESTING
         if near, let device { hosts.append(device.rule) }
@@ -129,6 +185,9 @@ import WebKit
         let passed = hosts.flatMap { ["^[a-z]+://\($0)/", "^[a-z]+://\($0):[0-9]+/"] } + ["^file:", "^about:", "^data:", "^blob:"]
         let lines = [#"{"trigger":{"url-filter":".*"},"action":{"type":"block"}}"#]
             + passed.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"ignore-previous-rules"}}"# }
+            + others.flatMap { other in
+                ["^[a-z]+://\(other.pattern)/", "^[a-z]+://\(other.pattern):[0-9]+/"].map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"\#(other.open ? "ignore-previous-rules" : "block")"}}"# }
+            }
             // A new window is refused by the tab, which can say so; what it would load is under the rules above.
             + [#"{"trigger":{"url-filter":".*","resource-type":["popup"]},"action":{"type":"ignore-previous-rules"}}"#]
         return "[" + lines.joined(separator: ",\n") + "]"
@@ -165,6 +224,8 @@ import WebKit
     nonisolated static let reason = reason(near: false)
     /// `near`: the local network is open beside it.
     nonisolated static func reason(near: Bool) -> String { "Block Internet is on for this chat, so its browser opens only this Mac" + (near ? " and your network." : ".") }
+    /// For a name of this Mac's that the rules can't have.
+    nonisolated static let crowd = "This Mac’s /etc/hosts has more names than Block Internet can let through one by one, so names from it don’t open while it is on."
     /// For a device while the local network is off: the switch that would let it through.
     nonisolated static let unreached = "Local Network is off for this chat, on its Network page."
     /// The same for a chat with sites blocked.

@@ -2365,7 +2365,7 @@ struct BrowserDoing: Sendable, Equatable {
     private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech, sight: String? = nil) -> Error {
         switch error as? BrowserError {
         // Not the server's doing.
-        case .navigation(let words)? where words.contains("only the person can") || words.contains("over a secure connection here") || words == LocalNetworkAsk.words:
+        case .navigation(let words)? where words.contains("only the person can") || words.contains("over a secure connection here") || words.contains("with the tool that made it") || words == LocalNetworkAsk.words:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)).")
         case .navigation(let words)?:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)). If it is the project's dev server, check that it runs (start it in the terminal) and that the port is right.")
@@ -2920,7 +2920,7 @@ extension BrowserHub {
     /// A word alone, `settings`, as a page of the server on this Mac whose page is open. Nil for anything that has a dot,
     /// a port or a path, for this Mac's own names, and while the page is another site's.
     nonisolated static func path(_ text: String, on current: URL) -> URL? {
-        guard web(current), let host = current.host()?.lowercased(), host == "localhost" || host == "127.0.0.1" || host.hasSuffix(".localhost"),
+        guard web(current), let host = current.host()?.lowercased(), BrowserTab.here(host),
               text.range(of: #"^[A-Za-z][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil, text.lowercased() != "localhost" else { return nil }
         return URL(string: "/" + text, relativeTo: current)?.absoluteURL
     }

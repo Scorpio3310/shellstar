@@ -628,6 +628,8 @@ private struct Unchecked: @unchecked Sendable {
     private(set) var wall: BrowserWall?
     /// Whether the wall's rules are on the web view, and what they do not reach is off.
     private var ruled = false, sealed = false
+    /// Which of the wall's rules those are (`BrowserWall.edition`).
+    private var edition = 0
     /// Navigations waiting for `admit`: the person may be asked, and that is not loading time.
     private var deciding = 0
     private var lastActivity = ContinuousClock.now
@@ -864,6 +866,7 @@ private struct Unchecked: @unchecked Sendable {
     func setWall(_ wall: BrowserWall?) {
         guard !closed, wall !== self.wall else { return }
         self.wall = wall
+        wall?.refresh()
         sealed = BrowserWall.seal(webView.configuration.preferences, wall != nil)
         // Sites on the internet open here, and macOS warns of the harmful ones.
         if wall?.sites != nil { webView.configuration.preferences.isFraudulentWebsiteWarningEnabled = true }
@@ -878,12 +881,17 @@ private struct Unchecked: @unchecked Sendable {
             scripts.add(list)
             ruled = true
         }
+        edition = wall?.edition ?? 0
     }
     /// Puts the wall's rules on the page that is open, as soon as they are made.
     func raiseWall() async { if let wall { _ = await stands(wall) } }
     /// Whether the wall stands, once its rules have been made. Without it no page loads.
     private func stands(_ wall: BrowserWall) async -> Bool {
+        // The person has given this Mac another name meanwhile, or taken one away.
+        wall.refresh()
+        if edition != wall.edition { ruled = false }
         if !ruled {
+            let made = wall.edition
             deciding += 1
             let list = await wall.rules()
             deciding -= 1
@@ -893,6 +901,7 @@ private struct Unchecked: @unchecked Sendable {
                 webView.configuration.userContentController.add(list)
             }
             ruled = true
+            edition = made
         }
         return sealed
     }
@@ -1919,12 +1928,37 @@ private struct Unchecked: @unchecked Sendable {
         if error.domain == NSURLErrorDomain, [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(error.code) {
             return (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL).map(BrowserWall.device) == true ? "No device on your network has that name." : "That name was not found."
         }
-        // macOS lets an app open a site by its name only over a secure connection, unless the app says otherwise. This one does not.
         if error.domain == NSURLErrorDomain, error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
-            let url = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL, near = url?.host(percentEncoded: false).map(BrowserHub.nearby) == true
-            return (near ? "It opens" : "Sites on the internet open") + " only over a secure connection here." + (url.flatMap(secured).map { " Try \($0) instead." } ?? "")
+            return insecure(error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
+        }
+        // A site of the person's own has its certificate from a tool of theirs. macOS says of all of them that the server may pretend.
+        if error.domain == NSURLErrorDomain, let host = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host(percentEncoded: false), LocalNames.here(host) || host.lowercased().hasSuffix(".test") {
+            let tool = "with the tool that made it, such as “mkcert -install”, “valet secure” or “herd secure”, and load the page again."
+            switch error.code {
+            case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot: return "This Mac doesn’t trust its certificate, or it is for another name. Make it trusted " + tool
+            case NSURLErrorServerCertificateHasBadDate, NSURLErrorServerCertificateNotYetValid: return "Its certificate is out of date. Make a new one " + tool
+            // As with `.dev` and `.app`, which every browser asks for over https alone, whatever was typed.
+            case NSURLErrorSecureConnectionFailed: return "No secure connection was made. Names such as .dev and .app open only over https://, so the server needs a certificate for it. One that ends in .test opens over http:// too."
+            default: break
+            }
         }
         return error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+    }
+    /// Why a page does not open over plain http. macOS lets an app open sites by their names only over a secure connection, unless the
+    /// app says otherwise: this one says so for `test` and `localhost` and what is under them (NSExceptionDomains in Info.plist).
+    static func insecure(_ url: URL?) -> String {
+        let host = url?.host(percentEncoded: false)?.lowercased() ?? "", start: String
+        if host.hasSuffix(".test") { start = "This Mac doesn’t answer for that name itself, so it opens" }
+        else if LocalNames.here(host) { start = "macOS lets http:// through only for names that end in .test or .localhost, so it opens" }
+        else { start = BrowserHub.nearby(host) ? "It opens" : "Sites on the internet open" }
+        return start + " only over a secure connection here." + (url.flatMap(secured).map { " Try \($0) instead." } ?? "")
+    }
+    /// A `.test` name that leads elsewhere, asked for over plain http. macOS's exception is for all of these names, and it is meant
+    /// for those of this Mac: any other is a site like others, whose pages anybody on the way could read and change.
+    nonisolated static func astray(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http", var host = url.host(percentEncoded: false)?.lowercased() else { return false }
+        if host.hasSuffix(".") { host.removeLast() }
+        return host.hasSuffix(".test") && !LocalNames.here(host)
     }
     /// The same address over a secure connection, to be typed: without a name and a password in it, and only the site where the
     /// whole would be long. Nil with a port of its own, at which a server speaks one of the two.
@@ -1952,7 +1986,10 @@ private struct Unchecked: @unchecked Sendable {
     private static func schemeWords(_ url: URL) -> String {
         "This browser opens http, https and file pages only, not \(url.scheme.map { $0 + ":" } ?? "addresses without a scheme") (\(short(url)))."
     }
-    /// Whether a host is this Mac by its loopback address or a name for it.
+    /// Whether a host is this Mac: by itself, or by a name that this Mac answers for (`LocalNames`). WebKit looks the name up on its
+    /// own and can't be held to the address.
+    nonisolated static func here(_ host: String) -> Bool { loopback(host) || LocalNames.here(host) }
+    /// Whether a host is this Mac by its loopback address or a name for it that no file has to say.
     nonisolated static func loopback(_ host: String) -> Bool {
         let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" { return true }
@@ -2028,6 +2065,15 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             if main { for watch in watches { watch.refusal = Self.schemeWords(url) } }
             return .cancel
         }
+        if Self.astray(url) {
+            let words = Self.insecure(url)
+            record("warn", "Refused to open \(Self.short(url)): \(words)")
+            if main {
+                for watch in watches { watch.refusal = words }
+                failed?(url, words, !watches.isEmpty)
+            }
+            return .cancel
+        }
         guard action.targetFrame?.isMainFrame == true, scheme != "javascript" else { return .allow }
         let outside = wall?.allows(url) == false
         guard let admit else { return outside ? .cancel : .allow }
@@ -2035,7 +2081,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let allowed = await admit(url) && !outside
         deciding -= 1
         guard !closed else { return .cancel }
-        if !allowed { for watch in watches { watch.refusal = outside ? wall?.sites == nil ? wall?.near == false && BrowserWall.device(url) ? BrowserWall.unreached : BrowserWall.reason(near: wall?.near == true) : "\(Self.short(url)) is blocked for this chat." : "Not allowed to open \(Self.short(url))." } }
+        if !allowed { for watch in watches { watch.refusal = outside ? wall?.crowded(url) == true ? BrowserWall.crowd : wall?.sites == nil ? wall?.near == false && BrowserWall.device(url) ? BrowserWall.unreached : BrowserWall.reason(near: wall?.near == true) : "\(Self.short(url)) is blocked for this chat." : "Not allowed to open \(Self.short(url))." } }
         return allowed ? .allow : .cancel
     }
 
@@ -2198,7 +2244,8 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
-        // A dev server on this Mac often has a certificate of its own making. Its traffic never leaves the Mac.
+        // A dev server on this Mac often has a certificate of its own making. Its traffic never leaves the Mac. A name such as
+        // `shop.test` is macOS's to judge, by the keychain: the tools that serve it make their certificates trusted there.
         if space.authenticationMethod == NSURLAuthenticationMethodServerTrust, Self.loopback(space.host), let trust = space.serverTrust {
             let site = space.port == 443 ? space.host : "\(space.host):\(space.port)"
             if acceptedCertificates.insert(site).inserted {
@@ -2233,7 +2280,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         guard !closed, !unsigned.contains(key) else { return refused() }
         if let pass = passes[key], agents?() == false { return (.useCredential, pass) }
         signing = true
-        let answer = await signs(site, space.protocol?.lowercased() != "https" && !Self.loopback(space.host), again)
+        let answer = await signs(site, space.protocol?.lowercased() != "https" && !Self.here(space.host), again)
         signing = false
         guard !closed, case .signIn(let user, let password) = answer else {
             unsigned.insert(key)

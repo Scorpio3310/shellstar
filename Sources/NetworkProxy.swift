@@ -432,7 +432,9 @@ final class ChatNetwork: Sendable, Equatable {
             case .unnamed, .other: nil
             }
         }
-        static let offline = "Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable."
+        static func offline(_ lan: Bool) -> String {
+            "Block Internet is on for this chat in \(appName): only this Mac" + (lan ? ", the local model and devices on the local network" : " and the local model") + " are reachable."
+        }
         /// The one place where it is decided what of a chat's connections goes on. In a chat that runs in the sandbox there is
         /// no other way out. This Mac is always reached. The rules go by names: with a site blocked, a number is refused, which
         /// could be that site's, and so is what only a look-up would take for one.
@@ -449,12 +451,14 @@ final class ChatNetwork: Sendable, Equatable {
             if case .name(let name) = host, let site = rules.covering(name) {
                 return .stop(.site, "The person blocked \(site) for this chat, on its Network page in \(appName). Don't try another way. If you need it, say so in the chat.")
             }
-            let lan = rules.lan ?? !blocked, closed = "The local network is off for this chat in \(appName)."
+            // Named for who can switch it: a program, or its model, else looks for the fault at the device.
+            let lan = rules.lan ?? !blocked, closed = "Local Network is off for this chat in \(appName), so \(target.host) was not reached. The person can switch it on, on the chat's Network page."
             if blocked {
                 if lan, let near = near(host) { return .through(Reach(host: host, near: true), addresses: near, direct: true) }
-                guard let pass = self.offer(target, origin, upstream, chat: chat) else { return .stop(.internet, Self.offline) }
+                if !lan, NetSite.device(host) { return .stop(.lan, closed) }
+                guard let pass = self.offer(target, origin, upstream, chat: chat) else { return .stop(.internet, Self.offline(lan)) }
                 offer(pass)
-                guard setup.allowed(chat, pass) else { return .stop(.internet, Self.offline) }
+                guard setup.allowed(chat, pass) else { return .stop(.internet, Self.offline(lan)) }
                 // Looked up once, and connected to what was found: a name that first says one thing and then another leads
                 // nowhere else. One that leads to this Mac or its network, by any of its addresses, is not let through.
                 let found = setup.resolve(pass.host)

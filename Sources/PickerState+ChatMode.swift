@@ -53,6 +53,8 @@ extension PickerState {
         host.says = { [weak self] words in self?.notice = words }
         host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
+            // A chat from the app's last run may still wait for what the Keychain says of it.
+            await self.networks.ready()
             if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }
             // Switched since its engine was made: that one never starts, and the switch starts another.
             return chat.madeWith.map { $0 == self.network.next(chat.id) } ?? true ? nil : "Its switches changed as it was starting. Send the message again."

@@ -31,6 +31,8 @@ private final class ScrollWatch: @unchecked Sendable {
         }
     }
     func at(_ now: String) { lock.lock(); (since, place) = (Date(), now); lock.unlock() }
+    /// The main thread came round.
+    func alive() { lock.lock(); since = Date(); lock.unlock() }
     func done() { lock.lock(); over = true; lock.unlock() }
 }
 
@@ -73,6 +75,7 @@ private final class ScrollWatch: @unchecked Sendable {
     func rest(_ milliseconds: Int = 2) async throws {
         try await Task.sleep(for: .milliseconds(milliseconds))
         window.contentView?.layoutSubtreeIfNeeded()
+        watch.alive()
     }
     func views<Kind: NSView>(_ kind: Kind.Type) -> [Kind] {
         func within(_ view: NSView) -> [Kind] { ((view as? Kind).map { [$0] } ?? []) + view.subviews.flatMap(within) }
@@ -372,6 +375,40 @@ extension Tests {
         try await rest()
         check(abs(open.end.gap) <= 1 && named(ChatLatestButton.words) == nil, "The button brings the end back: \(open.end.gap)")
         await open.close()
+
+        // A chat that shows whole, or nearly, and does not once the step is open.
+        let brief = talk(1) { _ in [.user(id: "last", ChatUserMessage(text: "Run it")), .text(id: "will", "I will run it.")]
+            + call("tall", .execute, "npm run long", output: (1 ... 30).map { "line \($0) of what it printed" }.joined(separator: "\n")) + [.text(id: "said", "It ran.")] }
+        var off: [String] = []
+        for height in stride(from: 250, through: 620, by: 23) {
+            let open = try await ScrolledChat(root, "A short chat with a step", brief, size: CGSize(width: 824, height: CGFloat(height)), watch: watch)
+            try await open.toEnd()
+            for _ in 0 ..< 6 { try await open.rest(20) }
+            func press() { _ = elements(open.window).first { $0.text.contains("npm run long") && $0.role == "AXButton" }?.press() }
+            /// The words over the step: what moves them moves the step.
+            func over() -> CGFloat? {
+                let clip = open.column.contentView
+                return open.views(ChatProseTextView.self).first { $0.string.contains("I will run it") }.map { clip.convert($0.bounds, from: $0).minY - clip.bounds.minY }
+            }
+            for time in 1 ... 4 {
+                let before = over()
+                var was: CGFloat = -1
+                press()
+                // Closed the first time, it is opened again while it is still closing. An animation takes as long as the Mac is busy.
+                for _ in 0 ..< (time == 2 ? 3 : 100) {
+                    try await open.rest(20)
+                    if time != 2, abs(open.length - open.conversation.rows.heights.column) < 0.5, open.length == was { break }
+                    was = open.length
+                }
+                let after = over(), moved = before.flatMap { before in after.map { $0 - before } } ?? .infinity
+                let down = elements(open.window).contains { $0.text == ChatLatestButton.words }
+                if abs(moved) > 1 || time != 2 && down != (open.end.gap > 1) {
+                    off.append("\(height) high, \(time % 2 == 0 ? "closed" : "opened"): moved \(moved), \(open.end.gap) under it, the button \(down)")
+                }
+            }
+            await open.close()
+        }
+        check(off.isEmpty, "A step opened in a chat that shows whole keeps its header where it was, in every window: \(off.count) not, \(off.prefix(8).joined(separator: "; "))")
     }
 
     // MARK: A long one

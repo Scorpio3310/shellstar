@@ -11,6 +11,7 @@ extension Tests {
         let root = temp.appendingPathComponent("statusbar", isDirectory: true)
         try await countChecks(root)
         try await silenceChecks(root)
+        try await memoryChecks(root)
         try await otherEngineChecks(root)
         try await otherListChecks(root)
     }
@@ -217,6 +218,43 @@ extension Tests {
         answer.set(known)
         await state.refresh()
         check(dot().engine == .running && !state.doubted, "Until it answers")
+        for each in state.terminals.chats { state.terminals.close(each) }
+    }
+
+    /// A turn that stopped for want of memory has the same ways on over a terminal and in the Chat view: a shorter
+    /// conversation, other models' memory, and another model.
+    @MainActor private static func memoryChecks(_ root: URL) async throws {
+        var catalog = oneModel
+        catalog.models.append(Model(id: large, alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false))
+        let (state, chat, talk, program) = try windowed(root, "claude", catalog: catalog)
+        // Two chats of a harness in one folder, which both know their conversation, the Chat view's from the harness's start.
+        let words = "Prefill memory guard: the prompt needs 21.4 GB, 9.8 GB are free", name = "3c2d1e0f-4a5b-4c6d-8e7f-8091a2b3c4d5"
+        let typed = OpenChat.still(folder: chat.folder, model: medium, phase: .running, trouble: .stopped(TurnError.memoryExceeded), engine: state.engine, session: name)
+        state.terminals.add(typed)
+        try await talk.send("Fix it")
+        check(await until { talk.status == .working }, "The chat asks")
+        await program.say(.turnEnded(.error(words), usage: nil))
+        check(await until { chat.trouble != nil }, "And stops for want of memory")
+        guard let failed = talk.turns.last, let problem = ChatProblem.of(failed.stop) else { return check(false, "The turn has its card") }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func buttons(_ view: some View, _ width: CGFloat) -> [(text: String, frame: CGRect)] {
+            let size = CGSize(width: width, height: 300)
+            let window = LauncherWindow.make(root: view.frame(width: width), size: size, minimum: size)
+            defer { window.contentViewController = nil; window.close() }
+            window.contentView?.layoutSubtreeIfNeeded()
+            return elements(window).filter { $0.role == "AXButton" && !["", "Dismiss"].contains($0.text) }.map { ($0.text, $0.frame) }
+        }
+        let card = { ChatProblemCard(state: state, chat: chat, conversation: talk, turn: failed.id, problem: problem) }
+        let ways = ["Compact", "Unload Other Models…", "Resume with Another Model…"]
+        let bar = buttons(ChatStopBar(state: state, chat: typed, trouble: .stopped(TurnError.memoryExceeded)), 1100).map(\.text)
+        check(bar.filter(ways.contains) == ways, "Over a terminal the bar has all three: \(bar)")
+        let wide = buttons(card(), 760)
+        check(wide.map(\.text) == ["Copy Error"] + ways + ["Try Again"] && Set(wide.map { $0.frame.midY.rounded() }).count == 1, "In the Chat view the card has them, in a row: \(wide.map(\.text))")
+        // Beside an open pane the card is this narrow: two rows, and nothing past its edges.
+        let narrow = buttons(card(), 366)
+        check(Set(narrow.map(\.text)) == Set(wide.map(\.text)) && Set(narrow.map { $0.frame.midY.rounded() }).count == 2
+              && (narrow.map(\.frame.maxX).max() ?? .infinity) - (narrow.map(\.frame.minX).min() ?? 0) <= 366 - 24, "Beside a pane in two rows, within it: \(narrow)")
         for each in state.terminals.chats { state.terminals.close(each) }
     }
 

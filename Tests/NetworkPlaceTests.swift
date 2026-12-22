@@ -350,9 +350,9 @@ extension Tests {
         check(await until { screen(running).contains("RAN:") } && picker.modelPlace(running.id)?.host == "ollama.com" && picker.network.modelPlace?(running.id)?.engine == "Ollama",
               "Without Block Internet it runs, and its Network view knows where the model is")
         picker.network.change(running.id, blocked: true, quiet: false)
-        await picker.settled()
-        check(picker.notice.contains("model is at ollama.com, so it was not switched on") && !running.over && !picker.network.blocked.contains(running.id),
-              "Switched on for a chat that runs, it goes on as it ran: \(picker.notice)")
+        _ = await until { running.over && picker.notice.contains("ollama.com") }
+        check(running.over && picker.network.blocked.contains(running.id) && picker.terminals.chats.count == 1 && picker.notice.contains("ollama.com"),
+              "Switched on for a chat that runs, it ends, as its model could not be reached, and stays blocked: \(picker.notice)")
         // Its harness was told to go on with another model: the newest reply says which.
         picker.chatFacts[running.id] = ChatFacts(model: "qwen3")
         check(picker.modelPlace(running.id) == nil, "The model of the newest reply counts")
@@ -411,9 +411,9 @@ extension Tests {
         guard let chat = picker.terminals.chats.first else { fatalError("FAILED: no chat opened: \(picker.notice)") }
         check(await until { screen(chat).contains("RAN:") }, "Without Block Internet it runs")
         picker.network.change(chat.id, blocked: true, quiet: false)
-        await picker.settled()
-        check(picker.notice == NetEngine.outside(endpoint("http://192.0.2.8:8080"), running: true) && picker.notice.contains("was not switched on") && !chat.over && !picker.network.blocked.contains(chat.id) && picker.terminals.chats.count == 1,
-              "Switched on for a chat that runs, it goes on as it ran: \(picker.notice)")
+        _ = await until { chat.over && picker.notice.contains("192.0.2.8") }
+        check(chat.over && picker.network.blocked.contains(chat.id) && picker.terminals.chats.count == 1 && picker.notice.contains("192.0.2.8"),
+              "Switched on for a chat that runs, it ends, as its model could not be reached, and stays blocked: \(picker.notice)")
         picker.terminals.endAll()
         _ = await until { !picker.terminals.busy }
     }

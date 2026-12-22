@@ -426,17 +426,17 @@ extension Tests {
         if let asked = picker.moveRequest { picker.confirmMove(asked, now: true) }
         let there = await until { chat.surface == .terminal && chat.moving == nil && !chat.over }
         check(there, "The chat is in its terminal")
+        // A turn the harness's records may not have: a reply that was stopped, as far as it came.
+        let words = [ChatItem(id: "asked", content: .user(ChatUserMessage(text: "Write a poem"))),
+                     ChatItem(id: "half", content: .assistant(ChatText(text: "Half a poem", streaming: false)))]
+        chat.leftChatView?.turns = [ChatTurn(id: "stopped", items: words, stop: .cancelled)]
         picker.freeze()
         await picker.settled()
         let kept = bench.store.openChats()
         check(kept.first?.composer?.draft.text == "Half a thought" && kept.first?.composer?.queued.map(\.text) == ["First", "Second"],
               "A quit while it is there keeps what the composer held")
-        // So are the turns the harness's records may not have: a reply that was stopped, as far as it came.
-        let words = [ChatItem(id: "asked", content: .user(ChatUserMessage(text: "Write a poem"))),
-                     ChatItem(id: "half", content: .assistant(ChatText(text: "Half a poem", streaming: false)))]
-        chat.leftChatView?.turns = [ChatTurn(id: "stopped", items: words, stop: .cancelled)]
-        let lasting = PickerState.lasting(chat)
-        check(lasting?.map(\.reply) == ["Half a poem"] && lasting?.first?.stop == "cancelled", "and a stopped reply's words: \(String(describing: lasting))")
+        check(kept.first?.turns?.map(\.reply) == ["Half a poem"] && kept.first?.turns?.first?.stop == "cancelled",
+              "and a stopped reply's words: \(String(describing: kept.first?.turns))")
         let left = chat.leftChatView
         chat.leftChatView?.session = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a99"
         check(PickerState.lasting(chat) == nil, "but not another conversation's")

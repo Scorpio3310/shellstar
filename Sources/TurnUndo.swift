@@ -461,6 +461,8 @@ actor TurnUndo {
         var used: Date
     }
     private var book: Book?
+    /// The file it was read from, or written to last. Another one there is of another copy of the app.
+    private var written: (number: UInt64, moment: UndoMoment)?
     private var tool: String?
     /// What turns under way begin at, by the message.
     private struct Start {
@@ -2093,6 +2095,7 @@ actor TurnUndo {
         if let data = try? Data(contentsOf: file) {
             if let read = try? JSONDecoder().decode(Book.self, from: data), read.version == 1, fm.fileExists(atPath: store.appendingPathComponent("HEAD").path) {
                 book = read
+                written = paper()
                 // The next picture says them anew.
                 lastNotes = nil
                 return read
@@ -2161,11 +2164,17 @@ actor TurnUndo {
             usleep(20_000)
         }
         lock = file
+        // What another copy of the app wrote since counts: its picture may be a newer one than the last that is known here.
+        if book != nil, let now = paper(), let written, now != written { (book, lastNotes) = (nil, nil) }
         // Whatever holds the store is this, so a lock git left behind is nobody's.
         for name in ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "gc.pid"] { unlink(store.appendingPathComponent(name).path) }
         return try work()
     }
 
+    private func paper() -> (number: UInt64, moment: UndoMoment)? {
+        var info = stat()
+        return lstat(place.appendingPathComponent("turns.json").path, &info) == 0 ? (UInt64(info.st_ino), UndoMoment(info.st_mtimespec)) : nil
+    }
     /// Changes what is written down. True once it is on the disk.
     @discardableResult private func save(_ change: (inout Book) -> Void) -> Bool {
         guard var next = book else { return false }
@@ -2174,6 +2183,7 @@ actor TurnUndo {
         coder.outputFormatting = [.withoutEscapingSlashes]
         guard let data = try? coder.encode(next), write(Array(data), to: place.appendingPathComponent("turns.json")) else { return false }
         book = next
+        written = paper()
         return true
     }
     private func update(_ change: (inout Book) -> Void) { if !save(change), book != nil { change(&book!) } }

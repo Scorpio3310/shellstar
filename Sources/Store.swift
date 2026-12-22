@@ -80,6 +80,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     var title: String? = nil
     /// The mode it was in in the Chat view, by the harness's id for it ("auto-edit", "acceptEdits").
     var mode: String? = nil
+    /// Ultracode, where the person turned it on or off in this chat (`ChatEngine.ultracode`). No record of the harness's has it.
+    var ultracode: Bool? = nil
     /// What its column showed that the harness's records may not keep: a reply stopped part way, an error.
     var turns: [KeptTurn]? = nil
     /// Block Internet and Quiet, where the chat has them of its own (`OwnSwitches`). Nil: as Settings says for new chats.

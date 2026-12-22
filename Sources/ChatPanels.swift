@@ -568,6 +568,7 @@ struct ChatStatusPanel: View {
         var lines: [(String, String)] = [("Harness", chat.harness.name), ("Engine", (chat.engine ?? state.engine).name)]
         lines.append(("Model", session.model.isEmpty ? conversation.model : session.model))
         if let effort = conversation.effortChoices.first(where: \.on) { lines.append(("Effort", effort.title)) }
+        if conversation.ultracode == true { lines.append(("Ultracode", "On")) }
         if conversation.capabilities.modes { lines.append(("Mode", conversation.permissionMode.title)) }
         lines.append(("Folder", shortened(conversation.folder)))
         if let title = conversation.transcript.title { lines.append(("Conversation", title)) }

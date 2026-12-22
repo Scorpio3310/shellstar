@@ -151,6 +151,9 @@ extension Tests {
         check(Fence.answersWithoutAsking(approval(.execute)) && Fence.answersWithoutAsking(approval(.edit))
               && Fence.answersWithoutAsking(approval(.read)) && Fence.answersWithoutAsking(approval(.search)),
               "An edit or a command with no plan, and a read or a search, are answered without asking")
+        var workflow = approval(.other)
+        workflow.starts = true
+        check(Fence.answersWithoutAsking(workflow), "A workflow's start is answered without asking: its agents work inside the same fence, and what they do is asked as ever")
         check(!Fence.answersWithoutAsking(approval(.fetch)) && !Fence.answersWithoutAsking(approval(.other))
               && !Fence.answersWithoutAsking(approval(.execute, plan: "do this")),
               "A web page, an MCP tool and anything with a plan still ask")

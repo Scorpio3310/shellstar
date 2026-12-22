@@ -1003,7 +1003,7 @@ extension ClaudeStreamMessage {
         "auth_status", "command_lifecycle", "conversation_reset", "prompt_suggestion", "rate_limit_event", "tool_progress", "tool_use_summary",
         "system/commands_changed", "system/elicitation_complete", "system/files_persisted", "system/hook_progress", "system/hook_response",
         "system/hook_started", "system/local_command_output", "system/notification", "system/permission_denied", "system/session_state_changed",
-        "system/session_title_changed", "system/task_notification", "system/task_progress", "system/task_started", "system/task_updated",
+        "system/session_title_changed", "system/background_tasks_changed", "system/task_notification", "system/task_progress", "system/task_started", "system/task_updated",
     ]
 
     /// The names of what the line has that the app does not know. The tools the API runs itself have a result block each,

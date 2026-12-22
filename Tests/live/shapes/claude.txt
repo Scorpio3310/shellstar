@@ -41,6 +41,7 @@ command_lifecycle  uuid: string
 command_lifecycle  written_at: string
 control_request can_use_tool
 control_request can_use_tool  request.blocked_path: string
+control_request can_use_tool  request.decision_reason: string
 control_request can_use_tool  request.decision_reason_type: string
 control_request can_use_tool  request.description: string
 control_request can_use_tool  request.display_name: string
@@ -64,6 +65,39 @@ control_request can_use_tool  request.tool_use_id: string
 control_request can_use_tool  request: object
 control_request can_use_tool  request_id: string
 control_request can_use_tool  type: string
+control_response get_settings success
+control_response get_settings success  response.request_id: string
+control_response get_settings success  response.response.applied.*: bool
+control_response get_settings success  response.response.applied.advisor: null
+control_response get_settings success  response.response.applied.apiProvider: string
+control_response get_settings success  response.response.applied.effort: string
+control_response get_settings success  response.response.applied.launchEnvLeftOwnFilesInPlace: bool
+control_response get_settings success  response.response.applied.model: string
+control_response get_settings success  response.response.applied.outsideFileToolReadsBlocked: bool
+control_response get_settings success  response.response.applied.outsideFileToolWritesBlocked: bool
+control_response get_settings success  response.response.applied.ultracode: bool
+control_response get_settings success  response.response.applied.ultracodeAvailable: bool
+control_response get_settings success  response.response.applied.ultracodeRequested: bool
+control_response get_settings success  response.response.applied.ultrathinkAvailable: bool
+control_response get_settings success  response.response.applied: object
+control_response get_settings success  response.response.effective.pluginConfigs.*.options: object
+control_response get_settings success  response.response.effective.pluginConfigs.*: object
+control_response get_settings success  response.response.effective.pluginConfigs: object
+control_response get_settings success  response.response.effective.sandbox.enabled: bool
+control_response get_settings success  response.response.effective.sandbox: object
+control_response get_settings success  response.response.effective.useAutoModeDuringPlan: bool
+control_response get_settings success  response.response.effective: object
+control_response get_settings success  response.response.served_settings_state: string
+control_response get_settings success  response.response.sources: list
+control_response get_settings success  response.response.sources[].settings.pluginConfigs: object
+control_response get_settings success  response.response.sources[].settings.sandbox: object
+control_response get_settings success  response.response.sources[].settings.useAutoModeDuringPlan: bool
+control_response get_settings success  response.response.sources[].settings: object
+control_response get_settings success  response.response.sources[].source: string
+control_response get_settings success  response.response: object
+control_response get_settings success  response.subtype: string
+control_response get_settings success  response: object
+control_response get_settings success  type: string
 control_response initialize success
 control_response initialize success  response.pending_permission_requests: list
 control_response initialize success  response.pending_user_dialog_requests: list
@@ -437,6 +471,13 @@ system init  user_message_uuids: list
 system init  uuid: string
 system init  view_mode: string
 system init  written_at: string
+system session_state_changed
+system session_state_changed  session_id: string
+system session_state_changed  state: string
+system session_state_changed  subtype: string
+system session_state_changed  type: string
+system session_state_changed  uuid: string
+system session_state_changed  written_at: string
 system status
 system status  session_id: string
 system status  status: string

@@ -61,14 +61,15 @@ enum ChatSurface: String, Codable, Sendable {
     /// options. Codex takes the mode as its options for it, `-a` and `-s`, in the nearest it has to the chat's (see
     /// `CodexAppServerEngine.terminalPolicy`), and the effort as a setting, as the app's hooks are given to it: it has
     /// no option for that. A word that is not plain is left out.
-    static func terminalWords(_ harness: String, permission: ChatPermission, effort: String?) -> [String] {
+    /// `ultracode`: Claude Code's own word for it at the start puts the effort at xhigh as well, and it takes one level.
+    static func terminalWords(_ harness: String, permission: ChatPermission, effort: String?, ultracode: Bool = false) -> [String] {
         let effort = effort.flatMap { ChatHistory.plain($0) ? $0 : nil }, permission = permission.told
         var words: [String] = []
         switch harness {
         case "claude":
             let mode = ClaudeStreamPermissionMode(permission).rawValue
             if ChatHistory.plain(mode) { words += ["--permission-mode", mode] }
-            if let effort { words += ["--effort", effort] }
+            if let effort = ultracode ? "ultracode" : effort { words += ["--effort", effort] }
         case "codex":
             if let policy = CodexAppServerEngine.terminalPolicy(permission),
                ChatHistory.plain(policy.approval.rawValue), ChatHistory.plain(policy.sandbox.rawValue) {

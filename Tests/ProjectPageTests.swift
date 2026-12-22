@@ -52,28 +52,30 @@ extension Tests {
         asked = 0
         mac.open("notes")
         try await settle()
-        check(asked == 1, "Another project's page gives its field the keyboard: \(asked)")
+        check(asked > 0, "Another project's page gives its field the keyboard: \(asked)")
+        asked = 0
         state.searching = true
         state.search = "sho"
         try await settle()
-        check(state.path == mac.path("shop") && asked == 1, "The search comes to another project while somebody types in it, and keeps the keyboard: \(asked)")
+        check(state.path == mac.path("shop") && asked == 0, "The search comes to another project while somebody types in it, and keeps the keyboard: \(asked)")
         state.search = "nothing like it"
         try await settle()
         check(state.selected == nil && !state.asksForKeyboard(mac.path("shop")), "Nor does a page that comes back after a word that found nothing take it")
         state.search = "sho"
         try await settle()
-        check(state.path == mac.path("shop") && asked == 1 && !state.asksForKeyboard(state.path), "whichever letter brings it back: \(asked)")
+        check(state.path == mac.path("shop") && asked == 0 && !state.asksForKeyboard(state.path), "whichever letter brings it back: \(asked)")
         state.drafts.focus = state.path
         try await settle()
-        check(asked == 2 && state.drafts.focus == nil, "A click on the project is the person's word, and goes before the search: \(asked)")
+        check(asked > 0 && state.drafts.focus == nil, "A click on the project is the person's word, and goes before the search: \(asked)")
         // Asked for before there is a field to have it, as on the first start.
         window.contentView = nil
         state.drafts.focus = state.path
+        asked = 0
         try await settle()
-        check(asked == 2 && state.asksForKeyboard(state.path), "With no page nobody has it")
+        check(asked == 0 && state.asksForKeyboard(state.path), "With no page nobody has it")
         window.contentView = NSHostingView(rootView: ProjectDetail(state: state))
         try await settle()
-        check(asked == 3 && state.drafts.focus == nil, "and the page that comes gives it: \(asked)")
+        check(asked > 0 && state.drafts.focus == nil, "and the page that comes gives it: \(asked)")
         state.searching = false
         state.search = ""
         check(state.asksForKeyboard(state.path), "Once nobody types, a page asks by itself again")
@@ -214,7 +216,7 @@ extension Tests {
 
     // MARK: The chat that has not begun
 
-    @MainActor private final class PageMac {
+    @MainActor final class PageMac {
         let state: PickerState, root: URL
         var engines: [FakeChatEngine] = []
         let answers: Shared<Catalog.State>

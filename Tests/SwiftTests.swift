@@ -1101,6 +1101,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "page" { try await projectPage(temp); return }
+        // SHELLSTAR_TEST_ONLY=keyboard runs the checks of who has the keyboard in the main window alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keyboard" { try await windowKeyboard(temp); return }
         // SHELLSTAR_TEST_ONLY=escape runs the checks of what Escape closes, and what it never does, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "escape" { try await escapeCloses(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
@@ -2017,6 +2019,7 @@ struct Tests {
         try await screenGuard()
         try await projectPage(temp)
         try await escapeCloses(temp)
+        try await windowKeyboard(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
         try await gitCrashes(temp)
@@ -8699,7 +8702,9 @@ extension Tests {
         check(await until(.seconds(5)) { state.path == at("alpha") } && stood && state.terminals.shownID == nil && list.selectedRow == its,
               "A click on a project's row brings its page while a worktree without a row is on show: \(state.path)")
 
-        // The row is chosen now, so that the list has nothing new to say of a click on it: the row says it itself.
+        // The row is chosen now, so that the list has nothing new to say of a click on it: the click itself brings the keyboard.
+        let clicks = SidebarKeys()
+        clicks.attach(list)
         func press(_ row: Int, x: CGFloat, y: CGFloat) async {
             let place = list.rect(ofRow: row), spot = list.convert(NSPoint(x: place.minX + x, y: place.minY + y), to: nil)
             func event(_ type: NSEvent.EventType) -> NSEvent {
@@ -8708,7 +8713,9 @@ extension Tests {
             }
             // The list follows the mouse in a loop of its own: the button's release waits for it.
             NSApp.postEvent(event(.leftMouseUp), atStart: false)
-            framed.sendEvent(event(.leftMouseDown))
+            let down = event(.leftMouseDown)
+            clicks.clicked(down)
+            framed.sendEvent(down)
             while let next = NSApp.nextEvent(matching: [.leftMouseUp, .leftMouseDragged], until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) { framed.sendEvent(next) }
             try? await Task.sleep(for: .milliseconds(200))
         }
@@ -8716,14 +8723,14 @@ extension Tests {
         defer { NotificationCenter.default.removeObserver(listening) }
         state.settleDraft()
         try? await Task.sleep(for: .milliseconds(300))
-        var heard: [Int] = []
+        var taken: [Bool] = []
         for (x, y) in [(CGFloat(70), CGFloat(12)), (70, 2), (150, 12), (14, 12)] {
-            asked.set(0)
+            framed.makeFirstResponder(list)
             await press(its, x: x, y: y)
-            heard.append(asked.get())
+            taken.append(await until(.seconds(5)) { WritingField.holds(framed) })
         }
-        check(heard.allSatisfy { $0 > 0 } && state.path == at("alpha") && state.terminals.shownID == nil,
-              "A click anywhere on the row of the project on show puts the cursor into its field: \(heard)")
+        check(taken.allSatisfy { $0 } && state.path == at("alpha") && state.terminals.shownID == nil,
+              "A click anywhere on the row of the project on show puts the cursor into its field: \(taken)")
         // Typing in the search may choose another project, or bring a project's page in a chat's place: neither takes the cursor.
         asked.set(0)
         state.search = "bravo"

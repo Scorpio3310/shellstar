@@ -332,7 +332,7 @@ extension Tests {
         check(texts.contains("Pi ran the project's tests in 4 of 4 runs and ended green in 3; OpenCode ran them in 4 of 4 runs and ended green in 2; Claude Code never ran them. OpenCode in 2 runs said it was done while its own last test run was red."),
               "The advisor says who ran the project's tests, who ended green, and who said it was done while they failed")
         check(texts.contains { $0.hasPrefix("Per task solved, counting the time of the runs that failed, Pi took ") }
-              && BenchAdvisor.advise(benchSample()).first { $0.kind == .cost }?.text.hasSuffix("That is 11.6× between the quickest and the slowest.") == true,
+              && BenchAdvisor.advise(benchSample()).first { $0.kind == .cost }?.text.contains("Over the 8 tasks that all of them ran, Claude Code took 11.6× as long as Pi: harnesses that are alike differ as much less than one time in twenty.") == true,
               "Time per task solved weighs success against speed")
         // Where every run passed, there are no failed runs to count, and the line says on how many tasks one was slower.
         var solved = benchSample()
@@ -585,7 +585,7 @@ extension Tests {
               && model.power == "With 8 tasks run once, only gaps in success of about 85 points or more can be told from chance. More tasks help more than more runs.",
               "Standard has eight tasks, enough to call a gap, and the window says how large a one: \(model.power)")
         model.repeats = 3
-        check(model.power.hasPrefix("With 8 tasks run 3 times, only gaps in success of about 40 points"), "Three runs of each narrow it")
+        check(model.power.hasPrefix("With 8 tasks run 3 times, only gaps in success of about 55 points or more"), "Three runs of each narrow it")
         model.repeats = 1
         model.suiteChoice = .core
         check(model.plan?.tier == nil && model.plan?.suite.id == "core" && model.plan?.suite.tasks.count == 8, "Classic runs the suite of before")

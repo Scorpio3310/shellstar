@@ -28,7 +28,7 @@ enum Histories {
         case "opencode": OpenCodeStore.list(for: path)
         case "hermes": HermesStore.list(for: path)
         case "pi": PiStore.pi.list(for: path)
-        case "omp": PiStore.omp.list(for: path)
+        case "omp": ([nil] + Fence.chats("omp", in: path).map(Optional.some)).flatMap { PiStore.omp.list(for: path, in: $0) }.sorted { $0.time > $1.time }
         case "qwen": QwenStore.list(for: path)
         case "copilot": CopilotStore.list(for: path)
         case "vibe": VibeStore.list(for: path)
@@ -304,7 +304,11 @@ enum OpenCodeStore {
 
     /// The conversations that were started in this folder, newest first. Without the archived ones
     /// and the ones a helper of another conversation ran.
-    static func list(for path: String, at url: URL = OpenCodeStore.database) -> [Chat] {
+    static func list(for path: String) -> [Chat] {
+        // The project's kept chats have a database of their own (`Fence.chats`).
+        ([database] + Fence.chats("opencode", in: path)).flatMap { list(for: path, at: $0) }.sorted { $0.time > $1.time }
+    }
+    static func list(for path: String, at url: URL) -> [Chat] {
         let folders = Histories.spellings(path)
         return Usage.consult(url) { database -> [Chat]? in
             let has = Histories.columns(of: "session", in: database)
@@ -355,15 +359,30 @@ enum OpenCodeStore {
         }
         return replies?.first
     }
-    static func facts(of session: String, at url: URL = OpenCodeStore.database) -> ChatFacts? {
+    static func facts(of session: String) -> ChatFacts? {
+        ([database] + Fence.chats("opencode")).lazy.compactMap { facts(of: session, at: $0) }.first
+    }
+    static func facts(of session: String, at url: URL) -> ChatFacts? {
         Usage.consult(url) { facts(of: session, in: $0) }
+    }
+    /// Whether the database has the conversation.
+    static func has(_ session: String, at url: URL) -> Bool {
+        guard names(session) else { return false }
+        return Usage.consult(url) { database in
+            guard Histories.columns(of: "session", in: database).contains("id") else { return nil }
+            return Histories.rows(database, "SELECT 1 FROM session WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty }
+        } ?? false
     }
     /// The conversation that changed last in a folder since a moment, which is when a chat's shell
     /// began (in microseconds, as the system counts). OpenCode says nowhere which process has which
     /// conversation, so this is asked only for a folder in which one OpenCode chat runs, and it
     /// is that chat's as long as no OpenCode outside the launcher works in the same folder.
     /// Nil until the chat has written to a conversation.
-    static func session(in folder: String, since started: Int64, at url: URL = OpenCodeStore.database) -> String? {
+    static func session(in folder: String, since started: Int64) -> String? {
+        // A kept chat writes only to its own database, which nothing else writes to.
+        (Fence.chats("opencode", in: folder) + [database]).lazy.compactMap { session(in: folder, since: started, at: $0) }.first
+    }
+    static func session(in folder: String, since started: Int64, at url: URL) -> String? {
         guard started > 0 else { return nil }
         let folders = Histories.spellings(folder)
         // Milliseconds here. Two seconds allow for clocks that are read at different moments.

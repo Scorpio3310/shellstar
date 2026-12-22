@@ -134,6 +134,13 @@ struct Launcher {
         let store = Store()
         do {
             switch first {
+            // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
+            // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
+            case "--fence" where args.count == 2:
+                let words = try Fence.answer(env, terminal: args[1])
+                FileHandle.standardOutput.write(Data((words.joined(separator: "\0") + "\0").utf8))
+            case "--kept" where args.count == 2:
+                if store.fence(for: args[1]).on { print("kept") }
             // The harness, and the engine whose models are asked for: without one, that of new projects.
             case "--snapshot" where args.count == 2 || args.count == 3:
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }

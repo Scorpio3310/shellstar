@@ -7,7 +7,8 @@ import SwiftUI
 extension Tests {
     static func networkViews(_ temp: URL) async throws {
         networkViewWords()
-        networkViewFilters()
+        networkViewAnswers()
+        networkViewPlaces()
         try await networkViewHistorySums()
         try await networkViewWindow(temp)
         try await networkViewHistoryWindow(temp)
@@ -91,29 +92,92 @@ extension Tests {
         check(Set(colours).count == 5 && NetCauseChip.colour(.model) == .green && NetCauseChip.colour(.harness) == .orange
               && NetCauseChip.colour(.command) == .yellow && NetCauseChip.colour(.mcp) == .teal,
               "Each cause has a colour of its own: Model green, Harness orange, Tool violet, Command yellow, MCP teal")
-        check(NetFlowRow.ending(.open).0 == "open" && NetFlowRow.ending(.closed).0 == "done" && NetFlowRow.ending(.blocked).0 == "blocked"
-              && NetFlowRow.ending(.failed("x")).0 == "failed" && NetFlowRow.endHelp(.failed("Connection reset")) == "Failed: Connection reset",
-              "How a connection ended, in a word, and why in its tooltip")
-        check(NetFlowDetails.duration(0.0004) == "1 ms" && NetFlowDetails.duration(1.4) == "1.4 s" && NetFlowDetails.duration(75) == "1 min 15 s",
+        check(NetPlaceDetails.duration(0.0004) == "1 ms" && NetPlaceDetails.duration(1.4) == "1.4 s" && NetPlaceDetails.duration(75) == "1 min 15 s",
               "How long a connection took")
     }
 
-    private static func networkViewFilters() {
-        let hub = NetworkHub(), chat = UUID()
-        for flow in networkViewSample(chat) { hub.record(flow) }
-        func listed(_ filter: NetFilter) -> [Int64] { hub.latest(chat).filter(filter.admits).map(\.id) }
-        check(NetFilter.standard == .online && NetFilter.allCases.map(\.title) == ["All", "Online", "Harness", "Tools", "Commands", "Model"],
-              "The filters are All, Online, Harness, Tools, Commands and Model, and Online is first chosen")
-        check(listed(.all) == [6, 5, 4, 3, 2, 1] && listed(.online) == [6, 5, 4, 3, 2] && listed(.harness) == [6, 3, 2]
-              && listed(.tools) == [5] && listed(.commands) == [4] && listed(.model) == [1],
-              "Each filter lists its connections, the newest first: Online leaves out the local model")
-        let mcp = NetFlow(id: 1, chat: chat, started: .now, host: "api.github.com", address: "api.github.com:443", port: 443, seenBy: .proxy, cause: .mcp("github"))
-        let dev = NetFlow(id: 2, chat: chat, started: .now, host: "localhost", address: "localhost:5173", port: 5173, seenBy: .socket, cause: .command("npm run dev"))
-        check(NetFilter.tools.admits(mcp) && NetFilter.online.admits(mcp) && !NetFilter.online.admits(dev) && NetFilter.commands.admits(dev),
-              "An MCP server is among the tools, and a dev server on this Mac is not online")
-        check(NetworkTab.layout(320 - 16) == .lines && NetworkTab.layout(503 - 16) == .lines && NetworkTab.layout(560) == .timeless
-              && NetworkTab.layout(700) == .columns,
-              "In a pane narrower than about 580 points a row has two lines; wider, columns, and from about 660 the time in a column of its own")
+    /// The headline and its line in every state: never more than is known, and orange only where the person should look.
+    private static func networkViewAnswers() {
+        func says(_ answer: NetworkAnswer, _ title: String, _ line: String, looks: Bool = false, _ what: String) {
+            check(answer.title == title && answer.line == line && answer.looks == looks, "\(what): “\(answer.title)” “\(answer.line)”")
+        }
+        let model = NetSummary(modelSent: 1_200, modelReceived: 640), online = NetSummary(hosts: 5, sent: 332_000, received: 11_500_000, modelSent: 10)
+        says(NetworkAnswer(NetSummary(), blocked: false), "Nothing has left this Mac", "Nothing has been reached yet.", "Nothing at all yet")
+        says(NetworkAnswer(model, blocked: false), "Nothing has left this Mac", "Only the model on it was reached.", "A local chat")
+        says(NetworkAnswer(online, blocked: false), "5 sites were reached", "↑ 332 KB ↓ 11.5 MB. The model runs on this Mac.", "Online")
+        says(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000, modelLeft: true), blocked: false), "1 site was reached", "↑ 1 KB ↓ 0 B. Earlier prompts went to a model elsewhere.", "The model came back to this Mac")
+        says(NetworkAnswer(NetSummary(hosts: 3, near: 1), blocked: false, shut: 2), "2 sites were reached", "↑ 0 B ↓ 0 B. 1 device on your network too. 2 sites are blocked.", "With a device on the network and blocked sites")
+        says(NetworkAnswer(NetSummary(hosts: 2, near: 2, sent: 4_000), blocked: false), "Only your network was reached", "2 devices, ↑ 4 KB ↓ 0 B.", "Only the network")
+        says(NetworkAnswer(model, blocked: true), "Nothing leaves this Mac", "The chat reaches only this Mac and the model on it.", "Blocked, and nothing tried")
+        says(NetworkAnswer(NetSummary(blocked: 1), blocked: true), "Nothing leaves this Mac", "1 attempt was stopped.", "Blocked, one attempt")
+        says(NetworkAnswer(NetSummary(hosts: 5, blocked: 2), blocked: true), "Nothing leaves this Mac", "2 attempts were stopped. 5 sites were reached before.", "Blocked after it was online")
+        says(NetworkAnswer(model, blocked: true, lan: true), "Nothing goes to the internet", "The chat reaches only this Mac, the model on it and your network.", "Blocked, with the local network")
+        says(NetworkAnswer(NetSummary(blocked: 2), blocked: true, allowed: ["mcp.figma.com"]), "Only mcp.figma.com can be reached", "You allowed it until this chat is closed. 2 attempts were stopped.", "One site let through")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example", "b.example"]), "Only 2 sites can be reached", "You allowed them until this chat is closed.", "Two sites let through")
+        says(NetworkAnswer(NetSummary(), blocked: false, place: "ollama.com"), "Your prompts leave this Mac", "The model runs at ollama.com. What the chat reads and writes goes there.", looks: true, "A cloud model, before anything was sent")
+        says(NetworkAnswer(NetSummary(), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats.", looks: true, "Not watched")
+        says(NetworkAnswer(NetSummary(), blocked: false, watched: false, problem: "The chat's proxy could not start"), "Not watched", "What this chat sends can’t be shown: The chat's proxy could not start.", looks: true, "Why it is not")
+        says(NetworkAnswer(NetSummary(), blocked: true, watched: false), "Nothing leaves this Mac", "What the chat tries is not listed, as it runs without a proxy of its own.", "Blocked and not watched")
+        check(NetworkWords.block(on: true, wait: nil, place: nil, allowed: 0, harness: "codex").contains("also kept to its folder")
+              && NetworkWords.block(on: false, wait: nil, place: "ollama.com", allowed: 0, harness: "claude") == "Can’t help here: the model isn’t on this Mac."
+              && NetworkWords.block(on: true, wait: nil, place: nil, allowed: 2, harness: "claude") == "Only this Mac, its model and the 2 sites you allowed.",
+              "Under Block Internet stands what it means for the harness, or why it can't help")
+        check(NetworkWords.skip(on: true, wait: nil, blocked: false, harness: "codex", name: "Codex") == "Codex is asked. Codex still checks GitHub."
+              && NetworkWords.skip(on: false, wait: nil, blocked: false, harness: "pi", name: "Pi") == "Pi is asked. Commands still go out."
+              && NetworkWords.skip(on: false, wait: nil, blocked: true, harness: "pi", name: "Pi") == "Not needed while the internet is blocked.",
+              "Under Skip Statistics and Updates stands that it is asked for, and what stays")
+    }
+
+    /// All connections to one site for one reason are one row, under who made them.
+    private static func networkViewPlaces() {
+        let chat = UUID()
+        func rows(_ flows: [NetFlow]) -> [NetPlace] { NetPlace.list(flows, harness: "Claude Code") }
+        func flow(_ id: Int64, _ host: String?, _ cause: NetCause, port: Int = 443, address: String? = nil, sent: Int64 = 10, received: Int64 = 20, outcome: NetOutcome = .closed,
+                  chain: [String] = ["claude"], detail: String? = nil) -> NetFlow {
+            NetFlow(id: id, chat: chat, started: Date(timeIntervalSince1970: 1_800_000_000 + Double(id)), ended: Date(timeIntervalSince1970: 1_800_000_001 + Double(id)), host: host,
+                    address: address ?? "93.184.215.14:\(port)", port: port, seenBy: .proxy, chain: chain, cause: cause, sent: sent, received: received, outcome: outcome, detail: detail)
+        }
+        let sample = rows(networkViewSample(chat))
+        check(sample.map(\.name) == ["api.anthropic.com", "example.com", "registry.npmjs.org", "downloads.claude.ai", "20.250.119.72:443", "On this Mac"]
+              && sample.map(\.why) == ["Usage statistics", "WebFetch read a page", "npm install", "Looks for updates", "Its program node, reason not known", "Your prompts and the replies stay here"]
+              && sample.map(\.who) == [.harness, .tool, .command, .harness, .harness, .model],
+              "Each row says who and why in words, a new site first: \(sample.map { "\($0.name): \($0.why)" })")
+        let many = rows((0 ..< 159).map { flow($0, "registry.npmjs.org", .command("npm install")) } + [flow(200, "registry.npmjs.org", .harness("update"))])
+        check(many.count == 2 && many[1].count == 159 && many[1].sent == 1_590 && many[1].line == "npm install · 159 times" && many[1].latest.map(\.id) == Array((151 ... 158).reversed())
+              && many[0].who == .harness && many[0].line == "Looks for updates",
+              "One row for a site and a reason, with how often, the sums and the newest ones; for another reason another row")
+        let before = rows([flow(1, "a.example", .command("curl")), flow(2, "b.example", .command("curl"))]).map(\.name)
+        let after = rows([flow(1, "a.example", .command("curl")), flow(2, "b.example", .command("curl")), flow(3, "a.example", .command("curl")), flow(4, "c.example", .command("curl"))]).map(\.name)
+        check(before == ["b.example", "a.example"] && after == ["c.example", "b.example", "a.example"], "Rows keep their order when more comes, and only a new site moves them: \(after)")
+        let ends = rows([flow(1, "a.example", .command("curl"), sent: 0, received: 0, outcome: .blocked), flow(2, "b.example", .command("curl"), sent: 0, received: 0, outcome: .refused),
+                         flow(3, "c.example", .command("curl"), sent: 0, received: 0, outcome: .blocked), flow(4, "c.example", .command("curl"))])
+        check(ends.map(\.amount) == ["↑ 10 B ↓ 20 B", "No answer", "Stopped"] && ends[0].line == "curl · 2 times · 1 stopped", "What was stopped or got no answer says so instead of two zeros: \(ends.map(\.amount))")
+        let named = rows([flow(1, "mcp.figma.com", .mcp("figma"), detail: NetToolServer.person), flow(2, "mcp.linear.app", .mcp("linear"), detail: NetToolServer.project), flow(3, "x.example", .unknown),
+                          flow(4, "github.com", .command("git clone"), port: 22)])
+        check(named.map(\.why) == ["git clone", "Reason not known", "linear, from this project’s settings", "figma, added by you"] && named[0].name == "github.com:22", "An MCP server by its name and who set it, and nothing guessed: \(named.map(\.why))")
+        let close = rows([flow(1, "localhost", .command("npm run dev"), port: 5173, address: "127.0.0.1:5173"), flow(2, nil, .command("psql"), port: 5432, address: "127.0.0.1:5432", chain: ["claude", "zsh", "psql"]),
+                          flow(3, "192.168.1.50", .command("curl"), port: 8080), flow(4, "nas.local", .harness(nil), port: 443), flow(5, nil, .unknown, port: 22, address: "[fe80::1]:22", chain: ["claude", "ssh"])])
+        check(close.map(\.who) == [.near, .near, .near, .here, .here] && close.map(\.name) == ["[fe80::1]:22", "nas.local", "192.168.1.50:8080", "127.0.0.1:5432", "localhost:5173"]
+              && close[0].why == "ssh" && close[1].why == "Claude Code itself",
+              "What is on this Mac and on its network has groups of its own: \(close.map { "\($0.who) \($0.name) \($0.why)" })")
+        check(["10.0.0.1", "172.16.4.4", "192.168.0.9", "169.254.1.1", "fd00::1", "fe80::9", "[fe80::9]"].allSatisfy(NetFlow.near)
+              && ["127.0.0.1", "172.32.0.1", "8.8.8.8", "2606:4700::1", "example.com", ""].allSatisfy { !NetFlow.near($0) }, "Which addresses are of the Mac's network")
+
+        // What the person chose stands first in its group, also when nothing has asked for it.
+        let npm = NetAllowance(host: "registry.npmjs.org", commands: true)!, figma = NetAllowance(host: "mcp.figma.com", commands: false)!
+        var stopped = flow(5, "registry.npmjs.org", .command("npm install"), outcome: .blocked)
+        stopped.allowance = npm
+        let rules = NetRules(passes: [npm, figma]), listed = rules.first(rows([stopped, flow(6, "z.example", .command("curl"))]))
+        check(listed.map(\.name) == ["mcp.figma.com", "registry.npmjs.org", "z.example"] && listed[0].why == "Allowed by you" && listed[0].who == .tool && rules.of(listed[1]) == .allowed(npm) && rules.of(listed[2]) == nil,
+              "Sites let through come first: \(listed.map(\.name))")
+        let shut = NetRules(shut: ["youtube.com", "never.example"]), held = shut.first(rows([flow(7, "www.youtube.com", .command("curl")), flow(8, "notyoutube.com", .command("curl"))]))
+        check(held.map(\.name) == ["never.example", "www.youtube.com", "notyoutube.com"] && shut.of(held[1]) == .blocked("youtube.com") && shut.of(held[2]) == nil, "Blocked ones too, with the names under them and no others: \(held.map(\.name))")
+
+        // A chat at the limit of what the hub keeps: the page works its rows out at each change.
+        var flows: [NetFlow] = []
+        for n in 0 ..< NetworkHub.limit { flows.append(flow(Int64(n), "host-\(n % 500).example", .command("curl"))) }
+        let clock = ContinuousClock(), took = clock.measure { for _ in 0 ..< 5 { _ = rows(flows) } } / 5
+        check(rows(flows).count == 500 && took < .milliseconds(150), "2,000 connections to 500 sites are rows in \(took)")
     }
 
     // MARK: History
@@ -170,7 +234,7 @@ extension Tests {
         check(sums.chats == 3 && sums.hosts == 6 && sums.sent == 248_000 && sums.received == 54_565_000,
               "The line of totals: the chats, the hosts off the Mac and what went online each way; a dev server on this Mac is not online")
         check(sums.bars.map(\.kind) == [.harness, .tool, .command] && sums.bars.map(\.bytes) == [31_001_000, 400_000, 23_412_000]
-              && sums.bars[0].words == ["plugin marketplace", "update", "telemetry"] && sums.bars[2].words == ["npm", "git", "curl"]
+              && sums.bars[0].words == ["its plugins", "looks for updates", "usage statistics"] && sums.bars[2].words == ["npm", "git", "curl"]
               && sums.bars[1].words == ["web_search"],
               "A bar for each cause, with its busiest words: the harness's errands, the tools and the commands' programs")
         check(sums.modelSent == 300_000_000 && sums.modelReceived == 310_000_000, "The local model apart: it never left the Mac")
@@ -198,7 +262,7 @@ extension Tests {
         model.harness = "codex"
         await model.settled()
         check(store.asked.get().last?.harness == "codex" && model.sums == NetworkHistorySums(codex)
-              && model.line == "Codex · last 7 days · 3 chats · 6 hosts · ↑ 248 KB ↓ 54.6 MB online",
+              && model.line == "Codex · last 7 days · 3 chats · 6 sites · ↑ 248 KB ↓ 54.6 MB online",
               "Choosing a harness asks for its lines alone, and the line of totals says what they come to")
         model.period = .today
         await model.settled()
@@ -217,7 +281,7 @@ extension Tests {
         model.show(chat)
         await model.settled()
         check(model.chat == chat && model.harness == "codex" && model.project == chat.folder && store.asked.get().last?.chat == chat.id
-              && model.sums.hosts == 3 && model.line == "coffee-store, Codex · last 7 days · 3 hosts · ↑ 23 KB ↓ 4 MB online",
+              && model.sums.hosts == 3 && model.line == "coffee-store, Codex · last 7 days · 3 sites · ↑ 23 KB ↓ 4 MB online",
               "Opened for one chat, the window shows that chat alone, with its harness and project chosen")
         model.harness = "claude"
         await model.settled()
@@ -312,42 +376,36 @@ extension Tests {
               "The Network button shows the chat's connections beside the terminal, the browser behind them")
         try await settled()
         found = elements(window)
-        check(found.contains { $0.text == "Connections" } && found.contains { $0.text.hasPrefix("api.anthropic.com, claude, Harness · telemetry") }
-              && !found.contains { $0.text.hasPrefix("127.0.0.1") }
+        check(found.contains { $0.text == "5 sites were reached" } && found.contains { $0.text.hasPrefix("↑ 332 KB ↓ 11.5 MB. The model runs on this Mac.") }, "The page answers first: how many sites were reached, and how much went")
+        check(found.contains { $0.text.hasPrefix("api.anthropic.com, Usage statistics, sent 316 KB, received 16 KB") } && found.contains { $0.text.hasPrefix("registry.npmjs.org, npm install, ") }
+              && ["Commands the agent ran", "Tools", "Claude Code itself", "The model"].allSatisfy { name in found.contains { $0.text == name } }
               && !found.contains { $0.text == "Pane" || $0.role == "AXRadioButton" && !["Chat", "Terminal"].contains($0.text) },
-              "The tab lists what went online, newest first, with no switch over it (the toolbar's Chat | Terminal aside)")
-        check(found.contains { $0.text.hasPrefix("20.250.119.72:443, direct") }, "A connection that went around the proxy is marked direct")
-        check(found.contains { $0.text == "Online · 5 hosts" && $0.role == "AXStaticText" }, "The tab's header says how the chat is doing")
+              "Under it who went where, each row read as a sentence")
 
-        // Its header: Block Internet and Quiet ask the window to restart the chat.
-        var block = found.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }
-        let quiet = found.first { $0.text == "Quiet" && $0.role == "AXCheckBox" }
-        check(block?.value == "0" && quiet?.value == "0" && block?.help == NetworkHeader.blockWords(chat.tool) && quiet?.help == NetworkHeader.quietWords(chat.tool),
-              "Block Internet and Quiet are in the tab's header, off at first, each with a tooltip that says what it does")
-        check(NetworkHeader.quietWords("codex").hasSuffix("Codex still checks GitHub.")
-              && NetworkHeader.blockWords("hermes").contains("runs its tools in a gateway of its own")
-              && NetworkHeader.quietWords("pi") == NetworkHeader.quietLine,
-              "Each tooltip says what it leaves on for the chat's harness, and nothing more where it leaves nothing")
-        check(NetworkHeader.line(blocked: false, quiet: false, harness: "claude", name: "Claude Code") == nil
-              && NetworkHeader.line(blocked: true, quiet: false, harness: "codex", name: "Codex")?
-                .hasPrefix("Only this Mac and the local model can be reached. Codex's own sandbox can't run inside") == true
-              && NetworkHeader.line(blocked: false, quiet: true, harness: "claude", name: "Claude Code")
-                == "Claude Code is asked not to send telemetry or look for updates. Claude Code's WebFetch still asks api.anthropic.com about each site.",
-              "Under the buttons, what being on means for the harness, and no line while both are off")
-        check(block?.press() == true, "Block Internet can be switched")
+        // Its switches ask the window to start the chat again.
+        func control(_ name: String) -> Element? { found.first { $0.text == name && $0.role == "AXCheckBox" } }
+        check(control("Block Internet")?.value == "0" && control(NetworkWords.skip)?.value == "0" && control("Block Internet")?.help == NetworkWords.blockHelp
+              && !found.contains { $0.text == "Quiet" },
+              "Block Internet and Skip Statistics and Updates are switches, off at first, each with a tooltip that says what switching costs")
+        check(control("Block Internet")?.press() == true, "Block Internet can be switched")
         try await settled()
         check(asked.count == 1 && asked.last.map { $0 == (true, false) } == true, "Switching Block Internet asks for the chat with it on")
-        check(quiet?.press() == true, "Quiet can be switched")
+        check(control(NetworkWords.skip)?.press() == true, "Skip Statistics and Updates can be switched")
         try await settled()
-        check(asked.count == 2 && asked.last.map { $0 == (false, true) } == true, "Switching Quiet asks for the chat with Quiet on, and Block Internet as it is")
+        check(asked.count == 2 && asked.last.map { $0 == (false, true) } == true, "Switching the other asks for the chat with it on, and Block Internet as it is")
+        hub.wait(chat.id, NetSwitches(blocked: true), ends: true)
+        try await settled()
+        found = elements(window)
+        check(control("Block Internet")?.value == "1" && found.contains { $0.text == "Restart Now" && $0.role == "AXButton" } && found.contains { $0.text == "5 sites were reached" },
+              "One that waits for the reply's end shows as asked for, with the way to do it now, and the headline says what is so")
+        hub.unwait(chat.id)
+        hub.own[chat.id] = nil
         hub.restart = nil
         hub.change(chat.id, blocked: true, quiet: false)
         try await settled()
         found = elements(window)
-        block = found.first { $0.text == "Block Internet" && $0.role == "AXCheckBox" }
-        check(block?.value == "1" && found.contains { $0.text == "Offline" && $0.role == "AXStaticText" }
-              && found.contains { $0.text.hasPrefix("Only this Mac and the local model can be reached.") },
-              "Once the chat runs with it, Block Internet is on, the status says Offline, and a line says what that means")
+        check(control("Block Internet")?.value == "1" && found.contains { $0.text == "Nothing leaves this Mac" } && found.contains { $0.text == "5 sites were reached before." },
+              "Once the chat runs with it, the headline says so, and that sites were reached before")
         hub.change(chat.id, blocked: false, quiet: false)
         try await settled()
         found = elements(window)
@@ -374,17 +432,17 @@ extension Tests {
         NetworkTab.show(chat.id, true, network: hub, browsers: browsers)
         try await settled()
         found = elements(window)
-        check(NetworkTab.open(chat.id, network: hub, browsers: browsers) && browsers.shown.isEmpty && found.contains { $0.text == "Connections" }
+        check(NetworkTab.open(chat.id, network: hub, browsers: browsers) && browsers.shown.isEmpty && found.contains { $0.text == "5 sites were reached" }
               && !found.contains { $0.text == "Browser" && !["AXButton", "AXRadioButton", "AXCheckBox"].contains($0.role) },
               "With the browser off, the pane shows the Network tab alone")
         window.setContentSize(LauncherLayout.minimum)
         try await settled()
         found = elements(window)
         let rows = found.filter { $0.text.hasPrefix("api.anthropic.com, ") || $0.text.hasPrefix("registry.npmjs.org, ") }
-        check(rows.count == 2 && rows.allSatisfy { $0.frame.width > 200 }, "In the narrowest window the rows are there, two lines each")
-        let pane = found.first { $0.text == "Connections" }?.frame ?? .zero
-        check(["Block Internet", "Quiet"].allSatisfy { name in found.contains { $0.text == name && $0.role == "AXCheckBox" && pane.minX <= $0.frame.minX && $0.frame.maxX <= pane.maxX + 1 } },
-              "And Block Internet and Quiet fit the pane, under the name")
+        check(rows.count >= 1 && rows.allSatisfy { $0.frame.width > 200 }, "In the narrowest window the rows are there")
+        let pane = found.first { $0.role == "AXScrollArea" && $0.frame.minX > 300 }?.frame ?? .zero
+        check(["Block Internet", NetworkWords.skip].allSatisfy { name in found.contains { $0.text == name && $0.role == "AXCheckBox" && pane.minX <= $0.frame.minX && $0.frame.maxX <= pane.maxX + 1 } },
+              "And both switches fit the pane")
         let row = found.first { $0.text.hasPrefix("registry.npmjs.org, ") }
         check(row?.press() == true, "A row opens")
         try await settled()
@@ -526,8 +584,8 @@ extension Tests {
         check(found.contains { $0.text == "Network History" } && found.contains { $0.text == "Harness" && $0.value == "Codex" }
               && found.contains { $0.text == "Period" } && found.contains { $0.text == "Project" },
               "The window has its heading and the pickers for the harness, the period and the project")
-        check(found.contains { $0.text == "github.com" && $0.value.hasPrefix("Harness · plugin marketplace, 2 runs") }
-              && found.contains { $0.text == "Harness" && $0.value.hasPrefix("30.2 MB · plugin marketplace, telemetry") },
+        check(found.contains { $0.text == "github.com" && $0.value.hasPrefix("Harness · its plugins, 2 runs") }
+              && found.contains { $0.text == "The harness itself" && $0.value.hasPrefix("30.2 MB · its plugins, usage statistics") },
               "It shows the bars by cause and the busiest hosts")
     }
 

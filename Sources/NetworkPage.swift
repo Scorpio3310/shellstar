@@ -228,7 +228,7 @@ struct NetworkPage: View {
     let chat: OpenChat
     @Environment(\.networkHub) private var standIn
     /// The rows and the groups that are open.
-    @State private var opened: Set<String> = []
+    @State private var opened: Set<String>
     @State private var whole: Set<NetWho> = []
     /// The site that the person is asked about.
     @State private var asking: Ask?
@@ -238,6 +238,13 @@ struct NetworkPage: View {
     static let most = 5
     /// The page's margins: its text stands in line with the pane's tabs.
     static let margin: CGFloat = 16
+
+    /// `opened`: the rows that are open at first, for the pictures.
+    init(state: PickerState, chat: OpenChat, opened: Set<String> = []) {
+        self.state = state
+        self.chat = chat
+        _opened = State(initialValue: opened)
+    }
 
     var body: some View {
         let hub = standIn ?? state.network, id = chat.id

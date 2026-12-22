@@ -246,9 +246,8 @@ extension Tests {
         await state.settled()
         check(silent && waits == NetworkWait(switches: NetSwitches(), ends: false, before: OwnSwitches(blocked: true)) && told && starts().last == "resume:open" && hub.waiting.isEmpty,
               "A chat whose replies nobody can tell waits for the person's word: \(silent), \(starts())")
-        check(NetworkHeader.waits(NetworkWait(switches: NetSwitches(blocked: true), ends: false), now: NetSwitches()) == "Once the chat starts again the internet is blocked."
-              && NetworkHeader.waits(NetworkWait(switches: NetSwitches(blocked: true, quiet: true)), now: NetSwitches(quiet: true)) == "From the next message on the internet is blocked.",
-              "What waits is said in a sentence")
+        check(NetworkWords.waits(NetworkWait(switches: NetSwitches(), ends: false)) == "Once the chat starts again." && NetworkWords.waits(NetworkWait(switches: NetSwitches())) == "From the next message on.",
+              "What waits is said under its switch")
         for each in state.terminals.chats { state.terminals.close(each) }
     }
 }

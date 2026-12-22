@@ -49,7 +49,19 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// from others here: only what was asked for is looked at.
     var near: Bool {
         guard online, !modelElsewhere, let asked = (host ?? NetworkHistory.hostOnly(address)).lowercased() as String? else { return false }
-        return asked.hasSuffix(".local") || ChatNetwork.numeric(NetEngine.bare(asked)) && !NetAddress.global(asked)
+        return asked.hasSuffix(".local") || NetFlow.near(asked)
+    }
+    /// Whether an address by its number is of a network like the one at home or at work, or of one cable or radio.
+    static func near(_ address: String) -> Bool {
+        let bare = NetEngine.bare(address)
+        var four = in_addr(), six = in6_addr()
+        if inet_pton(AF_INET, bare, &four) == 1 {
+            let number = UInt32(bigEndian: four.s_addr)
+            return number >> 24 == 10 || number >> 20 == 0xAC1 || number >> 16 == 0xC0A8 || number >> 16 == 0xA9FE
+        }
+        guard inet_pton(AF_INET6, bare, &six) == 1 else { return false }
+        let first = withUnsafeBytes(of: &six) { UInt16($0[0]) << 8 | UInt16($0[1]) }
+        return first >> 9 == 0xFC >> 1 || first >> 6 == 0xFE80 >> 6
     }
     /// It ends at the engine on this Mac, which passes it on (see `NetworkHub.modelPlace`).
     var passedOn: Bool { modelElsewhere && NetFlow.local(address) }

@@ -246,8 +246,8 @@ extension Tests {
         picker.git.sheet = nil
 
         // With the project's check. A failure goes back by itself, also in a project that sends none back, and only the run
-        // that saw the last change counts.
-        try bench.store.assign(shop.path, check: ProjectCheck(command: "grep -q right two.txt", tries: 0))
+        // that saw the last change counts. The command names no file of the task's: one that did would be a test it changed.
+        try bench.store.assign(shop.path, check: ProjectCheck(command: "grep -rq right .", tries: 0))
         engine = LaterEngine()
         let sure = LaterTask(folder: shop.path, message: "Make it right", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
         _ = picker.later.add(sure)

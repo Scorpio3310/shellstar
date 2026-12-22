@@ -167,12 +167,14 @@ struct ChatToolRow: View {
 struct ChatCounts: View {
     let added: Int
     let removed: Int
+    /// A number as the English words around it write it, whatever the Mac's own language: "2,001".
+    static func words(_ count: Int) -> String { count.formatted(.number.locale(Locale(identifier: "en_US"))) }
 
     var body: some View {
         // A count of none is left out.
         HStack(spacing: 5) {
-            if added > 0 || removed == 0 { Text("+\(added)").foregroundStyle(ChatColumn.added) }
-            if removed > 0 { Text("−\(removed)").foregroundStyle(ChatColumn.removed) }
+            if added > 0 || removed == 0 { Text("+" + Self.words(added)).foregroundStyle(ChatColumn.added) }
+            if removed > 0 { Text("−" + Self.words(removed)).foregroundStyle(ChatColumn.removed) }
         }
         .monospacedDigit().fixedSize()
         .accessibilityElement(children: .ignore)

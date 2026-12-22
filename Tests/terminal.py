@@ -1102,12 +1102,31 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         assert found == plain + words, (said, found)
         assert fenced("opencode", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + words, said
         assert fenced("opencode", inside=False)["args"] == plain + words, said
+        moved = fenced("opencode", SHELLSTAR_MOVE_WORDS="--agent\nbuild")["args"]
+        assert moved == plain + (words or ["--", "--agent", "build"]), (said, moved)
     executable(program, "exit 3")
     assert fenced("opencode")["args"] == plain
     chat("new", str(one), "Qwen4", tool="opencode", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_OMLX_CLI=str(root/"probe"))
     wait_for("Nothing was started")
     stop(78)
     assert not (root/"probed").exists(), "a blocked OpenCode started though it said no version"
+    # OpenCode 1's agent has a server on this Mac: it gets the port the app gave the chat, and a password that is new for each start.
+    def piped(says, **given):
+        executable(program, f"printf -- '{says}\\n'")
+        said = subprocess.run([str(script), "--native", "new", str(one), "Qwen4", "opencode"], cwd=temp, input="", capture_output=True, text=True,
+                              env=dict(env, SHELLSTAR_OMLX_CLI=str(root/"probe"), SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="acp",
+                                       SHELLSTAR_PIPE_READY="a-word", **given))
+        assert said.returncode == 0, (said.stdout, said.stderr)
+        found = json.loads((root/"probed").read_text())
+        (root/"probed").unlink()
+        assert "SHELLSTAR_HARNESS_PORT" not in found["environment"], given
+        return found["args"], found["environment"].get("OPENCODE_SERVER_PASSWORD", "")
+    first, second = "      --port   port to listen on", "  --login    Run auth login"
+    runs = [piped(first, SHELLSTAR_HARNESS_PORT="47311"), piped(first, SHELLSTAR_HARNESS_PORT="47311; x"), piped(first), piped(second, SHELLSTAR_HARNESS_PORT="47311")]
+    assert [words for words, _ in runs] == [plain + ["--", "acp"] + more for more in (["--port", "47311"], [], [], [])], runs
+    assert len({word for _, word in runs}) == 4 and all(re.fullmatch("[0-9a-f]{64}", word) for _, word in runs), "OpenCode's server without a password"
+    assert "SHELLSTAR_HARNESS_PORT" not in fenced("opencode", SHELLSTAR_HARNESS_PORT="47311")["environment"]
+    print("PASS  OpenCode's agent has its server on the port of the chat, where it takes one, and a new password at each start")
     program.unlink() if kept is None else program.write_text(kept)
     print("PASS  Every OpenCode 2 terminal gets a server of its own, and a blocked one whose version isn't known does not start")
     theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"

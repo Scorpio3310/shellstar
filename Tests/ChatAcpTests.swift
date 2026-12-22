@@ -1658,6 +1658,23 @@ extension Tests {
         check(refused == .refuse(OpenCodeRules.refusalMark, OpenCodeRules.shellUnreadable.words) && refusedHere == refused
               && OpenCodeRules.shellUnreadable.words.hasPrefix("OPENCODE_CONFIG_CONTENT can’t be read: the shell’s startup files"),
               "acp: a configuration from a shell file that the app cannot read starts nothing: \(refused)")
+        // Version 1's agent has a server on 127.0.0.1, which runs a command for any program that asks: it gets a password that
+        // is new for each start, whatever the shell files say, on every engine and in the environment alone.
+        let named = try shell("export OPENCODE_SERVER_PASSWORD=theirs\n")
+        let direct = (0 ..< 2).compactMap { _ -> String? in
+            guard case .become(_, let words, let values) = OpenCodeRules.guarding([omlx, "launch", "opencode", "--model", "m1", "--", "acp"], environment: named, folder: folder.path),
+                  let word = values["OPENCODE_SERVER_PASSWORD"], !words.contains(where: { $0.contains(word) }) else { return nil }
+            return word
+        }
+        var routed: String?
+        if case .become(_, let words, let values) = await EngineRun.step(["launch", "opencode", "--model", "m1", "--", "acp"], engine: engine, store: store,
+                                                                         environment: named, here: folder.path) {
+            routed = values["OPENCODE_SERVER_PASSWORD"].flatMap { word in words.contains { $0.contains(word) } ? nil : word }
+        }
+        let words = direct + [routed].compactMap { $0 }
+        check(words.count == 3 && Set(words).count == 3 && words.allSatisfy { $0.count == 64 && $0.allSatisfy(\.isHexDigit) },
+              "acp: OpenCode's own server gets a password that is new for each start: \(words.map(\.count))")
+
         let terminal = await EngineRun.step(["launch", "opencode", "--model", "m1"], engine: engine, store: store, environment: broken, here: folder.path)
         if case .become = terminal {} else { check(false, "acp: OpenCode in a terminal is started as before: \(terminal)") }
 

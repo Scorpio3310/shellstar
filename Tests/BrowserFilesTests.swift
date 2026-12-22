@@ -247,7 +247,8 @@ extension Tests {
         hub.answerDialog(id, second, .signIn("ada", "right"))
         check(await until { ended == ["fine"] } && tab.title == "Inside" && hub.dialog(id) == nil, "The right one opens the page: \(ended)")
         check(await until { server.heard("/private/b.png").last == "/private/b.png ada:right" } && hub.dialog(id) == nil, "What the page loads from its site asks nothing more")
-        check(URLCredentialStorage.shared.allCredentials.keys.allSatisfy { $0.port != server.port }, "The app keeps no password")
+        // macOS reads the account's keychains for this.
+        if keychains("whether the app keeps a page's password") { check(URLCredentialStorage.shared.allCredentials.keys.allSatisfy { $0.port != server.port }, "The app keeps no password") }
 
         // The agent gets nothing of it.
         hub.handBack(id)

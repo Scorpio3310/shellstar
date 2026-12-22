@@ -165,6 +165,14 @@ final class Attached: NSWindow {
 struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
+    /// Whether a check may have macOS make, change or read a keychain, one of its own in a HOME of its own too: only with SHELLSTAR_TEST_KEYCHAINS=1,
+    /// and only in a virtual machine. All keychains of a Mac are in the hands of one program of macOS's, `securityd`. If it falls, the login
+    /// keychain is locked, and programs that need it sign their person out.
+    static func keychains(_ what: String) -> Bool {
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_KEYCHAINS"] == "1" { return true }
+        print("SKIP  Keychains, for a virtual machine with SHELLSTAR_TEST_KEYCHAINS=1: \(what) was not checked")
+        return false
+    }
     static func check(_ result: Bool, _ label: String) {
         if !result, getenv("SHELLSTAR_TEST_ON") != nil { print("FAIL  \(label)"); return }
         guard result else { halt(label) }

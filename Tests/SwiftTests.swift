@@ -14,6 +14,17 @@ final class Shared<Value: Sendable>: Sendable {
     func update(_ change: (inout Value) -> Void) { value.withLock { change(&$0) } }
 }
 
+/// A record of settings that is in memory alone, for a check that hands one in: `LooseDefaults(suiteName: nil)`. A suite of
+/// a name of its own leaves an empty file in ~/Library/Preferences at every run, also once its domain is removed.
+final class LooseDefaults: UserDefaults, @unchecked Sendable {
+    private var values: [String: Any] = [:]
+    override func object(forKey name: String) -> Any? { values[name] }
+    override func dictionary(forKey name: String) -> [String: Any]? { values[name] as? [String: Any] }
+    override func string(forKey name: String) -> String? { values[name] as? String }
+    override func set(_ value: Any?, forKey name: String) { values[name] = value }
+    override func removeObject(forKey name: String) { values[name] = nil }
+}
+
 /// A stand-in for oMLX on a loopback port of its own. It records what it is asked and answers from a script.
 final class StubServer: Sendable {
     let asked = Mutex<[String]>([])

@@ -278,7 +278,7 @@ extension Tests {
         check(found.tasks[1].result?.kind == .interrupted && found.tasks[2].result?.kind == .unstarted(.halted(.closed)) && found.tasks[3].waiting && found.tasks[0] == list.tasks[0] && found.night == nil && found.armed == nil,
               "What ran is interrupted, what was to run says why it did not, and what was not in the list yet still waits")
         check(found.word?.words() == "Stopped after 1 task: \(appName) was closed" && found.recovered() == found, "The list says so, once")
-        check(found.news == "Run Later: stopped after 1 task: \(appName) was closed", "The window says it until the list is looked at: \(found.news ?? "-")")
+        check(found.news == "Run Later stopped after 1 task: \(appName) was closed", "The window says it until the list is looked at: \(found.news ?? "-")")
         var asked = LaterList(tasks: [laterTask()])
         asked.tasks[0].state = .over(LaterResult(kind: .asks, note: "Which colour? (Red, Blue)"))
         let gone = asked.recovered()
@@ -287,7 +287,7 @@ extension Tests {
         var armed = LaterList(tasks: [laterTask()])
         armed.armed = laterDate(21, 23)
         let missed = armed.recovered()
-        check(missed.armed == nil && missed.tasks[0].waiting && missed.word?.words(laterClock) == "It did not start at 23:00: \(appName) was closed." && missed.news?.hasPrefix("Run Later: it did not start at") == true && missed.news?.hasSuffix("was closed") == true, "A start that was to come is not made up for")
+        check(missed.armed == nil && missed.tasks[0].waiting && missed.word?.words(laterClock) == "It did not start at 23:00: \(appName) was closed." && missed.news?.hasPrefix("Run Later did not start at") == true && missed.news?.hasSuffix("was closed") == true, "A start that was to come is not made up for")
 
         // One that something else wrote.
         var object = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any], tasks = object["tasks"] as! [[String: Any]]
@@ -338,6 +338,9 @@ extension Tests {
         later.seen()
         check(later.list.news == nil && stage.saved.last?.news == nil, "until the list has been looked at")
         let notes = later.list.tasks.map { $0.result?.note }
+        check(LaterResult.telling("✖ total adds\nAssertionError: 3 !== 4\n  at x.js:1\n  actual: 3,\n  expected: 4,\n  diff: 'simple'\n}") == "  actual: 3,\n  expected: 4," && LaterResult.telling("a\nb\nc") == "b\nc",
+              "The row has the lines that say what was wrong, and the last two where none does")
+        check(LaterList.news("Run Later", "Stopped: the Mac got too hot at 02:10") == "Run Later stopped: the Mac got too hot at 02:10", "A list that stopped is told in one sentence")
         check(notes.compactMap { $0 }.count == 1 && notes[1] == "FAIL a.test.ts\nexpected 3 to be 4\nTests 1 failed (1)",
               "What the failed check said last stays with its task: \(notes)")
         check(stage.opened.map(\.task.name) == messages && stage.together == 1, "One after the other, in their order")

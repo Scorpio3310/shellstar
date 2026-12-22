@@ -43,7 +43,7 @@ enum HookWiring {
 
     /// Claude Code's settings, and those of a kept chat (see `claude(key:kept:)`).
     static let claudeFile = "claude-settings.json", claudeKeptFile = "claude-kept-settings.json"
-    static let copilotFolder = "copilot", opencodeFile = "opencode-hooks.js", piFile = "pi-hooks.js"
+    static let copilotFolder = "copilot", opencodeFolder = "opencode", piFile = "pi-hooks.js"
     static let ompFile = "omp-hooks.js"
     /// How a hook names the helper: through the variable, quoted, for the shell that runs the hook.
     static let command = "\"$" + HookWire.helperVariable + "\""
@@ -73,8 +73,12 @@ enum HookWiring {
             guard let folder = copilot(in: setup.files) else { return [:] }
             words = ["--plugin-dir", folder]
         case "opencode":
-            guard let file = BrowserWiring.save(Data(opencodePlugin.utf8), as: opencodeFile, in: setup.files),
-                  let content = opencode(plugin: file, existing: base[BrowserWiring.opencodeVariable]) else { return [:] }
+            // A folder: version 2 loads no file by its path.
+            let folder = (setup.files as NSString).appendingPathComponent(opencodeFolder)
+            guard BrowserWiring.save(json(["name": "shellstar-hooks", "version": "1.0.0", "type": "module", "main": "./index.js",
+                                           "exports": [".": "./index.js", "./server": "./index.js"]]), as: "package.json", in: folder) != nil,
+                  BrowserWiring.save(Data(opencodePlugin.utf8), as: "index.js", in: folder) != nil,
+                  let content = opencode(plugin: folder, existing: base[BrowserWiring.opencodeVariable]) else { return [:] }
             result[BrowserWiring.opencodeVariable] = content
         case "pi":
             guard let file = BrowserWiring.save(Data(piExtension.utf8), as: piFile, in: setup.files) else { return [:] }
@@ -145,7 +149,7 @@ enum HookWiring {
     }
     /// OpenCode's inline configuration: the one the chat would have, the browser's included, with the plugin added to
     /// its plugins. Nil when that one is not a JSON object, or its plugins are not a list: it is left as it is.
-    static func opencode(plugin file: String, existing: String?) -> String? {
+    static func opencode(plugin folder: String, existing: String?) -> String? {
         var config: [OrderedJSON.Member] = []
         if let existing, !existing.allSatisfy(\.isWhitespace) {
             // With comments and trailing commas too, as OpenCode reads it.
@@ -157,13 +161,13 @@ enum HookWiring {
             guard case .array(let items) = list else { return nil }
             plugins = items
         }
-        let entry = OrderedJSON.string(URL(fileURLWithPath: file).absoluteString)
+        let entry = OrderedJSON.string(URL(fileURLWithPath: folder, isDirectory: false).absoluteString)
         if !plugins.contains(entry) { plugins.append(entry) }
         config[member: "plugin"] = .array(plugins)
         return OrderedJSON.object(config).text
     }
 
-    /// The plugin OpenCode loads into its own process. It passes on the events of the conversation the person sees,
+    /// The plugin OpenCode loads into its own process, version 1 and version 2 each its own part. It passes on the events of the conversation the person sees,
     /// as few as say something new, by starting the helper with the event on its input.
     static let opencodePlugin = #"""
     // Shellstar's plugin for OpenCode, given to the chats it starts. It tells Shellstar what this chat is doing:
@@ -172,15 +176,10 @@ enum HookWiring {
     // else of the conversation leaves OpenCode, and what does goes to Shellstar on this Mac alone.
     import { spawn } from "node:child_process"
 
-    export const ShellstarHooks = async () => {
-      const helper = process.env.SHELLSTAR_HOOK_HELPER
-      if (!helper) return {}
-      // With Notice Stuck Chats, the end of each tool call too, which the helper turns into fingerprints.
-      const steps = !!process.env.SHELLSTAR_HOOK_PRINT
-      const agents = new Set(), status = new Map(), errors = new Map(), counted = new Set(), ended = new Set()
-      // One at a time, in order: a report that overtook the one before would leave the chat in the wrong state.
+    // One at a time, in order: a report that overtook the one before would leave the chat in the wrong state.
+    const teller = (helper) => {
       let queue = Promise.resolve()
-      const tell = (event, payload) => {
+      return (event, payload) => {
         queue = queue.then(() => new Promise((done) => {
           try {
             const child = spawn(helper, ["opencode", event], { stdio: ["pipe", "ignore", "ignore"] })
@@ -191,7 +190,17 @@ enum HookWiring {
           } catch { done() }
         }))
       }
-      const said = (error) => (error && ((error.data && error.data.message) || error.message || error.name)) || "error"
+    }
+    const said = (error) => (error && ((error.data && error.data.message) || error.message || error.name)) || "error"
+
+    // Version 1's plugin.
+    export const ShellstarHooks = async () => {
+      const helper = process.env.SHELLSTAR_HOOK_HELPER
+      if (!helper) return {}
+      // With Notice Stuck Chats, the end of each tool call too, which the helper turns into fingerprints.
+      const steps = !!process.env.SHELLSTAR_HOOK_PRINT
+      const agents = new Set(), status = new Map(), errors = new Map(), counted = new Set(), ended = new Set()
+      const tell = teller(helper)
       // A reply the person stopped ends in an error too, of a name of its own. Nothing went wrong then, or any more.
       const wrong = (session, error) => {
         if (error && error.name === "MessageAbortedError") errors.delete(session)
@@ -263,6 +272,70 @@ enum HookWiring {
         },
       }
     }
+
+    // Version 2's. It has events of its own, which are told in version 1's words.
+    const setup = async (context) => {
+      const helper = process.env.SHELLSTAR_HOOK_HELPER
+      if (!helper) return
+      const steps = !!process.env.SHELLSTAR_HOOK_PRINT, tell = teller(helper)
+      const agents = new Set(), counted = new Set(), calls = new Map()
+      const hear = (type, p) => {
+        // The agents a conversation starts have conversations of their own. Theirs are not the chat's.
+        if (type === "session.created" && p.parentID) agents.add(p.sessionID)
+        if (agents.has(p.sessionID)) return
+        switch (type) {
+          case "session.execution.started":
+            tell("session.status", { status: { type: "busy" } })
+            break
+          // One the person stopped went wrong no more than one that is done.
+          case "session.execution.succeeded":
+          case "session.execution.interrupted":
+          case "session.execution.failed":
+            calls.clear()
+            tell("session.idle", { error: type === "session.execution.failed" ? said(p.error) : null })
+            break
+          case "session.step.ended": {
+            const tokens = p.tokens || {}
+            if (counted.has(p.assistantMessageID) || !((tokens.input || 0) + (tokens.output || 0))) break
+            if (counted.size > 4096) counted.clear()
+            counted.add(p.assistantMessageID)
+            tell("message.updated", { info: { role: "assistant", tokens } })
+            break
+          }
+          // A call says its tool as it begins, and what the tool is given a little later.
+          case "session.tool.input.started":
+            calls.set(p.id, { tool: p.name, input: {} })
+            break
+          case "session.tool.called":
+            if (calls.has(p.id)) calls.get(p.id).input = p.input || {}
+            break
+          case "permission.asked": {
+            const call = calls.get(p.source && p.source.id), input = (call && call.input) || {}
+            tell("permission.asked", { permission: p.action, patterns: p.resources, metadata: { command: input.command, filepath: input.path } })
+            break
+          }
+          case "permission.replied":
+            tell("permission.replied", {})
+            break
+          case "session.tool.success":
+          case "session.tool.failed": {
+            const call = calls.get(p.id)
+            calls.delete(p.id)
+            if (!steps || !call) break
+            const exit = p.metadata && typeof p.metadata.exit === "number" ? p.metadata.exit : null, failed = type === "session.tool.failed"
+            const text = (p.content || []).map((piece) => piece.text || "").join("")
+            tell("tool", { tool: call.tool, input: call.input, status: failed ? "error" : "completed", exit,
+                           interrupted: !!(p.error && p.error.type === "aborted"), error: failed ? said(p.error) : exit ? text : null })
+            break
+          }
+        }
+      }
+      const listen = async () => { for await (const event of context.event.subscribe()) hear(event.type, event.data || {}) }
+      listen().catch(() => {})
+    }
+
+    // Version 1 calls `server`, version 2 `setup`.
+    export default { id: "shellstar.hooks", server: ShellstarHooks, setup }
 
     """#
 

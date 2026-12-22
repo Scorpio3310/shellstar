@@ -162,6 +162,8 @@ struct ChatSlashMenuView: View {
     let selected: Int
     var hover: (Int) -> Void = { _ in }
     var choose: (Int) -> Void = { _ in }
+    /// Over a narrow composer, beside the browser.
+    @State private var narrow = false
 
     static let width: CGFloat = 500
     static let rowHeight: CGFloat = 26
@@ -184,7 +186,7 @@ struct ChatSlashMenuView: View {
                                 ChatPopoverHeader(title: section.title, note: section.note)
                                 ForEach(section.rows) { row in
                                     let index = rows.firstIndex(of: row) ?? 0
-                                    ChatSlashRow(row: row, selected: index == selected)
+                                    ChatSlashRow(row: row, selected: index == selected, lead: narrow ? Self.least : Self.lead)
                                         .id(row.id)
                                         .onHover { if $0 { hover(index) } }
                                         .onTapGesture { choose(index) }
@@ -205,6 +207,7 @@ struct ChatSlashMenuView: View {
             ChatKeyHints(hints: [("↑↓", "Choose"), ("⇥", "Insert"), ("↩", "Run"), ("esc", "Close")])
         }
         .frame(maxWidth: Self.width)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 400 } action: { narrow = $0 }
         .chatPopoverCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Commands")
@@ -212,6 +215,8 @@ struct ChatSlashMenuView: View {
 
     /// The name and its hint, in every row of every list: the descriptions start at one place, whatever is listed.
     static let lead: CGFloat = 180
+    /// In a narrow menu: the hint gives way, so that a few words of what a command does can be read.
+    static let least: CGFloat = 112
 
     /// The list's height with nothing cut: its headers, rows and margins.
     var height: CGFloat {
@@ -223,6 +228,7 @@ struct ChatSlashMenuView: View {
 struct ChatSlashRow: View {
     let row: ChatSlashMenu.Row
     let selected: Bool
+    var lead = ChatSlashMenuView.lead
 
     var body: some View {
         let command = row.command
@@ -235,13 +241,13 @@ struct ChatSlashRow: View {
             HStack(spacing: 6) {
                 Text(Self.name(command.name, matched: row.matched, selected: selected))
                     .layoutPriority(1)
-                if !command.shortHint.isEmpty {
+                if !command.shortHint.isEmpty, lead == ChatSlashMenuView.lead {
                     Text(command.shortHint)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(ChatInk.secondary))
                 }
             }
-            .frame(width: ChatSlashMenuView.lead, alignment: .leading)
+            .frame(width: lead, alignment: .leading)
             // What it does, from one place in every row, and the alias that matched after it.
             (Text(command.description) + Text(row.alias.map { "  (/\($0))" } ?? "").foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.tertiary)))
                 .truncationMode(.tail)

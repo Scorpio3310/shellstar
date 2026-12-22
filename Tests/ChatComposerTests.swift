@@ -436,6 +436,11 @@ extension Tests {
         try alone(fresh, freshly, "Composer-SlashLeast", CGSize(width: 360, height: 520))
         try alone(fresh, freshly, "Composer-Slash", CGSize(width: 720, height: 520))
         freshly.draft = ""
+        // What fills the context, over the same two.
+        freshly.requestedPanel = .usage
+        try alone(fresh, freshly, "Composer-UsageLeast", CGSize(width: 360, height: 560))
+        freshly.requestedPanel = .usage
+        try alone(fresh, freshly, "Composer-Usage", CGSize(width: 720, height: 560))
         terminals.close(fresh)
         // A chat that goes in circles.
         let (circling, circles) = chat("Fix the contrast of the buttons.", events: testing)

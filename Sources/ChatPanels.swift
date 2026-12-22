@@ -274,7 +274,7 @@ struct ChatPanelView: View {
             case .usage:
                 ContextPopover(panel: state.contextPanel(chat),
                                actions: ContextActions(compact: { close(); state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
-                                                       memory: { state.openMemoryFile(chat) }), close: close)
+                                                       memory: { state.openMemoryFile(chat) }), yields: true, close: close)
                     .chatPopoverCard()
             case .model: ChatModelPanel(state: state, chat: chat, conversation: conversation, close: close)
             case .resume: ChatResumePanel(state: state, chat: chat, conversation: conversation, close: close)

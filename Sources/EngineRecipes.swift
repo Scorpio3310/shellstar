@@ -35,6 +35,8 @@ enum Recipe {
         var wires: Wires = .all
         /// The key it asks for. Empty when it asks for none.
         var key = ""
+        /// It has not answered yet: `wires` is empty for that, and says nothing of what it can do.
+        var silent = false
         var openAI: String { base + "/v1" }
     }
 
@@ -131,22 +133,22 @@ enum Recipe {
     /// `launch list` that ends in a bracket, so it has none of its own. `benchmark`: for a run of the Harness Benchmark,
     /// whose key is the run's token for the benchmark's proxy, never the engine's own.
     static func refusal(_ tool: String, target: Target, benchmark: Bool = false) -> String? {
-        let name = Harness.named(tool).name
+        let name = Harness.named(tool).name, wires = target.silent ? .all : target.wires
         switch tool {
         case "claude":
-            return target.wires.contains(.messages) ? nil
+            return wires.contains(.messages) ? nil
                 : "\(name) needs Anthropic's Messages API at /v1/messages, which \(target.name) does not answer."
         case "codex":
-            return target.wires.contains(.responses) ? nil
+            return wires.contains(.responses) ? nil
                 : "\(name) needs OpenAI's Responses API at /v1/responses, which \(target.name) does not answer."
         case "opencode", "pi", "omp", "vibe", "qwen", "goose":
-            return target.wires.contains(.chat) ? nil
+            return wires.contains(.chat) ? nil
                 : "\(name) needs chat completions at /v1/chat/completions, which \(target.name) does not answer."
         case "copilot":
             if !target.key.isEmpty && !benchmark {
                 return "\(name) reads a provider's key only from its own file, and \(appName) keeps the key in the Keychain alone."
             }
-            return target.wires.isDisjoint(with: [.chat, .responses]) ? "\(name) needs chat completions or OpenAI's Responses API." : nil
+            return wires.isDisjoint(with: [.chat, .responses]) ? "\(name) needs chat completions or OpenAI's Responses API." : nil
         default:
             return "\(name) can be set up only by changing its own settings files, which \(appName) leaves alone."
         }

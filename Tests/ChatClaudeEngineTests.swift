@@ -203,6 +203,7 @@ extension Tests {
         try await chatClaudePlansAndRewinds()
         try await chatClaudeHalves()
         try await chatClaudeStops()
+        try await chatClaudeWrites()
         try await chatClaudeSlowRewind()
         try await chatClaudeLeftWaiting()
         try chatClaudeAllowed()
@@ -211,6 +212,26 @@ extension Tests {
     /// Claude Code's first line in a session, with what it can do.
     private static func begins(_ capabilities: String...) -> String {
         #"{"type":"system","subtype":"init","cwd":"/Users/person/project","session_id":"s","tools":[],"model":"x","permissionMode":"default","capabilities":[\#(capabilities.map { "\"\($0)\"" }.joined(separator: ","))]}"#
+    }
+
+    /// The card of a file that is written says whether it is new: Claude Code asks with the same words for one that is there.
+    static func chatClaudeWrites() async throws {
+        let folder = fm.temporaryDirectory.appendingPathComponent("claude-writes-" + UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        try "before\n".write(to: folder.appendingPathComponent("there.txt"), atomically: true, encoding: .utf8)
+        try fm.createSymbolicLink(atPath: folder.path + "/leads-nowhere.txt", withDestinationPath: folder.path + "/gone/x.txt")
+        let (engine, script, log) = try await scripted()
+        for (index, file) in ["new.txt", "there.txt", "leads-nowhere.txt"].enumerated() {
+            let input = #"{"file_path":"\#(folder.path)/\#(file)","content":"one\ntwo\n"}"#
+            script.play([#"{"type":"assistant","message":{"id":"m\#(index)","role":"assistant","content":[{"type":"tool_use","id":"w\#(index)","name":"Write","input":\#(input)}]}}"#,
+                         asking("r\(index)", tool: "Write", input: input, call: "w\(index)")])
+        }
+        check(await log.wait { $0.items.count { if case .approval = $0.content { true } else { false } } == 3 }, "Claude Code asks about each")
+        let calls = (0 ..< 3).map { log.chat.tool("w\($0)") }, notes = calls.map { ChatToolWords.circumstances($0, harness: "claude", folder: folder.path) }
+        check(calls.map { $0?.diffs.first?.created } == [true, false, false] && notes == [nil, "Writes the whole file, over what it holds now.", "Writes the whole file, over what it holds now."]
+              && calls[0].map(ChatToolWords.verb) == "Add" && calls[1].map(ChatToolWords.verb) == "Edit", "Only a file that was not there is new, and nothing is said to be written over: \(notes)")
+        await engine.stop()
     }
 
     /// Stop is for all the person sent, and holds when Claude Code says yes to it and goes on.

@@ -251,6 +251,11 @@ final class ChatSessionController {
     var seen: [String: Date] = [:]
     /// How long each turn of this app's runs took, by its id.
     var took: [String: TimeInterval] = [:]
+    /// How often the person was led to the card that asks them, by the bell or the chat's row: the column goes to it.
+    private(set) var leads = 0
+    func lead() { if question != nil { leads += 1 } }
+    /// The card the person is asked with, by its item: the first where several wait, which has the keys.
+    var question: String? { transcript.pendingApproval?.id ?? transcript.pendingQuestion?.id }
     /// The person's earlier message that is being written again in the composer: sending goes back to before it (see
     /// ChatRewind.swift).
     var editing: ChatEdit?

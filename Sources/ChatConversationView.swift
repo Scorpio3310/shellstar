@@ -13,7 +13,10 @@ enum ChatColumn {
     }
     static func shade(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> NSColor {
         NSColor(name: nil) {
-            switch $0.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            #if TESTING
+            if strong, let contrast { return $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? contrast.dark : contrast.light }
+            #endif
+            return switch $0.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
             case .darkAqua: dark
             case .accessibilityHighContrastDarkAqua: contrast?.dark ?? dark
             case .accessibilityHighContrastAqua: contrast?.light ?? light
@@ -21,6 +24,11 @@ enum ChatColumn {
             }
         }
     }
+    #if TESTING
+    /// The colours of Increase Contrast, for a check and a picture: macOS hands out its appearances only while the
+    /// setting is on.
+    nonisolated(unsafe) static var strong = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_CONTRAST"] != nil
+    #endif
     private static func grey(_ white: CGFloat, _ alpha: CGFloat = 1) -> NSColor { NSColor(white: white, alpha: alpha) }
     private static func rgb(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
@@ -33,6 +41,9 @@ enum ChatColumn {
     /// The thin line around cards.
     static let line = tone(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55)))
     static var lineColor: NSColor { shade(grey(0, 0.11), grey(1, 0.11), contrast: (grey(0, 0.5), grey(1, 0.55))) }
+    /// The bar beside a quote and beside thinking.
+    static let bar = Color(nsColor: barColor)
+    static var barColor: NSColor { shade(grey(0, 0.16), grey(1, 0.2), contrast: (grey(0, 0.5), grey(1, 0.55))) }
     /// Around a bubble, which only Increase Contrast draws.
     static let edge = tone(.clear, .clear, contrast: (grey(0, 0.5), grey(1, 0.55)))
     /// The ground of inline code and of a command.
@@ -40,7 +51,7 @@ enum ChatColumn {
     static var wellColor: NSColor { shade(grey(0, 0.055), grey(1, 0.09)) }
     /// The ground of output and of a diff, set into a card.
     static let inset = tone(rgb(0xF4F4F5), grey(1, 0.05))
-    static let bubble = tone(rgb(0xECECEF), rgb(0x2D2B2B))
+    static let bubble = tone(rgb(0xECECEF), rgb(0x333336))
     static let added = tone(rgb(0x196F2A), rgb(0x52CF6B))
     static let removed = tone(rgb(0xB51C21), rgb(0xFC746D))
     static let addedGround = tone(rgb(0x30C047, 0.13), rgb(0x30C047, 0.17))
@@ -71,13 +82,8 @@ struct ChatConversationView: View {
 
     var body: some View {
         let pinnedPlan = conversation.pinnedPlan
-        // The plan of steps that shows over the composer is not shown in the column too.
-        let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks)
-        let placed = ChatBlock.ending(made.filter { $0.id != pinnedPlan?.id }, phase: conversation.phase, setup: conversation.setup)
-        let blocks = placed.map(\.block)
-        let looking = conversation.find.looking
-        let matches = looking.map { ChatFinding.matches(blocks, $0, kept: conversation.found) } ?? []
-        let chosen = matches.isEmpty ? nil : matches[min(conversation.find.current, matches.count - 1)]
+        let shown = shown(without: pinnedPlan?.id), placed = shown.placed, blocks = placed.map(\.block)
+        let (looking, matches, chosen, found) = (conversation.find.looking, shown.matches, shown.chosen, shown.found), folds = conversation.folds
         // The newest reply's actions always show; the others' while the pointer is over their turn.
         let newest = placed.last { if case .footer = $0.block { true } else { false } }?.turn
         // While an earlier message is written again, it is marked, and what sending it takes back is dimmed.
@@ -86,24 +92,29 @@ struct ChatConversationView: View {
         // Where the turns read from the harness's records end.
         let seam = conversation.restoredTurn.flatMap { turn in placed.last { $0.turn == turn }?.id }
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                if blocks.isEmpty { opening }
+            // Each block has its own room over it (see `ChatRhythm`).
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if blocks.isEmpty, !conversation.loaded { reading }
                 ForEach(placed) { entry in
                     VStack(alignment: .leading, spacing: 14) {
                         ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
-                                      shown: entry.turn == hovered || entry.turn == newest)
+                                      shown: entry.turn == hovered || entry.turn == newest,
+                                      live: folds.watched.contains(entry.turn), headed: entry.headed,
+                                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false),
+                                      letGo: { pinned = false })
                             .environment(\.chatFindMark, ChatFinding.mark(entry.id, query: looking, chosen: chosen))
                             .environment(\.chatEditing, edited)
                             .opacity(going.contains(entry.id) && entry.id != edited ? 0.4 : 1)
                             .onHover { inside in hover(entry.turn, inside) }
                         if entry.id == seam { ChatSeam(text: "Earlier, from the last session") }
                     }
+                    .padding(.top, entry.above)
                     .id(entry.id)
                 }
-                // Under the words that come: what the turn does, how fast and how long it has taken (see
-                // ChatTurnMeter.swift). A finished turn's figures are in its reply's row.
-                if conversation.running, conversation.turnBegan != nil {
-                    ChatPhaseLine(state: state, chat: chat, conversation: conversation).id("progress")
+                // Under the words that come: what the turn does and how long it has taken (see ChatTurnMeter.swift). A finished turn's figures are in its reply's row.
+                if shown.lined {
+                    ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
+                        .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
@@ -145,9 +156,23 @@ struct ChatConversationView: View {
         .onChange(of: chosen) {
             guard let chosen else { return }
             pinned = false
+            // The work that opened for the match stays open.
+            if let found, !folds.watched.contains(found) { conversation.folds.unfold(found) }
             withAnimation(ChatMotion.snappy) { position.scrollTo(id: chosen.block, anchor: .center) }
         }
         .onAppear { toEnd(settled: true) }
+        // What opened by itself in a turn stays open while the person may be reading it: until they send a message, or
+        // open the chat again.
+        .onChange(of: conversation.transcript.openTurn?.id, initial: true) { _, open in
+            if let open { conversation.folds.watch(open) }
+        }
+        .onChange(of: conversation.sends) { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        // A queued message that goes by itself is their next one too, unless they have scrolled up to read what is before
+        // it. A turn that the harness begins without a message is none.
+        .onChange(of: ChatFolds.newest(conversation.turns)) { _, message in
+            if message != nil, pinned { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        }
+        .onAppear { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
         .scrollContentBackground(.hidden)
         // Scrolled up to read, over the composer and the bars docked on it: the way back to the latest.
         .overlay(alignment: .bottom) {
@@ -172,21 +197,7 @@ struct ChatConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let pinnedPlan { ChatTodoPanel(conversation: conversation, todos: pinnedPlan.todos) }
-                // What the turn that runs has changed so far. Once it is over, its card in the column says it instead.
-                let changed = ChatChangesStrip.files(of: conversation)
-                if !changed.isEmpty { ChatChangesStrip(state: state, conversation: conversation, files: changed) }
-                if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
-                if let notice = conversation.notice {
-                    // On a ground of its own: the column's last lines pass under it.
-                    ChatBanner(symbol: "info.circle", text: notice, close: { conversation.note(nil) })
-                }
-                ChatFolderTrustCard(conversation: conversation)
-                ChatHookTrustCard(conversation: conversation)
-                ChatContextStrip(state: state, chat: chat, conversation: conversation)
-                ChatComposer(state: state, chat: chat, conversation: conversation)
-            }
+            ChatDock(state: state, chat: chat, conversation: conversation, empty: blocks.isEmpty)
             // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
             .frame(maxWidth: ChatColumn.width)
             .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
@@ -202,6 +213,49 @@ struct ChatConversationView: View {
             _ = chat.drop(urls)
         }
         .environment(\.chatLinks, links)
+        // ⌘+, ⌘− and ⌘0 are of both views of a chat.
+        .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
+    }
+
+    /// What the column shows now.
+    private struct Shown {
+        var placed: [ChatBlock.Placed]
+        /// Under the column a line says what goes on, but for while a card asks. A thought that comes in is that line's.
+        var lined: Bool
+        var thought: (id: String, thinking: ChatThinking)?
+        /// What find found, the chosen one, and the turn it is in, whose work is open for it.
+        var matches: [ChatFindMatch] = []
+        var chosen: ChatFindMatch?
+        var found: String?
+    }
+    /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
+    private func shown(without plan: String?) -> Shown {
+        func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
+            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
+            var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
+                                        unfollowed: conversation.unfollowed)
+            ChatRhythm.settle(&all)
+            return all
+        }
+        var shown = Shown(placed: [], lined: conversation.running && conversation.turnBegan != nil
+                          && ![.waitingApproval, .waitingQuestion].contains(conversation.status))
+        // Find looks through all that was said, folded or not.
+        if let looking = conversation.find.looking {
+            let every = column { _ in .whole }
+            shown.matches = ChatFinding.matches(every.map(\.block), looking, kept: conversation.found)
+            shown.chosen = shown.matches.isEmpty ? nil : shown.matches[min(conversation.find.current, shown.matches.count - 1)]
+            shown.found = shown.chosen.flatMap { match in every.first { $0.id == match.block }?.turn }
+        }
+        let folds = conversation.folds
+        shown.placed = column { turn in
+            if folds.watched.contains(turn) { return .whole }
+            return turn == shown.found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
+        }
+        if shown.lined, case .thinking(let item, let thinking)? = shown.placed.last?.block, thinking.streaming {
+            shown.thought = (item.id, thinking)
+            shown.placed.removeLast()
+        }
+        return shown
     }
 
     /// Files open in the person's editor; a page of a server on this Mac in the browser beside the chat, where the
@@ -256,38 +310,47 @@ struct ChatConversationView: View {
         }
     }
 
-    /// Before the first turn: what the column is for, and that the turns from the harness's records are on their way.
-    private var opening: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "bubble.left.and.text.bubble.right").font(.largeTitle).foregroundStyle(.tertiary)
-            Text(conversation.loaded ? "Ask \(chat.harness.name) anything about \(chat.name)." : "Reading the conversation…")
-                .font(.title3).foregroundStyle(ChatInk.secondary)
+    /// The turns from the harness's records are on their way. A new chat's opening stands over the composer (`ChatOpening`).
+    private var reading: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Reading the conversation…").foregroundStyle(ChatInk.secondary)
         }
         .frame(maxWidth: .infinity).padding(.top, 120)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// The round button over the composer while the person has scrolled up from the column's end: back to the latest.
-/// Lifted off the page as the composer is (`ChatLift`).
+/// The button over the composer while the person is away from the column's end: back to the latest. When something there
+/// is for them, a card that waits or the end of a turn, it says so. Lifted off the page as the composer is (`ChatLift`).
 struct ChatLatestButton: View {
+    var below = ChatBelow.plain
     let action: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.chatType) private var type
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.down")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(ChatInk.secondary)
-                .frame(width: 30, height: 30)
-                .background(ChatLift.ground, in: Circle())
-                .overlay(Circle().strokeBorder(ChatLift.edge, lineWidth: scheme == .dark ? 0.5 : 1))
-                .contentShape(Circle())
+            HStack(spacing: 6) {
+                if let words = below.words {
+                    Image(systemName: below.symbol).imageScale(.small).foregroundStyle(below.ink)
+                    Text(words).foregroundStyle(.primary)
+                }
+                Image(systemName: "arrow.down").font(.system(size: below == .plain ? 13 : 11, weight: .semibold)).foregroundStyle(ChatInk.secondary)
+            }
+            .font(type.stepFont.weight(.medium)).lineLimit(1).fixedSize()
+            .padding(.horizontal, below == .plain ? 0 : 12)
+            .frame(minWidth: 30, minHeight: 30)
+            .background(ChatLift.ground, in: Capsule())
+            .overlay(Capsule().strokeBorder(ChatLift.edge, lineWidth: scheme == .dark ? 0.5 : 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.12), radius: scheme == .dark ? 12 : 8, y: scheme == .dark ? 4 : 2)
         .help("Jump to the latest")
         .accessibilityLabel(Self.words)
+        .accessibilityValue(below.words ?? "")
+        .animation(ChatMotion.snappy, value: below)
     }
 
     static let words = "Jump to the Latest"
@@ -357,6 +420,14 @@ struct ChatBlockView: View {
     let block: ChatBlock
     /// The pointer is over the block's turn, or it is the newest: its reply's actions show.
     var shown = false
+    /// The block's turn runs, or ended before the person's eyes (`ChatFolds.watched`).
+    var live = false
+    /// The line of the turn's work says its time.
+    var headed = false
+    /// The turn's work is open under its line.
+    var unfolded = false
+    /// Has the column let go of its end.
+    var letGo: () -> Void = {}
 
     var body: some View {
         switch block {
@@ -372,7 +443,7 @@ struct ChatBlockView: View {
         case .thinking(let item, let thinking):
             ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking)
         case .tools(let items):
-            ChatToolGroup(conversation: conversation, items: items)
+            ChatToolGroup(conversation: conversation, items: items, live: live)
         case .approval(let item, let approval):
             if let plan = approval.plan {
                 ChatPlanCard(state: state, chat: chat, conversation: conversation, id: item.id, approval: approval, plan: plan)
@@ -395,7 +466,10 @@ struct ChatBlockView: View {
             ChatPlanLine(conversation: conversation, id: item.id, words: ChatApprovalWords.planned(call),
                          accepted: call.status == .done, plan: plan)
         case .footer(let turn, let words):
-            ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown)
+            ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown, headed: headed)
+                .modifier(ChatUnreadMenu(state: state, chat: chat, unread: conversation.following.turns[turn]))
+        case .work(let turn, let work):
+            ChatWorkLine(conversation: conversation, turn: turn, work: work, open: unfolded, letGo: letGo)
         case .problem(let turn, let problem):
             ChatProblemCard(state: state, chat: chat, conversation: conversation, turn: turn, problem: problem)
         }
@@ -413,6 +487,7 @@ struct ChatUserBubble: View {
     @State private var opened = false
     @Environment(\.chatFindMark) private var mark
     @Environment(\.chatEditing) private var edited
+    @Environment(\.chatType) private var type
 
     /// More lines than this, or this many characters, and the message shows its start.
     static let longLines = 12
@@ -432,7 +507,7 @@ struct ChatUserBubble: View {
             Spacer(minLength: 80)
             HStack(spacing: 2) {
                 if let time = conversation?.seen[id] {
-                    Text(ChatTimes.short(time)).font(.caption).foregroundStyle(.tertiary).padding(.trailing, 4)
+                    Text(ChatTimes.short(time)).font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.trailing, 4)
                         .help(time.formatted(date: .complete, time: .shortened))
                 }
                 ChatCopyButton(text: said, label: "Copy Message")
@@ -447,11 +522,12 @@ struct ChatUserBubble: View {
                 if !said.isEmpty {
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(ChatFinding.marked(said, mark))
+                            .font(type.wordsFont).lineSpacing(3)
                             .textSelection(.enabled)
                             .lineLimit(open ? nil : 10)
                         if long {
                             Button(open ? "Show Less" : "Show More") { withAnimation(ChatMotion.snappy) { opened.toggle() } }
-                                .buttonStyle(.link).font(.caption)
+                                .buttonStyle(.link).font(type.metaFont)
                         }
                     }
                     .padding(.horizontal, 13).padding(.vertical, 8)
@@ -468,15 +544,14 @@ struct ChatUserBubble: View {
                 }
                 if let note {
                     Label(note, systemImage: "arrow.uturn.backward")
-                        .font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+                        .font(type.metaFont).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
                         .help("The message told the harness of this, so that it reads those files again")
                 }
                 if editing {
-                    Label("Editing", systemImage: "pencil").font(.caption).foregroundStyle(.tint)
+                    Label("Editing", systemImage: "pencil").font(type.metaFont).foregroundStyle(.tint)
                 }
             }
         }
-        .padding(.top, 6)
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Copy Message") { ChatCopy.put(said) }
@@ -503,30 +578,36 @@ struct ChatReplyFooter: View {
     let turn: String
     let words: String
     let shown: Bool
+    /// The line of the turn's work, over the answer, says how long it took.
+    var headed = false
+    @Environment(\.chatType) private var type
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: ChatStep.gap) {
             // Stopped, whether or not the pointer is over it: a reply cut short reads as whole otherwise.
             if Self.stopped(turn, in: conversation) {
-                Label("Stopped", systemImage: "stop.circle")
-                    .font(.system(size: 11)).foregroundStyle(ChatInk.secondary).padding(.trailing, 6)
-                    .help("You stopped this turn")
+                HStack(spacing: ChatStep.gap) {
+                    Image(systemName: "stop.circle").font(type.stepFont).frame(width: ChatStep.mark).accessibilityHidden(true)
+                    Text("Stopped").font(type.metaFont)
+                }
+                .foregroundStyle(ChatInk.secondary)
+                .help("You stopped this turn")
             }
-            Group {
-                if !words.isEmpty { ChatCopyButton(text: words, label: "Copy Reply") }
+            HStack(spacing: ChatStep.gap) {
+                // Its mark stands in the steps' column, and its ground under the pointer around it.
+                if !words.isEmpty { ChatCopyButton(text: words, label: "Copy Reply").padding(.horizontal, (ChatStep.mark - 24) / 2) }
                 if let began = conversation.seen[turn] {
                     let took = conversation.took[turn], figures = conversation.meter.figures[turn]
-                    let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), took.map(ChatTimes.length), figures?.speed]
+                    let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), headed ? nil : took.map(ChatTimes.length), figures?.speed]
                     Text(parts.compactMap { $0 }.joined(separator: " · "))
-                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(ChatInk.secondary).padding(.leading, 6)
+                        .font(type.metaFont).monospacedDigit().foregroundStyle(ChatInk.secondary)
                         .help(ChatReplyFooter.help(took: took, figures: figures))
                 }
             }
             .opacity(shown ? 1 : 0)
             Spacer(minLength: 0)
         }
-        .frame(height: 20)
-        .padding(.top, -8)
+        .frame(minHeight: 20)
         .animation(.easeOut(duration: 0.12), value: shown)
     }
 
@@ -618,7 +699,7 @@ private struct ChatActionLabel: View {
 
     var body: some View {
         configuration.label
-            .foregroundStyle(over || configuration.isPressed ? .primary : .secondary)
+            .foregroundStyle(over || configuration.isPressed ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatInk.secondary))
             .background {
                 RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous)
                     .fill(floating ? AnyShapeStyle(ChatColumn.card) : AnyShapeStyle(over ? ChatColumn.well : Color.clear))
@@ -642,27 +723,17 @@ struct ChatThinkingView: View {
     var body: some View {
         let summary = thinking.summary.flatMap { $0.isEmpty ? nil : $0 }
         let open = conversation.folds.shows(id, standard: ChatFolds.opensThinking(thinking))
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: summary == nil ? "brain" : "text.bubble").imageScale(.small)
-                    Text(summary == nil ? ChatProgress.thought(thinking, seconds: conversation.thought[id]) : "Reasoning summary")
-                    Image(systemName: "chevron.right").imageScale(.small).font(.caption.weight(.semibold))
-                        .rotationEffect(.degrees(open ? 90 : 0))
+                ChatStepLine(symbol: summary == nil ? "brain" : "text.bubble", open: open) {
+                    Text(summary == nil ? ChatProgress.thought(thinking, seconds: conversation.thought[id]) : "Reasoning summary").lineLimit(1)
                 }
-                .foregroundStyle(ChatInk.secondary).font(.callout)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(open ? "Hide thinking" : "Show thinking")
-            if open {
-                ChatMarkdownView(text: summary ?? thinking.text, streaming: false, secondary: true, size: 12)
-                    .font(.callout)
-                    .padding(.leading, 11)
-                    .overlay(alignment: .leading) { Capsule().fill(ChatColumn.line).frame(width: 2) }
-            }
+            if open { ChatThoughtText(thinking: thinking) }
         }
     }
 }
@@ -670,12 +741,13 @@ struct ChatThinkingView: View {
 /// The model's plan, as a short list with what is done ticked.
 struct ChatPlanView: View {
     let todos: [ChatTodo]
+    @Environment(\.chatType) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("Plan", systemImage: "checklist").font(.callout.weight(.semibold)).foregroundStyle(ChatInk.secondary)
+            Label("Plan", systemImage: "checklist").font(type.stepFont.weight(.semibold)).foregroundStyle(ChatInk.secondary)
             ForEach(Array(todos.enumerated()), id: \.offset) { _, todo in
-                ChatTodoRow(todo: todo).font(.callout)
+                ChatTodoRow(todo: todo).font(type.stepFont)
             }
         }
         .padding(12)
@@ -685,75 +757,17 @@ struct ChatPlanView: View {
     }
 }
 
-/// The model's plan of steps over the composer, while it works on it: how far it is, the step it is on, and, opened,
-/// every step. Claude Code's to-do list and Codex's plan alike.
-struct ChatTodoPanel: View {
-    let conversation: ChatSessionController
-    let todos: [ChatTodo]
-    static let fold = "todos"
-
-    var body: some View {
-        let open = conversation.folds.shows(Self.fold, standard: true)
-        let done = todos.count { $0.status == .done }
-        let active = todos.first { $0.status == .active } ?? todos.first { $0.status == .pending }
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(ChatMotion.snappy) { conversation.folds.flip(Self.fold) }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "checklist").foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
-                    if open || active == nil {
-                        Text("Plan").fontWeight(.semibold)
-                    } else if let active {
-                        Text(active.text).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
-                    }
-                    Spacer(minLength: 8)
-                    Text("\(done) of \(todos.count)").monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
-                    ChatProgressRing(part: todos.isEmpty ? 0 : Double(done) / Double(todos.count))
-                    Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 180 : 0))
-                }
-                .padding(.horizontal, 12).frame(minHeight: 32)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Plan, \(done) of \(todos.count) done")
-            .accessibilityHint(open ? "Hides the steps" : "Shows the steps")
-            if open {
-                Divider().padding(.horizontal, 12)
-                ScrollViewReader { reader in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(Array(todos.enumerated()), id: \.offset) { index, todo in
-                                ChatTodoRow(todo: todo).id(index)
-                            }
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    // Seven steps show whole; more scroll.
-                    .frame(maxHeight: 7 * 21 + 6 * 5 + 16)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onAppear { if let at = todos.firstIndex(where: { $0.status == .active }) { reader.scrollTo(at, anchor: .center) } }
-                }
-            }
-        }
-        .font(.callout)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-}
-
 /// One step of a plan, ticked when done.
 struct ChatTodoRow: View {
     let todo: ChatTodo
+    /// Under the plan's line over the composer, the marks and the words stand under that line's.
+    @Environment(\.chatDocked) private var docked
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: docked ? 10 : 7) {
             Image(systemName: todo.status == .done ? "checkmark.circle.fill" : todo.status == .active ? "circle.dotted.circle" : "circle")
                 .foregroundStyle(todo.status == .done ? AnyShapeStyle(ChatColumn.added) : todo.status == .active ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                .imageScale(.small)
+                .imageScale(.small).frame(width: docked ? 18 : nil)
             Text(todo.text)
                 .fontWeight(todo.status == .active ? .medium : .regular)
                 .strikethrough(todo.status == .done, color: .secondary)
@@ -783,11 +797,12 @@ struct ChatProgressRing: View {
 /// A line across the column with a few words on it: where the turns read from the harness's records end.
 struct ChatSeam: View {
     let text: String
+    @Environment(\.chatType) private var type
 
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(ChatColumn.line).frame(height: 1)
-            Text(text).font(.system(size: 11)).foregroundStyle(ChatInk.secondary).fixedSize()
+            Text(text).font(type.metaFont).foregroundStyle(ChatInk.secondary).fixedSize()
             Rectangle().fill(ChatColumn.line).frame(height: 1)
         }
         .padding(.vertical, 4)
@@ -800,28 +815,21 @@ struct ChatSeam: View {
 struct ChatCallAsText: View {
     let text: String
     @State private var open = false
+    @Environment(\.chatType) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(ChatMotion.snappy) { open.toggle() }
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "curlybraces").foregroundStyle(ChatInk.secondary).frame(width: 16).accessibilityHidden(true)
-                    Text("The model wrote a tool call as text").foregroundStyle(ChatInk.secondary)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                }
-                .font(.callout).contentShape(Rectangle())
+                ChatStepLine(symbol: "curlybraces", open: open) { Text("The model wrote a tool call as text") }
             }
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Open" : "Closed")
             if open {
                 ScrollView(.horizontal) {
                     Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                        .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                        .font(type.codeFont).textSelection(.enabled)
                         .fixedSize().padding(12)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -831,22 +839,84 @@ struct ChatCallAsText: View {
     }
 }
 
+/// The grid of every line that is not the model's words: thinking, tool calls, notes, a reply's figures. A mark in a
+/// column of its own at the text's left edge, and the words after it, all at one place.
+enum ChatStep {
+    static let mark: CGFloat = 16
+    static let gap: CGFloat = 8
+    static var indent: CGFloat { mark + gap }
+    /// How far the ground under the pointer reaches past the column's edges.
+    static let reach: CGFloat = 8
+    static func height(_ type: ChatType) -> CGFloat { type.step + 14 }
+}
+
+/// A line of the work: its mark, its words, and under the pointer a ground and, where it opens, a chevron, which stays
+/// while it is open, or always on a line that stands for others (`holds`).
+struct ChatStepLine<Words: View>: View {
+    let symbol: String
+    var open = false
+    var opens = true
+    var holds = false
+    /// Its mark is that of what goes on now, which breathes.
+    var live = false
+    /// A second line under the words, never more than one: what is under it stays where it is as this changes.
+    var under: String? = nil
+    @ViewBuilder let words: () -> Words
+    @State private var over = false
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: ChatStep.gap) {
+                if live {
+                    Image(systemName: symbol).foregroundStyle(.tint).breathing().frame(width: ChatStep.mark).accessibilityHidden(true)
+                } else {
+                    Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
+                }
+                words()
+                Image(systemName: "chevron.right").font(.system(size: type.step - 3, weight: .semibold))
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .opacity(opens && (open || over || holds) ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: ChatStep.height(type))
+            if let under {
+                Text(under).font(type.metaFont).lineLimit(1).truncationMode(.tail)
+                    .contentTransition(.opacity).animation(ChatMotion.snappy, value: under)
+                    .padding(.leading, ChatStep.indent).padding(.top, -4).padding(.bottom, 6)
+            }
+        }
+        .font(type.stepFont).foregroundStyle(ChatInk.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if opens, over {
+                RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous).fill(ChatColumn.well).padding(.horizontal, -ChatStep.reach)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { over = $0 }
+    }
+}
+
 /// Something the program or the app said about the chat.
 struct ChatNoteView: View {
     let note: ChatNote
+    @Environment(\.chatType) private var type
 
     var body: some View {
         if note.level == .info, note.text.contains("\n") { ChatReportView(text: note.text) } else { line }
     }
 
     private var line: some View {
-        Label {
-            Text(words).textSelection(.enabled)
-        } icon: {
+        HStack(alignment: .firstTextBaseline, spacing: ChatStep.gap) {
             Image(systemName: note.level == .error ? "xmark.octagon.fill" : note.level == .warning ? "exclamationmark.triangle.fill" : "info.circle")
-                .foregroundStyle(note.level == .error ? AnyShapeStyle(.red) : note.level == .warning ? AnyShapeStyle(.orange) : AnyShapeStyle(ChatInk.secondary))
+                .foregroundStyle(note.level == .error ? ChatInk.critical : note.level == .warning ? ChatInk.warning : ChatInk.secondary)
+                .frame(width: ChatStep.mark)
+            Text(words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
-        .font(.callout).foregroundStyle(ChatInk.secondary)
+        .font(type.stepFont).foregroundStyle(ChatInk.secondary)
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
     }
 
     private var words: String {
@@ -860,17 +930,17 @@ struct ChatNoteView: View {
 /// block in the flow. Markdown is shown as Markdown, its tables as tables; other words keep their columns.
 struct ChatReportView: View {
     let text: String
+    @Environment(\.chatType) private var type
 
     var body: some View {
         Group {
             if Self.markdown(text) {
-                ChatMarkdownView(text: text, compact: true, size: 12)
+                ChatMarkdownView(text: text, compact: true, size: type.step)
             } else {
-                Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                Text(text).font(type.codeFont).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .font(.callout)
         .padding(.horizontal, 14).padding(.vertical, 12)
         .chatInset(radius: ChatRadius.card)
     }
@@ -887,12 +957,13 @@ struct ChatReportView: View {
 /// The conversation was made shorter to fit the model's context window.
 struct ChatCompactionView: View {
     let compaction: ChatCompaction
+    @Environment(\.chatType) private var type
 
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(ChatColumn.line).frame(height: 1)
             Text(compaction.done ? "Conversation compacted" : "Compacting the conversation…")
-                .font(.caption).foregroundStyle(ChatInk.secondary).fixedSize()
+                .font(type.metaFont).foregroundStyle(ChatInk.secondary).fixedSize()
             Rectangle().fill(ChatColumn.line).frame(height: 1)
         }
         .padding(.vertical, 4)
@@ -914,6 +985,8 @@ enum ChatMarkdown {
         case rule
         /// A table: its header's cells, and each row's.
         case table([String], [[String]])
+
+        var heads: Bool { if case .heading = self { true } else { false } }
     }
 
     static func blocks(_ text: String) -> [Block] {
@@ -980,10 +1053,10 @@ enum ChatMarkdown {
     }
 
     /// A paragraph's text with its inline Markdown, inline code on a ground of its own.
-    static func inline(_ text: String) -> AttributedString {
+    static func inline(_ text: String, size: CGFloat = NSFont.systemFontSize) -> AttributedString {
         var styled = parsed(text)
         for run in styled.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            styled[run.range].font = .system(size: NSFont.systemFontSize * 0.92, design: .monospaced)
+            styled[run.range].font = .system(size: size * 0.92, design: .monospaced)
             styled[run.range].backgroundColor = ChatColumn.well
         }
         return styled
@@ -996,20 +1069,21 @@ struct ChatMarkdownView: View {
     var secondary = false
     /// Headings a step smaller, as in a report inside the column.
     var compact = false
-    /// The text's size: the body's, or the callout's in thinking and reports.
-    var size: CGFloat = 13
+    /// The text's size: the words' when it is nil, or the steps' in thinking and reports.
+    var size: CGFloat? = nil
     /// The whole conversation, for the text's Copy Conversation.
     var conversation: (@MainActor () -> String)? = nil
     @Environment(\.chatFindMark) private var mark
     @Environment(\.chatLinks) private var links
+    @Environment(\.chatType) private var type
 
     var body: some View {
-        let segments = ChatMarkdown.segments(text)
+        let segments = ChatMarkdown.segments(text), size = size ?? type.words
         // Each part's matches are counted on from the parts before it, as find counts them.
         let firsts = segments.reduce(into: [0]) { counts, segment in
             counts.append(counts.last! + (mark.map { mark in segment.searchable.map { ChatFinding.ranges(of: mark.query, in: $0).count } ?? 0 } ?? 0))
         }
-        VStack(alignment: .leading, spacing: ChatProse.paragraphSpacing) {
+        VStack(alignment: .leading, spacing: ChatProse.partSpacing) {
             ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
                 switch segment {
                 case .prose(let blocks):
@@ -1019,11 +1093,15 @@ struct ChatMarkdownView: View {
                         // Words that still come link their files once they have come.
                         folder: streaming ? nil : links?.folder),
                         markdown: text, conversation: conversation, links: links)
+                        // The text view has the room for the grounds of code at a line's ends besides the column's width.
+                        .padding(.horizontal, -ChatProse.codeEdge)
+                        // A heading after code or a table stands apart from it too.
+                        .padding(.top, index > 0 && blocks.first?.heads == true ? 8 : 0)
                 case .code(let code):
                     ChatCodeBlock(code: code, mark: mark, first: firsts[index], markdown: text)
                 case .table(let header, let rows):
-                    ChatTableView(header: header, rows: rows)
-                        .foregroundStyle(secondary ? .secondary : .primary)
+                    ChatTableView(header: header, rows: rows, size: size - 1)
+                        .foregroundStyle(secondary ? AnyShapeStyle(ChatInk.secondary) : AnyShapeStyle(.primary))
                         .textSelection(.enabled)
                 case .rule:
                     Divider()
@@ -1034,29 +1112,27 @@ struct ChatMarkdownView: View {
     }
 }
 
-/// A code block: a header with its language and Copy, then its lines in the monospaced font, scrolled sideways when
-/// they are long, on an inset.
+/// A code block: the header every box has, with its language and Copy, then its lines in the monospaced font, scrolled
+/// sideways when they are long, on an inset.
 struct ChatCodeBlock: View {
     let code: String
     var mark: ChatFindMark? = nil
     var first = 0
     /// The text the block is in, whose fence names the block's language.
     var markdown = ""
+    @Environment(\.chatType) private var type
 
     var body: some View {
         let language = ChatSyntax.fenced(markdown)[code] ?? ChatSyntax.guess(code)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(language.map(ChatCodeBlock.named) ?? "").font(.caption).foregroundStyle(ChatInk.secondary)
-                Spacer(minLength: 8)
+            ChatWellHeader {
+                Text(language.map(ChatCodeBlock.named) ?? "Code")
+            } trailing: {
                 ChatCopyButton(text: code, label: "Copy Code")
             }
-            .padding(.leading, 10).padding(.trailing, 4)
-            .frame(height: 28)
-            Divider().opacity(0.6)
             ScrollView(.horizontal, showsIndicators: false) {
-                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first))
-                    .fixedSize().padding(10)
+                ChatCodeText(content: ChatCodeText.Content(code: code, language: language, mark: mark, first: first, size: type.code))
+                    .fixedSize().padding(.horizontal, 12).padding(.vertical, 9)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1097,30 +1173,35 @@ private struct ChatInsetGround: ViewModifier {
     }
 }
 
-/// A Markdown table: its header in bold over a line, and columns of figures at the right.
+/// A Markdown table: its header in bold, a thin line under each row but the last, and columns of figures at the right.
+/// Its text is a size smaller than the words, and its rows are close: a table is looked things up in.
 struct ChatTableView: View {
     let header: [String]
     let rows: [[String]]
+    var size: CGFloat = ChatType.standard.words - 1
 
     var body: some View {
         let columns = max(header.count, rows.map(\.count).max() ?? 0)
-        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 3) {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 3) {
             GridRow {
                 ForEach(0 ..< columns, id: \.self) { column in
-                    Text(ChatMarkdown.inline(cell(header, column))).fontWeight(.semibold)
+                    Text(ChatMarkdown.inline(cell(header, column), size: size)).fontWeight(.semibold)
                         .gridColumnAlignment(Self.figures(rows, column) ? .trailing : .leading)
                 }
             }
-            Divider().gridCellUnsizedAxes(.horizontal)
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                // The line under the header is the stronger one.
+                Rectangle().fill(ChatColumn.line).frame(height: 1).opacity(index == 0 ? 1 : 0.6).gridCellUnsizedAxes(.horizontal)
                 GridRow {
                     ForEach(0 ..< columns, id: \.self) { column in
-                        Text(ChatMarkdown.inline(cell(row, column))).monospacedDigit()
+                        Text(ChatMarkdown.inline(cell(row, column), size: size)).monospacedDigit()
                     }
                 }
             }
         }
+        .font(.system(size: size))
         .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
     }
 
     private func cell(_ row: [String], _ column: Int) -> String { column < row.count ? row[column] : "" }

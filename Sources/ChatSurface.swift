@@ -133,8 +133,8 @@ struct ChatModeHost {
     }
     /// Starts the chat again in its terminal, going on with the conversation by this id, with these words for the
     /// harness (see `ChatSurface.terminalWords`). Without an id it begins a new one: the harness had not written the
-    /// conversation down, so there is nothing to go on with.
-    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) -> Void = { _, _, _ in }
+    /// conversation down, so there is nothing to go on with. It returns once the terminal is there, or will not come.
+    var resume: @MainActor (_ chat: OpenChat, _ id: String?, _ words: [String]) async -> Void = { _, _, _ in }
     /// The conversation's turns from the harness's own records, read without starting the harness. It runs away from
     /// the main actor. Nil when there are none to read.
     var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {
@@ -148,12 +148,17 @@ struct ChatModeHost {
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.
     var retire: (@MainActor (OpenChat.Retired) async -> Void)?
+    /// Ends the program of a chat that goes from the Chat view to its terminal, and returns once it has. Nil until
+    /// `OpenChats` lists the chat, whose quit then waits for the program as for a closed chat's.
+    var release: (@MainActor (ChatSessionController) async -> Void)?
     /// Why the chat cannot open the conversation by this id: another chat or a program outside the app has it open (see
     /// `OpenChats.writing`). Nil when nobody else writes it, and until `OpenChats` lists the chat.
     var writing: (@MainActor (_ chat: OpenChat, _ session: String) -> String?)?
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
     /// Nil asks nothing: the app sets it.
     var trust: ChatFolderGate?
+    /// The Chat view could not follow the chat's harness, for the app to remember (see `HarnessUnread`).
+    var lost: (@MainActor (_ chat: OpenChat, ChatUnread.Loss) -> Void)?
 }
 
 /// How a run in Chat mode is doing, in the terms a chat in its terminal uses (see `ChatActivity`), so that its row, the
@@ -195,15 +200,19 @@ struct ChatRunState: Equatable, Sendable {
     }
 
     /// How a turn's stop is said: a finished reply is done, the person's stop leaves the chat idle, and the rest stopped
-    /// it, with the reason the row and the notification give.
+    /// it, with the reason the row and the notification give: the words of its card in the conversation, where the app has
+    /// words of its own for it.
     static func ending(_ stop: ChatTurn.Stop) -> (ChatActivity, String?) {
         switch stop {
         case .endTurn: (.done, nil)
         case .cancelled: (.idle, nil)
-        case .maxTokens: (.failed, "The reply reached the most the model may write at once")
-        case .refusal: (.failed, "The model declined to answer")
+        case .maxTokens: (.failed, ChatProblem.cut.title(""))
+        case .refusal: (.failed, ChatProblem.refused.title(""))
         case .error(let words):
-            (.failed, words.map { TurnError.describe($0) ?? TerminalText.plain($0, limit: TurnError.limit) })
+            (.failed, words.map { said in
+                if case .tooLarge? = ChatProblem.of(stop) { return ChatProblem.tooLarge(said).title("") }
+                return TurnError.describe(said) ?? TerminalText.plain(said, limit: TurnError.limit)
+            })
         }
     }
 }

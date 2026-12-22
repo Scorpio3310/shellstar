@@ -176,6 +176,11 @@ extension Tests {
         reply = await click()
         for _ in 0 ..< 2 where !reply.text.contains("Done") { reply = await click() }
         check(reply.text.contains("Done") && !reply.text.contains("Still busy"), "A page that says it is busy is looked at again until it is done: \(reply.text)")
+        // A button that is disabled while it saves, by a clock of the page's own.
+        page("const save = document.querySelector('button'); save.disabled = true; window.slowly = () => { save.disabled = false; done() }; asked = Date.now() + 200")
+        reply = await click()
+        for _ in 0 ..< 2 where !reply.text.contains("Done") { reply = await click() }
+        check(reply.text.contains("Done") && !reply.text.contains("still"), "A button that goes disabled for as long as it saves is looked at again: \(reply.text)")
         check(BrowserHub.unnumbered(#"progressbar "Upload" 40%"#) == BrowserHub.unnumbered(#"progressbar "Upload" 45%"#), "A bar that moves on is the same bar")
         check(["Tab", "Shift+Tab", "ArrowDown", "Meta+a", "PageDown", "End"].allSatisfy(BrowserHub.moves)
               && !["Enter", "Escape", "Space", "a", "Meta+Enter", "Backspace"].contains(where: BrowserHub.moves), "Keys that only move need not change anything")

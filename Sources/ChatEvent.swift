@@ -435,6 +435,11 @@ enum ChatEvent: Equatable, Sendable {
     /// The harness began a new conversation in the same program, as Claude Code does for /clear and Codex for a new
     /// thread: what came before is no longer the conversation. Its id, when the harness says it here.
     case cleared(session: String?)
+    /// The harness said something the app does not know, by its name alone (see `ChatUnread`). Nothing shows of it.
+    case unread(ChatUnread.Name)
+    /// The Chat view can't follow the harness: it did not take the app's first request, where the engine learns of that
+    /// only after its start has returned, as Claude Code's does.
+    case unfollowed(ChatUnread.Loss)
 
     /// A piece of something that streams, of which many come one after another: words, thinking, a call's input or its
     /// output.

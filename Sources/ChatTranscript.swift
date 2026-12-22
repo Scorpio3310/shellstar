@@ -251,6 +251,9 @@ struct ChatTranscript: Equatable, Sendable {
             }
         case .child(let of, let inner):
             apply(inner, parent: of)
+        // For the chat alone (`ChatFollowing`).
+        case .unread, .unfollowed:
+            break
         }
     }
 

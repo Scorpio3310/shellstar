@@ -104,7 +104,10 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     func target(_ ref: String) async throws -> PageTarget { try await clock.time("target") { try await inner.target(ref) } }
     func setValue(_ ref: String, text: String) async throws { try await clock.time("setValue") { try await inner.setValue(ref, text: text) } }
     func select(_ ref: String, value: String) async throws -> String { try await clock.time("select") { try await inner.select(ref, value: value) } }
-    func text(scope: String?, limit: Int) async throws -> String { try await clock.time("text") { try await inner.text(scope: scope, limit: limit) } }
+    func text(scope: String?, limit: Int, find: String?) async throws -> String {
+        try await clock.time("text") { try await inner.text(scope: scope, limit: limit, find: find) }
+    }
+    func locate(_ name: String, field: Bool) async throws -> PageMatch { try await clock.time("locate") { try await inner.locate(name, field: field) } }
     func contains(_ text: String) async throws -> Bool { try await clock.time("contains") { try await inner.contains(text) } }
     func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
         try await clock.time("comes") { try await inner.comes(text: text, ref: ref, within: limit) }

@@ -1,12 +1,16 @@
 import SwiftUI
 
-/// Over a chat that may be going in circles while its program works: what it repeats, and what can help. It looks as
-/// the bar over a chat whose turn stopped does (see `ChatStopBar`). Interrupt presses the harness's own key for that;
+/// Over a chat's terminal that may be going in circles while its program works: what it repeats, and what can help. It
+/// looks as the bar over a chat whose turn stopped does (see `ChatStopBar`). In the Chat view the same stands over the
+/// composer (`StuckStrip`). Interrupt presses the harness's own key for that;
 /// Interrupt and Ask Why then asks the model, in a fixed message, what blocks it. A long reply has no step to ask about.
 struct StuckBar: View {
     let state: PickerState
     let chat: OpenChat
     let finding: StuckFinding
+
+    /// What it says over `chat`. Nothing in the Chat view, whose composer has it as one of its notices.
+    static func finding(_ chat: OpenChat) -> StuckFinding? { chat.conversation == nil ? chat.stuck : nil }
 
     var body: some View {
         // One row where the words and the buttons fit beside each other, else the buttons go under the words.
@@ -51,27 +55,48 @@ struct StuckBar: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title + ". " + (detail.code ?? "") + detail.rest)
     }
-    private var actions: some View {
-        let name = chat.harness.name
-        return HStack(spacing: 8) {
-            if chat.interrupts {
-                Button("Interrupt") { chat.interrupt() }
-                    .help("Presses Escape in the chat, which stops \(name)'s turn. \(name) goes on running.")
-            }
-            if chat.asksWhy {
-                Button("Interrupt and Ask Why") { chat.interruptAndAsk() }
-                    .help("Stops the turn, then asks the model what blocks it and for another approach, in a message sent for you.")
-            }
-            if state.resumesElsewhere(chat) {
-                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
-                    .help("Choose a model, then go on with this conversation, here. \(name) stops and starts again.")
-            }
-        }
-        .fixedSize()
-    }
+    private var actions: some View { HStack(spacing: 8) { StuckActions(state: state, chat: chat) }.fixedSize() }
     private var dismiss: some View {
         Button("Dismiss", systemImage: "xmark") { chat.dismissStuck() }
             .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
             .help("Hide this until the turn ends")
+    }
+}
+
+/// What can help a chat that goes in circles: a button for each way the chat has.
+struct StuckActions: View {
+    let state: PickerState
+    let chat: OpenChat
+
+    var body: some View {
+        let name = chat.harness.name
+        if chat.interrupts {
+            Button("Interrupt") { chat.interrupt() }
+                .help((chat.conversation == nil ? "Presses Escape in the chat, which stops \(name)'s turn." : "Stops \(name)'s turn.") + " \(name) goes on running.")
+        }
+        if chat.asksWhy {
+            Button("Interrupt and Ask Why") { chat.interruptAndAsk() }
+                .help("Stops the turn, then asks the model what blocks it and for another approach, in a message sent for you.")
+        }
+        if state.resumesElsewhere(chat) {
+            Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                .help("Choose a model, then go on with this conversation, here. \(name) stops and starts again.")
+        }
+    }
+}
+
+/// The same over the Chat view's composer, as one of its notices (`ChatDockNotice`).
+struct StuckStrip: View {
+    let state: PickerState
+    let chat: OpenChat
+    let finding: StuckFinding
+
+    var body: some View {
+        let detail = StuckWords.detail(finding)
+        ChatBanner(symbol: StuckWords.symbol, title: StuckWords.title(finding, harness: chat.harness.name),
+                   styled: detail.code.map { Text("\(Text(verbatim: $0).monospaced())\(Text(verbatim: detail.rest))") } ?? Text(verbatim: detail.rest),
+                   tone: .warning, close: { chat.dismissStuck() }, closeHelp: "Hide this until the turn ends") {
+            StuckActions(state: state, chat: chat)
+        }
     }
 }

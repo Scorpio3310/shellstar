@@ -25,9 +25,11 @@ actor AcpEngine: ChatEngine {
         var send: @Sendable (Data) -> Bool
         /// Ends the program and what it started.
         var stop: @Sendable () async -> Void
+        /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
+        var ready: @Sendable () async throws -> Void = {}
 
         static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() })
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
         }
     }
 
@@ -46,7 +48,7 @@ actor AcpEngine: ChatEngine {
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
     private let patience: Duration, grace: Duration, lull: Duration
     private let names: @Sendable () async -> [String: String]
-    /// The engine's ids of its models by their other names, as the program started.
+    /// The engine's ids of its models by their other names, once they were needed (`names`).
     private var aliases: [String: String] = [:]
     /// What the ids of the person's messages, turns and texts begin with: each engine has its own, so that a chat
     /// that goes on in a new program gives none of them an id of an earlier one.
@@ -95,8 +97,14 @@ actor AcpEngine: ChatEngine {
     /// When the agent last said something of a turn.
     private var heardAt = ContinuousClock.now
     private var turns = 0, messages = 0, texts = 0
+    /// The chat went on with an earlier conversation.
+    private var earlier = false
+    /// Nothing has been said in the conversation yet.
+    private var untouched: Bool { !earlier && turns == 0 }
     /// The requests to the model of the turn that runs that failed, which the agent tries again by itself.
     private var failedRequests = 0
+    /// What Qwen Code has said of the tasks in the background that are over, by their ids, until it says it again.
+    private var tasksTold: [String: String] = [:]
     /// `session/load` is saying the session's turns again.
     private var loading = false
     /// The engine is starting its program again on the same session, after a model it was not started with, and what
@@ -154,14 +162,16 @@ actor AcpEngine: ChatEngine {
     private var reason: String?
     /// Why the helper did not start the agent, when it said so.
     private var refused: ChatSetupProblem?
+    /// The agent has answered `initialize`. One that has not taken it can't be followed (`ChatEngineError.unread`).
+    private var greeted = false
 
     /// `connect` starts the program with the harness's words, `words`, for the chat that `start` describes.
     /// `messages` is what the ids of the person's messages begin with: one of the engine's own unless it is given.
     /// `patience` is how long a request other than a prompt waits for its answer, `grace` how long a stopped turn
     /// waits for the agent to say it has stopped, before the program is ended, and `lull` how long the agent says
     /// nothing before a turn it opened by itself is over (see `attend`). `aliases` says the engine's ids of its models
-    /// by their other names, under which a recipe may register them, as oMLX's does for Copilot CLI: it is asked once
-    /// the program has answered, as the app may still be reading the engine's list when a chat goes on.
+    /// by their other names, under which a recipe may register them, as oMLX's does for Copilot CLI: it is asked only
+    /// where the agent runs a model that isn't the chat's by its name, or offers none by it.
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] },
          connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
@@ -187,6 +197,7 @@ actor AcpEngine: ChatEngine {
     func start(_ start: ChatStart) async throws {
         guard connection == nil, !ended else { throw ChatEngineError.refused("This chat has started already.") }
         begun = start
+        earlier = start.resume != nil
         do {
             try await open(start)
         } catch {
@@ -201,15 +212,16 @@ actor AcpEngine: ChatEngine {
     private func open(_ start: ChatStart) async throws {
         let connection = try connect(start, AcpHarness.words(harness))
         self.connection = connection
+        try await connection.ready()
         generation += 1
         let output = connection.output, generation = generation
         reader = Task { for await piece in output { take(piece, of: generation) } }
         let hello = try await request("initialize", Acp.initialize(name: Self.client, title: appName, version: version))
-        if let said = hello["protocolVersion"]?.int, said != Acp.protocolVersion {
-            throw ChatEngineError.setup(AcpHarness.versionRefused(harness, said: said))
-        }
+        let spoken = hello["protocolVersion"]?.int
+        if let spoken, spoken != Acp.protocolVersion { emit(.unread(.init(version: spoken))) }
+        guard spoken == Acp.protocolVersion || spoken == nil && hello["agentCapabilities"] != nil else { throw ChatEngineError.unread(.shape) }
+        greeted = true
         agent = Acp.Agent(hello)
-        aliases = await names()
         let cwd = AcpJSON.string(start.folder), servers = AcpJSON.array([])
         // A program started again on the session is in the mode and on the model it says, not in the last one's.
         mode = nil
@@ -220,20 +232,23 @@ actor AcpEngine: ChatEngine {
             if agent.load {
                 loading = true
                 defer { loading = false }
-                result = try await request("session/load", .object(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers]))
+                do {
+                    result = try await request("session/load", .object(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers]))
+                    session = id
+                } catch ChatEngineError.refused(let words) {
+                    // Mistral Vibe keeps no session before something is said in it. There is nothing to go on with then.
+                    guard untouched else { throw AcpHarness.earlierRefused(harness, words).map(ChatEngineError.setup) ?? .refused(words) }
+                    result = try await anew(cwd, servers)
+                }
                 closeReplay()
             } else if agent.resume {
                 result = try await request("session/resume", .object(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers]))
+                session = id
             } else {
                 throw ChatEngineError.unsupported("go on with an earlier conversation")
             }
-            session = id
         } else {
-            result = try await request("session/new", .object(["cwd": cwd, "mcpServers": servers]))
-            guard let id = result["sessionId"]?.string, KeptChat.named(id) else {
-                throw ChatEngineError.refused("\(Harness.named(harness).name) did not say which conversation it opened.")
-            }
-            session = id
+            result = try await anew(cwd, servers)
         }
         if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         take(offer: Acp.Offer(result))
@@ -247,12 +262,24 @@ actor AcpEngine: ChatEngine {
         for note in [note, doubt] { if let note { emit(.notice(id: nil, note)) } }
     }
 
+    /// Opens a session of its own, and answers with what the agent says of it.
+    private func anew(_ cwd: AcpJSON, _ servers: AcpJSON) async throws -> AcpJSON {
+        let result = try await request("session/new", .object(["cwd": cwd, "mcpServers": servers]))
+        guard let id = result["sessionId"]?.string, KeptChat.named(id) else {
+            throw ChatEngineError.unread(.shape)
+        }
+        session = id
+        return result
+    }
+
     /// Puts the session on the chat's model as it begins, where the agent says it runs another, as a session gone on
     /// with keeps the one it had: by the agent's own id for it, or by one made as its ids are. The agent has the last
     /// word: when it does not say it runs the model then, the chat does not start (`AcpHarness.modelRefused`), its
     /// program is ended, and nothing is sent. An agent that says no model at all runs on, with the note returned, once.
     private func settle(on chosen: String) async throws -> ChatNote? {
         if chosen.isEmpty || runs(chosen) { return nil }
+        if model != nil { aliases = await names() }
+        if runs(chosen) { return nil }
         guard model != nil || !offer.models.isEmpty || offer.option("model") != nil else {
             defer { unsaid = true }
             return unsaid ? nil : ChatNote(level: .info, text: AcpHarness.modelUnsaid(harness))
@@ -361,7 +388,8 @@ actor AcpEngine: ChatEngine {
     func respond(to approval: String, choosing choice: String) async throws {
         guard let asked = approvals[approval], var offered = asked.approval else { throw ChatEngineError.unknown(approval) }
         guard let chosen = offered.choices.first(where: { $0.id == choice }) else { throw ChatEngineError.unknown(choice) }
-        let outcome = AcpJSON.object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(chosen.id)])])
+        let outcome = chosen == Self.denial ? AcpJSON.object(["outcome": .object(["outcome": .string("cancelled")])])
+            : .object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(chosen.id)])])
         guard write(Acp.result(asked.request, outcome)) else { throw ChatEngineError.notRunning }
         approvals[approval] = nil
         heardAt = .now
@@ -394,6 +422,8 @@ actor AcpEngine: ChatEngine {
     func setModel(_ next: String) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
         guard capabilities.modelSwitch else { throw ChatEngineError.unsupported("change the model while it runs") }
+        let before = session
+        if localModel(next) == nil { aliases = await names() }
         if let option = localModel(next) {
             if !runs(next) {
                 try await choose(model: option.id)
@@ -405,7 +435,8 @@ actor AcpEngine: ChatEngine {
         } else {
             try await relaunch(model: next)
         }
-        emit(.session(id: nil, model: next, permission: nil))
+        // By its id too, when nothing was said yet and it is another one now (`anew`).
+        emit(.session(id: session == before ? nil : session, model: next, permission: nil))
     }
 
     func setPermission(_ permission: ChatPermission) async throws {
@@ -624,7 +655,7 @@ actor AcpEngine: ChatEngine {
 
     private func expire(_ id: Int, name: String) {
         guard let waiter = waiters.removeValue(forKey: id) else { return }
-        waiter.resume(throwing: ChatEngineError.refused("\(name) did not answer in time."))
+        waiter.resume(throwing: greeted ? ChatEngineError.refused("\(name) did not answer in time.") : .unread(.silent))
     }
 
     /// Writes a line that waits for nothing: a notification, an answer.
@@ -738,7 +769,8 @@ actor AcpEngine: ChatEngine {
             guard let waiter = waiters.removeValue(forKey: id) else { return }
             switch result {
             case .success(let value): waiter.resume(returning: value)
-            case .failure(let failure): waiter.resume(throwing: ChatEngineError.refused(failure.said))
+            case .failure(let failure):
+                waiter.resume(throwing: greeted || !ChatUnread.refused(failure.code) ? ChatEngineError.refused(failure.said) : .unread(.refused))
             }
         case .notification(let method, let params):
             guard params["sessionId"]?.string.map({ session == nil || $0 == session }) ?? true else { return }
@@ -753,12 +785,20 @@ actor AcpEngine: ChatEngine {
                 // Qwen Code's word that a turn it began by itself is over, as after a task in the background: no prompt's
                 // answer ends it. A turn a prompt is in ends with that prompt's answer.
                 if let turn, !prompts.values.contains(turn) { close(turn == stopped ? .cancelled : Acp.stop(params["reason"]?.string)) }
-            default: break
+            case "qwen/notify/session/recency": break
+            default: emit(.unread(.init(.message, method)))
             }
         case .request(let id, let method, let params):
             switch method {
             case "session/request_permission": permission(id, params)
-            default: write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
+            case "_qwencode/start_turn":
+                // Qwen Code goes on by itself, and says when it is done (`_qwencode/end_turn`): the chat works from here on,
+                // however long the model takes to read. It goes on with any answer.
+                if turn == nil, !loading { open(ends: true) }
+                write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
+            default:
+                write(Acp.error(id, code: Acp.notFound, "Method not found: \(method)"))
+                emit(.unread(.init(.request, method)))
             }
         }
     }
@@ -775,6 +815,7 @@ actor AcpEngine: ChatEngine {
     }
 
     private func update(_ update: AcpJSON) {
+        if finished(update) { return }
         switch update["sessionUpdate"]?.string {
         case "agent_message_chunk": chunk(update, thought: false)
         case "agent_thought_chunk": chunk(update, thought: true)
@@ -820,8 +861,27 @@ actor AcpEngine: ChatEngine {
             if let title = update["title"]?.string, !title.isEmpty { emit(.title(title)) }
         default:
             // The agents' own: nothing the transcript shows.
-            break
+            emit(.unread(.init(.message, update["sessionUpdate"]?.string ?? "")))
         }
+    }
+
+    /// Qwen Code's word that a task in the background is over ("Background shell "Tests" completed."), which it says as a
+    /// piece of the reply and once more as the turn that goes on from it begins, in a session read again as the person's
+    /// message. It is the harness's word, not the model's: a notice of its own, said once.
+    private func finished(_ update: AcpJSON) -> Bool {
+        let told = "background_task_completed"
+        guard let source = update["_meta"]?["source"]?.string, source == told || source == "background_notification",
+              let text = Acp.text(update["content"]), !text.isEmpty else { return false }
+        let task = update["_meta"]?["backgroundTask"], id = task?["taskId"]?.string ?? text
+        endSegment()
+        if source == told { tasksTold[id] = text }
+        if source == told || tasksTold.removeValue(forKey: id) != text {
+            let level: ChatNote.Level = task?["status"]?.string == "failed" ? .warning : .info
+            emit(.notice(id: nil, ChatNote(level: level, text: text)))
+        }
+        // What the agent says from here on is a turn of its own, as it was when it ran.
+        if source != told, loading, turn != nil { close(.endTurn) }
+        return true
     }
 
     /// A piece of the agent's text or thinking. Qwen Code says each request's tokens in the `_meta` of an empty one.
@@ -1070,8 +1130,10 @@ actor AcpEngine: ChatEngine {
             emit(.question(id: id, ChatQuestion(parts: parts)))
             return
         }
-        let options = params["options"]?.array ?? []
-        let kinds = options.map { ChatApprovalChoice.Kind(rawValue: $0["kind"]?.string ?? "") ?? .rejectOnce }
+        // A choice of a kind the app does not know may allow anything: it is not offered.
+        let all = params["options"]?.array ?? [], options = all.filter { Self.kind($0) != nil }
+        for option in all where Self.kind(option) == nil { emit(.unread(.init(.choice, option["kind"]?.string ?? ""))) }
+        let kinds = options.compactMap(Self.kind)
         let mapped = ChatApprovalChoice.options(for: kinds)
         var choices: [ChatApprovalChoice] = []
         for (index, option) in options.enumerated() {
@@ -1079,6 +1141,7 @@ actor AcpEngine: ChatEngine {
             choices.append(ChatApprovalChoice(id: id, label: AcpHarness.label(option["name"]?.string, id: id, kind: kinds[index]),
                                               kind: kinds[index], option: mapped[index]))
         }
+        if !choices.contains(where: { $0.option == .deny }), options.count < all.count || all.isEmpty { choices.append(Self.denial) }
         let known = tools[toolID]
         let reason = Acp.text(call["content"])
         let approval = ChatApproval(tool: toolID, kind: known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
@@ -1089,6 +1152,10 @@ actor AcpEngine: ChatEngine {
         approvals[id] = Asked(request: request, tool: toolID, approval: approval, number: asking, vague: vague)
         emit(.approval(id: id, approval))
     }
+
+    private static func kind(_ option: AcpJSON) -> ChatApprovalChoice.Kind? { option["kind"]?.string.flatMap(ChatApprovalChoice.Kind.init(rawValue:)) }
+    /// The app's own Deny, where the agent offers no refusal that the app knows: its request is answered as cancelled.
+    private static let denial = ChatApprovalChoice(id: "shellstar-deny", label: nil, kind: .rejectOnce, option: .deny)
 
     /// What a call is to do as the request to allow it says, which is what the answer allows. Some agents say it first
     /// here (Qwen Code), OpenCode the command of a call that had said only where. One that says another input than its
@@ -1195,20 +1262,21 @@ actor AcpEngine: ChatEngine {
 
     // MARK: Turns
 
-    /// Opens a turn of the app's, for the person's message or for what the agent says by itself.
-    @discardableResult private func open() -> String {
+    /// Opens a turn of the app's, for the person's message or for what the agent says by itself. `ends`: the agent says
+    /// itself when it is over.
+    @discardableResult private func open(ends: Bool = false) -> String {
         turns += 1
         let id = "\(tag)-turn-\(turns)"
         turn = id
         failedRequests = 0
         emit(.turnStarted(id: id))
-        if !loading { attend(id) }
+        if !loading, !ends { attend(id) }
         return id
     }
 
     /// Sees to it that a turn the agent opened by itself ends, as when it goes on after a task in the background: no
     /// prompt is in it, whose answer would end it. It is over once the agent has said nothing for a while (`lull`) with
-    /// no call of it running and nothing asked. Qwen Code says when one ends (`_qwencode/end_turn`).
+    /// no call of it running and nothing asked.
     private func attend(_ id: String) {
         let step = lull / 4
         Task { [weak self] in

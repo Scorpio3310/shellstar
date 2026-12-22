@@ -191,7 +191,7 @@ struct ProjectDetail: View {
                         // The engine cannot set this harness up. Nothing here would change that: another is chosen.
                         VStack(alignment: .leading, spacing: 2) {
                             Label("\(state.harness.name) can't run on \(state.engine.name)", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(ChatInk.warning)
                             Text(state.harness.unavailable)
                                 .font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -203,7 +203,7 @@ struct ProjectDetail: View {
                                 .help("Shows the command that installs \(state.harness.name)")
                         } label: {
                             Label("\(state.harness.name) is not installed", systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(ChatInk.warning)
                         }
                         .help("\(state.engine.name) does not find it. Install it, or choose another harness for this project.")
                     }
@@ -213,11 +213,17 @@ struct ProjectDetail: View {
                     modelChoice
                     // A model with less context than the harness needs to start is said here, and the chat still starts.
                     ContextShortNote(state: state)
-                    launchOptions
-                    InstructionsRow(state: state)
                     ModelNeed(state: state)
                 } header: {
                     projectIdentity(project)
+                }
+                // The second card: what each chat is given and how it is kept. Each row stands alone, so feature 9 can
+                // leave one out for a chat without a project.
+                Section {
+                    InstructionsRow(state: state)
+                    FenceRow(state: state)
+                    // Check After Each Turn — feature f-check adds its row here. Keep this seam for it.
+                    launchOptions
                 }
                 recentChats
             }
@@ -288,7 +294,7 @@ struct ProjectDetail: View {
                     }.disabled(!available).buttonStyle(.plain).help(project.path)
                         .accessibilityHint("Shows the folder in Finder")
                     if !available {
-                        Text("Folder unavailable").foregroundStyle(.orange).fixedSize()
+                        Text("Folder unavailable").foregroundStyle(ChatInk.warning).fixedSize()
                     } else if let repository = state.repository {
                         Text("·").accessibilityHidden(true)
                         HStack(spacing: 4) {
@@ -379,23 +385,17 @@ struct ProjectDetail: View {
                 }
             }
         } label: {
-            // A newer version is said under the name, with Update… beside it.
+            // A newer version is said under the name, with Update… beside it, and a version the Chat view can't follow.
             titled("Harness", "terminal") {
-                if let upgrade {
-                    HStack(spacing: 8) {
-                        Text("\(upgrade.harness.name) \(upgrade.newest) is available").lineLimit(1)
-                            .help("You have \(upgrade.installed). A harness that \(state.engine.name) starts does not update itself.")
-                        Button("Update…") { state.requestUpdate() }
-                            .controlSize(.mini)
-                            .help("Runs “\(upgrade.harness.update.joined(separator: " "))” in this window")
-                    }
-                    .font(.subheadline).foregroundStyle(.secondary)
+                if let note = state.harnessNote(upgrade) {
+                    HarnessNoteLine(note: note, help: state.harnessNoteHelp(note), buttonHelp: state.harnessNoteButtonHelp(note)) { state.act(on: note) }
                 }
             }
         }
         .pickerStyle(.menu)
         .lineLimit(1).truncationMode(.middle)
-        .help("\(state.harness.name) runs in the chat, set up by \(state.engine.kind == .omlx ? "oMLX" : appName) to use the model below")
+        .help("\(state.harness.name) runs in the chat, set up by \(state.engine.kind == .omlx ? "oMLX" : appName) to use the model below"
+              + (HarnessChecked.tooltip(state.tool, installed: state.installedVersions[state.tool]).map { ". " + $0 } ?? ""))
     }
 
     /// The extra words this project starts its harness with. They are typed in a sheet, which has
@@ -470,7 +470,7 @@ struct ProjectDetail: View {
         let shown = Array(state.chats.prefix(Self.recentLimit))
         return Section {
             if state.chats.isEmpty {
-                Text("No earlier chats in this folder.").foregroundStyle(.secondary)
+                Text(state.readingChats ? "Reading the chats…" : "No earlier chats in this folder.").foregroundStyle(.secondary)
             }
             ForEach(shown, id: \.key) { chat in
                 let harness = state.harness(chat.harness), blocker = state.blocker(chat)

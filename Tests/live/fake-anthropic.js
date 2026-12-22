@@ -1,0 +1,166 @@
+#!/usr/bin/env node
+// A canned Anthropic Messages API server for checking Claude Code (stream-json) without a model.
+// Tests/live/run.sh starts it: node fake-anthropic.js <port> <folder for its log and the requests' bodies>.
+// What it answers depends on a word in brackets in the person's last prompt:
+//   [bash <command>] a Bash call (by default one that writes a file, so it is asked about), then text
+//   [write <path>]   a Write call that creates <path>, then text
+//   [edit <path>]    a Read of <path>, then an Edit of it ("canned line" -> "edited line"), then text
+//   [ask]            an AskUserQuestion call, then text that repeats the answer ("You answered (error): …" when the
+//                    call was refused); [ask multi] one question of several choices, [ask two] both questions
+//   [todo]           a TodoWrite plan, then text
+//   [think]          a thinking block, then text
+//   [slow]           text that streams for about 15 seconds (for interrupts)
+//   [late]           one line of text after 10 seconds of nothing, as a local model reading a long prompt
+//   anything else    one line of text
+// Every request's body goes to bodies/ in its folder, one line each to requests.log.
+const http = require('http'), fs = require('fs'), path = require('path');
+const PORT = +process.argv[2], DIR = process.argv[3], LOG = path.join(DIR, 'requests.log'), BODIES = path.join(DIR, 'bodies');
+fs.mkdirSync(BODIES, { recursive: true });
+let count = 0;
+const log = (s) => fs.appendFileSync(LOG, new Date().toISOString() + ' ' + s + '\n');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function texts(content) {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.filter((b) => b.type === 'text').map((b) => b.text);
+}
+// The person's last prompt (system reminders left out) and how many tool results came after it.
+function scene(body) {
+  const msgs = body.messages || [];
+  let results = 0, prompt = '', lastResult = '', lastError = false;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.role !== 'user') continue;
+    const blocks = Array.isArray(m.content) ? m.content : [{ type: 'text', text: m.content }];
+    const res = blocks.filter((b) => b.type === 'tool_result');
+    // A message after a stopped call carries the refused call's result and the person's next words together.
+    const said = texts(m.content).filter((t) => !t.trimStart().startsWith('<system-reminder>') && !t.startsWith('[Request interrupted'));
+    if (res.length && said.length) { prompt = said.join('\n'); break; }
+    if (res.length) {
+      if (!lastResult) {
+        lastResult = short(res.map((r) => typeof r.content === 'string' ? r.content : texts(r.content).join(' ')).join(' '));
+        lastError = res.some((r) => r.is_error);
+      }
+      results += res.length; continue;
+    }
+    const words = texts(m.content).filter((t) => !t.trimStart().startsWith('<system-reminder>'));
+    if (words.length) { prompt = words.join('\n'); break; }
+  }
+  return { prompt, results, lastResult, lastError };
+}
+const colour = { question: 'Which colour should the button be?', header: 'Colour', multiSelect: false,
+  options: [{ label: 'Violet', description: 'The agent colour' }, { label: 'Coral', description: 'The fallback' }] };
+const checks = { question: 'Which checks should run?', header: 'Checks', multiSelect: true,
+  options: [{ label: 'Lint', description: 'Style and types' }, { label: 'Tests', description: 'The unit tests' }, { label: 'Build', description: 'A release build' }] };
+function plan(body) {
+  const { prompt, results, lastResult, lastError } = scene(body);
+  const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+  const word = hasTools ? (prompt.match(/\[(bash|write|edit|ask|todo|think|slow|late)(?:\s+([^\]]+))?\]/) || []) : [];
+  const arg = (word[2] || '').trim();
+  const id = 'toolu_fake' + String(count).padStart(4, '0');
+  const tool = (name, input) => ({ type: 'tool_use', id, name, input });
+  const text = (t) => ({ type: 'text', text: t });
+  switch (word[1]) {
+    case 'bash':
+      return results === 0 ? [text('I will run a command.'), tool('Bash', { command: arg || 'echo hello > bash-out.txt && cat bash-out.txt', description: 'Write a greeting to a file' })]
+        : [text('The command printed: ' + lastResult.trim().slice(0, 80))];
+    case 'write':
+      return results === 0 ? [tool('Write', { file_path: arg, content: 'one\n' })] : [text('Write said: ' + lastResult.trim().slice(0, 120))];
+    case 'edit':
+      if (results === 0) return [tool('Read', { file_path: arg })];
+      if (results === 1) return [tool('Edit', { file_path: arg, old_string: 'canned line', new_string: 'edited line' })];
+      return [text('Edit said: ' + lastResult.trim().slice(0, 120))];
+    case 'ask':
+      return results === 0 ? [tool('AskUserQuestion', { questions: arg === 'multi' ? [checks] : arg === 'two' ? [colour, checks] : [colour] })]
+        : [text('You answered' + (lastError ? ' (error)' : '') + ': ' + lastResult.trim().slice(0, 400))];
+    case 'todo':
+      return results === 0 ? [tool('TodoWrite', { todos: [{ content: 'Read the notes', status: 'in_progress', activeForm: 'Reading the notes' },
+        { content: 'Write the summary', status: 'pending', activeForm: 'Writing the summary' }] })] : [text('The plan is set.')];
+    case 'think':
+      return [{ type: 'thinking', thinking: 'The person wants a greeting. A short one will do.', signature: 'fake-signature-' + count }, text('Hi! I thought about it first.')];
+    case 'late':
+      return [text('A late reply.'), 'late'];
+    case 'slow':
+      return [text(Array.from({ length: 50 }, (_, i) => 'word' + i).join(' ') + '.'), 'slow'];
+    default:
+      return [text(hasTools ? 'Hello from the canned model.' : 'Canned title')];
+  }
+}
+// Paths in the text it writes back are cut to their last part, and a tool's input streams in pieces that end at its
+// members, so that no path is split between two lines of the stream.
+const short = (t) => t.replace(/\/(?:Users|private|var|tmp)\/[^\s"'`)]*\/([^\s"'`)/]+)/g, '$1');
+function members(json) { const out = []; let depth = 0, str = false, esc = false, from = 0;
+  for (let i = 0; i < json.length; i++) { const c = json[i];
+    if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
+    if (c === '"') str = true; else if (c === '{' || c === '[') depth++; else if (c === '}' || c === ']') depth--;
+    else if (c === ',' && depth === 1) { out.push(json.slice(from, i + 1)); from = i + 1; } }
+  out.push(json.slice(from)); return out; }
+function sse(res, event, data) { res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); }
+function chunks(s, n) { const out = []; for (let i = 0; i < s.length; i += n) out.push(s.slice(i, i + n)); return out; }
+
+async function messages(body, res, k) {
+  let blocks = plan(body), slow = false;
+  if (blocks[blocks.length - 1] === 'slow') { slow = true; blocks = blocks.slice(0, -1); }
+  if (blocks[blocks.length - 1] === 'late') { blocks = blocks.slice(0, -1); await sleep(10000); }
+  const model = body.model || 'demo-model', id = 'msg_fake' + String(k).padStart(4, '0');
+  const input = Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4) + Math.round(JSON.stringify(body.system || '').length / 4));
+  const output = Math.max(1, Math.round(JSON.stringify(blocks).length / 4));
+  const usage = { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: output };
+  const stop = blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+  if (!body.stream) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id, type: 'message', role: 'assistant', model, content: blocks, stop_reason: stop, stop_sequence: null, usage }));
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  sse(res, 'message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null,
+    usage: { ...usage, output_tokens: 1 } } });
+  let gone = false; res.on('close', () => { gone = true; });
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.type === 'text') {
+      sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'text', text: '' } });
+      for (const c of chunks(b.text, slow ? 6 : 24)) {
+        if (gone) { log('#' + k + ' client went away'); return; }
+        sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: c } });
+        await sleep(slow ? 300 : 15);
+      }
+    } else if (b.type === 'thinking') {
+      sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'thinking', thinking: '', signature: '' } });
+      for (const c of chunks(b.thinking, 16)) { sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'thinking_delta', thinking: c } }); await sleep(15); }
+      sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'signature_delta', signature: b.signature } });
+    } else if (b.type === 'tool_use') {
+      sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
+      for (const c of members(JSON.stringify(b.input))) { sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'input_json_delta', partial_json: c } }); await sleep(10); }
+    }
+    sse(res, 'content_block_stop', { type: 'content_block_stop', index: i });
+  }
+  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: output } });
+  sse(res, 'message_stop', { type: 'message_stop' });
+  res.end();
+}
+
+http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (d) => (raw += d));
+  req.on('end', async () => {
+    const k = ++count, url = (req.url || '').split('?')[0];
+    let body = {};
+    try { body = raw ? JSON.parse(raw) : {}; } catch { body = { unparsed: raw.slice(0, 200) }; }
+    const s = body.messages ? scene(body) : { prompt: '' };
+    log('#' + k + ' ' + req.method + ' ' + req.url + ' model=' + (body.model || '-') + ' stream=' + body.stream + ' tools=' + ((body.tools || []).length) +
+      ' msgs=' + ((body.messages || []).length) + ' prompt=' + JSON.stringify((s.prompt || '').slice(0, 80)));
+    try { fs.writeFileSync(path.join(BODIES, String(k).padStart(4, '0') + url.replace(/[^a-zA-Z0-9]+/g, '_') + '.json'), JSON.stringify({ url: req.url, body }, null, 1)); } catch {}
+    try {
+      if (req.method === 'POST' && url === '/v1/messages') await messages(body, res, k);
+      else if (req.method === 'POST' && url === '/v1/messages/count_tokens') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ input_tokens: Math.max(1, Math.round(raw.length / 4)) }));
+      } else if (req.method === 'GET' && url.startsWith('/v1/models')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ type: 'model', id: 'demo-model', display_name: 'Demo model', created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: 'demo-model', last_id: 'demo-model' }));
+      } else { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: { type: 'not_found_error', message: 'fake-anthropic: no route for ' + req.method + ' ' + url } })); }
+    } catch (e) { log('#' + k + ' failed: ' + e.message); try { res.end(); } catch {} }
+  });
+}).listen(PORT, '127.0.0.1', () => log('listening on 127.0.0.1:' + PORT));

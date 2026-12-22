@@ -179,13 +179,20 @@ import WebKit
         values[ref] = label
         return label
     }
-    func text(scope: String?, limit: Int) async throws -> String { String(shows.joined(separator: "\n").prefix(limit)) }
+    func text(scope: String?, limit: Int, find: String?) async throws -> String {
+        String(shows.filter { find == nil || $0.localizedCaseInsensitiveContains(find!) }.joined(separator: "\n").prefix(limit))
+    }
     func contains(_ text: String) async throws -> Bool { shows.contains { $0.localizedCaseInsensitiveContains(text) } }
     func focused() async throws -> PageElement? {
         guard let focus else { return nil }
         return element(focus)
     }
     func notices() async throws -> PageNotices { PageNotices(said: said, busy: busy) }
+    /// By the name of a listed element, as the page library finds one.
+    func locate(_ name: String, field: Bool) async throws -> PageMatch {
+        let same = elements.filter { $0.name == name }
+        return PageMatch(found: same.count == 1 ? same[0] : nil, count: same.count, some: same.count == 1 ? [] : same)
+    }
     var width = PageWidth(screen: 800, page: 800, clipped: false, parts: [])
     func wide() async throws -> PageWidth { width }
     private func element(_ ref: String) -> PageElement? {
@@ -657,7 +664,7 @@ extension Tests {
         reply = await bench.send(.click, BrowserArguments(x: 900, y: 40))
         check(reply.error == .badRequest && reply.text.contains("outside the visible part"), "A point outside the page's visible part is refused")
         reply = await bench.send(.click)
-        check(reply.error == .badRequest && reply.text.contains("a ref from the latest snapshot"), "A click without a ref or a point says what it takes")
+        check(reply.error == .badRequest && reply.text.contains("its name on the page, a ref from the latest snapshot"), "A click without a ref or a point says what it takes")
 
         page.sites["http://localhost:5173/cart"] = "Cart"
         page.onClick = { [unowned page] _ in
@@ -750,10 +757,13 @@ extension Tests {
         check(!reply.ok && reply.text.contains("cannot upload files") && reply.text.contains("take over"), "A file chooser is not filled")
         page.probe = ["tag": "input", "type": "checkbox", "role": "", "name": "", "mark": "input"]
         reply = await bench.send(.fill, BrowserArguments(ref: "e5", text: "yes"))
-        check(!reply.ok && reply.text.contains("is a checkbox") && reply.text.contains("browser_click"), "A checkbox is clicked, not filled")
+        check(!reply.ok && reply.text.contains("e5 is covered"), "A checkbox that something covers is not clicked")
+        reply = await bench.send(.fill, BrowserArguments(ref: "e5", text: "Ada"))
+        check(!reply.ok && reply.text.contains("it takes true or false") && reply.text.contains("browser_click"), "A checkbox takes no words")
         page.targets["e6"] = PageTarget(x: 50, y: 450, visible: true, enabled: true, editable: false, covered: false, tag: "select")
+        page.options = ["blue": "Blue"]
         reply = await bench.send(.fill, BrowserArguments(ref: "e6", text: "Blue"))
-        check(!reply.ok && reply.text.contains("browser_select"), "A select is chosen in, not filled")
+        check(reply.ok && reply.text.hasPrefix(#"Chose "Blue" in e6."#) && page.values["e6"] == "Blue", "A select filled gets the option of that name: \(reply.text)")
         page.targets["e7"] = PageTarget(x: 50, y: 500, visible: true, enabled: true, editable: false, covered: false, tag: "div")
         reply = await bench.send(.fill, BrowserArguments(ref: "e7", text: "x"))
         check(!reply.ok && reply.text.contains("not a field that takes text"), "An element that takes no text is not filled")
@@ -979,9 +989,17 @@ extension Tests {
               "A whole page past the budget is cut, and says how to see the rest: \(size) characters")
         let snapshot = PageSnapshot(url: "http://s/", title: "S", elements: [PageElement(ref: "e1", role: "button", name: "Go")],
                                     context: ["# Heading", String(repeating: "word ", count: 30)], anchors: [0, 1])
+        let left = "… text left out: browser_text reads it, with find the part you need"
         check(BrowserHub.drawn(snapshot) == snapshot.render().components(separatedBy: "\n")
-              && BrowserHub.drawn(snapshot, budget: 120) == ["Page: S — http://s/", #"- button "Go" [e1]"#],
-              "The whole page has its headings and text while they fit, else the controls alone")
+              && BrowserHub.drawn(snapshot, budget: 170) == ["Page: S — http://s/", "# Heading", #"- button "Go" [e1]"#, left]
+              && BrowserHub.drawn(PageSnapshot(url: "http://s/", title: "S", elements: snapshot.elements), budget: 120) == ["Page: S — http://s/", #"- button "Go" [e1]"#],
+              "The whole page has its headings and text while they fit, else its headings, and says that text is left out")
+        var long = snapshot
+        long.elements = (1 ... 50).map { PageElement(ref: "e\($0)", role: "button", name: "Go \($0)") }
+        long.anchors = [0, 50]
+        let cut = BrowserHub.drawn(long, budget: 400)
+        check(cut.joined(separator: "\n").count <= 400 && cut.suffix(3).first?.hasPrefix("… ") == true && cut.suffix(2) == ["Headings: Heading", left],
+              "Too many controls are cut, and the headings are one line then: \(cut)")
         page.onClick = nil
         page.elements = links
         _ = await bench.send(.snapshot)

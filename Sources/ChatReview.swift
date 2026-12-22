@@ -321,10 +321,11 @@ struct ChatChangesStrip: View {
     let conversation: ChatSessionController
     let files: [DiffModel]
     @State private var reviewing = false
+    @Environment(\.chatType) private var type
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "plusminus").font(.callout).foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
+            Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: 18).padding(.trailing, 2).accessibilityHidden(true)
             Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").fontWeight(.medium)
             ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
             Text(ChatChangesStrip.names(files, folder: conversation.folder))
@@ -335,10 +336,9 @@ struct ChatChangesStrip: View {
                 .controlSize(.small)
                 .help("Read what the chat changed, and take back what you don’t want")
         }
-        .font(.callout)
+        .font(.system(size: type.step))
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
+        .chatStripCard()
         .accessibilityElement(children: .combine)
         .sheet(isPresented: $reviewing) {
             ChatReviewSheet(state: state, conversation: conversation)

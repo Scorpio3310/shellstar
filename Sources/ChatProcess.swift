@@ -58,7 +58,7 @@ enum ChatEnvironment {
     static let foreign: Set<String> = Set([
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
-        "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS",
+        "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS", "SHELLSTAR_PIPE_READY",
         "SHELLSTAR_MOVE_WORDS", InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
@@ -134,8 +134,9 @@ struct ChatLaunch: Equatable, Sendable {
     let environment: [String]
     /// The project folder, which the tool is started in.
     let directory: String
-    /// Where the shell and the launcher script start: the home folder, as in Terminal. Only the tool
-    /// enters the project, so nothing in a project folder runs before the tool asks whether to trust it.
+    /// Where the shell and the launcher script start: the home folder, as in Terminal. Only the tool enters the
+    /// project, and the script sees to it that omlx-cli, which becomes the tool there, takes no code from the folder
+    /// (`clear_of_project`). So nothing in a project folder runs before the tool asks whether to trust it.
     let start: String
     /// A Hermes Agent chat's pass for the browser, whose folder is written already. The chat keeps it while it runs.
     var browserPass: HermesBrowser.Pass? = nil
@@ -276,12 +277,15 @@ enum TerminalNote {
         return body.isEmpty ? TerminalText.plain(title, limit: limit) : body
     }
     /// OSC 99, as kitty defines it: `metadata ; text`. A notification comes in parts. The title and
-    /// the body are text, and a part is the title unless it says otherwise. Encoded text is left alone.
-    static func kitty(_ payload: [UInt8]) -> String {
-        guard let cut = payload.firstIndex(of: 0x3B) else { return "" }
+    /// the body are text, and a part is the title unless it says otherwise. Encoded text is left alone, and is empty here.
+    /// Nil for what is no notification: a part without text, and the other parts, such as the question whether a terminal
+    /// shows notifications at all, which OpenCode asks as it starts.
+    static func kitty(_ payload: [UInt8]) -> String? {
+        guard let cut = payload.firstIndex(of: 0x3B) else { return nil }
         let fields = String(decoding: payload[..<cut], as: UTF8.self).split(separator: ":")
         let part = fields.first { $0.hasPrefix("p=") } ?? "p=title"
-        guard ["p=title", "p=body"].contains(part), !fields.contains("e=1") else { return "" }
+        guard ["p=title", "p=body"].contains(part), cut + 1 < payload.endIndex else { return nil }
+        guard !fields.contains("e=1") else { return "" }
         return TerminalText.plain(String(decoding: payload[(cut + 1)...].prefix(4096), as: UTF8.self), limit: limit)
     }
 }
@@ -318,6 +322,15 @@ struct ChatCall: Equatable, Sendable {
     var line: String { text.isEmpty ? headline : text }
     /// A bell says nothing more than that something happened.
     var plain: Bool { text.isEmpty && headline.hasSuffix(ChatCall.waits) }
+    /// The turn's engine did not answer.
+    var unanswered: Bool { stopped && TurnError.cause(of: text) == .connection }
+    /// The same call, with the chat's engine by its name in what stopped it (see `TurnError.named`).
+    func on(_ engine: String?) -> ChatCall {
+        guard stopped else { return self }
+        var next = self
+        next.text = TurnError.named(text, engine: engine)
+        return next
+    }
     /// The same call, said of the program that runs in the chat.
     func said(of name: String) -> ChatCall {
         guard name != ChatCall.program, headline.hasPrefix(ChatCall.program) else { return self }
@@ -415,6 +428,23 @@ enum TerminalKeys {
     /// gets `ESC [13u` for it, and the bytes that do reach a program also come from pastes and the terminal's replies.
     static func submits(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, composing: Bool) -> Bool {
         [36, 76].contains(keyCode) && !composing && modifiers.intersection([.shift, .control, .option, .command]).isEmpty
+    }
+}
+
+/// The keys that SwiftTerm keeps for itself, or that need more than being passed on.
+extension TerminalKeys {
+    /// ⌥⌘O. SwiftTerm makes Option its Meta key with it and shows nothing of that: on a Slovenian keyboard and many
+    /// others @ [ ] { } \ | could not be typed any more, until the same keys were pressed again. The chat keeps it.
+    static func switchesOption(_ characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.isSuperset(of: [.option, .command]) && characters?.lowercased() == "o"
+    }
+    /// Ctrl+Tab, with Shift or without.
+    static func tabs(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        keyCode == 48 && modifiers.intersection([.control, .option, .command]) == .control
+    }
+    /// Ctrl+Z, by its letter: Z is elsewhere on a QWERTZ keyboard.
+    static func suspends(_ characters: String?, modifiers: NSEvent.ModifierFlags) -> Bool {
+        modifiers.intersection([.shift, .control, .option, .command]) == .control && characters?.lowercased() == "z"
     }
 }
 

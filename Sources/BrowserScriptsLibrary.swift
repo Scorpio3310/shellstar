@@ -49,10 +49,18 @@ extension PageScripts {
       // `start`: the tab's last ref when this page gave its first. The page goes on counting from there.
       let counter = 0, start = 0, refs = new WeakMap(), elements = new Map(), active = null;
 
+      // What a list of the whole page had no room for: controls and rows, and lines of text. When one shows later, because
+      // something before it went, it is not new.
+      const past = new WeakSet(), unsaid = new Set();
+      // The rows of long tables that the model has been told of, in that order: listed, looked for, or acted in.
+      let told = [];
+      const known = new WeakSet();
+      const tell = row => { if (!known.has(row)) { known.add(row); told.push(new WeakRef(row)); } };
+
       // A page restored from the back-forward cache starts its refs again, as a new page does, so that a ref
       // from the page shown in between cannot name one of its elements.
       addEventListener('pageshow', event => {
-        if (event.persisted) { counter = 0; start = 0; refs = new WeakMap(); elements = new Map(); }
+        if (event.persisted) { counter = 0; start = 0; refs = new WeakMap(); elements = new Map(); told = []; }
       });
 
       const fail = (kind, message) => { const error = new Error(message); error.shellstar = kind; return error; };
@@ -501,15 +509,58 @@ extension PageScripts {
         return at > 30 ? cut('…' + s.slice(at - 20), NAME) : cut(s, NAME);
       }
 
+      // The rows of a long table of data that a list of the page leaves out: a table with a header and more than a dozen
+      // rows shows its first five. Rows the model has been told of stay, so that what it does there is seen, and with them
+      // what came between them. A table without a header is as often a page's layout: it is never folded.
+      const ROWS = 12, SHOWN = 5;
+      function folded(table, tag) {
+        const role = roleAttr(table);
+        let rows;
+        if (tag === 'table') {
+          const first = table.rows[0];
+          if (!table.tHead && !(first && first.querySelector('th')) && role !== 'grid' && role !== 'treegrid') return null;
+          rows = Array.prototype.filter.call(table.rows, r => r.closest('table') === table && r.parentElement !== table.tHead && r !== table.tFoot && !(r === first && r.querySelector('th')));
+        } else if (['grid', 'table', 'treegrid'].includes(role)) {
+          if (!table.querySelector('[role=columnheader]')) return null;
+          rows = Array.prototype.filter.call(table.querySelectorAll('[role=row]'), r => !r.querySelector('[role=columnheader]'));
+        } else return null;
+        rows = rows.filter(r => { const s = styleOf(r); return s && s.display !== 'none'; });
+        if (rows.length <= ROWS) return null;
+        const place = new Map(rows.map((r, i) => [r, i])), mine = new Set();
+        for (let i = told.length - 1; i >= 0 && mine.size < 30; i--) {
+          const row = told[i].deref();
+          if (row && place.has(row)) mine.add(place.get(row));
+        }
+        // Of the first five, one the model does not know is news when it stands before one it knows, or when none of
+        // them is known, as after sorting. After them it only took the place of a row that went.
+        const top = [...mine].filter(i => i < SHOWN), last = top.length ? Math.max(...top) : SHOWN;
+        const out = new Set(rows.filter((r, i) => !mine.has(i) && !(i < SHOWN && i < last)));
+        rows.forEach(r => out.has(r) ? past.add(r) : tell(r));
+        return out.size ? out : null;
+      }
+      // The refs of elements that are on the page, though a list leaves them out: in the rows of a long table.
+      function heldIn(rows) {
+        const refs = [];
+        for (const [ref, holder] of elements) for (let n = holder.deref(); n; n = up(n)) if (rows.has(n)) { refs.push(ref); break; }
+        return refs;
+      }
+
       // One walk over the page as drawn, in page order: the elements to act on and, with `all`, the headings and
       // short text between them.
       function scan(root, o) {
-        const out = [], context = [], anchors = [];
+        const out = [], context = [], anchors = [], folds = [], beyond = [];
+        let hidden = null;
+        // With `els` the elements themselves are wanted, and only those the caller keeps get a ref.
+        const keep = (item, el) => { if (o.els) o.els.push(el); else item.ref = refFor(el); out.push(item); };
         let total = 0, run = '', chars = 0, left = false;
         // Headings go on a little past the text's limits: they say what else the page has.
         const line = (text, head) => {
           if (!o.all) return;
-          if (total > o.limit || context.length >= CONTEXT + (head ? 40 : 0) || (!head && chars > CONTEXT_CHARS)) { left = true; return; }
+          if (total > o.limit || context.length >= CONTEXT + (head ? 40 : 0) || (!head && chars > CONTEXT_CHARS)) {
+            left = true;
+            if (o.page && unsaid.size < 5000) unsaid.add(text);
+            return;
+          }
           if (context.length && context[context.length - 1] === text && anchors[anchors.length - 1] === out.length) return;
           // The words just after a control that named it: `<input type=checkbox> Send me news`.
           if (out.length && fold(out[out.length - 1].name) === fold(text)) return;
@@ -518,7 +569,8 @@ extension PageScripts {
         // Text just before a control that it names, as for aria-labelledby, is left to the control.
         const flush = upcoming => {
           if (!run) return;
-          const text = clean(run);
+          // Empty cells at the end of a row say nothing.
+          const text = clean(run).replace(/(\s*\|)+$/, '');
           run = '';
           if (text && !(upcoming && fold(upcoming) === fold(text))) line(guard(cut(text, LINE)));
         };
@@ -533,7 +585,7 @@ extension PageScripts {
             return;
           }
           total++;
-          if (out.length < o.limit) { flush(); const item = unreadable(el, c.dx, c.dy); item.ref = refFor(el); out.push(item); }
+          if (out.length < o.limit) { flush(); const item = unreadable(el, c.dx, c.dy); keep(item, el); }
         };
         const visit = (node, c) => {
           const type = node.nodeType;
@@ -544,10 +596,13 @@ extension PageScripts {
           if (SKIP.has(tag)) return;
           const style = styleOf(el);
           if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return;
+          if (hidden && hidden.has(el)) return;
           if (tag !== 'body' && tag !== 'html' && shut(el, style)) return;
           const block = isBlock(style), box = isBox(style);
           if (block || tag === 'br') flush();
           if (tag === 'iframe' || tag === 'frame') { frame(el, style, c); return; }
+          const long = o.page && !hidden ? folded(el, tag) : null;
+          if (long) { hidden = long; beyond.push(...heldIn(long)); }
           const next = { dx: c.dx, dy: c.dy, mute: c.mute, control: c.control, invisible: style.visibility !== 'visible', style };
           const kind = classify(el, tag, style, c);
           if (kind === 'group') next.style = null;
@@ -556,8 +611,11 @@ extension PageScripts {
             if (shows(el, style)) {
               if (out.length < o.limit) {
                 const item = describe(el, kind, c.dx, c.dy, false);
-                if (item) { total++; flush(item.name); item.ref = refFor(el); out.push(item); listed = true; }
-              } else if (kind !== 'weak' || wellNamed(el)) { total++; listed = true; }
+                if (item) { total++; flush(item.name); keep(item, el); listed = true; }
+              } else if (kind !== 'weak' || wellNamed(el)) {
+                total++; listed = true;
+                if (o.page) { past.add(el); if (refs.has(el)) beyond.push(refs.get(el)); }
+              }
             }
             if (listed && kind !== 'container') { next.mute = true; next.control = true; }
           } else if (tag === 'label' && el.control) next.mute = true;
@@ -573,10 +631,11 @@ extension PageScripts {
           if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, next);
           if (box && o.all) run += ' ';
           if (block) flush();
+          if (long) { flush(); folds.push({ at: out.length, text: context.length, rows: long.size }); hidden = null; }
         };
         visit(root, { dx: o.dx, dy: o.dy, mute: false, control: false, invisible: false, style: null });
         flush();
-        return { out, context, anchors, total, left };
+        return { out, context, anchors, total, left, folds, beyond };
       }
 
       function snapshot(a) {
@@ -585,11 +644,41 @@ extension PageScripts {
         let root = document.documentElement, dx = 0, dy = 0;
         if (a.scope) { root = resolve(a.scope); [dx, dy] = offsetOf(root); }
         else { const modal = topModal(); if (modal) root = modal; }
-        const s = scan(root, { all: !!a.all, limit, dx, dy });
+        const els = [], s = scan(root, { all: !!a.all, limit, dx, dy, els, page: !a.scope });
+        s.out.forEach((item, i) => {
+          const el = els[i], row = el.closest('tr,[role=row]');
+          if (past.has(el) || (row && past.has(row))) item.old = true;
+          item.ref = refFor(el);
+        });
+        apart(s.out, els, 30);
         return {
           url: location.href, title: clean(document.title || ''), elements: s.out, context: s.context, anchors: s.anchors,
-          truncated: s.total > s.out.length, omitted: Math.max(0, s.total - s.out.length), left: s.left
+          truncated: s.total > s.out.length, omitted: Math.max(0, s.total - s.out.length), left: s.left, folds: s.folds,
+          beyond: s.beyond, aged: s.context.map((line, i) => unsaid.has(line) ? i : -1).filter(i => i >= 0)
         };
+      }
+
+      // Controls that share a role and a name get a few words that stand beside each: the row of one Delete of many.
+      function apart(items, els, most) {
+        const twins = new Map();
+        items.forEach((item, i) => { if (item.name) { const key = item.role + ' ' + item.name; twins.has(key) ? twins.get(key).push(i) : twins.set(key, [i]); } });
+        for (const list of twins.values()) {
+          if (list.length < 2) continue;
+          const near = parts(list.map(i => els[i]));
+          list.forEach((i, n) => { const words = beside(near[n], items[i]); if (words) items[i].near = cut(words, most); });
+        }
+      }
+      // The row or card an element stands in, with its other controls and the lines of text a snapshot has for it, for
+      // one that was looked for: from then on the agent knows that row.
+      const rowAt = el => el.closest('tr,[role=row],li,[role=listitem],article');
+      function rowOf(el) {
+        const row = rowAt(el);
+        if (!row) return null;
+        tell(row);
+        const els = [], [dx, dy] = offsetOf(row), s = scan(row, { all: true, limit: 40, dx, dy, els });
+        const others = s.out.map((item, i) => ({ item, el: els[i] })).filter(c => c.el !== el);
+        if (!others.length) return null;
+        return { text: cut(sayings(row), 120), lines: s.context, controls: others.map(c => { c.item.ref = refFor(c.el); return c.item; }) };
       }
 
       function roleSet(role) {
@@ -639,7 +728,7 @@ extension PageScripts {
           const kind = classify(el, tag, style, c);
           // A focusable region that is not well named is no control: what it holds is found on its own, as in a snapshot.
           const listed = !!kind && kind !== 'group' && (kind !== 'weak' || wellNamed(el));
-          const candidate = listed ? kind : landmark(el) ? 'control' : null;
+          const candidate = listed ? kind : landmark(el) || (roles && TEXT_ROLES.has(implicit(el)) && roles.has(implicit(el))) ? 'control' : null;
           const control = listed && kind !== 'container';
           const next = { dx: c.dx, dy: c.dy, control: c.control || control, invisible: style.visibility !== 'visible', style: kind === 'group' ? null : style };
           const before = hits;
@@ -650,6 +739,7 @@ extension PageScripts {
             const item = describe(el, candidate, c.dx, c.dy, true);
             if (item && matches(item, el, s, listed)) {
               const n = fold(item.name);
+              if (!listed) item.plain = true;
               found.push({ el, item, order: mine, exact: !!(name || text) && n === (name || text) });
               hits++;
             } else if (text && fold(s).includes(text)) hits++;
@@ -658,7 +748,7 @@ extension PageScripts {
             const r = implicit(el), box = boxOf(el);
             found.push({
               el, order: mine, exact: fold(s) === text, item: {
-                role: TEXT_ROLES.has(r) ? r : 'text', name: excerpt(s, text), value: null, states: [], note: null,
+                role: TEXT_ROLES.has(r) ? r : 'text', name: excerpt(s, text), value: null, states: [], note: null, plain: true,
                 x: Math.round(box.left + c.dx), y: Math.round(box.top + c.dy), width: Math.round(box.width), height: Math.round(box.height)
               }
             });
@@ -669,7 +759,125 @@ extension PageScripts {
         const modal = topModal();
         visit(modal || document.documentElement, { dx: 0, dy: 0, control: false, invisible: false, style: null });
         found.sort((p, q) => (q.exact - p.exact) || (p.order - q.order));
-        return found.slice(0, limit).map(f => { f.item.ref = refFor(f.el); return f.item; });
+        const kept = found.slice(0, limit), items = kept.map(f => { f.item.ref = refFor(f.el); return f.item; });
+        apart(items, kept.map(f => f.el), 40);
+        // A row is told once, with the first thing found in it.
+        const told = new Set();
+        if (kept.length <= 5) for (const f of kept) { const row = rowAt(f.el); if (row && !told.has(row)) { told.add(row); f.item.row = rowOf(f.el); } }
+        return items;
+      }
+
+      // The element a model names by what is written on it: `Save`, `Sign In button`, or for one of several with a name,
+      // `Delete #1042`, the name and words that stand beside it. Only a name as a snapshot gives it counts, never part of
+      // one: of a page with Delete All, `Delete` names nothing. Two that fit are not chosen between.
+      const FIELDS = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'listbox', 'checkbox', 'radio', 'switch', 'slider']);
+      const NAMED = { button: ['button'], link: ['link'], tab: ['tab'], field: [...TEXTISH], input: [...TEXTISH], textbox: [...TEXTISH],
+        checkbox: ['checkbox', 'switch'], switch: ['switch', 'checkbox'], toggle: ['switch', 'checkbox'], radio: ['radio'],
+        dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'], combobox: ['combobox', 'listbox'], menuitem: ['menuitem'], option: ['option'] };
+      const FILLER = new Set(['the', 'a', 'an', 'in', 'on', 'of', 'for', 'at', 'to', 'with', 'by', 'next', 'beside', 'row', 'from', 'and']);
+      const label = s => fold(s).replace(/\s*\((required|optional)\)$/, '').replace(/[\s:*…]+$/, '');
+      const wordsOf = s => fold(s).split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+      // For each of the elements the largest part of the page, up to a card or a row of some hundred letters, that holds
+      // none of the others: what stands beside it, and not beside them.
+      function parts(els) {
+        const count = new Map();
+        for (const el of els) for (let p = up(el); p; p = up(p)) count.set(p, (count.get(p) || 0) + 1);
+        return els.map(el => {
+          let at = el;
+          for (let p = up(el); p && p.localName !== 'body' && p.localName !== 'html'; p = up(p)) {
+            if (count.get(p) > 1 || (p.textContent || '').length > 600) break;
+            at = p;
+          }
+          return at;
+        });
+      }
+      // What a row or a card says, without the buttons and boxes in it, which are the same in each.
+      const ACTS = 'button,input,select,textarea,summary,[role=button],[role=checkbox],[role=switch],[role=radio],[role=menuitem],[role=tab],[role=combobox]';
+      function sayings(part) {
+        let out = '', budget = 2000;
+        const visit = n => {
+          if (out.length > 400 || --budget < 0) return;
+          if (n.nodeType === 3) { out += n.data; return; }
+          if (n.nodeType === 11) { for (const k of n.childNodes) visit(k); return; }
+          if (n.nodeType !== 1 || SKIP.has(n.localName) || n.matches(ACTS)) return;
+          const style = styleOf(n);
+          if (!style || style.display === 'none' || style.visibility !== 'visible' || n.getAttribute('aria-hidden') === 'true') return;
+          if (n.localName === 'img') { out += ' ' + attr(n, 'alt') + ' '; return; }
+          const apart = isBlock(style) || isBox(style) || n.localName === 'br';
+          if (apart) out += ' ';
+          for (const k of kids(n)) visit(k);
+          if (apart) out += ' ';
+        };
+        visit(part);
+        return clean(out);
+      }
+      function beside(part, item) {
+        const text = sayings(part), name = item.name;
+        const at = name ? text.lastIndexOf(name) : -1;
+        return clean(at < 0 ? text : text.slice(0, at) + ' ' + text.slice(at + name.length));
+      }
+      function locate(a) {
+        active = deepActive();
+        const els = [], found = scan(topModal() || document.documentElement, { all: false, limit: 5000, dx: 0, dy: 0, els });
+        const all = found.out.map((item, i) => ({ item, el: els[i] })).filter(c => !CONTAINERS.has(c.item.role) && c.item.role !== 'iframe' &&
+          c.item.name && (!a.field || FIELDS.has(c.item.role)));
+        // Each with what stands beside it and not beside the others of its name, listed here or not.
+        const give = list => list.map(c => {
+          const twins = all.filter(t => t.item.role === c.item.role && t.item.name === c.item.name);
+          if (twins.length > 1) c.item.near = cut(beside(parts(twins.map(t => t.el))[twins.indexOf(c)], c.item), 60) || null;
+          c.item.ref = refFor(c.el);
+          return c.item;
+        });
+        const one = c => { c.item.ref = refFor(c.el); c.item.row = rowOf(c.el); return { found: c.item, count: 1, some: [] }; };
+        // Two links to one address are the same to a click.
+        const same = list => list.length > 1 && list.every(c => c.el.localName === 'a' && c.el.href && c.el.href === list[0].el.href && !c.el.target) ? [list[0]] : list;
+        const settle = list => { list = same(list); return list.length === 1 ? one(list[0]) : { found: null, count: list.length, some: give(list.slice(0, 6)) }; };
+
+        let given = clean(a.name || ''), role = null;
+        // `button "Save"`, as a snapshot writes it, and `"Save" button`.
+        const quoted = given.match(/^(?:- )?(?:(\p{L}+) )?["“'‘](.+?)["”'’](?: (\p{L}+))?(?: \[.*)?$/u);
+        if (quoted) {
+          const word = fold(quoted[1] || quoted[3] || '');
+          if (!word || NAMED[word]) { given = quoted[2]; role = NAMED[word] || null; }
+        }
+        const fits = c => !role || role.includes(c.item.role);
+        let hits = all.filter(c => fits(c) && label(c.item.name) === label(given));
+        if (hits.length === 1) return one(hits[0]);
+        // The kind of element said with the name: `the Save button`, `Email field`, `link Home`.
+        let rest = wordsOf(given);
+        if (rest[0] === 'the') rest.shift();
+        if (!role && rest.length > 1) {
+          const last = rest[rest.length - 1], first = rest[0];
+          const kind = NAMED[last] ? last : NAMED[first] ? first : null;
+          if (kind) {
+            const bare = kind === last ? rest.slice(0, -1) : rest.slice(1), wanted = NAMED[kind];
+            const kinds = all.filter(c => wanted.includes(c.item.role) && wordsOf(c.item.name).join(' ') === bare.join(' '));
+            if (kinds.length) { hits = kinds; if (kinds.length === 1) return one(kinds[0]); }
+            if (!hits.length || kinds.length) { role = wanted; rest = bare; }
+          }
+        }
+        if (hits.length && same(hits).length === 1) return one(hits[0]);
+        // The name, before or after words that stand beside the one that is meant.
+        const names = new Map();
+        for (const c of all) if (fits(c)) { const key = wordsOf(c.item.name).join(' '); if (key) names.has(key) ? names.get(key).push(c) : names.set(key, [c]); }
+        const sorted = [...names.keys()].sort((p, q) => q.length - p.length);
+        for (const key of sorted) {
+          const own = key.split(' ');
+          if (own.length >= rest.length) continue;
+          const leads = own.every((w, i) => rest[i] === w), trails = own.every((w, i) => rest[rest.length - own.length + i] === w);
+          if (!leads && !trails) continue;
+          const more = (leads ? rest.slice(own.length) : rest.slice(0, -own.length)).filter(w => !FILLER.has(w));
+          if (!more.length) continue;
+          const list = names.get(key), near = parts(list.map(c => c.el));
+          const met = list.filter((c, i) => { const words = new Set(wordsOf(beside(near[i], c.item))); return more.every(w => words.has(w)); });
+          if (met.length) return settle(met);
+        }
+        if (hits.length) return settle(hits);
+        // Nothing has the name. What comes near it helps more than the whole page.
+        const wanted = new Set(rest.filter(w => !FILLER.has(w)));
+        const close = all.map(c => ({ c, score: wordsOf(c.item.name).filter(w => wanted.has(w)).length })).filter(s => s.score)
+          .sort((p, q) => q.score - p.score).slice(0, 5).map(s => s.c);
+        return { found: null, count: 0, some: give(close) };
       }
 
       // A few words for what is in the way of a click.
@@ -729,6 +937,8 @@ extension PageScripts {
           }
         }
         const role = roleOf(control);
+        // A row of a long table that no list has shown yet, before anything is done in it.
+        const line = rowAt(el), row = line && past.has(line) && !known.has(line) ? rowOf(el) : null;
         // The box and its rounding, for the outline the agent's pointer draws round what it acts on.
         const w = rect ? rect.width : 0, h = rect ? rect.height : 0;
         let radius = null;
@@ -738,7 +948,7 @@ extension PageScripts {
         return {
           x: round(x), y: round(y), visible, enabled: !disabled(control), editable: editable(control), covered,
           tag: control.localName, type: control.localName === 'input' ? control.type : '', secret: hidesText(control), role,
-          name: cut(nameOf(control, role)[0], NAME), cover, width: round(w), height: round(h), radius
+          name: cut(nameOf(control, role)[0], NAME), cover, width: round(w), height: round(h), radius, row
         };
       }
 
@@ -764,7 +974,8 @@ extension PageScripts {
           try { el.focus({ preventScroll: true }); } catch (e) {}
           // The setter of the prototype, not the element's own property, which a framework may have wrapped.
           const setter = Object.getOwnPropertyDescriptor(proto, 'value').set, before = el.value;
-          setter.call(el, text);
+          // No longer than a person could type.
+          setter.call(el, el.maxLength > 0 && (tag === 'textarea' || TYPED.has(type)) ? text.slice(0, el.maxLength) : text);
           // A field that cannot hold the text empties itself, or, for a colour, turns black, or, for a range, goes to
           // its middle.
           const refused = text && (type === 'color' ? el.value.toLowerCase() !== text.trim().toLowerCase()
@@ -818,7 +1029,7 @@ extension PageScripts {
       }
 
       // The page's text in lines, as drawn: shadow roots, readable frames, no hidden parts, no form values.
-      function lines(root) {
+      function lines(root, heads) {
         const out = [];
         let run = '';
         const flush = () => { if (!run) return; const t = clean(run); run = ''; if (t) out.push(t); };
@@ -850,6 +1061,8 @@ extension PageScripts {
             flush();
             return;
           }
+          // Where each heading's line is, for a part of the text.
+          if (heads && heading(el)) heads.add(out.length);
           const keep = /^(pre|break-spaces)/.test(style.whiteSpace || '') ||
             /^(preserve$|preserve-breaks|break-spaces)/.test(style.whiteSpaceCollapse || '');
           if (box) run += ' ';
@@ -861,9 +1074,39 @@ extension PageScripts {
         flush();
         return out;
       }
+      // The parts of the text with some words: a line that has them under its heading, or all that stands under a heading
+      // that has them. The words as they are, else lines that have each of them.
+      function passages(root, given, limit) {
+        const heads = new Set(), all = lines(root, heads), q = fold(given), words = wordsOf(given);
+        if (!q) return '';
+        let hits = [];
+        all.forEach((l, i) => { if (fold(l).includes(q)) hits.push(i); });
+        if (!hits.length && words.length > 1) all.forEach((l, i) => { const has = fold(l); if (words.every(w => has.includes(w))) hits.push(i); });
+        const out = [], used = new Set();
+        let size = 0, more = 0;
+        const add = (i, text) => { if (used.has(i)) return; used.add(i); out.push([i, text]); size += text.length; };
+        // Around the words, in a paragraph longer than a few lines.
+        const part = l => {
+          if (l.length <= 500) return l;
+          const at = Math.max(0, fold(l).indexOf(q) - 200);
+          return (at ? '…' : '') + cut(l.slice(at), 500);
+        };
+        for (const i of hits) {
+          if (size > limit) { more++; continue; }
+          let head = i;
+          while (head >= 0 && !heads.has(head)) head--;
+          if (head >= 0) add(head, all[head]);
+          if (head === i) for (let j = i + 1; j < all.length && !heads.has(j) && size <= limit; j++) add(j, cut(all[j], 500));
+          else add(i, part(all[i]));
+        }
+        out.sort((p, r) => p[0] - r[0]);
+        const text = out.map(([i, l], n) => (n && out[n - 1][0] < i - 1 ? '…\n' : '') + l).join('\n');
+        return more ? text + `\n… ${more} more lines have it.` : text;
+      }
       function readText(a) {
         const limit = Math.max(1, (a.limit | 0) || 6000);
         const root = a.scope ? resolve(a.scope) : (document.body || document.documentElement);
+        if (a.find) return passages(root, a.find, Math.min(limit, 2400));
         const all = lines(root).join('\n');
         if (all.length <= limit) return all;
         const points = Array.from(all);
@@ -1202,7 +1445,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide };
+      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

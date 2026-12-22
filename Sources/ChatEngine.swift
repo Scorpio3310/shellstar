@@ -31,6 +31,9 @@ enum ChatEngineError: LocalizedError, Equatable {
     case unknown(String)
     /// The chat's setup keeps the program from starting, and starting it again cannot help until that is put right.
     case setup(ChatSetupProblem)
+    /// The program did not take the app's first request, or answered it in a form the app does not know: the Chat view
+    /// can't follow it (see `ChatUnfollowed`).
+    case unread(ChatUnread.Loss)
 
     var errorDescription: String? {
         switch self {
@@ -39,6 +42,7 @@ enum ChatEngineError: LocalizedError, Equatable {
         case .refused(let words): words
         case .unknown(let id): "Nothing waits for an answer to \(id)."
         case .setup(let problem): problem.words
+        case .unread: "It answered in a way this \(appName) does not know."
         }
     }
 }
@@ -99,7 +103,8 @@ protocol ChatEngine: AnyObject, Sendable {
     var modes: [ChatModeOption] { get }
     /// Puts the harness in one of `modes`, by its id. The chat's permission is then that id.
     func setMode(_ id: String) async throws
-    /// The models the harness offers that run on the chat's engine. Empty when it says none.
+    /// The models the harness offers that run on the chat's engine. Empty when it says none. `setModel` takes any of the
+    /// engine's, offered or not.
     var models: [ChatModelOption] { get }
     /// What the harness can do here. It can change when the program has started.
     var capabilities: ChatCapabilities { get }

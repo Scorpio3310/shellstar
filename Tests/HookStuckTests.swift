@@ -36,6 +36,7 @@ extension Tests {
         stuckPayloads()
         stuckWatch()
         stuckWords()
+        try stoppedReplies(root)
         try stuckWiring(root)
         try await stuckChats(root)
         try await stuckAsk(root)
@@ -283,6 +284,63 @@ extension Tests {
     }
 
     // MARK: What each harness is given
+
+    /// The plugins themselves, run by Node.js when it is installed, with a helper that writes down what it is told: a
+    /// reply the person stopped is no failure, and one that failed is.
+    static func stoppedReplies(_ root: URL) throws {
+        guard let node = EngineRun.find("node", in: ProcessInfo.processInfo.environment) else { return }
+        let lab = root.appendingPathComponent("stopped-replies")
+        try fm.createDirectory(at: lab, withIntermediateDirectories: true)
+        let helper = lab.appendingPathComponent("helper.sh"), told = lab.appendingPathComponent("told")
+        try "#!/bin/sh\nprintf '%s ' \"$2\" >> \"$TOLD\"; cat >> \"$TOLD\"; echo >> \"$TOLD\"\n".write(to: helper, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        /// What the app understands of the end of each of the turns that `body` plays, by the last event's name.
+        func ends(_ tool: String, _ plugin: String, _ file: String, last: String, _ body: String) throws -> [HookReport?] {
+            let module = lab.appendingPathComponent(file), runner = lab.appendingPathComponent(tool + "-run.mjs")
+            try plugin.write(to: module, atomically: true, encoding: .utf8)
+            try "const plugin = await import(process.argv[2])\n\(body)\n".write(to: runner, atomically: true, encoding: .utf8)
+            try? fm.removeItem(at: told)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: node)
+            process.arguments = [runner.path, module.path]
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": lab.path, "TOLD": told.path, HookWire.helperVariable: helper.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            return ((try? String(contentsOf: told, encoding: .utf8)) ?? "").split(separator: "\n").filter { $0.hasPrefix(last + " ") }.map {
+                HookEvents.report(harness: tool, event: last, payload: Data($0.dropFirst(last.count + 1).utf8))
+            }
+        }
+        // As OpenCode 1.24 has it: the stop comes as an error of the session, and in the reply it cut off.
+        let opencode = try ends("opencode", HookWiring.opencodePlugin, "opencode.mjs", last: "session.idle", """
+            const { event } = await plugin.ShellstarHooks(), sessionID = "ses_1"
+            const send = (type, properties) => event({ event: { type, properties: { sessionID, ...properties } } })
+            const stopped = { name: "MessageAbortedError", data: { message: "Aborted" } }
+            const failed = { name: "APIError", data: { message: "Prompt is too long" } }
+            const reply = (error) => send("message.updated", { info: { id: "m", sessionID, role: "assistant", time: { completed: 1 }, error } })
+            for (const errors of [[stopped], [failed], [failed, stopped]]) {
+              for (const error of errors) { await send("session.error", { error }); await reply(error) }
+              await send("session.idle", {})
+            }
+            """)
+        check(opencode == [HookReport(state: .done), HookReport(state: .failed, text: "Prompt is too long"), HookReport(state: .done)],
+              "OpenCode: a reply stopped with Escape is no failure, and one that failed is: \(opencode)")
+        for (tool, plugin, last, file) in [("pi", HookWiring.piExtension, "agent_settled", "pi.cjs"),
+                                           ("omp", HookWiring.ompExtension, "agent_end", "omp.mjs")] {
+            let reports = try ends(tool, plugin, file, last: last, """
+                const on = {}
+                plugin.default({ on: (name, act) => { on[name] = act } })
+                for (const [stopReason, errorMessage] of [["aborted", "Request was aborted."], ["error", "Prompt is too long"]]) {
+                  await on.agent_start({})
+                  await on.message_end({ message: { role: "assistant", stopReason, errorMessage } })
+                  await on.\(last)({ aborted: stopReason === "aborted" })
+                }
+                """)
+            check(reports == [HookReport(state: .done), HookReport(state: .failed, text: "Prompt is too long")],
+                  "\(tool): a reply the person stopped is no failure either: \(reports)")
+        }
+    }
 
     static func stuckWiring(_ root: URL) throws {
         let hooks = HookWiring.claudeHooks

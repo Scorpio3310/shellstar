@@ -21,8 +21,8 @@ struct ChatRules: Equatable, Sendable {
         var tint: Color {
             switch self {
             case .allow: .green
-            case .ask: .orange
-            case .deny: .red
+            case .ask: ChatInk.warning
+            case .deny: ChatInk.critical
             }
         }
     }
@@ -130,9 +130,9 @@ struct ChatServer: Identifiable, Equatable, Sendable {
     var tint: Color {
         switch status {
         case "connected": .green
-        case "failed": .red
-        case "needs-auth": .orange
-        default: .secondary
+        case "failed": ChatInk.critical
+        case "needs-auth": ChatInk.warning
+        default: ChatInk.secondary
         }
     }
     var state: String {
@@ -261,6 +261,7 @@ struct ChatPanelView: View {
     let insert: (String) -> Void
     let close: () -> Void
 
+    /// At most: beside the browser, as wide as the composer it hangs over.
     static let width: CGFloat = 440
 
     var body: some View {
@@ -318,7 +319,7 @@ struct ChatPanelCard<Accessory: View, Content: View, Foot: View>: View {
                 .font(.callout)
                 .padding(.horizontal, 14).frame(height: 42)
         }
-        .frame(width: ChatPanelView.width)
+        .frame(maxWidth: ChatPanelView.width)
         .chatPopoverCard()
     }
 }
@@ -353,7 +354,7 @@ struct ChatPermissionsPanel: View {
     var body: some View {
         ChatPanelCard(symbol: "hand.raised", title: "Permissions") {
             if conversation.capabilities.modes {
-                ChatModeMenu(state: state, conversation: conversation)
+                ChatModeMenu(state: state, conversation: conversation, current: conversation.permissionMode)
                     .padding(.horizontal, 4)
                     .background(ChatColumn.well, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
             }
@@ -590,11 +591,11 @@ struct ChatModelPanel: View {
     let close: () -> Void
 
     var body: some View {
-        let models = ChatModelMenu.models(state, chat, conversation)
+        let models = ChatModelMenu.models(state, chat)
         ChatPanelCard(symbol: "cube", title: "Model") {
-            Text(state.engine.name)
+            Text((chat.engine ?? state.engine).name)
         } content: {
-            if models.isEmpty { ChatPanelNote(text: "\(state.engine.name) lists no models.") }
+            if models.isEmpty { ChatPanelNote(text: ChatModelMenu.none(state, chat) + ".") }
             ForEach(models) { model in
                 Button { choose(model.id) } label: {
                     HStack(spacing: 8) {

@@ -107,16 +107,15 @@ enum ChatTurnPhase: Equatable, Sendable {
         return .other(doing)
     }
 
-    /// "Reading your message… 40%", "Loading model · about 0:20 left", "Thinking". How many tokens are in the tooltip
-    /// (`detail`).
+    /// "Reading your message…", "Loading model · about 0:20 left", "Thinking". How many tokens are in the tooltip
+    /// (`detail`), and how far it is in the bar beside it (`share`).
     var words: String {
         switch self {
         case .loading(let left):
             guard let left, left >= 1 else { return "Loading model" }
             return "Loading model · about \(ChatProgress.clock(left)) left"
         case .queued(let ahead): return ahead > 1 ? "Waiting for the engine · \(ahead - 1) ahead" : "Waiting for the engine"
-        case .reading(let reading?): return "Reading your message… \(Int(((reading.share) * 100).rounded(.down)))%"
-        case .reading(nil): return "Reading your message…"
+        case .reading: return "Reading your message…"
         case .thinking: return "Thinking"
         case .writing: return "Writing"
         case .other(let doing): return doing
@@ -134,8 +133,33 @@ enum ChatTurnPhase: Equatable, Sendable {
         if let cached = reading.cached, cached > 0 { text += " · \(cached.grouped) from the cache" }
         return text
     }
-    /// The model's speed belongs on the line while it thinks or writes.
-    var writes: Bool { self == .thinking || self == .writing }
+}
+
+/// When the prompt will be read, by what the engine reckons each second. Its first guesses are far out, as the rate has
+/// not settled: until three in a row agree there is none.
+struct ChatReadingEnd: Equatable, Sendable {
+    private var guesses: [Date] = []
+    private(set) var end: Date?
+
+    mutating func take(_ reading: EngineTurnActivity.Reading, at now: Date) {
+        guard let left = reading.left ?? reading.speed.flatMap({ $0 > 0 ? Double(reading.total - reading.done) / $0 : nil }) else { return }
+        let guess = now + left, room = max(3, left * 0.2)
+        guesses = guesses.suffix(2) + [guess]
+        if let end {
+            // One that has settled stays, for as long as it is near enough: the words don't go up and down.
+            if abs(guess.timeIntervalSince(end)) > room { self.end = guess }
+        } else if guesses.count == 3, let first = guesses.min(), let last = guesses.max(), last.timeIntervalSince(first) <= room {
+            end = guess
+        }
+    }
+
+    /// "about 2 min left", "about 40 s left".
+    static func words(_ left: TimeInterval) -> String {
+        if left >= 90 { return "about \(Int((left / 60).rounded(.up))) min left" }
+        if left < 5 { return "a few seconds left" }
+        let step = left > 30 ? 10.0 : 5.0
+        return "about \(Int((left / step).rounded(.up) * step)) s left"
+    }
 }
 
 /// How one finished turn went, as far as it can be told.
@@ -183,10 +207,15 @@ final class ChatTurnMeter {
     /// When the model was last asked: the turn's start, or the end of a tool call or an answer to an approval, after which
     /// the harness asks it again. Nil once it has begun to answer.
     private(set) var asked: Date?
+    /// How fast the newest finished turn went, for the status bar, which says what the line under that reply says. Kept
+    /// apart from `figures`, so that the bar is drawn again once a turn and not with every word of it.
+    var newest: Speed?
     /// What the engine says now, while a turn runs.
     private(set) var engine: EngineTurnActivity?
     /// The figures of each finished turn of this run, by the turn's id.
     var figures: [String: ChatTurnFigures] = [:]
+    /// How long each step takes.
+    let clock = ChatStepClock()
 
     @ObservationIgnored private var turn: String?
     @ObservationIgnored private var began: Date?
@@ -208,9 +237,12 @@ final class ChatTurnMeter {
     @ObservationIgnored private var prefill: Double?
     @ObservationIgnored private var generation: Double?
     @ObservationIgnored private var tokens: Int?
+    /// When the prompt that is being read will be.
+    @ObservationIgnored private(set) var reads = ChatReadingEnd()
 
     /// Notes an event at `now`, with the turn it went into.
     func take(_ event: ChatEvent, turn open: String?, at now: Date = Date()) {
+        clock.take(event, at: now)
         var inner = event
         while case .child(_, let next) = inner { inner = next }
         if let open, open != turn { begin(open, at: now) }
@@ -237,8 +269,9 @@ final class ChatTurnMeter {
     }
 
     /// What the engine says now, for the turn that runs.
-    func heard(_ activity: EngineTurnActivity?) {
+    func heard(_ activity: EngineTurnActivity?, at now: Date = Date()) {
         if engine != activity { engine = activity }
+        if let reading = activity?.reading { reads.take(reading, at: now) } else { reads = ChatReadingEnd() }
         guard let activity, turn != nil else { return }
         if let reading = activity.reading {
             read = reading
@@ -322,37 +355,50 @@ final class ChatTurnMeter {
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens.
         result.prefill = prefill ?? (input > 0 && waited >= 0.5 ? Double(input) / waited : nil)
         if !result.empty { figures[turn] = result }
+        if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill) }
     }
 }
 
-/// The line under the last words while a turn runs: what it does, how fast, and for how long. It asks the chat's
-/// engine what it does each second while it shows (see `EngineTurnActivity.read`).
+/// The line under the last words while a turn runs: what it does and one time, for how long or how long yet. While the
+/// model thinks it opens to the thought, which has no other line then. It asks the chat's engine what it does each second
+/// while it shows (see `EngineTurnActivity.read`). How fast the model writes is in the status bar.
 struct ChatPhaseLine: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
+    /// What the model thinks now, by its item's id.
+    var thought: (id: String, thinking: ChatThinking)? = nil
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let meter = conversation.meter
-            let phase = ChatTurnPhase.of(doing: ChatProgress.doing(conversation.transcript.openTurn), engine: meter.engine,
-                                         waiting: meter.waiting(at: context.date))
-            let speed = state.status(of: chat).first { $0.kind == .speed }?.text
-            let elapsed = conversation.turnBegan.map { context.date.timeIntervalSince($0) }
-            HStack(spacing: 6) {
-                Image(systemName: "sparkle").foregroundStyle(.tint).breathing()
-                Text(([phase.words, phase.writes ? speed : nil] + [elapsed.map(ChatProgress.clock)]).compactMap { $0 }.joined(separator: " · "))
-                    .monospacedDigit()
-                // How far the prompt is read, where the engine says.
-                if let share = phase.share {
-                    ProgressView(value: share).progressViewStyle(.linear).controlSize(.small).frame(width: 120)
+        let open = thought.map { conversation.folds.shows($0.id, standard: ChatFolds.opensThinking($0.thinking)) } ?? false
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if let thought { withAnimation(ChatMotion.snappy) { conversation.folds.flip(thought.id) } }
+            } label: {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let meter = conversation.meter, turn = conversation.transcript.openTurn
+                    let phase = ChatTurnPhase.of(doing: ChatProgress.doing(turn), engine: meter.engine, waiting: meter.waiting(at: context.date))
+                    ChatStepLine(symbol: "sparkle", open: open, opens: thought != nil, holds: thought != nil, live: true) {
+                        Text(Self.words(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
+                                        elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }))
+                            .monospacedDigit().lineLimit(1)
+                        // How far the prompt is read, where the engine says.
+                        if let share = phase.share {
+                            ProgressView(value: share).progressViewStyle(.linear).controlSize(.small).frame(width: 96)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .help([phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty }
+                        .joined(separator: "\n"))
                 }
             }
-            .font(.caption).foregroundStyle(ChatInk.secondary)
-            .help(([phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty })
-                .joined(separator: "\n"))
+            .buttonStyle(.plain)
+            .allowsHitTesting(thought != nil)
+            .accessibilityRemoveTraits(thought == nil ? .isButton : [])
+            .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityHint(thought == nil ? "" : open ? "Hides the thinking" : "Shows the thinking")
+            if let thought, open { ChatThoughtText(thinking: thought.thinking) }
         }
-        .accessibilityElement(children: .combine)
         .task(id: conversation.turnBegan) {
             // Only oMLX says what it does; for the others the line goes by the events alone.
             guard chat.engine?.kind == .omlx else { return }

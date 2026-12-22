@@ -10,10 +10,7 @@ import Foundation
 extension Tests {
     /// Gaps that were found and are not mended yet. Each is printed as KNOWN and fails nothing, but a mark whose gap is
     /// gone fails, so that it is taken out with the fix.
-    nonisolated static let harnessGaps: [HarnessGap] = [
-        HarnessGap("codex", "The folder's own words in the Chat view",
-                   "They follow `codex app-server`, a command of its own. Read, not tried on a real Codex."),
-    ]
+    nonisolated static let harnessGaps: [HarnessGap] = []
 
     static func harnessTables(_ temp: URL) throws {
         let root = temp.appendingPathComponent("harness-tables")
@@ -82,9 +79,8 @@ extension Tests {
         // The readers read the person's own records, so what each switch names is read from the source.
         walk.cases("Recent Chats' readers", "Sources/Histories.swift", from: "static func list(_ tool", to: "default:",
                    Histories.readable, "`Histories.readable`")
-        let byFolder: Set = ["pi"]  // By its folder's newest conversation, for a move to the Chat view: `PickerState.identify`.
         walk.cases("Which conversation runs", "Sources/PickerState.swift", from: "var identify:", to: "default:",
-                   Histories.identified.union(byFolder), "`Histories.identified` and Pi")
+                   Histories.found, "`Histories.found`")
         walk.cases("Figures of the newest reply", "Sources/PickerState.swift", from: "var figures:", to: "default:",
                    Histories.identified.subtracting([Harness.standard]), "`Histories.identified` without Claude Code")
         walk.table("The Chat view's records of an ACP agent", "Sources/AcpHistory.swift", of: acp, names: AcpHistory.harnesses) {
@@ -123,6 +119,7 @@ extension Tests {
         walk.table("Chat view", "Sources/ChatSurface.swift", none: ["openclaw": "no stream of events that the app could drive"], names: chat) {
             ChatSurface.offered($0)
         }
+        walk.table("The version it was checked with", "Sources/HarnessChecked.swift", names: HarnessChecked.versions.keys) { HarnessChecked.versions[$0] != nil }
         walk.table("Beginning in the Chat view", "Sources/ChatOptions.swift", of: chat) { ChatSurface.begins($0) }
         walk.table("Words for the Chat view", "Sources/AcpHarness.swift", of: chat) { !chatWords($0).isEmpty }
         walk.cases("The Chat view's engines", "Sources/PickerState+ChatMode.swift", from: "private func chatEngine(", to: "default:",
@@ -520,7 +517,7 @@ extension Tests {
                       Set(known.filter { !$0.compact.isEmpty }.map(\.id)), "`Harness.compact`")
         walk.sentence("Guide: Interrupt", guide, from: "It is not offered for", to: ", which stop a turn", Set(walk.ids.filter { StuckKeys.escapes($0) == nil }),
                       "`StuckKeys.escapes`")
-        walk.sentence("Guide: checked in the Chat view", guide, from: "- The Chat view was checked with", to: "\n", ChatSurface.harnesses, "`ChatSurface.harnesses`")
+        walk.sentence("Guide: checked in the Chat view", guide, from: "- The Chat view was checked with", to: ", and the terminal with", ChatSurface.harnesses, "`ChatSurface.harnesses`")
         walk.sentence("Guide: other engines", guide, from: "the app sets up each harness itself:", to: ", each from", all.subtracting(refused), recipes)
         walk.sentence("Guide: not on other engines", guide, from: "each from what the server answers.", to: "can be set up only", refused, recipes)
         walk.sentence("Guide: the browser", guide, from: "a skill for the `shellstar-browser` command.", to: "get nothing yet", untold, "`BrowserWiring`")

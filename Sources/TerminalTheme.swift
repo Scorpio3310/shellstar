@@ -53,6 +53,8 @@ struct TerminalTheme: Equatable {
         view.nativeForegroundColor = Self.color(text)
         view.caretColor = Self.color(caret)
         view.selectedTextBackgroundColor = Self.color(selection)
+        // SwiftTerm's own is black, which is hard to read on the dark theme's blue.
+        view.selectedTextForegroundColor = Self.color(text)
         // A program that asked to be told about light and dark hears of the change.
         view.updateColorScheme(dark ? .dark : .light)
     }

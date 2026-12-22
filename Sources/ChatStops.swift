@@ -93,8 +93,17 @@ enum TurnError {
         switch reason {
         case memoryAborted, memoryExceeded: .memory
         case connection: .connection
-        default: .server
+        default: reason.hasSuffix(unanswered) ? .connection : .server
         }
+    }
+    private static let unanswered = " did not answer", server = "The model server"
+
+    /// The reason with the chat's engine by its name, as the chat's card, its row, its bar and its notification all say
+    /// it: "oMLX did not answer", "Ollama had an error (502)". The server's own words, and the memory's, stay as they are.
+    static func named(_ reason: String, engine: String?) -> String {
+        guard let engine, !engine.isEmpty else { return reason }
+        if reason == connection { return engine + unanswered }
+        return reason.hasPrefix(server + " ") ? engine + reason.dropFirst(server.count) : reason
     }
 
     /// How the newest turn of a chat's conversation ended. A running chat's conversation is the one Claude Code lists
@@ -191,7 +200,7 @@ enum TurnError {
         let line = TerminalText.plain(message.split(whereSeparator: \.isNewline).first.map(String.init) ?? "", limit: limit)
         // What Claude Code writes when the request got no answer at all: the server is not running, or the connection
         // went while the Mac slept.
-        if line.lowercased().hasPrefix("connection error") || ["econnrefused", "connection refused"].contains(where: all.contains) {
+        if line.lowercased().hasPrefix("connection error") || ["econnrefused", "connection refused", "model's server did not answer"].contains(where: all.contains) {
             return connection
         }
         if line.lowercased().hasPrefix("request timed out") { return timedOut }

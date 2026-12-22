@@ -138,8 +138,10 @@ extension BrowserHub {
         func named(_ element: PageElement) -> PageElement {
             var element = element
             if !element.ref.isEmpty { element.ref = prefix + element.ref }
+            element.row = named(element.row)
             return element
         }
+        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, lines: $0.lines, controls: $0.controls.map(named)) } }
         var url: URL? { inner.url }
         var title: String { inner.title }
         var loading: Bool { inner.loading }
@@ -186,12 +188,17 @@ extension BrowserHub {
         func snapshot(scope: String?, all: Bool, limit: Int) async throws -> PageSnapshot {
             var snapshot = try await inner.snapshot(scope: scope.map(own), all: all, limit: limit)
             snapshot.elements = snapshot.elements.map(named)
+            snapshot.beyond = snapshot.beyond.map { prefix + $0 }
             return snapshot
         }
         func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement] {
             try await inner.find(role: role, name: name, text: text, limit: limit).map(named)
         }
-        func target(_ ref: String) async throws -> PageTarget { try await inner.target(own(ref)) }
+        func target(_ ref: String) async throws -> PageTarget {
+            var target = try await inner.target(own(ref))
+            target.row = named(target.row)
+            return target
+        }
         func setValue(_ ref: String, text: String) async throws {
             try await Turn.gate()
             try await inner.setValue(own(ref), text: text)
@@ -200,7 +207,7 @@ extension BrowserHub {
             try await Turn.gate()
             return try await inner.select(own(ref), value: value)
         }
-        func text(scope: String?, limit: Int) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit) }
+        func text(scope: String?, limit: Int, find: String?) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit, find: find) }
         func contains(_ text: String) async throws -> Bool { try await inner.contains(text) }
         func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
             try await inner.comes(text: text, ref: ref.map(own), within: limit)
@@ -208,6 +215,12 @@ extension BrowserHub {
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
         func notices() async throws -> PageNotices { try await inner.notices() }
         func wide() async throws -> PageWidth { try await inner.wide() }
+        func locate(_ name: String, field: Bool) async throws -> PageMatch {
+            var match = try await inner.locate(name, field: field)
+            match.found = match.found.map(named)
+            match.some = match.some.map(named)
+            return match
+        }
     }
 
     // MARK: The chat's tabs
@@ -580,7 +593,7 @@ extension BrowserHub {
         let named = try Self.word(request.arguments.tab).flatMap { try self.named($0, chat.id, lenient: true) }
         var owner: Record?
         for path in [\BrowserArguments.ref, \.scope] {
-            guard let given = Self.word(request.arguments[keyPath: path]) else { continue }
+            guard let given = Self.word(request.arguments[keyPath: path]), path == \.scope || Self.isRef(given) else { continue }
             let (tab, bare) = Self.split(given)
             let record: Record
             if let tab {
@@ -642,6 +655,8 @@ extension BrowserHub {
         }
         return (tab, String(text[text.index(after: colon)...]))
     }
+    /// `e12`, `@e12`, `[e12]` or `t2:e12`. Anything else given for a ref is a name.
+    nonisolated static func isRef(_ given: String) -> Bool { split(given).ref.wholeMatch(of: /[eE]\d+/) != nil }
     /// "The tabs are t1 and t2."
     nonisolated static func listing(_ names: [String]) -> String {
         switch names.count {

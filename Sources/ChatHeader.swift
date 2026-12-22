@@ -15,6 +15,8 @@ enum ChatHeader {
             case waiting
             /// It is stopped, not installed, not answering or cannot be used: an orange dot and what is wrong.
             case trouble
+            /// Nothing has asked it: a grey dot and its name. Only for another engine than the window's (`init(_:of:)`).
+            case unknown
         }
         enum Action: Equatable { case start, reload }
 
@@ -32,14 +34,17 @@ enum ChatHeader {
         /// What the lone status item said, which the engine's part keeps for VoiceOver and its tooltip.
         var status: String
         var help: String
+        /// The window's engine, where these are the facts of another one, which the window can start and not reload.
+        var window: String?
 
         init(harness: String?, model: String?, engine name: String, startable: Bool, catalog: Catalog, starting: Bool,
-             unresponsive: Bool, absent: Bool, status: String) {
+             unresponsive: Bool, absent: Bool, status: String, doubted: Bool = false) {
             self.harness = harness
             self.model = model.flatMap { $0.isEmpty ? nil : $0 }
             self.name = name
             self.status = status
-            let waiting = starting || [.checking, .loading].contains(catalog.state)
+            // One that did not answer a chat is asked again: it is not called running until it has answered.
+            let waiting = starting || [.checking, .loading].contains(catalog.state) || doubted && catalog.state == .ready && !unresponsive
             if waiting {
                 (engine, words) = (.waiting, name)
             } else if catalog.state == .ready && !unresponsive {
@@ -66,7 +71,24 @@ enum ChatHeader {
             let chat = state.terminals.shown
             self.init(harness: chat?.harness.name, model: chat?.model, engine: state.engine.name, startable: state.engine.has(.start),
                       catalog: state.catalog, starting: state.starting, unresponsive: state.unresponsive, absent: state.absent,
-                      status: state.status)
+                      status: state.status, doubted: state.doubted)
+        }
+
+        /// The same for the engine that `chat` runs on, which may be another one than the window's: a chat stays on its engine
+        /// when its project takes another. How that one is, the watch over the engines of running chats says.
+        @MainActor init(_ state: PickerState, of chat: OpenChat) {
+            guard let other = state.otherEngine(of: chat) else { self.init(state); return }
+            let found = state.enginesFound[other.identity], starting = state.startingElsewhere.contains(other.identity)
+            let catalog = Catalog(state: found ?? .checking, engine: other.name)
+            self.init(harness: chat.harness.name, model: chat.model, engine: other.name, startable: other.has(.start), catalog: catalog,
+                      starting: starting, unresponsive: false, absent: found == .offline && !state.present(other),
+                      status: starting ? "Starting…" : catalog.message)
+            window = state.engine.name
+            if action == .reload { action = nil }
+            if found == nil, !starting {
+                (engine, status) = (.unknown, "Not asked yet")
+                help = "\(name) has not been asked yet whether it answers"
+            }
         }
     }
 
@@ -156,7 +178,8 @@ struct EngineCapsule: View {
     }
 }
 
-/// The engine's dot: green while it runs, orange while something is wrong, and a spinner while it starts or is asked.
+/// The engine's dot: green while it runs, orange while something is wrong, grey while nothing is known of it, and a
+/// spinner while it starts or is asked.
 struct EngineDot: View {
     let engine: ChatHeader.Facts.Engine
     var small = false
@@ -167,7 +190,7 @@ struct EngineDot: View {
         } else {
             Image(systemName: "circle.fill")
                 .font(.caption2).imageScale(.small)
-                .foregroundStyle(engine == .running ? .green : .orange)
+                .foregroundStyle(engine == .running ? AnyShapeStyle(.green) : engine == .unknown ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.orange))
                 .accessibilityHidden(true)
         }
     }
@@ -175,24 +198,32 @@ struct EngineDot: View {
 
 /// The status bar's first item: the engine with its dot, and the chat's model, as one pop-up. Its menu says how the
 /// engine is and offers what can be done about it here: Start, Reload, going on with another model where the chat
-/// offers that, Check Setup and the engine's settings. The model for the next message is the composer's, and a
-/// project's own model is changed on its page (Project › Change Model…).
+/// offers that, Check Setup and the engine's settings. The engine is the chat's: for a chat on another one than the
+/// window's it says so, and that Reload and Check Setup, which are for the window's, can do nothing for it. The model for
+/// the next message is the composer's, and a project's own model is changed on its page (Project › Change Model…).
 struct EngineStatusMenu: View {
     let state: PickerState
     let chat: OpenChat
     /// The status bar's model, said after the engine. Nil: the bar is set not to show the model.
     let model: StatusItem?
+    /// Whether the item says the model beside the engine, as under a terminal. In the Chat view the composer has it, two
+    /// lines above, and the item says the engine alone.
+    var says = true
     /// The last width the bar tries: the model's name is shortened in its middle.
     var shortens = false
 
     var body: some View {
-        let facts = ChatHeader.Facts(state)
+        let facts = ChatHeader.Facts(state, of: chat)
         let model = facts.engine == .trouble ? nil : self.model
         Menu {
             Section(facts.name) {
                 Text(Self.state(facts))
-                if facts.action == .start { Button("Start \(facts.name)") { state.startServer() } }
-                Button("Reload") { state.perform(.reload) }
+                if facts.action == .start { Button("Start \(facts.name)") { state.startServer(of: chat) } }
+                if let window = facts.window {
+                    Text(Self.elsewhere(facts.name, window: window))
+                } else {
+                    Button("Reload") { state.perform(.reload) }
+                }
             }
             if let model {
                 Section("Model") {
@@ -203,15 +234,15 @@ struct EngineStatusMenu: View {
                 }
             }
             Divider()
-            Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
+            if facts.window == nil { Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) } }
             Button("Engine Settings…") { state.openSettings(pane: .engine) }
         } label: {
             HStack(spacing: 5) {
                 EngineDot(engine: facts.engine, small: true)
                 Text(facts.words).fontWeight(.medium)
-                    .foregroundStyle(facts.engine == .trouble ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(facts.engine == .trouble ? AnyShapeStyle(ChatInk.warning) : AnyShapeStyle(ChatInk.secondary))
                     .fixedSize()
-                if let model {
+                if says, let model {
                     Text("·").foregroundStyle(.tertiary)
                     // At the bar's narrowest the model's name keeps 120 points at most, shortened in its middle.
                     if shortens {
@@ -222,15 +253,15 @@ struct EngineStatusMenu: View {
                 }
                 Image(systemName: "chevron.up.chevron.down").imageScale(.small).font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ChatInk.secondary)
             .contentShape(Rectangle())
             // One element for VoiceOver, not one for each word.
             .accessibilityElement(children: .ignore)
-            .accessibilityValue([facts.words, model?.text].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue([facts.words, says ? model?.text : nil].compactMap { $0 }.joined(separator: ", "))
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .fixedSize()
-        .help(facts.engine == .trouble ? facts.help : model.map { "\(facts.name) runs \($0.text). \($0.help)" } ?? "\(facts.name) is running")
+        .help([.trouble, .unknown].contains(facts.engine) ? facts.help : model.map { "\(facts.name) runs \($0.text). \($0.help)" } ?? "\(facts.name) is running")
     }
 
     /// The first line of the menu: how the engine is.
@@ -239,7 +270,12 @@ struct EngineStatusMenu: View {
         case .running: "Running"
         case .waiting: facts.status.isEmpty ? "Starting…" : facts.status
         case .trouble: facts.words
+        case .unknown: facts.status
         }
+    }
+    /// Why the menu of a chat on another engine than the window's has no Reload and no Check Setup.
+    static func elsewhere(_ name: String, window: String) -> String {
+        "This window is set to \(window). It can't reload or check \(name)."
     }
 }
 
@@ -537,10 +573,8 @@ struct ChatSurfacePicker: View {
     }
 
     private var choice: Binding<ChatSurface> {
-        Binding(get: { chat.surface }, set: { next in
-            guard next != chat.surface else { return }
-            Task { await state.move(chat, to: next) }
-        })
+        // While a move waits for the reply's end, either side takes it back.
+        Binding(get: { chat.surface }, set: { state.requestMove(chat, to: $0) })
     }
 
     var body: some View {
@@ -556,13 +590,15 @@ struct ChatSurfacePicker: View {
                 Text("Terminal").tag(ChatSurface.terminal)
             }
             .pickerStyle(.segmented)
+            .accessibilityHint(chat.movesLater ? "The chat moves when the reply ends" : "")
         }
     }
 
     private func segment(_ title: String, _ surface: ChatSurface) -> some View {
-        let chosen = chat.surface == surface
+        let chosen = chat.surface == surface, waits = chat.movesLater && !chosen
         return Button { choice.wrappedValue = surface } label: {
-            Group {
+            HStack(spacing: 4) {
+                if waits { Image(systemName: "clock").imageScale(.small).accessibilityHidden(true) }
                 if compact {
                     Image(systemName: surface == .chat ? "bubble.left.and.text.bubble.right" : "apple.terminal")
                         .accessibilityLabel(title)
@@ -579,7 +615,8 @@ struct ChatSurfacePicker: View {
         }
         .buttonStyle(.plain)
         // View › Show in Chat View and Show in Terminal move it too, with the key said for the mode it is not in.
-        .help((surface == .chat ? "Chat: go on with this conversation in the Chat view"
+        .help(chat.movesLater ? "The chat moves when the reply ends. Press again to stay (⌘J)"
+              : (surface == .chat ? "Chat: go on with this conversation in the Chat view"
                : "Terminal: go on with this conversation in \(chat.harness.name)'s terminal") + (chosen ? "" : " (⌘J)"))
     }
 }

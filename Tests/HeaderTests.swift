@@ -512,21 +512,26 @@ extension Tests {
         narrowest.contentViewController = nil
         narrowest.close()
 
-        // A switch's second line, inside it and, as macOS 26 needs it, under it.
-        for apart in [false, true] {
+        // An item's second line, as its subtitle and, as macOS 26 needs it, in its title: the item's own either way.
+        for joined in [false, true] {
             let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
             list.isReleasedWhenClosed = false
             list.contentView = NSHostingView(rootView: VStack {
-                MenuSwitch(title: "Keep to This Folder", note: "Changes files only in shop", on: .constant(true), apart: apart)
-                MenuButton(title: "In a New Worktree…", note: "On a branch of its own", off: true, apart: apart) {}
+                MenuSwitch(title: "Keep to This Folder", note: "Changes files only in shop", on: .constant(true), joined: joined)
+                MenuButton(title: "Allow for This Chat", note: "Until this chat ends", joined: joined) {}
+                MenuButton(title: "Commit…", symbol: "checkmark.circle", note: "Everything is committed", off: true, joined: joined) {}
             })
             defer { list.contentView = nil; list.close() }
             try await settle(list)
-            let parts = elements(list), own = parts.filter { ["Changes files only in shop", "On a branch of its own"].contains($0.text) }
-            check(parts.contains { $0.role == "AXCheckBox" && $0.text.hasPrefix("Keep to This Folder") } && own.count == (apart ? 2 : 0)
-                  && parts.contains { $0.role == "AXButton" && $0.text.hasPrefix("In a New Worktree…") && !$0.enabled },
-                  "A switch and a button in a menu have their second line \(apart ? "as a line of its own" : "in them"): \(parts.map { "\($0.role) \($0.text)" })")
+            let parts = elements(list)
+            func item(_ role: String, _ title: String, _ note: String) -> Element? {
+                parts.first { $0.role == role && $0.text.hasPrefix(title) && $0.text.hasSuffix(note) && $0.text.contains("\n") == joined }
+            }
+            check(item("AXCheckBox", "Keep to This Folder", "Changes files only in shop")?.enabled == true && item("AXButton", "Allow for This Chat", "Until this chat ends")?.enabled == true
+                  && item("AXButton", "Commit…", "Everything is committed")?.enabled == false && !parts.contains { $0.role == "AXStaticText" },
+                  "A menu's second line belongs to its item, \(joined ? "in the title" : "as its subtitle"), and is off only with it: \(parts.map { "\($0.role) \($0.text)" })")
         }
+        menuContrast()
         // The menu under the name, drawn as a column, as a menu is only there while it is open.
         func menu(_ chat: OpenChat) async throws -> [Element] {
             let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 700), styleMask: .borderless, backing: .buffered, defer: false)

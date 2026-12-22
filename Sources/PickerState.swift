@@ -537,8 +537,14 @@ final class PickerState {
     private(set) var engineChoices: [String: EngineKind] = [:]
     /// The custom endpoint as it is saved. Nil until an address is.
     private(set) var endpoint: EndpointSettings?
-    /// Whether the Keychain holds a key for the endpoint's address. The key itself never comes into the window.
-    private(set) var endpointKeyed = false
+    /// What the Keychain says of a key for the endpoint's address. The key itself never comes into the window.
+    enum EndpointKeyed: Equatable { case none, asking, saved, refused }
+    private(set) var endpointKey = EndpointKeyed.none
+    var endpointKeyed: Bool { endpointKey == .saved }
+    /// The address whose key is waited for. That can take as long as a dialog of macOS's stays open.
+    @ObservationIgnored private var keyAsked: String?
+    /// The server was looked at without the key that is waited for, and wanted one.
+    @ObservationIgnored private var keyWanted = false
     /// What the last look at the endpoint found, for Settings. Empty until there has been one.
     private(set) var endpointFinding = ""
     /// The harnesses that can start on the endpoint, by name, as last found.
@@ -1936,7 +1942,7 @@ final class PickerState {
         engineChoices = store.engines()
         let endpoint = EndpointSettings.read(store)
         if endpoint != self.endpoint { self.endpoint = endpoint }
-        endpointKeyed = endpoint.map { EndpointKeys.current.key(for: $0.account) != nil } ?? false
+        readEndpointKey()
         if !ollamaThere && lookingForOllama == nil {
             let ollama = engines(.ollama, store), find = services.ollama
             lookingForOllama = Task { [weak self] in
@@ -1947,6 +1953,41 @@ final class PickerState {
                 if there { await goByWhatIsThere() }
             }
         }
+    }
+    /// What is known of the endpoint's key, at once. When the Keychain is only now asked, its answer comes in later: until
+    /// then the engine asks its server without one, as a server that needs none answers all the same.
+    private func readEndpointKey() {
+        let account = endpoint?.account ?? "", word = EndpointKeys.word(account)
+        heard(word)
+        guard word == .asking, keyAsked != account else { return }
+        keyAsked = account
+        Task { [weak self] in
+            _ = await EndpointKeys.answer(account)
+            guard let self, keyAsked == account else { return }
+            keyAsked = nil
+            // The person may have typed one since.
+            let word = EndpointKeys.word(account)
+            guard (endpoint?.account ?? "") == account, word != .asking else { return }
+            heard(word)
+            adoptEngine()
+            if keyWanted, case .has = word { checkEndpoint() }
+            keyWanted = false
+        }
+    }
+    private func heard(_ word: EndpointKeyWord) {
+        let said: EndpointKeyed = switch word {
+        case .asking: .asking
+        case .has: .saved
+        case .none: .none
+        case .refused: .refused
+        }
+        if endpointKey != said { endpointKey = said }
+    }
+    /// The person has the Keychain asked once more. By itself the app asks once in a run.
+    func askForEndpointKey() {
+        guard let endpoint else { return }
+        EndpointKeys.again(endpoint.account)
+        readEndpointKey()
     }
     /// A Mac that has Ollama and no oMLX runs its projects on Ollama, without being told to. Only while nobody has said
     /// otherwise: no engine is chosen, no model on oMLX, and no oMLX answers. It is kept as the Engine row keeps a choice,
@@ -2012,7 +2053,7 @@ final class PickerState {
                 do {
                     try await save { try $0.saveEndpoint(nil) }
                     endpoint = nil
-                    endpointKeyed = false
+                    readEndpointKey()
                     endpointFinding = ""
                     endpointHarnesses = []
                     settingsNotice = ""
@@ -2037,8 +2078,7 @@ final class PickerState {
             pendingKey = key
             return false
         }
-        guard keep(key, for: next) else { return false }
-        examine(next)
+        keep(key, for: next) { [weak self, next] in self?.examine(next) }
         return true
     }
     /// The yes to sending chats to another computer, over plain http too when the question said so. The key typed
@@ -2048,16 +2088,27 @@ final class PickerState {
         let key = pendingKey
         endpointQuestion = nil
         next.confirmed = next.origin
-        if keep(key, for: next) { examine(next) }
+        keep(key, for: next) { [weak self, next] in self?.examine(next) }
     }
-    /// A key typed for an address goes into the Keychain under it. Nothing typed keeps what is there.
-    private func keep(_ key: String, for settings: EndpointSettings) -> Bool {
-        guard !key.isEmpty else { return true }
-        guard EndpointKeys.current.set(key, for: settings.account) else {
-            settingsNotice = "The Keychain did not take the key."
-            return false
+    /// A key typed for an address goes into the Keychain under it, and then it goes on. Nothing typed keeps what is there.
+    private func keep(_ key: String, for settings: EndpointSettings, then next: @escaping @MainActor () -> Void) {
+        guard !key.isEmpty else { return next() }
+        hand(key, for: settings.account, then: next)
+    }
+    /// Has the Keychain take a key, or lose it when it is empty. macOS may ask the person first.
+    private func hand(_ key: String, for account: String, then next: @escaping @MainActor () -> Void) {
+        endpointKey = .asking
+        settingsNotice = ""
+        pending += 1
+        Task { [weak self] in
+            let kept = await EndpointKeys.keep(key, for: account)
+            guard let self else { return }
+            pending -= 1
+            readEndpointKey()
+            // Without it too: an address that was typed isn't lost with the key.
+            next()
+            if !kept { settingsNotice = "The Keychain did not \(key.isEmpty ? "remove" : "take") the key." }
         }
-        return true
     }
     /// Looks at the endpoint again: which ways of asking it answers, and what kind of server it is.
     func checkEndpoint() {
@@ -2078,13 +2129,7 @@ final class PickerState {
         guard let endpoint else { return }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard printable(key), !key.contains(" ") else { settingsNotice = "A key is one word of printable characters."; return }
-        guard EndpointKeys.current.set(key, for: endpoint.account) else {
-            settingsNotice = "The Keychain did not take the key."
-            return
-        }
-        endpointKeyed = !key.isEmpty
-        settingsNotice = ""
-        checkEndpoint()
+        hand(key, for: endpoint.account) { [weak self] in self?.checkEndpoint() }
     }
     /// A key typed with an address that waits for the person's yes. It goes nowhere before that.
     @ObservationIgnored private var pendingKey = ""
@@ -2093,9 +2138,12 @@ final class PickerState {
     private func examine(_ next: EndpointSettings) {
         examining = true
         settingsNotice = ""
-        let key = EndpointKeys.current.key(for: next.account) ?? ""
         enqueue { [self] in
-            let found = await EndpointEngine.examine(next, key: key)
+            // A Keychain that is open answers at once. One that asks the person is not waited for: the server may need no key.
+            let word = await EndpointKeys.answer(next.account, within: .seconds(1))
+            var found = await EndpointEngine.examine(next, key: word.key)
+            if found.state == .auth { found.trouble = word.trouble ?? "" }
+            keyWanted = found.state == .auth && word == .asking
             var kept = next
             if found.state == .ready || found.state == .empty {
                 kept.preset = found.preset
@@ -2105,7 +2153,7 @@ final class PickerState {
             do {
                 try await save { try $0.saveEndpoint(saved) }
                 endpoint = saved
-                endpointKeyed = !key.isEmpty
+                readEndpointKey()
                 endpointFinding = EndpointEngine.finding(found)
                 endpointHarnesses = EndpointEngine.harnesses(found)
             } catch { settingsNotice = explain(error, "Could not save the address.") }
@@ -2857,6 +2905,11 @@ final class PickerState {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         if LooseChats.is(project.path) {
+            // Without a project a chat begins with what is said: until then there is the page to say it on.
+            if mode == "new", replacing == nil, words.isEmpty, takesWords, !loose.starting, draft?.conversation?.firstMessage == nil {
+                if draft == nil { chatWithoutProject() }
+                return
+            }
             do { try LooseChats.prepare() } catch { loose.refusal = error; return }
         }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
@@ -3156,6 +3209,9 @@ final class PickerState {
     /// Returns once everything asked for so far has finished: saves and launches, then what was
     /// asked of oMLX, git and the usage history.
     func settled() async {
+        // Not for a person whom macOS asks about the Keychain.
+        let end = ContinuousClock.now + .seconds(3)
+        while endpointKey == .asking, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
         // Continue reads the folder's chats before it starts one.
         if let seeking { await seeking.value }
         while let last = work {

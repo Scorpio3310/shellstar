@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Security
 import Synchronization
 
 /// The kinds of server the custom endpoint recognizes, for what they can say beyond a list of model ids.
@@ -107,49 +106,6 @@ struct EndpointSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// Where the endpoint's key is kept: the Keychain, in the app. The checks hand in a store of their own.
-protocol KeyStore: Sendable {
-    func key(for account: String) -> String?
-    /// Saves the key, or removes it when it is empty. False when the Keychain refused.
-    func set(_ key: String, for account: String) -> Bool
-}
-
-/// The login keychain, as a generic password of the app's, one for each endpoint address. Nothing about the
-/// key is ever written to the settings folder or to a log.
-struct Keychain: KeyStore {
-    var service = (Bundle.main.bundleIdentifier ?? appName) + ".endpoint"
-    private func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
-    }
-    func key(for account: String) -> String? {
-        guard !account.isEmpty else { return nil }
-        var found: CFTypeRef?
-        var asked = query(account)
-        asked[kSecReturnData as String] = true
-        asked[kSecMatchLimit as String] = kSecMatchLimitOne
-        guard SecItemCopyMatching(asked as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-    func set(_ key: String, for account: String) -> Bool {
-        guard !account.isEmpty else { return false }
-        let status = SecItemDelete(query(account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
-        if key.isEmpty { return true }
-        var item = query(account)
-        item[kSecValueData as String] = Data(key.utf8)
-        item[kSecAttrLabel as String] = "\(appName) custom endpoint key"
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-}
-
-enum EndpointKeys {
-    private static let store = Mutex<any KeyStore>(Keychain())
-    static var current: any KeyStore {
-        get { store.withLock { $0 } }
-        set { store.withLock { $0 = newValue } }
-    }
-}
-
 /// What a look at an endpoint found.
 struct EndpointExamination: Equatable, Sendable {
     var state: Catalog.State
@@ -172,6 +128,8 @@ struct EndpointEngine: Engine {
     let helper: String
     /// What `/slots` said last, for the speed between two looks.
     let live: EndpointLive
+    /// Why there was no key as the engine was made, where there may be one (`EndpointKeyWord.trouble`).
+    var keyless: String? = nil
 
     var kind: EngineKind { .endpoint }
     var name: String { kind.name }
@@ -188,7 +146,7 @@ struct EndpointEngine: Engine {
     /// With a digest of the key, so that a new key makes a new engine: the window and new chats ask with it at once.
     var identity: String {
         let mark = key.isEmpty ? "" : SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        return [kind.rawValue, settings.url, settings.confirmed, settings.preset.rawValue, settings.wires.joined(separator: ","), mark]
+        return [kind.rawValue, settings.url, settings.confirmed, settings.preset.rawValue, settings.wires.joined(separator: ","), keyless ?? mark]
             .joined(separator: " ")
     }
     func present() -> Bool { true }
@@ -200,7 +158,11 @@ struct EndpointEngine: Engine {
 
     static func make(store: Store) -> EndpointEngine {
         let settings = EndpointSettings.read(store) ?? EndpointSettings(url: "")
-        return make(store: store, key: EndpointKeys.current.key(for: settings.account) ?? "")
+        // What is known at once: nothing waits here for the Keychain.
+        let word = EndpointKeys.word(settings.account)
+        var made = make(store: store, key: word.key)
+        made.keyless = word.trouble
+        return made
     }
     /// With a key from elsewhere: `--run`'s, which the app gave it. See `HookAsk`.
     static func make(store: Store, key: String) -> EndpointEngine {
@@ -215,12 +177,26 @@ struct EndpointEngine: Engine {
         var settings = settings
         settings.preset = found.preset
         settings.wires = found.wires.names
-        return EndpointEngine(settings: settings, key: key, helper: helper, live: live)
+        return EndpointEngine(settings: settings, key: key, helper: helper, live: live, keyless: keyless)
+    }
+    /// The server wants a key, and has none or another.
+    private var unkeyed: Catalog {
+        var catalog = Catalog(state: .auth, engine: name)
+        catalog.trouble = trouble ?? ""
+        return catalog
     }
 
-    private func link(wait: TimeInterval = 2, total: TimeInterval = 4) -> ServerLink? {
+    /// Why there is no key, as it is by now. Nil for an engine that got its key from elsewhere.
+    var trouble: String? { keyless == nil ? nil : EndpointKeys.word(settings.account).trouble }
+    /// The key to ask the server with. A Keychain that is open answers at once, so that the first question after a start has
+    /// the key too. A person whom macOS asks is not waited for: a server that needs no key answers without.
+    private func known() async -> String {
+        keyless == nil ? key : await EndpointKeys.answer(settings.account, within: .milliseconds(500)).key
+    }
+
+    private func link(wait: TimeInterval = 2, total: TimeInterval = 4) async -> ServerLink? {
         guard settings.allowed else { return nil }
-        return ServerLink(base: settings.address, token: key, wait: wait, total: total, remote: !settings.loopback)
+        return ServerLink(base: settings.address, token: await known(), wait: wait, total: total, remote: !settings.loopback)
     }
 
     // MARK: Looking at it
@@ -300,7 +276,7 @@ struct EndpointEngine: Engine {
             if !found.unsure.isEmpty { return "\(found.preset.name) · \(models) · can't tell which harnesses work" }
             return "\(found.preset.name) · \(models) · " + (count == 0 ? "no harness can use it" : count == 1 ? "1 harness" : "\(count) harnesses")
         case .empty: return "\(found.preset.name) lists no models"
-        case .auth: return "The server refused the key"
+        case .auth: return found.trouble.isEmpty ? "The server refused the key" : "The server wants a key. " + found.trouble
         case .timeout: return "The server is not responding"
         case .loading: return "The server is still loading its model"
         case .offline: return found.trouble.isEmpty ? "Nothing answers at this address" : found.trouble
@@ -319,7 +295,7 @@ struct EndpointEngine: Engine {
 
     func health() async -> Catalog.State {
         guard settings.address != nil else { return .invalid }
-        guard let link = link(wait: 10, total: 10) else { return .localOnly }
+        guard let link = await link(wait: 10, total: 10) else { return .localOnly }
         defer { link.close() }
         do {
             let (code, _) = try await link.send("/v1/models")
@@ -329,17 +305,17 @@ struct EndpointEngine: Engine {
 
     func catalog(for tool: String) async -> Catalog {
         guard settings.address != nil else { return Catalog(state: .invalid, engine: name) }
-        guard let link = link() else { return Catalog(state: .localOnly, engine: name) }
+        guard let link = await link() else { return Catalog(state: .localOnly, engine: name) }
         defer { link.close() }
         do {
             if settings.preset == .lmstudio {
                 let (code, data) = try await link.send("/api/v1/models")
-                if [401, 403].contains(code) { return Catalog(state: .auth, engine: name) }
+                if [401, 403].contains(code) { return unkeyed }
                 guard code == 200 else { return Catalog(state: .invalid, engine: name) }
                 return EndpointEngine.read(lmstudio: data, tool: tool)
             }
             let (code, data) = try await link.send("/v1/models")
-            if [401, 403].contains(code) { return Catalog(state: .auth, engine: name) }
+            if [401, 403].contains(code) { return unkeyed }
             // llama-server answers so while it reads its model from the disk.
             if code == 503 { return Catalog(state: .loading, engine: name) }
             guard code == 200 else { return Catalog(state: .invalid, engine: name) }
@@ -435,7 +411,7 @@ struct EndpointEngine: Engine {
 
     func change(_ change: Catalog.Change, _ id: String) async -> Outcome {
         let patience: TimeInterval = change == .load ? 1800 : 30
-        guard let link = link(wait: patience, total: patience) else { return .failed(Catalog(state: .localOnly, engine: name).message) }
+        guard let link = await link(wait: patience, total: patience) else { return .failed(Catalog(state: .localOnly, engine: name).message) }
         defer { link.close() }
         do {
             switch settings.preset {
@@ -487,7 +463,7 @@ struct EndpointEngine: Engine {
     /// llama-server's slots: how many replies are under way, and how many tokens each has written. In its router
     /// mode each loaded model has slots of its own.
     private func slots() async -> [String: [[String: Any]]]? {
-        guard settings.preset == .llama, let link = link(wait: 1, total: 2) else { return nil }
+        guard settings.preset == .llama, let link = await link(wait: 1, total: 2) else { return nil }
         defer { link.close() }
         guard let listed = try? await link.send("/v1/models"),
               let models = EndpointEngine.object(listed.1)?["data"] as? [[String: Any]] else { return nil }

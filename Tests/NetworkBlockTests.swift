@@ -172,6 +172,21 @@ extension Tests {
               // The last rule that fits is the one that macOS goes by, and whose word it writes.
               && (fence.range(of: ".docker\") (remote unix-socket")?.lowerBound).flatMap { at in fence.range(of: "network-outbound", options: .backwards).map { $0.lowerBound < at } } == true && !fence.contains("\"*:22\""),
               "Keep to This Folder shuts them by the same words")
+        // Docker's socket too, open or not, which no other rule there has a word for.
+        let place = URL(fileURLWithPath: "/private/tmp/shellstar-\(run.uuidString.prefix(8))"), sock = place.path + "/docker.sock"
+        try fm.createDirectory(at: place, withIntermediateDirectories: true)
+        let listening = Process()
+        (listening.executableURL, listening.standardError) = (URL(fileURLWithPath: "/usr/bin/perl"), FileHandle.nullDevice)
+        listening.arguments = ["-MSocket", "-e", "socket(S,PF_UNIX,SOCK_STREAM,0);bind(S,sockaddr_un($ARGV[0]));listen(S,4);sleep 60", sock]
+        try listening.run()
+        defer { listening.terminate(); try? fm.removeItem(at: place) }
+        for _ in 0 ..< 200 where !fm.fileExists(atPath: sock) { try await Task.sleep(for: .milliseconds(50)) }
+        func asks(_ sandbox: [String]) async -> String {
+            let client = "$|=1;print 'asked';socket(S,PF_UNIX,SOCK_STREAM,0);print connect(S,sockaddr_un($ARGV[0]))?' reached':' refused'"
+            return await BenchProcess.run(sandbox + ["/usr/bin/perl", "-MSocket", "-e", client, sock], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))?.output ?? "nothing"
+        }
+        let bare = await asks([]), kept = await asks([Fence.sandbox, "-p", fence])
+        check(bare == "asked reached" && kept == "asked refused" && fence.contains(run.uuidString + ".docker\") (remote unix-socket"), "nor is Docker's socket reached there, and its row can say why: \(bare), \(kept)")
 
         let held = try NetworkBlock.program(in: root.path, home: home.path, temporary: home.path)
         check(held.command.prefix(2) == [NetworkBlock.sandbox, "-p"] && held.command.last?.contains("localhost:22") == true && held.environment["TMPDIR"]?.hasSuffix("/shellstar-block/") == true

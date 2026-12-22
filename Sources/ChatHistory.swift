@@ -392,7 +392,7 @@ enum ClaudeHistory {
                 events.append(.toolUpdated(id: id, ChatToolUpdate(diffs: ClaudeStreamTools.diffs(patch, result: made),
                                                                   locations: [ChatLocation(path: patch.filePath, line: line)])))
             }
-            events.append(.toolFinished(id: id, output: result.text, failed: result.isError))
+            events.append(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError))
             if result.isError, let refused = ClaudeStreamTools.refused(result.text) { events.append(.toolUpdated(id: id, refused)) }
         }
 
@@ -507,6 +507,12 @@ enum CodexHistory {
         return (rest.isEmpty ? nil : String(rest), codes.first { $0 != 0 } ?? codes.last)
     }
 
+    /// Whether what the model was given of a command says that it runs on, in the lines over its output.
+    static func runsOn(_ text: String?) -> Bool {
+        guard let text, let end = text.range(of: "\nOutput:") else { return false }
+        return text[..<end.lowerBound].split(separator: "\n").contains { $0.wholeMatch(of: /Process running with session ID \d+/) != nil }
+    }
+
     /// One block of Codex's lines over an output, up to its "Output:" line, and the exit code it says.
     private static func framing(_ text: Substring) -> (rest: Substring, code: Int?)? {
         var rest = text, code: Int?, lines = 0
@@ -546,6 +552,9 @@ enum CodexHistory {
         /// The commands that the person stopped. Codex says that such a one failed, and why only in what went back to the
         /// model, before that or after it.
         var aborted: Set<String> = []
+        /// The commands that ran on when the model had waited long enough. Codex writes down how each ended whenever it does,
+        /// as long as its program lives.
+        var outliving: Set<String> = []
         /// The project's folder, for the names of the files a change makes.
         var folder = ""
         var times = ChatRecordTimes()
@@ -604,7 +613,7 @@ enum CodexHistory {
                         }
                     }
                     prompt(ChatUserMessage.restored(texts: texts, pictures: pictures))
-                case "CommandExecution": if !waiting, turn != nil { ran(item) }
+                case "CommandExecution": if !waiting, turn != nil || item["id"]?.string.map(outliving.contains) == true { ran(item) }
                 case "FileChange": if !waiting, turn != nil { changed(item) }
                 case "McpToolCall": if !waiting, turn != nil { used(item) }
                 default: break
@@ -686,6 +695,10 @@ enum CodexHistory {
                 guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
                 let (output, failed) = Self.output(payload["output"])
                 if !described.contains(id) { events.append(.toolFinished(id: id, output: output, failed: failed)) }
+                if !described.contains(id), CodexHistory.runsOn(payload["output"]?.string) {
+                    outliving.insert(id)
+                    events.append(.toolUpdated(id: id, ChatToolUpdate(status: .ranOn)))
+                }
                 if output?.hasSuffix("\naborted by user") == true {
                     aborted.insert(id)
                     events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
@@ -706,8 +719,8 @@ enum CodexHistory {
         /// to run), what it printed, and whether it ran, as the app-server's item says it live.
         mutating func ran(_ item: CodexAppServer.JSON) {
             guard let id = item["id"]?.string else { return }
-            busy = true
-            replied = false
+            // One that ran on belongs to an earlier turn, and not to what goes on now.
+            if !outliving.contains(id) { (busy, replied) = (true, false) }
             let command = Self.command(item["command"])
             // The rollout spells Codex's reading of the command in its own words; the app-server in camelCase.
             let actions = (item["parsed_cmd"]?.array ?? []).map { action -> CodexAppServer.JSON in
@@ -726,7 +739,9 @@ enum CodexHistory {
             if status == "declined" { denied(id, kind: .execute, summary: command.isEmpty ? "Run a command" : "Run \(command)") }
             let output = item["aggregated_output"]?.string.flatMap { $0.isEmpty ? nil : $0 }
             events.append(.toolFinished(id: id, output: output, failed: status != "completed" || (item["exit_code"]?.int ?? 0) != 0))
-            if aborted.contains(id) { events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
+            if aborted.contains(id) || outliving.remove(id) != nil && CodexAppServerEngine.signalled(item["exit_code"]?.int) {
+                events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+            }
         }
 
         /// A change to files as Codex finished it: each file's diff, as the app-server's item has them live, and whether

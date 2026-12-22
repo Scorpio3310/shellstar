@@ -406,8 +406,12 @@ extension Tests {
             world.plan.harness = harness
             world.plan.sockets = ["/private/tmp/hooks.sock"]
             // A rule that only refuses opens nothing. One line may hold two rules, so what allows anything is looked at whole.
-            let open = try Fence.profile(world.plan).split(separator: "\n").filter { !$0.hasPrefix("(deny ") || $0.contains("(allow ") }
+            let lines = try Fence.profile(world.plan).components(separatedBy: "\n"), shut = LocalServices.docker(tag: world.plan.run)
+            let open = lines.filter { !$0.hasPrefix("(deny ") || $0.contains("(allow ") }
                 .flatMap { $0.components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } } }
+            // macOS goes by the last rule that fits: Docker's stands after every opening.
+            let last = lines.lastIndex { $0.contains("(allow network-outbound") && $0.contains("unix-socket") } ?? .max
+            check(shut.hasPrefix("(deny network-outbound ") && (lines.firstIndex(of: shut) ?? -1) > last, "\(harness): Docker's socket is shut last, whatever is open before")
             let known = [world.project.path, world.cache.path, "/private/tmp/hooks.sock", "/private/var/run/mDNSResponder"]
             let judged = try Fence.profile(world.plan).contains("(global-name \"\(Fence.certificates)\")")
             check(judged == (Fence.harnesses[harness]?.offline != true), "\(harness): macOS judges certificates for a kept chat unless its internet is shut, as Codex's always is")

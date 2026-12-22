@@ -129,12 +129,17 @@ enum NetSockets {
 /// 1 ms of processor time a second; see `NetworkWatchTests`.
 final class NetworkSockets: @unchecked Sendable {
     /// Every name is used only on `queue`.
-    private let queue = DispatchQueue(label: "Shellstar.network.sockets", qos: .utility)
+    /// Not behind the Mac's other work: a short program is over soon, and whose its connection was is known best while it runs.
+    private let queue = DispatchQueue(label: "Shellstar.network.sockets", qos: .userInitiated)
     private let report: @Sendable (NetFlow) -> Void
     private let trouble: @Sendable (String?) -> Void
+    /// A program that was over before anybody could tell whose it was has reached another computer: it may have been any of these chats'.
+    private let untraced: @Sendable ([UUID]) -> Void
     private var chats: [ObjectIdentifier: ChatNetwork] = [:]
     /// Each watched chat's processes, as of the last look.
     private var owners: [pid_t: ChatNetwork] = [:]
+    /// All processes, as of the last look.
+    private var table: [ProcessEntry] = []
     /// Processes found to be no chat's since the last look.
     private var strangers: Set<pid_t> = []
     private var timer: DispatchSourceTimer?
@@ -158,8 +163,10 @@ final class NetworkSockets: @unchecked Sendable {
     }
     private var look = 0
 
-    init(scanOnly: Bool = false, report: @escaping @Sendable (NetFlow) -> Void, trouble: @escaping @Sendable (String?) -> Void = { _ in }) {
+    init(scanOnly: Bool = false, report: @escaping @Sendable (NetFlow) -> Void, trouble: @escaping @Sendable (String?) -> Void = { _ in },
+         untraced: @escaping @Sendable ([UUID]) -> Void = { _ in }) {
         self.scanOnly = scanOnly
+        self.untraced = untraced
         self.report = report
         self.trouble = trouble
     }
@@ -215,6 +222,7 @@ final class NetworkSockets: @unchecked Sendable {
         visits = [:]
         uncounted = [:]
         owners = [:]
+        table = []
         strangers = []
     }
 
@@ -223,7 +231,7 @@ final class NetworkSockets: @unchecked Sendable {
     private func tick() {
         guard !chats.isEmpty else { return }
         look += 1
-        let table = ProcessTree.table()
+        table = ProcessTree.table()
         owners = [:]
         strangers = []
         for network in chats.values {
@@ -256,6 +264,8 @@ final class NetworkSockets: @unchecked Sendable {
             owners[pid] = network
             return network
         }
+        // One that is over, and that nobody saw start: whose it was can't be told any more.
+        if ProcessTree.entry(pid) == nil, !table.contains(where: { $0.pid == pid }) { return nil }
         var current = pid, steps = 0
         while current > 1, steps < 32, let entry = ProcessTree.entry(current) {
             if let network = chats.values.first(where: { $0.leader?.pid == entry.pid && $0.leader?.started == entry.started }) {
@@ -276,17 +286,27 @@ final class NetworkSockets: @unchecked Sendable {
     /// A new connection of a chat's program, unless it goes to the chat's own proxy, which tells of it itself, or came
     /// in from this Mac to a server of the chat's, as each page of its dev server in a browser does: `mine` is the port
     /// at this end. One that came in from another computer is told of, since what it gets leaves the Mac.
-    private func begin(_ key: AnyHashable, pid: pid_t, remote: String, port: Int, mine: Int) -> (NetFlow, ChatNetwork)? {
-        guard !remote.isEmpty, port > 0, let network = owner(pid), let chat = network.chat else { return nil }
+    /// `called`: its program's name, as macOS has it.
+    private func begin(_ key: AnyHashable, pid: pid_t, remote: String, port: Int, mine: Int, called: String? = nil) -> (NetFlow, ChatNetwork)? {
+        guard !remote.isEmpty, port > 0 else { return nil }
         let here = ChatNetwork.here(remote)
+        guard let network = owner(pid), let chat = network.chat else {
+            if !here, !strangers.contains(pid), !ProcessKin.shared.saw(pid) { untraced(chats.values.compactMap(\.chat)) }
+            return nil
+        }
         if here && port == network.port { return nil }
         let visit = serves(network, on: mine)
         if visit && here {
             visits[key] = look
             return nil
         }
-        let table = ProcessTree.table()
-        let origin = network.leader.map { NetChain.origin(pid, leader: $0.pid, table: table, tool: network.setup.tool) }
+        var now = ProcessTree.table()
+        if !now.contains(where: { $0.pid == pid }) {
+            // It is over already: its place is known from the last look, and from what was seen as it started.
+            let there = Set(now.map(\.pid))
+            now += (table + ProcessKin.shared.seen(of: chat)).filter { !there.contains($0.pid) }
+        }
+        let origin = network.leader.map { NetChain.origin(pid, leader: $0.pid, table: now, tool: network.setup.tool, called: called) }
         let host = network.name(for: remote)
         let cause = NetCauses.cause(tool: network.setup.tool, host: host ?? remote, port: port, origin: origin, engine: network.setup.engine)
         let flow = NetFlow(id: NetworkWatch.newID(), chat: chat, run: network.run, started: Date(), host: host,
@@ -303,10 +323,10 @@ final class NetworkSockets: @unchecked Sendable {
 
     private func handle(_ event: NetStatistics.Event) {
         switch event {
-        case .described(let source, let pid, let remote, let port, let mine):
+        case .described(let source, let pid, let remote, let port, let mine, let called):
             guard seen[source] == nil, visits[source] == nil else { return }
             let early = uncounted.removeValue(forKey: source)
-            guard let (found, network) = begin(source, pid: pid, remote: remote, port: port, mine: mine) else { return }
+            guard let (found, network) = begin(source, pid: pid, remote: remote, port: port, mine: mine, called: called) else { return }
             var flow = found
             // The counts that came before the description, and the latest at once: a short connection may end before
             // the next second's.
@@ -371,8 +391,8 @@ final class NetworkSockets: @unchecked Sendable {
 /// connections only, which is what the app needs. Every block runs on the queue it was made with.
 final class NetStatistics {
     enum Event {
-        /// `mine` is the port at this end, 0 when it is not told.
-        case described(AnyHashable, pid: pid_t, remote: String, port: Int, mine: Int)
+        /// `mine` is the port at this end, 0 when it is not told. `called`: the program's name.
+        case described(AnyHashable, pid: pid_t, remote: String, port: Int, mine: Int, called: String?)
         case counted(AnyHashable, received: Int64, sent: Int64)
         case removed(AnyHashable)
     }
@@ -386,7 +406,7 @@ final class NetStatistics {
     private struct Library {
         let create: Create, addTCP: Manager, destroy: Manager, queryAll: ManagerBlock
         let setDescription: SourceBlock, setCounts: SourceBlock, setRemoved: SourceBlock, describe: Source, counts: Source?
-        let pid: String, received: String, sent: String, remote: String, local: String?
+        let pid: String, received: String, sent: String, remote: String, local: String?, called: String?
     }
     private static let library: Library? = {
         guard let handle = dlopen("/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics", RTLD_NOW) else { return nil }
@@ -404,7 +424,7 @@ final class NetStatistics {
         return Library(create: create, addTCP: addTCP, destroy: destroy, queryAll: queryAll, setDescription: setDescription,
                        setCounts: setCounts, setRemoved: setRemoved, describe: describe, counts: function("NStatSourceQueryCounts", Source.self),
                        pid: pid, received: received, sent: sent,
-                       remote: remote, local: key("kNStatSrcKeyLocal"))
+                       remote: remote, local: key("kNStatSrcKeyLocal"), called: key("kNStatSrcKeyProcessName"))
     }()
     static var available: Bool { library != nil }
 
@@ -424,7 +444,7 @@ final class NetStatistics {
                 guard let values = values as? [String: Any], let pid = (values[library.pid] as? NSNumber)?.int32Value,
                       let data = values[library.remote] as? Data, let (remote, port) = NetSockets.address(data) else { return }
                 let mine = library.local.flatMap { values[$0] as? Data }.map(NetSockets.port) ?? 0
-                handle(.described(key, pid: pid, remote: remote, port: port, mine: mine))
+                handle(.described(key, pid: pid, remote: remote, port: port, mine: mine, called: library.called.flatMap { values[$0] as? String }))
             }
             let counted: @convention(block) (CFDictionary?) -> Void = { values in
                 guard let values = values as? [String: Any] else { return }

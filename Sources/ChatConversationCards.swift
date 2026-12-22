@@ -329,10 +329,13 @@ struct ChatOutputView: View {
             lineStart = end < styled.endIndex ? styled.index(afterCharacter: end) : end
         }
         for (word, colour) in [("failed", ChatColumn.removed), ("passed", ChatColumn.added)] {
-            for found in text.ranges(of: try! Regex("[0-9]+ \(word)")) {
-                let from = text.distance(from: text.startIndex, to: found.lowerBound), length = text.distance(from: found.lowerBound, to: found.upperBound)
-                let start = styled.index(styled.startIndex, offsetByCharacters: from)
-                styled[start ..< styled.index(start, offsetByCharacters: length)].foregroundColor = colour
+            // From one to the next, so that a long output is gone through once.
+            var last = text.startIndex, place = styled.startIndex
+            for found in ChatToolSummary.counts(of: word, in: text) {
+                let start = styled.index(place, offsetByCharacters: text.distance(from: last, to: found.lowerBound))
+                let end = styled.index(start, offsetByCharacters: text.distance(from: found.lowerBound, to: found.upperBound))
+                styled[start ..< end].foregroundColor = colour
+                (last, place) = (found.upperBound, end)
             }
         }
         return styled

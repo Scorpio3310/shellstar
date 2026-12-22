@@ -90,6 +90,17 @@ enum AcpHarness {
             words: "It ran before on a model that \(name) can’t start now: \(why.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))).",
             advice: "Open the conversation in \(name)’s terminal and send a message there. It goes on with this chat’s model, and opens here after that.")
     }
+    /// Why OpenCode 1's chat can't start where it was given no port: it works through a server of its own, looks for it at
+    /// its usual port, and a chat that is held has that one shut (`LocalServices.shut`). The app gives version 1 a port, and
+    /// 2 has no word for one: so another OpenCode answered before the start than the one that started, as with a script that
+    /// chooses the version by a file the chat may not read. Nil for words that say something else.
+    static func serverLost(_ harness: String, version: String, _ words: String) -> ChatSetupProblem? {
+        guard harness == "opencode", version.hasPrefix("1."), words.contains("OpenCode service failure") else { return nil }
+        return ChatSetupProblem(
+            title: "OpenCode can’t reach its own server",
+            words: "OpenCode \(version) started, and got no answer from the server it works through on this Mac.",
+            advice: "That happens when this Mac has more than one OpenCode and another version answered before the start. “which -a opencode” in Terminal lists them.")
+    }
     /// What a chat says once of an agent that doesn't say which model it runs.
     static func modelUnsaid(_ harness: String) -> String {
         "\(Harness.named(harness).name) doesn’t say which model it runs, so Shellstar can’t confirm that it is the one this chat shows."

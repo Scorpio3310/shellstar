@@ -122,6 +122,7 @@ extension OpenChat {
         enterChat(controller, resting: true)
         Task {
             if await !recorded(id) { controller.recorded = false }
+            else if await chatMode.unsaid?(self, id) == true { controller.recorded = false }
             await readHistory(into: controller)
             // It comes back in the mode it was left in, Never Ask too, and says so once (code review 2).
             if controller.permissionMode.title == ChatPermissionMode.neverAsk, controller.notice == nil {
@@ -145,7 +146,8 @@ extension OpenChat {
     /// column showed stays, where the records or the harness say less of it.
     private func conversation(_ id: String?) -> ChatSessionController {
         let left = leftChatView.flatMap { $0.session == id ? $0 : nil }
-        let controller = ChatSessionController(harness: tool, folder: folder, model: model, permission: left?.permission, session: id) { [weak self] start in
+        let permission = left?.permission ?? (chatMode.unasked?(self) == true ? .inFolder : nil)
+        let controller = ChatSessionController(harness: tool, folder: folder, model: model, permission: permission, session: id) { [weak self] start in
             guard let self else { throw ChatEngineError.notRunning }
             // A conversation that another program has open since, here or outside the app, is not opened a second time.
             if let resumed = start.resume, let writer = self.chatMode.writing?(self, resumed) { throw ChatEngineError.refused(writer) }
@@ -158,6 +160,7 @@ extension OpenChat {
         }
         controller.gate = chatMode.trust
         controller.keptTo = { [weak self] in self.flatMap { $0.chatMode.keptTo?($0) } }
+        if let keeping = chatMode.keeping { controller.keeping = keeping(self) }
         controller.line = chatMode.turns.map { ChatLinePlace(turns: $0, chat: self.id) }
         controller.lost = { [weak self] loss in
             guard let self else { return }
@@ -184,6 +187,11 @@ extension OpenChat {
         let read = chatMode.history, harness = tool, place = folder
         var history = await Task.detached { read(harness, place, id) }.value
         guard conversation === controller else { return }
+        if harness == "codex", let said = history?.permission {
+            let now = CodexAppServerEngine.unkept(said, kept: fm.fileExists(atPath: Fence.cacheFolder(for: place, harness: harness).path))
+            // Back from its terminal in the fence, which has one sandbox for every mode: the mode it left in.
+            history?.permission = now != said ? leftChatView.flatMap { $0.session == id ? $0.permission : nil } ?? now : now
+        }
         if let left = leftChatView, left.session == id, let mode = left.permission, let said = history?.permission {
             history?.permission = ChatSurface.returning(said, left: mode, harness: harness)
         }

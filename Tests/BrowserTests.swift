@@ -32,5 +32,6 @@ extension Tests {
         try await browserData(root)
         try await browserTogether(root)
         try await browserAnswers(root)
+        try await browserWaits(root)
     }
 }

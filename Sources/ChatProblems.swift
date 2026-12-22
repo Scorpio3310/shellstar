@@ -252,7 +252,9 @@ struct ChatProblemCard: View {
     static let program = ChatProblem.program
 
     var body: some View {
-        if problem.words == nil, !acts {
+        if case .setup(let setup) = problem, let stop = setup.fence {
+            FenceNotice(state: state, chat: chat, problem: setup, stop: stop)
+        } else if problem.words == nil, !acts {
             // Nothing to do or to copy: a line, as a note is.
             Label(problem.title(chat.harness.name), systemImage: problem.symbol)
                 .font(.callout).foregroundStyle(ChatInk.secondary)
@@ -337,14 +339,12 @@ struct ChatProblemCard: View {
     }
     /// What stopped the turn: the engine's connection, its memory, or its server.
     private var cause: TurnError.Cause { TurnError.cause(of: problem.reason(engine: nil) ?? "") }
-    /// How the chat's engine is now, by the status bar's own word. Nil for a chat on another engine than the window asks.
-    private var engine: ChatHeader.Facts? {
-        (chat.engine ?? state.engine).identity == state.engine.identity ? ChatHeader.Facts(state) : nil
-    }
+    /// How the chat's engine is now, by the status bar's own word.
+    private var engine: ChatHeader.Facts { ChatHeader.Facts(state, of: chat) }
     /// Whether the app can start the engine that did not answer.
-    private var starts: Bool { silent && engine?.action == .start }
-    /// The engine did not answer and, as far as the window knows, does not yet.
-    private var silent: Bool { cause == .connection && engine.map { $0.engine != .running } ?? false }
+    private var starts: Bool { silent && engine.action == .start }
+    /// The engine did not answer and, as far as the app knows, does not yet.
+    private var silent: Bool { cause == .connection && engine.engine != .running }
     /// Models whose memory can be freed for this chat's, after a turn that stopped for want of it.
     private var others: [String] {
         cause == .memory && state.catalog.state == .ready ? state.others(of: chat) : []
@@ -357,7 +357,7 @@ struct ChatProblemCard: View {
         case .failed:
             guard newest else { return nil }
             switch cause {
-            case .connection: return engine?.engine == .running ? "It runs again now." : "Try again once it runs."
+            case .connection: return engine.engine == .running ? "It runs again now." : "Try again once it runs."
             case .memory: return others.isEmpty ? "Choose a model that needs less memory in the composer, then try again."
                 : "Unload other models to free memory, or choose a smaller one in the composer, then try again."
             case .server: return "Try again, or choose another model in the composer."
@@ -386,16 +386,15 @@ struct ChatProblemCard: View {
             }
             // One way on beside Try Again: freeing memory where that is what lacks, else what looks into the engine. While
             // the engine is stopped, starting it is what helps, and Try Again waits for it.
-            if newest, others.isEmpty, !starts, !state.starting, ChatStopBar.offersCheck(cause) {
-                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
-                    .help("Checks this project's engine, model and harness")
+            if newest, others.isEmpty, !starts, !state.starting(for: chat), ChatStopBar.offersCheck(cause) {
+                CheckSetupButton(state: state, chat: chat)
             }
             if newest, let message = conversation.prompt(of: turn) {
                 let again = Button("Try Again") { act { try await conversation.send(message.text, attachments: message.attachments) } }
                 if silent { again } else { again.buttonStyle(.borderedProminent) }
             }
-            if newest, starts, let engine {
-                Button("Start \(engine.name)") { state.startServer() }.buttonStyle(.borderedProminent)
+            if newest, starts {
+                Button("Start \(engine.name)") { state.startServer(of: chat) }.buttonStyle(.borderedProminent)
             }
         case .cut:
             if newest {
@@ -440,9 +439,7 @@ struct ChatProblemCard: View {
     private func act(_ work: @escaping @MainActor () async throws -> Void) {
         busy = true
         Task {
-            do { try await work() } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            await conversation.asked(work)
             busy = false
         }
     }

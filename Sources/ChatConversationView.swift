@@ -96,6 +96,9 @@ struct ChatConversationView: View {
         let going = edited.flatMap { id in placed.firstIndex { $0.id == id } }.map { Set(placed[$0...].map(\.id)) } ?? []
         // Where the turns read from the harness's records end.
         let seam = conversation.restoredTurn.flatMap { turn in placed.last { $0.turn == turn }?.id }
+        // Where a turn ends that was kept out of something.
+        let keptOut = conversation.keptOut, kept = keptOut.isEmpty ? [:]
+            : Dictionary(keptOut.keys.compactMap { turn in placed.last { $0.turn == turn }.map { ($0.id, turn) } }) { $1 }
         ScrollView {
             // Each block has its own room over it (see `ChatRhythm`).
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -111,6 +114,7 @@ struct ChatConversationView: View {
                             .environment(\.chatEditing, edited)
                             .opacity(going.contains(entry.id) && entry.id != edited ? 0.4 : 1)
                             .onHover { inside in hover(entry.turn, inside) }
+                        if let turn = kept[entry.id], let places = keptOut[turn] { FenceKeptOut(refusals: places) }
                         if entry.id == seam { ChatSeam(text: "Earlier, from the last session") }
                     }
                     .background { if entry.id == start { ChatScrollStart(scroll: scroll) } }

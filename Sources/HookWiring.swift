@@ -41,7 +41,9 @@ enum HookWiring {
     /// Harnesses whose state comes from the hooks. Claude Code's comes from the terminal.
     static func reportsState(_ tool: String) -> Bool { harnesses.contains(tool) && tool != Harness.standard }
 
-    static let claudeFile = "claude-settings.json", copilotFolder = "copilot", opencodeFile = "opencode-hooks.js", piFile = "pi-hooks.js"
+    /// Claude Code's settings, and those of a kept chat (see `claude(key:kept:)`).
+    static let claudeFile = "claude-settings.json", claudeKeptFile = "claude-kept-settings.json"
+    static let copilotFolder = "copilot", opencodeFile = "opencode-hooks.js", piFile = "pi-hooks.js"
     static let ompFile = "omp-hooks.js"
     /// How a hook names the helper: through the variable, quoted, for the shell that runs the hook.
     static let command = "\"$" + HookWire.helperVariable + "\""
@@ -56,13 +58,14 @@ enum HookWiring {
     /// The variables a chat of this harness starts with, beside `base`: the socket and the helper, and
     /// `SHELLSTAR_HOOK_WORDS` for what follows "--", or the harness's own variable where it reads plugins from one.
     /// A harness without hooks, or a setup that cannot be said safely, gets nothing.
-    static func environment(tool: String, setup: Setup, base: [String: String]) -> [String: String] {
+    /// `kept`: the chat is kept to its folder, so its harness runs in a sandbox of the app's.
+    static func environment(tool: String, setup: Setup, base: [String: String], kept: Bool = false) -> [String: String] {
         guard harnesses.contains(tool) || asking.contains(tool), plain(setup.helper), plain(setup.socket), plain(setup.files) else { return [:] }
         var words: [String] = [], result: [String: String] = [:]
         switch tool {
         case "claude":
             // One word with "=", so that a word of the folder's own after it is not read as the file.
-            guard let file = BrowserWiring.save(claude(), as: claudeFile, in: setup.files) else { return [:] }
+            guard let file = BrowserWiring.save(claude(kept: kept), as: kept ? claudeKeptFile : claudeFile, in: setup.files) else { return [:] }
             words = ["--settings=" + file]
         case "codex":
             words = codex().flatMap { ["-c", $0] }
@@ -98,10 +101,13 @@ enum HookWiring {
     /// does the one that has Claude Code read AGENTS.md beside CLAUDE.md (`ProjectInstructions.claudeBridge`).
     /// Settings of the folder's own with `--settings` come later and take the place of these. `key`: the command of
     /// `apiKeyHelper`, for a chat on an engine whose key Claude Code asks the app for (see `Recipe.asks`).
-    static func claude(key: String? = nil) -> Data? {
+    /// `kept`: its own sandbox is off, whatever the person's settings say. The app's is around it, macOS runs none in
+    /// another, and with its own on every command of a kept chat would fail.
+    static func claude(key: String? = nil, kept: Bool = false) -> Data? {
         var settings: [String: Any] = ["statusLine": ["type": "command", "command": command + " statusline"], "useAutoModeDuringPlan": false,
                                        "hooks": claudeHooks, "pluginConfigs": ProjectInstructions.claudeBridge]
         if let key { settings["apiKeyHelper"] = key }
+        if kept { settings["sandbox"] = ["enabled": false] }
         return json(settings)
     }
     /// Claude Code's tools that may reach the network. Its hooks around them tell the app which host a web tool read

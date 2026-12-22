@@ -485,7 +485,7 @@ struct ChatServersPanel: View {
 
     private func act(_ work: @escaping @MainActor () async throws -> Void) {
         Task {
-            do { try await work() } catch { state.notice = chatWords(error) }
+            await conversation.asked(work)
             await load()
         }
     }
@@ -595,13 +595,23 @@ struct ChatModelPanel: View {
         ChatPanelCard(symbol: "cube", title: "Model") {
             Text((chat.engine ?? state.engine).name)
         } content: {
-            if models.isEmpty { ChatPanelNote(text: ChatModelMenu.none(state, chat) + ".") }
+            // As the composer's menu: the chat's own model until its engine has said what it has.
+            if let words = ChatModelMenu.unlisted(state, chat, models) {
+                if !conversation.model.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark").frame(width: 14)
+                        Text(conversation.model).font(.callout).lineLimit(1).truncationMode(.middle)
+                    }
+                    .padding(.vertical, 4)
+                }
+                ChatPanelNote(text: words)
+            }
             ForEach(models) { model in
                 Button { choose(model.id) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark").opacity(model.id == conversation.model ? 1 : 0).frame(width: 14)
                         Text(model.id).font(.callout).lineLimit(1).truncationMode(.middle)
-                        ChatModelBadges(badges: ModelProfile.of(model.id, in: state.catalog).badges.filter { $0.symbol != nil })
+                        ChatModelBadges(badges: ModelProfile.of(model.id, in: state.catalog(of: chat)).badges.filter { $0.symbol != nil })
                         Spacer(minLength: 8)
                         Text(ChatModelMenu.note(model, conversation)).font(.caption).foregroundStyle(ChatInk.secondary)
                     }
@@ -618,9 +628,7 @@ struct ChatModelPanel: View {
 
     private func choose(_ model: String) {
         close()
-        Task {
-            do { try await conversation.setModel(model) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.setModel(model) } }
     }
 }
 
@@ -710,9 +718,7 @@ struct ChatRenamePanel: View {
     private func save() {
         let words = name
         close()
-        Task {
-            do { try await conversation.rename(words) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.rename(words) } }
     }
 }
 
@@ -765,8 +771,6 @@ struct ChatReviewPanel: View {
     private func start() {
         let chosen = Self.target(target, words)
         close()
-        Task {
-            do { try await conversation.review(chosen) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.review(chosen) } }
     }
 }

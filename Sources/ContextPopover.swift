@@ -271,16 +271,12 @@ enum ContextFiles {
 
 extension OpenChat {
     /// Compact, from the context popover or the strip over the Chat view's composer, while the chat is not at work. In
-    /// the Chat view the harness compacts at once, and what goes wrong is said over the composer. In the terminal its
+    /// the Chat view the harness compacts at once, and what goes wrong is said under the chat. In the terminal its
     /// own command is typed there, for the person to send with Return.
     func compactContext() -> Bool {
         if let conversation {
             guard conversation.compacts, !conversation.busy, !ContextPanel.busy(activity) else { return false }
-            Task { @MainActor in
-                do { try await conversation.compact() } catch {
-                    conversation.note((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                }
-            }
+            Task { @MainActor in await conversation.asked { try await conversation.compact() } }
             return true
         }
         guard running, !harness.compact.isEmpty, !ContextPanel.busy(activity) else { return false }

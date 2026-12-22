@@ -773,6 +773,10 @@ struct BrowserDoing: Sendable, Equatable {
         if let record, !opener { expectDialogs(record, request) }
         record?.acting += changing ? 1 : 0
         defer { record?.acting -= changing ? 1 : 0 }
+        // The page runs as one in view while the agent reads it or works in it, wherever its window is.
+        let attends = !opener && Self.attends(request.command) ? record : nil
+        await attends?.tab.attend()
+        defer { attends?.tab.unattend() }
         // What it does now, for the mark and the pointer. A program's own `open` is not the agent's doing.
         let now = opener ? nil : Self.doing(request, request.arguments.element.flatMap { ref in record.flatMap { recalled($0, ref) } },
                                             tab: record?.name ?? "")
@@ -828,6 +832,10 @@ struct BrowserDoing: Sendable, Equatable {
             }
             return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
         }
+    }
+    /// Whether a command reads the page or works in it. The others are answered from what the app keeps.
+    nonisolated static func attends(_ command: BrowserCommand) -> Bool {
+        ![.status, .show, .tabs, .console, .network, .clearData].contains(command)
     }
     /// Waits for the person's answer to the question over the page, for a command that would change something.
     /// Nil when it may go on, or when the person took over, which the caller answers as it does any command then.
@@ -1055,6 +1063,9 @@ struct BrowserDoing: Sendable, Equatable {
     func load(_ url: URL, in tab: Record, _ arguments: BrowserArguments, _ say: Speech, done: String? = nil) async throws -> String {
         let page = tab.page
         try await clear(url, tab, say)
+        // A tab made for this page was not there yet when the command began.
+        await tab.tab.attend()
+        defer { tab.tab.unattend() }
         let mark = mark(tab)
         let limit = Self.seconds(arguments.timeout, standard: 20, ceiling: 60)
         do {
@@ -1148,7 +1159,7 @@ struct BrowserDoing: Sendable, Equatable {
             await page.follow(ref)
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
             let named = !name.isEmpty && !role.isEmpty
-            let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).",
+            let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).", effect: true,
                                     facts: named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [],
                                     awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, follow: true, say: say)
             return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
@@ -1167,7 +1178,7 @@ struct BrowserDoing: Sendable, Equatable {
         let awaiting = await expectable(arguments.waitFor, page)
         await page.click(at: CGPoint(x: x, y: y))
         let point = "\(Self.number(x)), \(Self.number(y))"
-        let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
+        let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
         return Outcome(text, step: "Clicked at \(point)")
     }
     /// The ref of what the agent named: a ref as it is, or the one element that has the name on the page, as a snapshot
@@ -1238,7 +1249,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let mark = mark(tab)
         let put = try await put(text, into: ref, tab, say)
-        let reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, facts: put.facts, say: say)
+        let reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen, facts: put.facts, say: say)
         return Outcome(reply, step: put.step)
     }
     /// A whole form: each field as `fill` alone does it, seen by the person one by one, in the order they stand on the page.
@@ -1303,7 +1314,7 @@ struct BrowserDoing: Sendable, Equatable {
             }
         }
         let reply = await finish(tab, mark, settle: chosen ? Self.long : Self.short,
-                                 done: "Filled \(filled.count == 1 ? "1 field" : "\(filled.count) fields"). The form is not sent: click its button to send it.", facts: facts, say: say)
+                                 done: "Filled \(filled.count == 1 ? "1 field" : "\(filled.count) fields"). The form is not sent: click its button to send it.", effect: chosen, facts: facts, say: say)
         return Outcome(reply)
     }
     static let mostFields = 60
@@ -1361,18 +1372,22 @@ struct BrowserDoing: Sendable, Equatable {
         try await page.press("Meta+a")
         if wanted.isEmpty { try await page.press("Backspace") } else { await page.type(wanted) }
         // Only a text field has a value to compare. An editable element of another kind holds markup.
-        var now: String?
-        if ["input", "textarea"].contains(tag) { now = await value(of: ref, page) }
-        if let current = now, !Self.masked(current), current != wanted {
-            // Keys did not get there, or not all of them: the page library sets it the way the page's framework notices.
-            try? await page.setValue(ref, text: wanted)
+        var now: String?, same = false
+        if ["input", "textarea"].contains(tag) {
+            same = (try? await page.holds(ref, text: wanted)) ?? false
+            if !same {
+                // Keys did not get there, or not all of them: the page library sets it the way the page's framework notices.
+                try? await page.setValue(ref, text: wanted)
+                same = (try? await page.holds(ref, text: wanted)) ?? false
+            }
+            // What the reply shows of it, shortened.
             now = await value(of: ref, page)
         }
         let done: String
         var facts: [String] = []
         switch now {
-        case let current? where Self.masked(current) && !wanted.isEmpty: done = "Filled \(ref). It is a password field, so its text is not shown."
-        case let current? where current == wanted: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref) with \(Self.quoted(wanted))."
+        case let current? where Self.masked(current) && same && !wanted.isEmpty: done = "Filled \(ref). It is a password field, so its text is not shown."
+        case _? where same: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref) with \(Self.quoted(wanted))."
         case let current?:
             done = "Filled \(ref), but the field now holds something else. The page may change or limit what it takes: check that it is what you want."
             facts.append("Value now: " + Self.quoted(current, 200))
@@ -1403,6 +1418,8 @@ struct BrowserDoing: Sendable, Equatable {
         page.mark(target)
         await page.click(at: CGPoint(x: target.x, y: target.y))
         await page.follow(ref)
+        // A page's framework may turn it a moment after the click.
+        if await isOn() == !on { await page.settle(timeout: Self.short) }
         if await isOn() == !on { throw Stop(.failed, "\(ref) was clicked and is not \(state). The page may want something else first: see what it says.") }
         return Put(done: "Turned \(ref) \(state).", step: "Clicked " + Self.called(element, ref), chosen: true)
     }
@@ -1480,7 +1497,7 @@ struct BrowserDoing: Sendable, Equatable {
         } catch BrowserError.unsupported {
             throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
         }
-        let text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
+        let text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
         return Outcome(text, step: "Pressed \(key)")
     }
     private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
@@ -1489,7 +1506,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let mark = mark(tab)
         let put = try await pick(value, in: ref, try await aim(ref, tab), tab)
-        let text = await finish(tab, mark, settle: Self.long, done: put.done, facts: put.facts, say: say)
+        let text = await finish(tab, mark, settle: Self.long, done: put.done, effect: true, facts: put.facts, say: say)
         return Outcome(text, step: put.step)
     }
     /// Chooses an option of a select by its value or label.
@@ -1594,12 +1611,21 @@ struct BrowserDoing: Sendable, Equatable {
         while true {
             try Task.checkCancellation()
             guard isOpen(tab) else { throw Stop(.failed, "The chat's browser closed while waiting.") }
+            // The page itself says when the text or the element comes. It is asked again every so often: another page may
+            // have taken its place, and the person or the client may have called the wait off.
+            let turn = max(.zero, min(Self.waitTurn, deadline - clock.now))
             var met = true
-            if let text { met = (try? await page.contains(text)) ?? false }
-            if met, let ref {
-                do { met = try await page.target(ref).visible } catch BrowserError.staleRef { throw BrowserError.staleRef(ref) } catch { met = false }
+            if text != nil || ref != nil {
+                do { met = try await page.comes(text: text, ref: ref, within: turn) } catch BrowserError.staleRef { throw BrowserError.staleRef(ref ?? "") } catch {
+                    // No answer while one page goes and the next comes.
+                    met = false
+                    try await Task.sleep(for: min(.milliseconds(50), turn))
+                }
             }
-            if met, let part { met = Self.matches(page.url, part) }
+            if met, let part, !Self.matches(page.url, part) {
+                met = false
+                try await Task.sleep(for: min(.milliseconds(50), turn))
+            }
             if met { break }
             let now = clock.now
             guard now < deadline else {
@@ -1609,7 +1635,6 @@ struct BrowserDoing: Sendable, Equatable {
                 }
                 throw Stop(.timeout, waited + " Take a snapshot to see what it shows, or wait longer with a timeout of up to 60 seconds.")
             }
-            try await Task.sleep(for: min(.milliseconds(200), deadline - now))
         }
         let took = (clock.now - begun) / .milliseconds(100)
         let done = "The page shows \(what) (after \(Self.number((took).rounded() / 10)) s)."
@@ -1787,6 +1812,8 @@ struct BrowserDoing: Sendable, Equatable {
     /// How long a command waits for what it set off: a click or a key may load something, typing seldom does.
     static let long: Duration = .seconds(3)
     static let short: Duration = .milliseconds(1500)
+    /// How long a page is left to say that something has come, before it is asked again.
+    static let waitTurn: Duration = .milliseconds(250)
 
     func mark(_ tab: Record) -> Mark {
         Mark(generation: tab.page.generation, url: tab.page.url, title: tab.page.title, time: Date(), serial: serial)
@@ -1797,10 +1824,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// snapshot to see what its action did. `awaiting`: text to wait for first. `acted`: the ref that was clicked,
     /// to tell when it is still busy. Without `report`, it only says that the page changed. `measure`: say whether the
     /// page is wider than its screen, as a page that loads at a fixed size always does.
-    func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, facts: [String] = [],
+    /// `effect`: the step ought to change something on the page, so a page that shows nothing of it yet is looked at again.
+    func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, effect: Bool = false, facts: [String] = [],
                 whole: Bool = false, report: Bool = true, awaiting: String? = nil, shownBefore: Bool = false, acted: String? = nil,
                 follow: Bool = false, measure: Bool = false, say: Speech) async -> String {
-        let page = tab.page
+        let page = tab.page, begun = ContinuousClock.now
         if let settle { await page.settle(timeout: settle) }
         var after: [String] = []
         var came = false
@@ -1819,7 +1847,11 @@ struct BrowserDoing: Sendable, Equatable {
         if follow, let acted { await page.follow(acted) }
         page.rest()
         var facts = facts
-        let seen = report ? await survey(tab, whole: whole) : nil
+        let earlier = tab.view
+        var seen = report ? await survey(tab, whole: whole) : nil
+        if effect, !came, let first = seen, page.generation == mark.generation {
+            seen = await again(tab, first, since: begun, against: earlier, acted: acted, settle: settle ?? Self.long)
+        }
         if let url = page.url, seen?.whole != true, url != mark.url || page.title != mark.title {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
@@ -1849,13 +1881,49 @@ struct BrowserDoing: Sendable, Equatable {
         } else if seen == nil, page.generation != mark.generation {
             lines.append("The page changed: take a new snapshot.")
         }
-        if !busy.isEmpty || (!came && page.loading) {
-            lines.append("The page is still \(busy.isEmpty ? "loading" : "working"): wait for what you expect with \(say.tool(.wait)) before you act on it.")
+        if !busy.isEmpty || (!came && (page.loading || page.restless)) {
+            lines.append("The page is still \(busy.isEmpty && page.loading ? "loading" : "working"): wait for what you expect with \(say.tool(.wait)) before you act on it.")
         }
         let more = faults.count - 2
         if more == 1 { lines.append("1 more new console error: read it with \(say.tool(.console)).") }
         if more > 1 { lines.append("\(more) more new console errors: read them with \(say.tool(.console)).") }
         return lines.joined(separator: "\n")
+    }
+    /// How long a step that changed nothing gets before the reply says so, and one the page is still at work on: a control
+    /// that went disabled, which it may stay, and a page that says itself that it is busy.
+    static let secondLook: Duration = .milliseconds(300), disabledLook: Duration = .milliseconds(600), busyLook: Duration = .milliseconds(1500)
+    /// Looks at the page again where the first look came too early for a sign the app does not see, such as a message a
+    /// server pushes. Always against the agent's view from before the step.
+    private func again(_ tab: Record, _ first: Survey, since begun: ContinuousClock.Instant, against earlier: View?, acted: String?,
+                       settle: Duration) async -> Survey? {
+        let page = tab.page, clock = ContinuousClock(), generation = page.generation
+        // What said that it was busy before the step, such as a bar that shows a figure, has nothing to do with it.
+        let standing = earlier?.busy ?? []
+        func fresh(_ look: Survey) -> [String] { look.busy.filter { !standing.contains(Self.unnumbered($0)) } }
+        func limit(_ look: Survey) -> Duration? {
+            if look.quiet { return Self.secondLook }
+            if !fresh(look).isEmpty { return Self.busyLook }
+            return look.working(on: acted).count > look.busy.count ? Self.disabledLook : nil
+        }
+        var last = first
+        while let limit = limit(last), clock.now - begun < limit, !Task.isCancelled, isOpen(tab) {
+            try? await Task.sleep(for: min(last.quiet ? limit : .milliseconds(100), limit - (clock.now - begun)))
+            await page.settle(timeout: settle)
+            // Another page came of it after all: that one is listed whole.
+            if page.generation == generation { tab.view = earlier }
+            guard let next = await survey(tab, whole: false) else { return last }
+            last = next
+            if page.generation != generation { break }
+        }
+        return last
+    }
+    /// A line without its figures: `progressbar "Upload" 40%` and 45% are the same bar.
+    nonisolated static func unnumbered(_ line: String) -> String { line.filter { !$0.isNumber && $0 != "%" } }
+    /// Keys that move the focus or the page, after which nothing on the page has to change.
+    nonisolated static func moves(_ key: String) -> Bool {
+        let last = key.split(separator: "+").last.map { $0.lowercased() } ?? ""
+        return ["tab", "arrowup", "arrowdown", "arrowleft", "arrowright", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "shift",
+                "meta", "control", "alt", "a", "c"].contains(last) && !(key.count == 1)
     }
     /// An action's `wait_for`, and whether the page shows that text already, before the action: then its coming
     /// says nothing about the action.
@@ -1867,10 +1935,13 @@ struct BrowserDoing: Sendable, Equatable {
     private func expect(_ text: String, _ page: any Page) async -> (came: Bool, took: Double) {
         let clock = ContinuousClock(), begun = clock.now, deadline = begun + expecting
         while !Task.isCancelled {
-            if (try? await page.contains(text)) == true { return (true, (clock.now - begun) / .seconds(1)) }
-            let now = clock.now
-            guard now < deadline else { break }
-            try? await Task.sleep(for: min(.milliseconds(200), deadline - now))
+            let turn = max(.zero, min(Self.waitTurn, deadline - clock.now))
+            do {
+                if try await page.comes(text: text, ref: nil, within: turn) { return (true, (clock.now - begun) / .seconds(1)) }
+            } catch {
+                try? await Task.sleep(for: min(.milliseconds(50), turn))
+            }
+            guard clock.now < deadline else { break }
         }
         return (false, (clock.now - begun) / .seconds(1))
     }
@@ -1888,7 +1959,8 @@ struct BrowserDoing: Sendable, Equatable {
         let notices = (try? await page.notices()) ?? PageNotices()
         remember(tab, snapshot.elements)
         let old = tab.view.flatMap { $0.generation == page.generation ? $0 : nil }
-        let now = View(snapshot, generation: page.generation, said: Set(notices.said))
+        var now = View(snapshot, generation: page.generation, said: Set(notices.said))
+        now.busy = notices.busy.map(Self.unnumbered)
         tab.view = now
         let unseen = notices.said.filter { !(old?.said.contains($0) ?? false) }
         var elements: [String: PageElement] = [:]
@@ -2281,6 +2353,8 @@ extension BrowserHub {
         func forward(timeout: Duration) async throws
         func reload(timeout: Duration) async throws
         func settle(timeout: Duration) async
+        /// The page still had something under way as the last settling ran out of time.
+        var restless: Bool { get }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any?
         func click(at point: CGPoint) async
         func type(_ text: String) async
@@ -2304,9 +2378,14 @@ extension BrowserHub {
         func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement]
         func target(_ ref: String) async throws -> PageTarget
         func setValue(_ ref: String, text: String) async throws
+        /// Whether a field holds exactly this text. An element's `value` does not tell: it is tidied, shortened, and masked
+        /// where it is a secret.
+        func holds(_ ref: String, text: String) async throws -> Bool
         func select(_ ref: String, value: String) async throws -> String
         func text(scope: String?, limit: Int, find: String?) async throws -> String
         func contains(_ text: String) async throws -> Bool
+        /// Whether the page shows a text, an element or both, as soon as it does or after `limit` without.
+        func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool
         func focused() async throws -> PageElement?
         func notices() async throws -> PageNotices
         func wide() async throws -> PageWidth
@@ -2327,8 +2406,12 @@ extension BrowserHub {
         func forward(timeout: Duration) async throws { try await tab.forward(timeout: timeout) }
         func reload(timeout: Duration) async throws { try await tab.reload(timeout: timeout) }
         func settle(timeout: Duration) async { await tab.settle(timeout: timeout) }
+        var restless: Bool { tab.restless }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
-            try await tab.evaluate(body, arguments: arguments, in: world)
+            // The agent's own script is a step like any other.
+            defer { if world == .page { tab.stepped() } }
+            if world == .page { tab.stepped() }
+            return try await tab.evaluate(body, arguments: arguments, in: world)
         }
         func click(at point: CGPoint) async { await tab.click(at: point) }
         func type(_ text: String) async { await tab.type(text) }
@@ -2354,14 +2437,44 @@ extension BrowserHub {
             try await PageScripts.find(tab, role: role, name: name, text: text, limit: limit)
         }
         func target(_ ref: String) async throws -> PageTarget { try await PageScripts.target(tab, ref: ref) }
-        func setValue(_ ref: String, text: String) async throws { try await PageScripts.setValue(tab, ref: ref, text: text) }
-        func select(_ ref: String, value: String) async throws -> String { try await PageScripts.select(tab, ref: ref, value: value) }
+        func setValue(_ ref: String, text: String) async throws {
+            tab.stepped()
+            try await PageScripts.setValue(tab, ref: ref, text: text)
+            tab.stepped()
+        }
+        func holds(_ ref: String, text: String) async throws -> Bool { try await PageScripts.holds(tab, ref: ref, text: text) }
+        func select(_ ref: String, value: String) async throws -> String {
+            tab.stepped()
+            defer { tab.stepped() }
+            return try await PageScripts.select(tab, ref: ref, value: value)
+        }
         func text(scope: String?, limit: Int, find: String?) async throws -> String { try await PageScripts.text(tab, scope: scope, limit: limit, find: find) }
         func contains(_ text: String) async throws -> Bool { try await PageScripts.contains(tab, text: text) }
+        func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+            try await tab.whileHere { [tab] in try await PageScripts.comes(tab, text: text, ref: ref, within: limit) }
+        }
         func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
         func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
         func locate(_ name: String, field: Bool) async throws -> PageMatch { try await PageScripts.locate(tab, name: name, field: field) }
+    }
+}
+
+/// What a page need not say: the checks' stand-ins have no work of their own, and are asked again after a while.
+extension BrowserHub.Page {
+    var restless: Bool { false }
+    func holds(_ ref: String, text: String) async throws -> Bool {
+        var element = try await focused()
+        if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }
+        let now = element?.value ?? ""
+        return now == text || BrowserHub.masked(now)
+    }
+    func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+        var met = true
+        if let text { met = try await contains(text) }
+        if met, let ref { met = try await target(ref).visible }
+        if !met { try await Task.sleep(for: limit) }
+        return met
     }
 }
 
@@ -2486,6 +2599,8 @@ extension BrowserHub {
         var said: Set<String> = []
         /// The controls that were disabled.
         var disabled: Set<String> = []
+        /// What said that the page is busy, without its figures.
+        var busy: [String] = []
         init(_ snapshot: PageSnapshot, generation: Int, said: Set<String>) {
             self.generation = generation
             self.said = said

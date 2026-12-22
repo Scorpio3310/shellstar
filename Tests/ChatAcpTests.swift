@@ -401,6 +401,7 @@ extension Tests {
         try await acpEarlierModel()
         try acpEarlierModels()
         try await acpEmptySession()
+        try await acpNarrowest()
         try await acpWithdrawn()
     }
 

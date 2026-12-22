@@ -333,6 +333,20 @@ extension Tests {
         result = try await judge { try solve($0); try files($0, ["src/a": "good\n"]) }
         check(!fm.fileExists(atPath: outside.path), "Nothing is written outside the copy")
 
+        // A command that ends with 0 while its own count says that tests failed.
+        let words = "sh test/a.sh 2> /dev/null && echo '2 passed' || echo '1 failed'\n"
+        let lax = try Self.world(root, "verdicts/lax", before: ["check.sh": words], after: ["check.sh": words])
+        let lenient = try await own.make(draft(lax.project, lax.pictures), id: "own-3")
+        for (text, solved) in [("bad\n", false), ("good\n", true)] {
+            let cell = BenchSandbox.Cell(run: "run", task: lenient.id, harness: solved ? "good" : "bad", repeat: 1, root: cells)
+            try fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
+            try ProjectNeeds.clone(lenient.task.repository.path, to: cell.work.path)
+            try files(cell.work, ["src/a": text])
+            let verdict = await OwnVerifier.verify(lenient, cell: cell, shell: plain, environment: try bare(root)).verdict
+            check(verdict.passed == solved && (solved || verdict.problem == "The check ended well, and its tests failed."), "What the tests say counts, not only how the command ends: \(verdict)")
+        }
+        own.drop(lenient)
+
         // What the turn deleted of its tests is not there, and the turn's own change passes with its deletions.
         let less = try Self.world(root, "verdicts/less", before: ["test/wrong.sh": "grep -q bad src/a\n"])
         try fm.removeItem(at: less.after.appendingPathComponent("test/wrong.sh"))
@@ -405,6 +419,15 @@ extension Tests {
             guard case .unproved = await OwnSeal.test(every, root: cells, sandbox: program) else { fatalError("FAILED: A sandbox that runs nothing is no proof that nothing could be read: \(program)") }
         }
         check((try? fm.contentsOfDirectory(atPath: cells.path)) == [], "Nothing of the test stays")
+
+        // One that runs all of the test and lets it read nothing at all, not even its own file.
+        let blind = try files(base.appendingPathComponent("blind"), ["sandbox": """
+            #!/bin/sh
+            shift 2
+            exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-read-data (subpath "\(base.path)"))' "$@"
+            """]).appendingPathComponent("sandbox")
+        chmod(blind.path, 0o755)
+        guard case .unproved = await OwnSeal.test(every, root: cells, sandbox: blind.path) else { fatalError("FAILED: Where the test can't read its own file either, nothing is proved") }
 
         // Other ways to the same file, from inside a run: none leads there.
         let cell = BenchSandbox.Cell(folder: cells.appendingPathComponent("ways/cell"))

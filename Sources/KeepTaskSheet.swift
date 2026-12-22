@@ -274,7 +274,7 @@ struct OwnTrialView: View {
     private enum Mark { case done, working, waiting, failed }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             switch phase {
             case .asking: EmptyView()
             case .trying(let step):
@@ -316,7 +316,7 @@ struct OwnTrialView: View {
                 Text(title).foregroundStyle(mark == .waiting ? .secondary : .primary).fixedSize(horizontal: false, vertical: true)
                 if let text { Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.callout)
         .accessibilityElement(children: .combine)
@@ -433,7 +433,7 @@ struct OwnTasksList: View {
         }
     }
     private func row(_ title: String, _ text: String, broken: Bool = false, @ViewBuilder _ items: () -> some View) -> some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).lineLimit(1).truncationMode(.tail)
                 Text(text).font(.subheadline).foregroundStyle(broken ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true)

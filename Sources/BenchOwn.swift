@@ -258,7 +258,7 @@ struct BenchOwn: Sendable {
         }
     }
     private func make(_ draft: OwnDraft, words: String, id: String, in folder: URL, git: String?) async throws -> OwnTask {
-        let made = folder.appendingPathComponent(id), after = folder.appendingPathComponent("after")
+        let made = folder.appendingPathComponent(id, isDirectory: true), after = folder.appendingPathComponent("after")
         try fm.createDirectory(at: made, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let repository = made.appendingPathComponent("repo"), tests = made.appendingPathComponent("tests"), solution = made.appendingPathComponent("solution")
         var left = try await draft.pictures.before(repository)
@@ -301,9 +301,9 @@ struct BenchOwn: Sendable {
                              verify: .init(command: [draft.check.command], timeout: draft.check.minutes * 60))
         task.minutes = draft.seconds.map { max(1, $0 / 60) }
         task.folder = made
-        let result = OwnTask(task: task, origin: origin)
-        try result.write()
-        return result
+        try OwnTask(task: task, origin: origin).write()
+        // As it reads from the disk, which is how a benchmark gets it: what is tried is what is kept.
+        return try OwnTask.read(made)
     }
     /// Seconds a harness has: three times what the turn took, and at least twenty minutes, as the benchmark's own tasks
     /// have; an hour at the most.
@@ -316,9 +316,7 @@ struct BenchOwn: Sendable {
         // In one step: a task is there whole or not at all.
         guard Darwin.rename(made.task.folder.path, place.path) == 0 else { throw OwnFault.write(String(cString: strerror(errno))) }
         clear(making)
-        var kept = made
-        kept.task.folder = place
-        return kept
+        return try OwnTask.read(place)
     }
     /// It was not kept: nothing of it stays.
     func drop(_ made: OwnTask) {

@@ -253,7 +253,9 @@ extension Tests {
         let live = EndpointLive(), now = Date()
         _ = live.rates(["a": 10], at: now)
         check(live.rates(["a": 30, "b": 5], at: now.addingTimeInterval(2)) == ["a": Pace(generation: 10)]
-              && live.rates(["a": 30], at: now.addingTimeInterval(4)).isEmpty,
+              && live.rates(["a": 30], at: now.addingTimeInterval(4)).isEmpty
+              && live.rates(["a": 0], at: now.addingTimeInterval(5)).isEmpty && live.rates(["a": 7], at: now.addingTimeInterval(6)).isEmpty
+              && live.rates(["a": 30], at: now.addingTimeInterval(7)) == ["a": Pace(generation: 23)],
               "A model that wrote nothing since the last look has no speed")
     }
 }

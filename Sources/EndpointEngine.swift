@@ -576,7 +576,8 @@ final class EndpointLive: Sendable {
             guard seconds > 0.2 else { return [:] }
             var result: [String: Pace] = [:]
             for (id, count) in counts {
-                guard let earlier = before[id], count > earlier else { continue }
+                // A reply that began since the last look wrote for only a part of the time between.
+                guard let earlier = before[id], earlier > 0, count > earlier else { continue }
                 result[id] = Pace(generation: Double(count - earlier) / seconds)
             }
             return result

@@ -187,7 +187,7 @@ enum ProcessTree {
     }
     /// What belongs to the chat whose shell is `leader`: its process group, its session (job control
     /// puts background work into groups of its own), and everything any of those started.
-    /// A process that left the session and whose parent has gone cannot be found, and is not.
+    /// A process that left the session and whose parent has gone is not among them: see `ProcessKin`.
     static func members(of leader: pid_t, in table: [ProcessEntry],
                         session: (pid_t) -> pid_t = { getsid($0) }) -> [ProcessEntry] {
         guard leader > 1 else { return [] }
@@ -227,15 +227,6 @@ enum ProcessTree {
     /// What to end for a shell that was running when last heard of. One that has ended and been collected
     /// since, with the word of it still on its way, no longer stands for its group and session in `end`.
     /// For that moment its number still names them, so what they hold is taken as what it left behind.
-    /// The account's programs that carry a chat's mark in the environment they were started with (`ChatNetwork.mark`), and
-    /// may have left its tree. Not an app with windows, such as an editor opened from a chat: it is the person's by then.
-    static func strays(_ mark: String) -> [ProcessEntry] {
-        let own = getuid(), app = getpid()
-        return table().filter { entry in
-            entry.user == own && entry.pid != app && entry.pid > 1 && !entry.zombie && environment(of: entry.pid).contains(mark)
-                && executable(of: entry.pid)?.contains(".app/Contents/MacOS/") != true
-        }
-    }
     static func targets(for leader: ProcessEntry) -> Targets {
         let table = table()
         return table.contains(leader) ? Targets(leaders: [leader]) : Targets(leftovers: left(by: leader, in: table))

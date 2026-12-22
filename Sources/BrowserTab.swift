@@ -643,6 +643,8 @@ private struct Unchecked: @unchecked Sendable {
     /// Trusted keyup, mousedown and mouseup events the page saw, counted in the engine's world.
     private var keyups = 0
     private var mousedowns = 0, mouseups = 0
+    /// How often the page took text in one piece longer than a key's.
+    private var inputs = 0
     /// The document in which keyups did not come back, so that keys there do not wait for them again.
     private var keylessGeneration: Int?
     private var eventNumber = 0
@@ -1139,7 +1141,9 @@ private struct Unchecked: @unchecked Sendable {
     }
 
     /// Trusted key events for every character, into what has the focus. A character no key can carry is
-    /// inserted as text, the way the character palette does.
+    /// inserted as text, the way the character palette does. Of a long text only the first characters and the last go by
+    /// key, and its lines are inserted whole between them, as dictation does: key by key the page works for each one,
+    /// which takes seconds. Where the page takes no text that way, the keys carry it all.
     func type(_ text: String) async {
         guard !closed, !text.isEmpty else { return }
         ensureWindow()
@@ -1147,9 +1151,60 @@ private struct Unchecked: @unchecked Sendable {
         stepped()
         let seen = keyups
         var sent = 0
+        parts: for part in Self.typed(text) {
+            switch part {
+            case .keys(let some):
+                guard await strike(some, seen: seen, sent: &sent) else { break parts }
+            case .whole(let some):
+                guard await proceeds(), !closed else { break parts }
+                if await insert(some, after: seen + sent) { continue }
+                guard await strike(some, seen: seen, sent: &sent) else { break parts }
+            }
+        }
+        guard !closed else { return }
+        await caughtUp(seen + sent)
+        NSCursor.setHiddenUntilMouseMoves(false)
+        stepped()
+        pointer?.rest()
+    }
+
+    /// A piece of a text to type: by key, or inserted whole.
+    enum Typed: Equatable {
+        case keys(String)
+        case whole(String)
+    }
+    /// Up to this many characters all go by key. Of a longer text the first `byKey` do, which a field that suggests as
+    /// one types gets as from a hand, and the last, after which it has heard of the whole.
+    nonisolated static let longText = 60, byKey = 12
+    /// The most characters inserted at once: between two pieces the person may take the browser over.
+    nonisolated static let pieceLength = 500
+    /// How a text is typed. Line breaks and tabs always go by key: an editor makes a new paragraph of the one, and leaves
+    /// a field at the other.
+    nonisolated static func typed(_ text: String) -> [Typed] {
+        guard text.count > longText else { return [.keys(text)] }
+        var parts = [Typed.keys(String(text.prefix(byKey)))], piece = ""
+        func close() {
+            if !piece.isEmpty { parts.append(.whole(piece)) }
+            piece = ""
+        }
+        for character in text.dropFirst(byKey).dropLast() {
+            if character.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+                close()
+                parts.append(.keys(String(character)))
+            } else {
+                piece.append(character)
+                if piece.count == pieceLength { close() }
+            }
+        }
+        close()
+        parts.append(.keys(String(text.suffix(1))))
+        return parts
+    }
+    /// Keys for every character. False when the person took over in between, or the tab closed.
+    private func strike(_ text: String, seen: Int, sent: inout Int) async -> Bool {
         for character in text {
-            guard !closed else { return }
-            guard await proceeds(), !closed else { break }
+            guard !closed else { return false }
+            guard await proceeds(), !closed else { return false }
             if let stroke = Keys.stroke(typing: character),
                let down = key(.keyDown, stroke, flags: stroke.flags), let up = key(.keyUp, stroke, flags: stroke.flags) {
                 deliver(down)
@@ -1164,10 +1219,19 @@ private struct Unchecked: @unchecked Sendable {
             }
             stepped()
         }
-        await caughtUp(seen + sent)
-        NSCursor.setHiddenUntilMouseMoves(false)
+        return true
+    }
+    /// Inserts text at once where the keys go. The page gets `beforeinput` and `input` for it, as for any other entry.
+    /// False when it took none of it.
+    private func insert(_ text: String, after keys: Int) async -> Bool {
+        await caughtUp(keys)
+        // The keys before may still tell of theirs.
+        let told = inputs
+        guard !closed else { return true }
+        surface.insertText(text)
         stepped()
-        pointer?.rest()
+        await until(.milliseconds(500)) { self.inputs > told }
+        return inputs > told
     }
 
     /// One key or combination such as `Enter`, `Shift+Tab`, `Meta+a`.
@@ -1702,6 +1766,7 @@ private struct Unchecked: @unchecked Sendable {
         if message.name == "shellstarEngine" {
             switch message.body as? String {
             case "keyup": keyups += 1
+            case "input": inputs += 1
             case "mousedown": mousedowns += 1
             case "mouseup": mouseups += 1
             default: break
@@ -2360,7 +2425,7 @@ extension BrowserTab {
     })();
     """#
 
-    /// In the engine's world: the trusted keyups, mousedowns and mouseups the page saw, so that input is known to have arrived.
+    /// In the engine's world: the trusted keyups, mousedowns and mouseups, and the text inserted whole, that the page saw, so that input is known to have arrived.
     static let engineHooks = #"""
     (() => {
       const handlers = window.webkit && window.webkit.messageHandlers;
@@ -2368,6 +2433,8 @@ extension BrowserTab {
       if (!channel) return;
       const post = channel.postMessage.bind(channel);
       addEventListener('keyup', (event) => { if (event.isTrusted) post('keyup') }, true);
+      // Text inserted whole, which is longer than what a key gives.
+      addEventListener('input', (event) => { if (event.isTrusted && event.data && event.data.length > 2) post('input') }, true);
       addEventListener('mousedown', (event) => { if (event.isTrusted) post('mousedown') }, true);
       addEventListener('mouseup', (event) => { if (event.isTrusted) post('mouseup') }, true);
     })();

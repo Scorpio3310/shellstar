@@ -1372,18 +1372,22 @@ struct BrowserDoing: Sendable, Equatable {
         try await page.press("Meta+a")
         if wanted.isEmpty { try await page.press("Backspace") } else { await page.type(wanted) }
         // Only a text field has a value to compare. An editable element of another kind holds markup.
-        var now: String?
-        if ["input", "textarea"].contains(tag) { now = await value(of: ref, page) }
-        if let current = now, !Self.masked(current), current != wanted {
-            // Keys did not get there, or not all of them: the page library sets it the way the page's framework notices.
-            try? await page.setValue(ref, text: wanted)
+        var now: String?, same = false
+        if ["input", "textarea"].contains(tag) {
+            same = (try? await page.holds(ref, text: wanted)) ?? false
+            if !same {
+                // Keys did not get there, or not all of them: the page library sets it the way the page's framework notices.
+                try? await page.setValue(ref, text: wanted)
+                same = (try? await page.holds(ref, text: wanted)) ?? false
+            }
+            // What the reply shows of it, shortened.
             now = await value(of: ref, page)
         }
         let done: String
         var facts: [String] = []
         switch now {
-        case let current? where Self.masked(current) && !wanted.isEmpty: done = "Filled \(ref). It is a password field, so its text is not shown."
-        case let current? where current == wanted: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref) with \(Self.quoted(wanted))."
+        case let current? where Self.masked(current) && same && !wanted.isEmpty: done = "Filled \(ref). It is a password field, so its text is not shown."
+        case _? where same: done = wanted.isEmpty ? "Cleared \(ref)." : "Filled \(ref) with \(Self.quoted(wanted))."
         case let current?:
             done = "Filled \(ref), but the field now holds something else. The page may change or limit what it takes: check that it is what you want."
             facts.append("Value now: " + Self.quoted(current, 200))
@@ -2374,6 +2378,9 @@ extension BrowserHub {
         func find(role: String?, name: String?, text: String?, limit: Int) async throws -> [PageElement]
         func target(_ ref: String) async throws -> PageTarget
         func setValue(_ ref: String, text: String) async throws
+        /// Whether a field holds exactly this text. An element's `value` does not tell: it is tidied, shortened, and masked
+        /// where it is a secret.
+        func holds(_ ref: String, text: String) async throws -> Bool
         func select(_ ref: String, value: String) async throws -> String
         func text(scope: String?, limit: Int, find: String?) async throws -> String
         func contains(_ text: String) async throws -> Bool
@@ -2435,6 +2442,7 @@ extension BrowserHub {
             try await PageScripts.setValue(tab, ref: ref, text: text)
             tab.stepped()
         }
+        func holds(_ ref: String, text: String) async throws -> Bool { try await PageScripts.holds(tab, ref: ref, text: text) }
         func select(_ ref: String, value: String) async throws -> String {
             tab.stepped()
             defer { tab.stepped() }
@@ -2455,6 +2463,12 @@ extension BrowserHub {
 /// What a page need not say: the checks' stand-ins have no work of their own, and are asked again after a while.
 extension BrowserHub.Page {
     var restless: Bool { false }
+    func holds(_ ref: String, text: String) async throws -> Bool {
+        var element = try await focused()
+        if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }
+        let now = element?.value ?? ""
+        return now == text || BrowserHub.masked(now)
+    }
     func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
         var met = true
         if let text { met = try await contains(text) }

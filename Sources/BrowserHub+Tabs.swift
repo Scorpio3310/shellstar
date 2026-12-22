@@ -203,6 +203,7 @@ extension BrowserHub {
             try await Turn.gate()
             try await inner.setValue(own(ref), text: text)
         }
+        func holds(_ ref: String, text: String) async throws -> Bool { try await inner.holds(own(ref), text: text) }
         func select(_ ref: String, value: String) async throws -> String {
             try await Turn.gate()
             return try await inner.select(own(ref), value: value)

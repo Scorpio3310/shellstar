@@ -103,6 +103,7 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     }
     func target(_ ref: String) async throws -> PageTarget { try await clock.time("target") { try await inner.target(ref) } }
     func setValue(_ ref: String, text: String) async throws { try await clock.time("setValue") { try await inner.setValue(ref, text: text) } }
+    func holds(_ ref: String, text: String) async throws -> Bool { try await clock.time("holds") { try await inner.holds(ref, text: text) } }
     func select(_ ref: String, value: String) async throws -> String { try await clock.time("select") { try await inner.select(ref, value: value) } }
     func text(scope: String?, limit: Int, find: String?) async throws -> String {
         try await clock.time("text") { try await inner.text(scope: scope, limit: limit, find: find) }
@@ -266,7 +267,7 @@ private struct SpeedFigures {
 /// The parts of a step's calls, over many rounds.
 private struct SpeedTable {
     /// In the order things happen.
-    static let order = ["in", "target", "contains", "comes", "focused", "script", "click: glide", "click: press", "click: input", "key", "type", "wheel",
+    static let order = ["in", "target", "contains", "comes", "focused", "script", "click: glide", "click: press", "click: input", "key", "type", "holds", "wheel",
                         "load", "quiet", "follow", "snapshot", "notices", "find", "text", "picture", "hub", "out"]
     var rows: [(step: String, total: SpeedFigures, parts: [String: SpeedFigures], characters: Int)] = []
 

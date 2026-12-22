@@ -1,15 +1,48 @@
 import AppKit
 import Foundation
+import Network
 import WebKit
 
 // What the browser waits for, and what it does not: a page out of view that runs while the agent works in it, answers to
 // a click that come in every way pages have, waits that end when the page changes, and long text.
+/// A server that answers each word it gets over a WebSocket a little later.
+private final class WaitsSocket: Sendable {
+    private let listener: NWListener
+    var port: Int { Int(listener.port?.rawValue ?? 0) }
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            Self.answer(connection)
+        }
+        listener.start(queue: .global())
+        ready.wait()
+    }
+    func stop() { listener.cancel() }
+    private static func answer(_ connection: NWConnection) {
+        connection.receiveMessage { data, _, _, error in
+            guard let data, !data.isEmpty, error == nil else { connection.cancel(); return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
+                let words = NWConnection.ContentContext(identifier: "words", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+                connection.send(content: Data("Answered".utf8), contentContext: words, completion: .idempotent)
+            }
+            answer(connection)
+        }
+    }
+}
+
 extension Tests {
     static func browserWaits(_ temp: URL) async throws {
         try await waitsInView(temp)
         try await waitsForSteps(temp)
         try await waitsForWords(temp)
         try await waitsForHands(temp)
+        try await waitsForLongText(temp)
     }
 
     /// What a page has counted since it was last asked: whether it is in view, its frames, and what its transition did.
@@ -185,6 +218,20 @@ extension Tests {
         check(["Tab", "Shift+Tab", "ArrowDown", "Meta+a", "PageDown", "End"].allSatisfy(BrowserHub.moves)
               && !["Enter", "Escape", "Space", "a", "Meta+Enter", "Backspace"].contains(where: BrowserHub.moves), "Keys that only move need not change anything")
 
+        // A page that talks to its server over a WebSocket, and shows something else at once.
+        let socket = try WaitsSocket()
+        defer { socket.stop() }
+        server.put("/socket", title: "Socket", """
+            <button onclick="out.textContent = 'Asking'; socket.send('ask')">Go</button><p id="out"></p><p id="line"></p>
+            <script>const out = document.getElementById('out'), socket = new WebSocket('ws://127.0.0.1:\(socket.port)/');
+            socket.onopen = () => { document.getElementById('line').textContent = 'Connected' }; socket.onmessage = (event) => { out.textContent = event.data }</script>
+            """)
+        let line = await bench.open("/socket")
+        reply = await bench.send(.wait, BrowserArguments(text: "Connected", timeout: 10))
+        check(reply.ok, "The page has its socket: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(line, #"button "Go""#)))
+        check(reply.text.contains("New text: Answered"), "What a server answers over a WebSocket is in the click's reply: \(reply.text)")
+
         // The page's own functions do as they did.
         server.put("/hooks", title: "Hooks", "<p>Hooks</p>")
         await bench.open("/hooks")
@@ -291,5 +338,92 @@ extension Tests {
         check(some == true, "A box under the point has")
         await tab.scroll(by: CGVector(dx: 0, dy: 300), at: CGPoint(x: 200, y: 300))
         check(await waitsFor(tab, "document.querySelector('#log > div').scrollTop > 0", "true"), "And is scrolled")
+    }
+
+    /// A long text goes in whole between its first characters and its last, and the page hears of it as of any entry.
+    static func waitsForLongText(_ temp: URL) async throws {
+        let long = String(repeating: "All work and no play makes a long text. ", count: 5) + "Čez cesto 🙂 gre."
+        let parts = BrowserTab.typed(long)
+        check(parts.count == 3 && parts[0] == .keys("All work and") && parts[2] == .keys("."), "Its first twelve characters and its last go by key: \(parts.count)")
+        let whole = parts.map { switch $0 { case .keys(let some), .whole(let some): some } }.joined()
+        check(whole == long && BrowserTab.typed("Short\ntext") == [.keys("Short\ntext")], "Nothing of it is lost, and a short text goes by key alone")
+        check(BrowserTab.typed(String(repeating: "x", count: 40) + "\n" + String(repeating: "y", count: 40)).dropFirst(2).first == .keys("\n"),
+              "A line break goes by key, wherever it is")
+        check(BrowserTab.typed(String(repeating: "x", count: 1300)).count == 5, "A very long one goes in pieces, so that the person can step in")
+
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/entry", title: "Entry", """
+            <label>Line <input id="line"></label> <label>Secret <input id="secret" type="password"></label>
+            <label>State <input id="state"></label> <label>Short <input id="short" maxlength="100"></label>
+            <label>Area <textarea id="area" rows="5" cols="60"></textarea></label>
+            <div id="rich" role="textbox" aria-label="Rich" contenteditable="true"></div>
+            <div id="stern" role="textbox" aria-label="Stern" contenteditable="true"></div>
+            <script>
+            window.log = []; window.keys = 0;
+            for (const kind of ['beforeinput', 'input', 'change']) {
+              document.getElementById('line').addEventListener(kind, (event) => log.push(kind + (event.isTrusted ? '' : '?') + (event.inputType ? ':' + event.inputType : '')));
+            }
+            addEventListener('keydown', () => keys++, true);
+            // As React keeps a field: it knows the value it set last, hears an input only when the value is another, and
+            // writes its state back into the field.
+            const field = document.getElementById('state'), own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+            let known = '';
+            Object.defineProperty(field, 'value', { configurable: true, get() { return own.get.call(this) }, set(value) { known = String(value); own.set.call(this, value) } });
+            window.state = '';
+            document.addEventListener('input', (event) => {
+              if (event.target !== field || own.get.call(field) === known) return;
+              state = known = own.get.call(field);
+              Promise.resolve().then(() => { field.value = state });
+            });
+            // An editor that takes one character at a time.
+            document.getElementById('stern').addEventListener('beforeinput', (event) => { if (event.data && Array.from(event.data).length > 1) event.preventDefault() });
+            window.struck = '';
+            </script>
+            """)
+        let opened = await bench.open("/entry")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+        func fill(_ name: String, _ text: String) async -> BrowserReply {
+            await bench.send(.fill, BrowserArguments(ref: AnswersBench.ref(opened, "textbox \"\(name)\""), text: text))
+        }
+        func held(_ id: String) async -> String { await engineValue(tab, "document.getElementById('\(id)').value") }
+
+        var reply = await fill("Line", long)
+        check(reply.ok && reply.text.contains("Filled") && !reply.text.contains("something else"), "A long text fills a one-line field: \(reply.text.prefix(200))")
+        check(await held("line") == long, "And is all there, letters no key has and emoji too")
+        let struck = Int(await engineValue(tab, "keys")) ?? 0
+        check(struck >= 13 && struck < 40, "By a few keys, not by one for each character: \(struck)")
+        _ = await bench.send(.press, BrowserArguments(key: "Tab"))
+        let log = await engineValue(tab, "Array.from(new Set(log)).join(' ')"), count = Int(await engineValue(tab, "log.filter((each) => each === 'change').length")) ?? 0
+        check(log == "beforeinput:insertText input:insertText change" && count == 1,
+              "The page gets the events of a real entry, trusted ones, and one change as the field is left: \(log), \(count)")
+
+        reply = await fill("State", long)
+        check(await engineValue(tab, "state") == long, "A field that a framework keeps, as React does, has the text in its state")
+        check(await held("state") == long && reply.ok && !reply.text.contains("something else"), "And shows it")
+        reply = await fill("Secret", long)
+        let secret = await bench.send(.snapshot)
+        check(await held("secret") == long, "A password field takes it too")
+        let shown = secret.text.components(separatedBy: "\n").first { $0.contains("textbox \"Secret\"") } ?? "none"
+        check(reply.ok && !reply.text.contains("All work") && shown.contains("••••") && !shown.contains("All"), "And its text is shown nowhere: \(shown)")
+        reply = await fill("Short", long)
+        check(await held("short") == String(long.prefix(100)) && reply.text.contains("something else"), "A field keeps its own limit, and the reply says that it holds something else")
+
+        let letter = "Dear Ada,\n\n" + long + "\nYours\n" + String(repeating: "P.S. ", count: 20)
+        reply = await fill("Area", letter)
+        check(await held("area") == letter, "A letter keeps its lines in a text area")
+        reply = await fill("Rich", letter)
+        check(await engineValue(tab, "document.getElementById('rich').innerText.split('\\n').map((line) => line.replace(/\\u00a0/g, ' ').trim()).filter(Boolean).join('|')")
+              == letter.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "|"), "And in an editor: \(reply.text.prefix(120))")
+        reply = await fill("Stern", long)
+        let stern = await engineValue(tab, "document.getElementById('stern').innerText.replace(/\\u00a0/g, ' ')")
+        check(stern == long, "An editor that takes no text whole gets it by key: \(stern)")
+
+        // Nothing there takes text: a page that listens to the keys themselves gets each one.
+        _ = try await tab.evaluate("document.activeElement.blur(); addEventListener('keydown', (event) => { struck += event.key })", in: .page)
+        let plain = String(repeating: "wasd", count: 20)
+        _ = await bench.send(.type, BrowserArguments(text: plain))
+        let heard = await engineValue(tab, "struck")
+        check(heard == plain, "A page that listens to keys hears every one of a long text: \(heard)")
     }
 }

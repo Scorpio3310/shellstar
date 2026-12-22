@@ -210,6 +210,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func setValue(_ tab: BrowserTab, ref: String, text: String) async throws {
         try await setValue(evaluator(tab), ref: ref, text: text)
     }
+    /// Whether a field holds exactly this text.
+    static func holds(_ tab: BrowserTab, ref: String, text: String) async throws -> Bool {
+        try await call(evaluator(tab), "holds", Arguments(ref: ref, text: text), as: Bool.self)
+    }
     /// Chooses an option by value or label, and says the label chosen.
     static func select(_ tab: BrowserTab, ref: String, value: String) async throws -> String {
         try await select(evaluator(tab), ref: ref, value: value)

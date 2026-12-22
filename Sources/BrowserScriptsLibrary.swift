@@ -1148,6 +1148,11 @@ extension PageScripts {
         const el = resolve(a.ref);
         return shows(el) && !blocked(el, true);
       }
+      // Whether a field holds exactly this text. What a snapshot shows of its value is tidied and shortened.
+      function holds(a) {
+        const el = controlOf(resolve(a.ref)), lines = s => String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+        return typeof el.value === 'string' && lines(el.value) === lines(a.text);
+      }
       // Whether the page shows a text, an element or both, told as soon as it does, or after `limit` milliseconds without.
       // It looks when the page changes, at most every 50 ms on one that changes all the time. What changes without a word
       // to the observer, as a style sheet that comes in or a frame's own page does, is seen at the end.
@@ -1445,7 +1450,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate };
+      const api = { snapshot, find, target, setValue, holds, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

@@ -284,7 +284,9 @@ final class PickerState {
             self.inspect()
         }
         // Switching Block Internet or Quiet starts the chat again with them.
-        network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
+        network.restart = { [weak self] in self?.switchNetwork($0, $1) }
+        network.ruled = { [weak self] in self?.rulesChanged($0) }
+        network.unruled = { [weak self] in self?.unruled($0) ?? true }
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
@@ -2113,7 +2115,7 @@ final class PickerState {
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
                      turns: Self.lasting($0),
-                     blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept).mended
+                     blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan).mended
         }.filter(\.sound)
     }
     /// What a quit keeps of a chat's turns in the Chat view (`KeptTurn`): from its conversation, else from what it was
@@ -2772,7 +2774,8 @@ final class PickerState {
                 } else {
                     // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
                     // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
-                    guard !self.switches(replacing: replacing, tool: harness.id, session: chat).blocked else { notice = Self.unblocked; return }
+                    let asked = self.switches(replacing: replacing, tool: harness.id, session: chat)
+                    guard !asked.enclosed else { notice = asked.blocked ? Self.unblocked : Self.unruledTerminal; return }
                     // So is Keep to This Folder.
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
                     try await handoff(args)
@@ -2784,6 +2787,8 @@ final class PickerState {
         }
     }
     /// Why a chat that is to start with Block Internet is not handed to Terminal.
+    static let unruledTerminal = "This chat has sites blocked, or its local network off, and that can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats in Settings › Chats."
     static let unblocked = "This chat is to start with Block Internet, and it can’t hold for a chat in Terminal, where new chats open. "
         + "Choose This Window for chats in Settings › Chats, or turn Block Internet off there or for the chat."
     /// Why a chat that is to be kept to its folder is not handed to Terminal.

@@ -258,7 +258,7 @@ extension Tests {
         let hub = NetworkHub(), browsers = BrowserHub(persistent: false)
         for flow in networkViewSample(chat.id) { hub.record(flow) }
         var asked: [(Bool, Bool)] = []
-        hub.restart = { _, blocked, quiet in asked.append((blocked, quiet)) }
+        hub.restart = { asked.append(($1.blocked, $1.quiet)) }
 
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }

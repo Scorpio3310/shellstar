@@ -20,9 +20,11 @@ extension PickerState {
     /// A reply that is being written is never cut off for it: the switches wait for its end, and come before the next
     /// message (`switchLater`). Asked for what runs, what waited is taken back.
     func switchNetwork(_ id: UUID, blocked: Bool, quiet: Bool) {
+        switchNetwork(id, network.wanted(id).turned(blocked: blocked, quiet: quiet))
+    }
+    func switchNetwork(_ id: UUID, _ switches: NetSwitches) {
         guard let chat = terminals.chats.first(where: { $0.id == id }) else { return }
-        let switches = NetSwitches(blocked: blocked, quiet: quiet)
-        if network.waiting[id] != nil, switches == network.switches(of: id) {
+        if network.waiting[id] != nil, switches == network.switches(of: id), network.holds(id) {
             network.unwait(id)
             switchWatches.removeValue(forKey: id)?.cancel()
             keepSwitches()
@@ -35,7 +37,7 @@ extension PickerState {
             return
         }
         // It could not reach its model, so it goes on as it runs.
-        if blocked, let outside = NetEngine.outside(chat.engine ?? engine, running: true)
+        if switches.blocked, let outside = NetEngine.outside(chat.engine ?? engine, running: true)
             ?? modelPlace(id).map({ NetEngine.outside(host: $0.host, running: true) }) { notice = outside; return }
         if chat.replying || chat.mayReply || switchStarts[id] != nil { return switchLater(chat, switches) }
         // In Chat mode the program starts again in the Chat view, on the same conversation, made with the new switches.
@@ -45,6 +47,22 @@ extension PickerState {
         }
         startAgain(chat, with: switches)
     }
+    /// A site was blocked or unblocked for a chat, or its local network switched. Its proxy goes by that at once. The first
+    /// such rule of a chat that runs outside the sandbox starts it again, as Block Internet does, so that it holds for the
+    /// programs that ask no proxy too.
+    func rulesChanged(_ id: UUID) {
+        keepSwitches()
+        guard network.waiting[id] != nil || !network.holds(id) else { return }
+        switchNetwork(id, network.wanted(id))
+    }
+    /// A chat that can have no rules of its own: its harness's tools run apart from the chat (`NetworkGateway`), its
+    /// harness has a sandbox of its own that can't run in another (Codex), or its model is reached around the proxy.
+    func unruled(_ id: UUID) -> Bool {
+        guard let chat = terminals.chats.first(where: { $0.id == id }) else { return true }
+        return Self.ruleless(chat.tool) || NetEngine.outside(chat.engine ?? engine) != nil
+    }
+    nonisolated static func ruleless(_ tool: String) -> Bool { NetworkGateway.harnesses.contains(tool) || tool == "codex" }
+
     /// Has the switches wait for the end of the chat's reply. A harness that says nothing of its turns in its terminal is
     /// not watched: the person says when (`switchNow`).
     private func switchLater(_ chat: OpenChat, _ switches: NetSwitches) {
@@ -166,6 +184,11 @@ extension PickerState {
     /// listed already. A gateway that a chat with Block Internet left behind is ended for one that is to have the internet.
     func startProblem(_ tool: String, _ switches: NetSwitches, _ engine: any Engine, _ names: [String] = [], for chat: OpenChat? = nil) async -> String? {
         if switches.blocked, let problem = await blockProblem(engine, names) { return problem }
+        // Single sites and the local network: the sandbox again, with the chat's proxy as the only way out.
+        if switches.enclosed, !switches.blocked {
+            if Self.ruleless(tool) || NetEngine.outside(engine) != nil || !network.policy.watch { return Self.unruledStart }
+            if let problem = await NetworkBlock.ready() { return problem }
+        }
         guard NetworkGateway.harnesses.contains(tool) else { return nil }
         let state = await services.gateway(tool)
         if case .fenced(let left) = state, !switches.blocked {
@@ -174,6 +197,8 @@ extension PickerState {
         }
         return NetworkGateway.problem(tool, blocked: switches.blocked, state)
     }
+    static let unruledStart = "This chat has sites blocked, or its local network off, and that holds only with a model on this Mac and with "
+        + "Watch Network Traffic on, so the chat was not started. Watching is in Settings › Chats, and the sites are on the chat’s Network page."
     /// Ends a chat with Block Internet whose harness's gateway is no longer in the sandbox: one that the person or another
     /// chat started since has taken over, and would run this chat's tools with the internet.
     func watchGateways() async {
@@ -263,8 +288,12 @@ extension PickerState {
             guard let session = chat.conversationID, KeptChat.named(session), chat.mode != .update else { continue }
             let key = ChatSwitches.key(chat.tool, session), own = own(of: chat)
             guard !own.isEmpty else {
-                // All that was noted of it was that it is kept to its folder, and the person switched that off.
-                if chat.fenceChoice?.on == false, record.of.removeValue(forKey: key) != nil { changed = true }
+                // All that was noted of it was that it is kept to its folder, or its rules, and the person took that off.
+                let ran = network.told.contains(chat.id) && !network.revived.contains(chat.id)
+                if let had = record.of[key]?.own, chat.fenceChoice?.on == false || ran && (had.sites != nil || had.lan != nil) {
+                    record.of[key] = nil
+                    changed = true
+                }
                 continue
             }
             guard record.of[key]?.own != own else { continue }
@@ -287,12 +316,14 @@ extension PickerState {
         let whole = switchRecord().whole
         var guessed = false
         terminals.restore(kept) { chat, item in
-            var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet, kept: item.kept)
+            var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet, kept: item.kept, sites: item.sites, lan: item.lan)
             if let session = item.session {
                 let said = ownSwitches(item.harness, session)
                 if own.blocked == nil { own.blocked = said.blocked; guessed = guessed || !whole && said.blocked == true && switchRecord().of[ChatSwitches.key(item.harness, session)] == nil }
                 if own.quiet == nil { own.quiet = said.quiet }
                 if own.kept == nil { own.kept = said.kept }
+                if own.sites == nil { own.sites = said.sites }
+                if own.lan == nil { own.lan = said.lan }
             }
             if own.blocked == nil, ran.contains(ChatSwitches.key(item.harness, item.folder)) { own.blocked = true }
             network.revive(chat.id, own)

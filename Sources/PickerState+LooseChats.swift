@@ -224,10 +224,7 @@ extension PickerState {
             return back("Choose a model for \(Project(path: project).name) first.")
         }
         // A chat kept off the internet goes on so, whatever new chats start with.
-        var switches = network.newChat
-        let own = network.next(chat.id)
-        switches.blocked = switches.blocked || own.blocked
-        switches.quiet = switches.quiet || own.quiet
+        let switches = network.newChat.closed(with: network.next(chat.id))
         if switches.blocked, let refusal = model.offlineRefusal { return back(refusal) }
         if let problem = await startProblem(runs.id, switches, engine, [model.id]) { return back(problem) }
         let names = files.map(\.name), from = chat.folder

@@ -87,6 +87,9 @@ struct KeptChat: Codable, Equatable, Sendable {
     var quiet: Bool? = nil
     /// Keep to This Folder, switched on for this chat alone. Nil: as its project says.
     var kept: Bool? = nil
+    /// The sites blocked for it, and the local network when that is off for it (see `NetRules`).
+    var sites: [String]? = nil
+    var lan: Bool? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -168,9 +171,15 @@ struct OwnSwitches: Codable, Equatable, Sendable {
     var blocked: Bool? = nil
     var quiet: Bool? = nil
     var kept: Bool? = nil
-    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil }
+    var sites: [String]? = nil
+    var lan: Bool? = nil
+    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil && sites == nil && lan == nil }
     /// With what is not said taken from `other`.
-    func filled(_ other: NetSwitches) -> NetSwitches { NetSwitches(blocked: blocked ?? other.blocked, quiet: quiet ?? other.quiet) }
+    func filled(_ other: NetSwitches) -> NetSwitches {
+        var made = NetSwitches(rules: rules).closed(with: other)
+        (made.blocked, made.quiet) = (blocked ?? other.blocked, quiet ?? other.quiet)
+        return made
+    }
 }
 
 /// The app's record of one conversation's own switches, by which it has them again wherever it is opened: from its row, from
@@ -566,7 +575,8 @@ struct Store {
     /// without a name the newest of the harness in a folder that has a switch of its own.
     func keptOffline(_ harness: String, _ session: String, folder: String) -> Bool {
         let read = chatSwitches()
-        return Self.own(harness, session, folder: folder, in: read.list)?.blocked ?? !read.whole
+        let own = Self.own(harness, session, folder: folder, in: read.list)
+        return own.map { $0.blocked == true || !$0.rules.isEmpty } ?? !read.whole
     }
     /// The same of Keep to This Folder, switched on for the chat alone.
     func keptInFolder(_ harness: String, _ session: String, folder: String) -> Bool {

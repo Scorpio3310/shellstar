@@ -32,7 +32,7 @@ extension Tests {
         hub.forget(chat)
         check(hub.waiting.isEmpty, "A closed chat leaves nothing that waits")
         var asked: [NetSwitches] = []
-        hub.restart = { asked.append(NetSwitches(blocked: $1, quiet: $2)) }
+        hub.restart = { asked.append($1) }
         hub.set(chat, off)
         hub.wait(chat, on, ends: true)
         hub.change(chat, blocked: true, quiet: false)

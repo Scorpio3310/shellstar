@@ -1538,7 +1538,7 @@ The app is plain Swift 6 (SwiftUI and AppKit) compiled with `swiftc`. There is n
 
 ### The pictures in the README
 
-They come from the demo, with `SHELLSTAR_DEMO_TIDY=1`, which makes its pretend chats read like real ones. Most of the chats in them are real harnesses, though: Claude Code and Qwen Code, run in the demo's projects against a small server in oMLX's place that answers each turn with scripted steps, so that the tool calls, the approvals, the edits and the tests are the harness's own. For the Network picture Claude Code reads a page of the W3C's and runs `npm view` and `git ls-remote` through the chat's proxy, and for the browser picture it clicks through the shop that `node Tests/BrowserBench/serve.js` serves, in the browser beside the chat. That server and its scripts are not in the repository. The picture of a chat that goes in circles is still a pretend chat of the demo's: `/stuck` shows one failing command five times and tells the hook helper of each failure, as Claude Code's PostToolUseFailure hook would. Check Setup and the Harness Benchmark are the demo's too. The window is captured with its shadow, once in each appearance (**Settings › General › Appearance**), with `screencapture -l <window id>` on a Retina screen. `docs/images/frame.swift` then puts each capture on a calm grey backdrop, light or dark and the same on every picture, in a picture of 2560 × 1600 pixels:
+They come from the demo, with `SHELLSTAR_DEMO_TIDY=1`, which makes its pretend chats read like real ones. Most of the chats in them are real harnesses, though: Claude Code and Qwen Code, run in the demo's projects against a small server in oMLX's place that answers each turn with scripted steps, so that the tool calls, the approvals, the edits and the tests are the harness's own. For the Network picture Claude Code reads a page of the W3C's and runs `npm view` and `git ls-remote` through the chat's proxy, and for the browser picture it clicks through the shop that `node Tests/BrowserBench/serve.js` serves, in the browser beside the chat. That server and its scripts are not in the repository. The picture of a chat that goes in circles is still a pretend chat of the demo's: `/stuck` shows one failing command five times and tells the hook helper of each failure, as Claude Code's PostToolUseFailure hook would. Check Setup and the Harness Benchmark are the demo's too. The engine there has 48 GB for its models, so the status bar leaves out the Mac's own processors and memory, which are those of the test Mac, and Check Setup, which compares the two, is taken with an engine and a model that fit it. The window is captured with its shadow, once in each appearance (**Settings › General › Appearance**), with `screencapture -l <window id>` on a Retina screen. `docs/images/frame.swift` then puts each capture on a calm grey backdrop, light or dark and the same on every picture, in a picture of 2560 × 1600 pixels:
 
 ```bash
 swift -O docs/images/frame.swift capture-light.png docs/images/chat-light.png
@@ -1551,11 +1551,11 @@ swift -O docs/images/frame.swift main.png docs/images/dialog-light.png --over di
 The tiles of **Why Shellstar** at the top of the README are parts of the same captures, cut before framing by `docs/images/tile.swift`: 16:10, at least 760 pixels wide for the 400 points the README gives them, with round corners and a hairline border of their own, transparent outside the corners.
 
 ```bash
-swift -O docs/images/tile.swift capture-light.png 1517,110,840,525 docs/images/why-network-light.png
-swift -O docs/images/tile.swift capture-dark.png 1517,110,840,525 docs/images/why-network-dark.png --dark
+swift -O docs/images/tile.swift capture-light.png 0,0,1248,780 docs/images/why-sidebar-light.png --radius 52
+swift -O docs/images/tile.swift capture-dark.png 0,0,1248,780 docs/images/why-sidebar-dark.png --dark --radius 52
 ```
 
-The part is in pixels from the window's top left corner, as `--focus` counts them, and `--width` scales one that is narrower than 760 pixels.
+The part is in pixels from the window's top left corner, as `--focus` counts them, and `--width` scales one that is narrower than 760 pixels. `--radius 52` gives a part that reaches a corner of the window corners as round as the window's.
 
 ### Make a release
 

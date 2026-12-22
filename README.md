@@ -48,7 +48,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-harnesses-light.png">
-  <img src="docs/images/why-harnesses-light.png" alt="The panel of harness, model and engine in a project's field: oMLX at the top, Claude Code, Codex, OpenCode, Pi and the other harnesses on the left, the models on the right, one of them grey as too small for the harness" width="400">
+  <img src="docs/images/why-harnesses-light.png" alt="The panel of harness, model and engine: oMLX, Ollama and Custom Endpoint at the top, Claude Code, Codex, OpenCode, Hermes Agent, Pi, Qwen Code, Oh My Pi and Goose on the left, the models with their context windows on the right, one of them grey because Claude Code needs more" width="400">
 </picture><br><b>Eleven harnesses, one click</b><br>Each folder remembers its engine, harness and model. Write your task and press Return: no launch command to type, in any of them.</td>
 </tr></tbody>
 <tbody><tr>
@@ -116,13 +116,22 @@ It needs:
 
 ## Features
 
+### A project's page
+
+A project is a folder, and its page is where a chat begins: write the task, choose the harness, the model and the engine by their names in the field, and press Return.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/page-dark.png">
+  <img src="docs/images/page-light.png" alt="A project's page: What should Claude Code do in design-system?, and the field with a task in it, Claude Code, Qwen3.8-27B and oMLX by their names, Ask First, the branch and Send; under it that the model is loaded, the project's AGENTS.md and Project Settings…, and two things to begin with, Explain this project and Run the tests" width="840">
+</picture></p>
+
 ### The Chat view
 
 A new chat opens as a conversation. Its steps fold into rows that say what each came to, such as "12 passed". Approvals, questions and plans are cards, with the whole command or the edit's diff. A turn that changed files ends with **Undo**, which puts them all back, and **Review**, where you take back only what you don't want. With [Check After Each Turn](docs/guide.md#check-after-each-turn) your own tests say whether it is really done. **Chat | Terminal** (⌘J) shows the same conversation in its terminal and back; OpenClaw alone stays in its terminal.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat-light.png" alt="A Claude Code chat in the Chat view that changed the cookie a session is read from and asks before it runs npm test -- auth, with Deny, Allow Commands Like This in This Project and Allow Once; under it the file it changed with Review, and the composer" width="840">
+  <img src="docs/images/chat-light.png" alt="A Claude Code chat in the Chat view that found why the sign-in loops, changed the cookie the session is read from, and asks before it runs npm test -- auth, with Deny, Allow Commands Like This in This Project and Allow Once; under it the file it changed with Review, and the composer" width="840">
 </picture></p>
 
 ### Many chats at once
@@ -159,7 +168,7 @@ The model list (⌘K) shows every model with its size and speed, the memory in u
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/check-setup-dark.png">
-  <img src="docs/images/check-setup-light.png" alt="Check Setup for a project with Codex on oMLX: the engine answers, the model is loaded and fits in memory, tool calls work, Codex knows the model's window, and Claude Code has an update" width="840">
+  <img src="docs/images/check-setup-light.png" alt="Check Setup for a project with Claude Code on oMLX, where everything checks out: the engine answers, the model is loaded and fits in memory, tool calls work, Claude Code knows the model's window, the Mac has memory to spare, and Keep to This Folder holds" width="840">
 </picture></p>
 
 ### Browser for agents

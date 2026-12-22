@@ -222,6 +222,29 @@ extension Tests {
         check(one == ["false Go", "Answered in your own words · chose Violet", "true But paler."] && plain == ["false Go", "Answered in your own words", "true Neither."],
               "Claude Code: read from its records, the question and the words stand as they did: \(one), \(plain)")
         check(said(read(ClaudeStreamPermission.beside)) == ["false Go", "Answered in your own words"], "Claude Code: and words that only name a message are not shown")
+
+        // The message itself, and any other that went into a running turn: an attachment of the turn, as 2.1.354 writes it.
+        func joined(_ prompt: String, _ mode: String = "prompt") -> [String] {
+            let lines = [
+                #"{"parentUuid":null,"type":"user","uuid":"u1","sessionId":"s","timestamp":"2026-12-22T20:00:00.000Z","message":{"role":"user","content":"Go"}}"#,
+                #"{"parentUuid":"u1","type":"assistant","uuid":"a1","sessionId":"s","timestamp":"2026-12-22T20:00:01.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"On it."}]}}"#,
+                #"{"type":"queue-operation","operation":"remove","timestamp":"2026-12-22T20:00:02.000Z","sessionId":"s","content":"As drawn","reason":"absorbed_mid_turn","commandUuid":"q1"}"#,
+                #"{"parentUuid":"a1","isSidechain":false,"attachment":{"type":"queued_command","prompt":\#(prompt),"source_uuid":"q1","commandMode":"\#(mode)","rowSource":"local"},"type":"attachment","uuid":"t1","sessionId":"s","timestamp":"2026-12-22T20:00:02.000Z"}"#,
+                #"{"parentUuid":"t1","type":"assistant","uuid":"a2","sessionId":"s","timestamp":"2026-12-22T20:00:03.000Z","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Done."}]}}"#,
+            ].map { Substring($0) }
+            let turns = ChatHistory.of(ClaudeHistory.events(lines, folder: "/p"), harness: "claude", folder: "/p").turns
+            return ["\(turns.count)"] + turns.flatMap(\.items).compactMap { item in
+                switch item.content {
+                case .user(let message): item.id + " " + message.text
+                case .assistant(let text): text.text
+                default: nil
+                }
+            }
+        }
+        let sent = joined(#"[{"text":"As drawn","type":"text"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]"#), words = joined(#""And the tests""#)
+        check(sent == ["1", "u1 Go", "On it.", "q1 As drawn", "Done."] && words == ["1", "u1 Go", "On it.", "q1 And the tests", "Done."],
+              "Claude Code: a message that went into a running turn is in that turn when the chat is read again: \(sent), \(words)")
+        check(joined(#""<task-notification>done</task-notification>""#, "task-notification") == ["1", "u1 Go", "On it.", "Done."], "Claude Code: and what else is queued so is not the person's")
     }
 
     // MARK: Codex

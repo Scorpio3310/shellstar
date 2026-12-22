@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Synchronization
 
 /// Why a chat with OpenCode 1 could stand still in its first minute, and what the app does about it.
@@ -46,7 +47,7 @@ enum OpenCodePackage {
     /// name at all, and npm asks again and again: 169 seconds for the first answer and as long again for the conversation, on
     /// macOS 26. OpenCode 2 waits for nothing. The Chat view gives OpenCode no plugin (`HookWiring.environment`); its terminal
     /// needs it, to say what the chat does. So before a terminal starts whose OpenCode still has the library to install, the
-    /// app looks whether that name has an answer, for two seconds at most, and if not that one terminal starts without the
+    /// app looks whether the registry can be reached, for three seconds at most, and if not that one terminal starts without the
     /// app's plugin. OpenCode still installs the library beside the chat once it can, and the next one has the plugin again.
     static func look(folder: String, base: [String: String], version: String? = version, answers: @Sendable () async -> Bool) async {
         let lost = !proxied(base) && fetches(folder: folder, base: base, version: version) ? await !answers() : false
@@ -60,29 +61,45 @@ enum OpenCodePackage {
     static func strands(folder: String, base: [String: String]) -> Bool {
         stranded.withLock { $0 } && fetches(folder: folder, base: base)
     }
-    /// Behind a proxy, or with a registry of their own, a name without an answer here says nothing.
+    /// Behind a proxy, or with a registry of their own, a registry out of reach from here says nothing.
     private static func proxied(_ base: [String: String]) -> Bool {
         base.contains { ["https_proxy", "http_proxy", "all_proxy", "npm_config_registry", "npm_config_proxy", "npm_config_https_proxy"].contains($0.key.lowercased()) && !$0.value.isEmpty }
     }
-    /// Whether a name has an answer within `patience`. macOS itself gives up after 30 seconds, on a thread of its own here.
-    static func answers(_ name: String = registry, patience: Duration = .seconds(2), resolve: @escaping @Sendable (String) -> Bool = resolves) async -> Bool {
+    /// Whether npm's registry can be reached within `patience`. A name alone says too little: on a train the router answers
+    /// it, and nothing comes back from beyond. The connection is closed at once, and nothing is sent on it.
+    static func answers(_ name: String = registry, patience: Duration = .seconds(3), reach: @escaping @Sendable (String) async -> Bool = reaches) async -> Bool {
         let once = Mutex(false)
         return await withCheckedContinuation { said in
             @Sendable func say(_ answer: Bool) {
                 if once.withLock({ let first = !$0; $0 = true; return first }) { said.resume(returning: answer) }
             }
-            Thread.detachNewThread { say(resolve(name)) }
+            let asking = Task { say(await reach(name)) }
             Task {
                 try? await Task.sleep(for: patience)
                 say(false)
+                asking.cancel()
             }
         }
     }
-
-    @Sendable private static func resolves(_ name: String) -> Bool {
-        var found: UnsafeMutablePointer<addrinfo>?
-        defer { if let found { freeaddrinfo(found) } }
-        return getaddrinfo(name, nil, nil, &found) == 0
+    @Sendable private static func reaches(_ name: String) async -> Bool {
+        let connection = NWConnection(host: NWEndpoint.Host(name), port: .https, using: .tcp), once = Mutex(false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { said in
+                @Sendable func say(_ answer: Bool) {
+                    guard once.withLock({ let first = !$0; $0 = true; return first }) else { return }
+                    said.resume(returning: answer)
+                    connection.cancel()
+                }
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready: say(true)
+                    case .waiting, .failed, .cancelled: say(false)
+                    default: break
+                    }
+                }
+                connection.start(queue: .global(qos: .userInitiated))
+            }
+        } onCancel: { connection.cancel() }
     }
 
     /// The folders OpenCode 1 installs the library in: its own, which it makes when there is none, the `.opencode` folders from

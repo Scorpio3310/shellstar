@@ -1340,7 +1340,7 @@ extension Tests {
         }
         check(try launched("opencode") && !launched("qwen"), "acp: a chat of OpenCode's starts with it, in either view, and no other harness's does")
 
-        // A name that nothing answers, as on a train: OpenCode 1 with a plugin would wait minutes for its library.
+        // Nothing answers, as on a train: OpenCode 1 with a plugin would wait minutes for its library.
         let hooks = HookWiring.Setup(helper: "/usr/bin/true", socket: temp.appendingPathComponent("h.sock").path, files: temp.appendingPathComponent("hooks").path)
         let hooked = ChatSetup(script: { "/usr/bin/true" }, environment: ["HOME": home.path], browser: { nil }, hooks: { hooks }, steps: { false },
                                network: { nil }, instructions: { _, _, _ in [:] })
@@ -1354,26 +1354,26 @@ extension Tests {
         }
         defer { OpenCodePackage.stranded.withLock { $0 = false } }
         await look(false)
-        check(asked.withLock { $0 } == 0, "acp: npm's name is not asked for once the library is there")
+        check(asked.withLock { $0 } == 0, "acp: npm's registry is not looked for once the library is there")
         try fm.removeItem(at: own)
         await look(true)
         let usual = try (plugged(terminal: true), plugged(terminal: false))
         await look(false)
         let away = try (plugged(terminal: true), plugged(terminal: false))
         check(usual == (true, false) && away == (false, false) && asked.withLock { $0 } == 2,
-              "acp: the Chat view gives OpenCode no plugin, and a terminal none where npm's name has no answer and the library is missing: \(usual) \(away)")
+              "acp: the Chat view gives OpenCode no plugin, and a terminal none where npm's registry can't be reached and the library is missing: \(usual) \(away)")
         try install(own)
         check(try plugged(terminal: true), "acp: and the plugin is back once the library is there")
         try fm.removeItem(at: own)
         await look(false, version: "2.6.6")
         await look(false, ["HTTPS_PROXY": "http://proxy.example:3128"])
-        check(try asked.withLock { $0 } == 2 && plugged(terminal: true), "acp: OpenCode 2 waits for nothing, and behind a proxy a name says nothing: neither is asked about")
+        check(try asked.withLock { $0 } == 2 && plugged(terminal: true), "acp: OpenCode 2 waits for nothing, and behind a proxy the app can't tell: it looks for neither")
         let began = ContinuousClock.now
-        let slow = await OpenCodePackage.answers("slow.example", patience: .milliseconds(100)) { _ in Thread.sleep(forTimeInterval: 3); return true }
+        let slow = await OpenCodePackage.answers("slow.example", patience: .milliseconds(100)) { _ in _ = await Task { try? await Task.sleep(for: .seconds(3)) }.value; return true }
         let took = ContinuousClock.now - began
         let quick = await OpenCodePackage.answers("there.example", patience: .seconds(20)) { $0 == "there.example" }
         let refused = await OpenCodePackage.answers("nowhere.example", patience: .seconds(20)) { _ in false }
-        check(!slow && took < .seconds(2.5) && quick && !refused, "acp: a name that takes long has no answer, and the chat's start doesn't wait for it: \(took)")
+        check(!slow && took < .seconds(2.5) && quick && !refused, "acp: a registry that answers late counts as out of reach, and the chat's start doesn't wait for it: \(took)")
 
         // With plugins of the person's own it waits all the same: the chat says for what, and waits longer than for a version it doesn't know.
         let words = AcpHarness.fetching("opencode", folder: inner.path, base: base, version: "1.19.6")

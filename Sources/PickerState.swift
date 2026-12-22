@@ -135,8 +135,8 @@ struct Services: Sendable {
     }
     /// The gateway that a chat of a harness would run its tools in now, and the end of one that was left behind.
     var gateway: @Sendable (String) async -> NetworkGateway.State = { await NetworkGateway.state($0) }
-    /// Whether npm's name has an answer, asked before a terminal of OpenCode 1's that still has its library to fetch.
-    var names: @Sendable () async -> Bool = {
+    /// Whether npm's registry can be reached, asked before a terminal of OpenCode 1's that still has its library to fetch.
+    var registry: @Sendable () async -> Bool = {
         #if TESTING
         true
         #else
@@ -3084,7 +3084,7 @@ final class PickerState {
                     var (switched, switches) = asked()
                     let heir = replacing.map(blocked) ?? false
                     if surface != .chat, harness.id == "opencode" {
-                        await OpenCodePackage.look(folder: project.path, base: ChatEnvironment.make(setup.environment, version: setup.release), answers: services.names)
+                        await OpenCodePackage.look(folder: project.path, base: ChatEnvironment.make(setup.environment, version: setup.release), answers: services.registry)
                     }
                     while true {
                         // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.

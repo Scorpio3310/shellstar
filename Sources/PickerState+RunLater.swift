@@ -7,7 +7,7 @@ extension PickerState {
     /// The list's notification has a name that never changes, so that a click on it can be told from one on a chat's.
     static let laterNotice = UUID(uuidString: "5E11E57A-0000-4000-8000-000000000003")!
     /// What the sheet can put right here and now.
-    static let laterFixes: Set<LaterReadiness.Fix> = [.fence, .check, .change]
+    static let laterFixes: Set<LaterReadiness.Fix> = [.fence, .check]
 
     func laterPort() -> RunLater.Port {
         RunLater.Port(
@@ -134,7 +134,7 @@ extension PickerState {
     }
 
     func laterActions() -> LaterActions {
-        LaterActions(fix: { [weak self] in self?.laterFix($0, $1) }, act: { [weak self] in self?.laterAct($0, $1) },
+        LaterActions(offers: { [weak self] in self?.laterOffers($0, $1) ?? false }, fix: { [weak self] in self?.laterFix($0, $1) }, act: { [weak self] in self?.laterAct($0, $1) },
                      show: { [weak self] in self?.laterShow($0) }, list: { [weak self] in self?.show(.later) },
                      close: { [weak self] in self?.show(.projects) })
     }
@@ -149,6 +149,32 @@ extension PickerState {
                 showCheck(task.folder)
             }
         }
+    }
+    /// Commit… only while something is left to commit, as the button on the chat's own card.
+    private func laterOffers(_ task: LaterTask, _ action: LaterResult.Action) -> Bool {
+        guard action == .commit, let chat = task.work.flatMap(laterChat(of:)) else { return true }
+        return git.offer(gitChat(chat))?.commit == nil
+    }
+    /// The list is on screen: how it ended has been seen, and git is asked what is left to commit.
+    func laterOpened() {
+        later.seen()
+        lookAtGit(later.list.finished.compactMap { $0.work.flatMap(laterChat(of:)) })
+    }
+    /// What came of the open chats that were tasks, for their rows in the sidebar. Not of one the person has written in
+    /// since: that is their chat now.
+    var laterResults: [OpenChat.ID: LaterResult] {
+        later.list.finished.reduce(into: [:]) { all, task in
+            guard let work = task.work, let result = task.result, let chat = laterChat(of: work) else { return }
+            if let conversation = chat.conversation, conversation.sends > conversation.passes { return }
+            all[chat.id] = result
+        }
+    }
+    /// Where the window opens: at the project used last. A task's worktree was used last after a night, and nobody has been
+    /// there: then it is the project the task is of.
+    func opening(_ project: Project?) -> String {
+        guard let path = project?.path else { return "" }
+        guard let branch = SidebarWorktree.of(path)?.branch, branch.hasPrefix("later/") || branch.hasPrefix("later-") else { return path }
+        return sidebarPlace(of: path)
     }
     /// The project's check was asked for by a task that has none: the list comes back once its sheet has closed.
     func laterBack() {
@@ -188,7 +214,7 @@ extension PickerState {
 
     /// What to ask before the app quits. Nil when nothing would be cut off.
     var quitQuestion: String? {
-        if later.running { return "Quit and stop Run Later? Its other tasks will not start by themselves." }
+        if later.running { return "Quit and stop Run Later? " + (later.list.waiting.isEmpty ? "The task at work ends." : "Its other tasks will not start by themselves.") }
         if let date = later.armed { return "Quit? Run Later starts at \(LaterClock().time(date)) only while \(appName) is open." }
         return terminals.quitQuestion
     }
@@ -212,7 +238,7 @@ extension PickerState {
         guard let state, let chat, state.terminals.chats.contains(where: { $0 === chat }) else { return LaterSight(doing: .gone, proof: .nothing) }
         // Moved to its terminal: whoever did that goes on with it.
         guard let conversation = chat.conversation else { return LaterSight(doing: .working, proof: proof(chat), blocked: blocked(chat), person: true) }
-        return LaterSight(doing: doing(conversation), proof: proof(chat), blocked: blocked(chat), stuck: chat.circles, person: conversation.sends > conversation.passes)
+        return LaterSight(doing: doing(conversation), asks: asks(conversation), proof: proof(chat), blocked: blocked(chat), stuck: chat.circles, person: conversation.sends > conversation.passes)
     }
     private func proof(_ chat: OpenChat) -> LaterProof {
         guard let fence = chat.fence, !fence.over else { return .nothing }
@@ -227,6 +253,17 @@ extension PickerState {
     private func blocked(_ chat: OpenChat) -> Bool {
         guard let ask = chat.fence?.run?.asked, let leader = chat.process?.pid, let harness = Fence.kept(ask, leader: leader) else { return true }
         return NetworkBlock.fenced(harness)
+    }
+    /// The card's own words, for the list: the chat has the card only as long as the program that asks.
+    private func asks(_ conversation: ChatSessionController) -> String? {
+        if let approval = conversation.pendingApproval?.approval { return approval.summary }
+        for item in conversation.turns.last?.items.reversed() ?? [] {
+            guard case .question(let question) = item.content, question.pending else { continue }
+            return question.parts.map { part in
+                part.text + (part.choices.isEmpty ? "" : " (" + part.choices.map(\.label).joined(separator: ", ") + ")")
+            }.joined(separator: "\n")
+        }
+        return nil
     }
     private func doing(_ conversation: ChatSessionController) -> LaterSight.Doing {
         if conversation.folderTrust != nil { return .asking }

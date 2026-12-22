@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import Foundation
 
 /// An engine that says what a check tells it to, for a task's chat in the window.
@@ -160,6 +162,14 @@ extension Tests {
         check(rows() == ["project", "And tidy up"], "A search finds a task by its name: \(rows())")
         picker.search = ""
 
+        // However many tasks there are, the sheet is no taller than its window, and its buttons stay in view.
+        let few = NSHostingView(rootView: RunLaterSheet(later: picker.later)).fittingSize.height, more = (0 ..< 12).map { laterTask("Task \($0)", folder.path) }
+        check(NSHostingView(rootView: RunLaterSheet(later: picker.later, room: few + 50)).fittingSize.height == few, "With room the sheet is as tall as its list: \(few)")
+        for task in more { _ = picker.later.add(task) }
+        let whole = NSHostingView(rootView: RunLaterSheet(later: picker.later)).fittingSize.height, held = NSHostingView(rootView: RunLaterSheet(later: picker.later, room: 560)).fittingSize.height
+        check(whole > 700 && held <= 560, "and with many it stops at the window: \(whole), \(held)")
+        for task in more { picker.later.remove(task.id) }
+
         // A quit, and one that did not come to it.
         picker.look(later: 2)
         _ = await until { picker.later.starting == 2 }
@@ -235,6 +245,14 @@ extension Tests {
         check(!fm.fileExists(atPath: shop.path + "/two.txt") && LaterFile.read(bench.store.file(LaterFile.name)).list == picker.later.list, "The project has nothing of it, and the file has the result")
         guard let work, let chat = picker.laterChat(of: work) else { return check(false, "Its chat is in the sidebar") }
         check(!chat.unattended && chat.conversation?.active == false && SidebarWords.title(chat) == "Write two", "Its chat is in the sidebar under its name, with nothing running: \(SidebarWords.title(chat))")
+        // The window says so by itself, until the list has been looked at.
+        let news = "Run Later is done: 0 of 1 passed its check"
+        check(picker.later.list.news == news && picker.callers == 1 && SidebarBell.words(1, news: news) == news && SidebarBell.words(3, news: news) == news + ". 2 chats need you", "The bell says how it ended: \(picker.later.list.news ?? "-"), \(picker.callers)")
+        check(picker.laterResults[chat.id]?.tone == .plain && picker.laterResults.count == 1, "and its row has the list's own sign")
+        picker.answerBell()
+        check(picker.screen == .later && picker.later.list.news == nil && picker.callers == 0, "A click opens the list, and the bell goes")
+        picker.show(.projects)
+        check(picker.opening(Project(path: work.folder)) == shop.path && picker.opening(Project(path: shop.path)) == shop.path && picker.opening(nil) == "", "After a restart the window opens on the project, not in the task's worktree: \(picker.opening(Project(path: work.folder)))")
         picker.laterActions().show(picker.later.list.tasks[0])
         check(terminals.shown === chat, "and Open shows it")
         picker.show(.later)
@@ -244,6 +262,12 @@ extension Tests {
         picker.laterActions().act(picker.later.list.tasks[0], .commit)
         check(await until { picker.git.sheet != nil }, "and Commit… the sheet that asks before anything is committed")
         picker.git.sheet = nil
+        check(picker.laterActions().offers(picker.later.list.tasks[0], .commit), "It is offered while there is something to commit")
+        for words in [["add", "."], ["commit", "-q", "-m", "two"]] {
+            _ = await BenchProcess.run([tool, "-C", work.folder, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"] + words, environment: values)
+        }
+        await picker.git.look(picker.gitChat(chat))
+        check(!picker.laterActions().offers(picker.later.list.tasks[0], .commit) && picker.laterActions().offers(picker.later.list.tasks[0], .review), "and no more once it is committed")
 
         // With the project's check. A failure goes back by itself, also in a project that sends none back, and only the run
         // that saw the last change counts. The command names no file of the task's: one that did would be a test it changed. Nor
@@ -289,6 +313,7 @@ extension Tests {
         let running = shell() ?? 0
         picker.later.stop()
         let over = await until(.seconds(40)) { !picker.later.running }
+        check(picker.later.list.news == nil && picker.callers == 0, "Whoever stops the list is there, and is told nothing")
         check(over && running > 0 && kill(running, 0) != 0 && picker.laterChat(of: picker.later.list[long.id]?.work ?? work)?.conversation?.checker?.running == false,
               "and ends with it: \(picker.later.list[long.id]?.result?.words() ?? "-")")
 

@@ -115,12 +115,12 @@ enum ProjectChecks {
 // MARK: What the app proposes
 
 extension ProjectCheck {
-    /// The command as it has to be where a sandbox is around it, or nil when nothing is missing. Swift's package manager
-    /// builds in a sandbox of its own, and macOS starts none inside another: without this word nothing is built there. It
-    /// goes right after `swift test`, as what follows the name of a program is that program's.
-    static func boxed(_ command: String) -> String? {
+    /// The command as it runs inside Keep to This Folder. Swift's package manager builds in a sandbox of its own, macOS
+    /// starts none inside another, and no variable tells it so: without this word nothing is built there. The fence is
+    /// around the whole of it, so nothing is less held than before. The word goes right after `swift test`, as what follows
+    /// the name of a program is that program's.
+    static func boxed(_ command: String) -> String {
         let range = NSRange(command.startIndex..., in: command)
-        guard swift.firstMatch(in: command, range: range) != nil else { return nil }
         return swift.stringByReplacingMatches(in: command, range: range, withTemplate: "$0 --disable-sandbox")
     }
     private static let swift = try! NSRegularExpression(pattern: #"(?<![\w.-])swift\s+(?:build|test|run|package)\b(?![^;&|()\n]*--disable-sandbox\b)"#)
@@ -138,8 +138,7 @@ struct CheckSuggestion: Equatable, Sendable {
 
     static let largest = 512 * 1024
 
-    /// `kept`: the project's chats, and so its check, are kept to its folder.
-    static func find(in folder: String, kept: Bool = false) -> CheckSuggestion? {
+    static func find(in folder: String) -> CheckSuggestion? {
         let base = URL(fileURLWithPath: folder, isDirectory: true)
         func text(_ name: String) -> String? { CheckSuggestion.text(base.appendingPathComponent(name)) }
         func there(_ name: String) -> Bool { fm.fileExists(atPath: base.appendingPathComponent(name).path) }
@@ -150,7 +149,7 @@ struct CheckSuggestion: Equatable, Sendable {
             return CheckSuggestion(command: manager(object["packageManager"] as? String, in: base) + " test", file: "package.json")
         }
         if there("Cargo.toml") { return CheckSuggestion(command: "cargo test", file: "Cargo.toml") }
-        if there("Package.swift") { return CheckSuggestion(command: kept ? "swift test --disable-sandbox" : "swift test", file: "Package.swift") }
+        if there("Package.swift") { return CheckSuggestion(command: "swift test", file: "Package.swift") }
         if there("go.mod") { return CheckSuggestion(command: "go test ./...", file: "go.mod") }
         if let project = text("pyproject.toml"), project.contains("pytest") {
             let runner = there("uv.lock") ? "uv run " : there("poetry.lock") ? "poetry run " : ""
@@ -319,6 +318,8 @@ struct CheckRun: Equatable, Sendable {
     }
 
     let check: ProjectCheck
+    /// What ran, where that is not the check's command word for word (`ProjectCheck.boxed`).
+    var ran: String?
     var state = State.running
     /// When the command began. Nil while the check waits for another one in the same folder.
     var began: Date?
@@ -423,7 +424,7 @@ enum CheckMessage {
     /// Nil for a run that did not fail: nothing else is ever sent.
     static func text(_ run: CheckRun) -> String? {
         guard case .failed(let status) = run.state else { return nil }
-        let head = "The check \(quoted(run.check.command)) failed (exit \(status))" + rule, end = end(run.output)
+        let head = "The check \(quoted(run.ran ?? run.check.command)) failed (exit \(status))" + rule, end = end(run.output)
         guard !end.isEmpty else { return head + silent }
         // Longer than any row of backticks in the output, which could otherwise end the block and go on as the person.
         let fence = String(repeating: "`", count: max(3, ticks(end) + 1))
@@ -612,6 +613,10 @@ enum CheckFence: Equatable, Sendable {
     case inside([String], environment: [String: String] = [:])
     /// The chat is held and the app can't prove that its check would be. Why, in a sentence. The check does not run.
     case unproved(String)
+
+    /// Keep to This Folder's own fence, which has a cache of its own among its variables. Block Internet's sandbox alone
+    /// has none, and keeps no program from writing anywhere.
+    var keeps: Bool { if case .inside(_, let more) = self { !more.isEmpty } else { false } }
 }
 
 /// The folders in which a check runs now. Two checks in one folder would get in each other's way, so the second waits.
@@ -671,10 +676,12 @@ struct CheckRunner: Sendable {
             return CheckRun(check, state: .unstarted(.broken("There is no room for its output.")))
         }
         let mark = UUID().uuidString, clock = ContinuousClock(), start = clock.now
+        let command = fence.keeps ? ProjectCheck.boxed(check.command) : check.command
+        if command != check.command { run.ran = command }
         run.began = Date()
         let started: BenchProcess.Started
         do {
-            started = try BenchProcess.spawn(FileMask.handing(held + [shell.path] + Self.arguments(check.command, mark: mark, shell: shell)),
+            started = try BenchProcess.spawn(FileMask.handing(held + [shell.path] + Self.arguments(command, mark: mark, shell: shell)),
                                              environment: variables, directory: path, output: output.descriptor, errors: output.descriptor)
         } catch {
             return CheckRun(check, state: .unstarted(.broken((error as? LocalizedError)?.errorDescription ?? "The shell could not start.")))

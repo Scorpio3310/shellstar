@@ -1089,7 +1089,7 @@ final class PickerState {
         if selected == nil {
             // A sheet was opened for a project. If that project is gone, it must not act on the next one.
             if screen != .projects && !path.isEmpty { show(.projects) }
-            path = matches.first?.path ?? ""
+            path = opening(matches.first)
         }
         look()
         loadChats()
@@ -1480,6 +1480,7 @@ final class PickerState {
             planWorktree()
         }
         if next == .chats { highlightedChat = offered }
+        if next == .later { laterOpened() }
         if next == .models {
             if let chosen, !chosen.blocked { highlightedModel = chosen.id }
             else { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }

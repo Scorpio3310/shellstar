@@ -80,10 +80,6 @@ extension Tests {
               && !look { $0.there = false }.starts && !look { $0.repository = false }.starts && !look { $0.commit = false }.starts
               && !look { $0.fenceable = false }.starts && !look { $0.distrust = .unasked }.starts, "Nor does anything else that is missing let it start")
         let unchecked = look { $0.check = nil }
-        let swift = LaterReadiness(LaterFacts(keeping: Fence.Setting(.keepUnasked), check: ProjectCheck(command: "swift test")), harness: "claude", project: "shop")
-        check(swift.starts && swift.fix == .change && swift.words?.contains("--disable-sandbox") == true
-              && LaterReadiness(LaterFacts(keeping: Fence.Setting(.keepUnasked), check: ProjectCheck(command: "swift test --disable-sandbox")), harness: "claude", project: "shop").level == .ready,
-              "A Swift check that can't run in the fence is told in the evening: \(swift.words ?? "-")")
         check(unchecked.starts && unchecked.fix == .check && unchecked.words == "Will run, but not be checked: this project has no check.", "Without a check it runs, and says that nothing will be checked")
         check(look { $0.check?.on = false }.words == "Will run, but not be checked: this project's check is off.", "The same for a check that is off")
         let notes = look { $0.host = "studio.local"; $0.uncommitted = 3 }
@@ -109,6 +105,7 @@ extension Tests {
             (.failing(tries: 3, same: false), "Still failing after 3 tries · 4 files · 22 min", .bad, [.open]),
             (.testsChanged, "Passed, but tests changed · 4 files · 22 min", .warning, [.review]),
             (.asks, "Waits for your answer", .warning, [.open]),
+            (.unanswered, "Stopped with a question nobody answered", .warning, [.open, .runAgain]),
             (.late(minutes: 60), "Stopped after 1 h", .warning, [.open, .runAgain]),
             (.circles("the same step 5 times"), "Stopped: the same step 5 times", .warning, [.open]),
             (.nothing, "Changed nothing", .quiet, [.open]),
@@ -281,10 +278,16 @@ extension Tests {
         check(found.tasks[1].result?.kind == .interrupted && found.tasks[2].result?.kind == .unstarted(.halted(.closed)) && found.tasks[3].waiting && found.tasks[0] == list.tasks[0] && found.night == nil && found.armed == nil,
               "What ran is interrupted, what was to run says why it did not, and what was not in the list yet still waits")
         check(found.word?.words() == "Stopped after 1 task: \(appName) was closed" && found.recovered() == found, "The list says so, once")
+        check(found.news == "Run Later: stopped after 1 task: \(appName) was closed", "The window says it until the list is looked at: \(found.news ?? "-")")
+        var asked = LaterList(tasks: [laterTask()])
+        asked.tasks[0].state = .over(LaterResult(kind: .asks, note: "Which colour? (Red, Blue)"))
+        let gone = asked.recovered()
+        check(gone.tasks[0].result?.kind == .unanswered && gone.tasks[0].result?.note == "Which colour? (Red, Blue)" && gone.news == nil,
+              "A question whose program is gone no longer waits for an answer, and can still be read")
         var armed = LaterList(tasks: [laterTask()])
         armed.armed = laterDate(21, 23)
         let missed = armed.recovered()
-        check(missed.armed == nil && missed.tasks[0].waiting && missed.word?.words(laterClock) == "It did not start at 23:00: \(appName) was closed.", "A start that was to come is not made up for")
+        check(missed.armed == nil && missed.tasks[0].waiting && missed.word?.words(laterClock) == "It did not start at 23:00: \(appName) was closed." && missed.news?.hasPrefix("Run Later: it did not start at") == true && missed.news?.hasSuffix("was closed") == true, "A start that was to come is not made up for")
 
         // One that something else wrote.
         var object = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any], tasks = object["tasks"] as! [[String: Any]]
@@ -318,7 +321,7 @@ extension Tests {
         func passed(_ tests: [String] = []) -> LaterSight.Rest { .init(turn: "t", check: CheckRun(npm, state: .passed, tests: tests)) }
         stage.scripts = [
             messages[0]: .init([(.working, 1_260), (.checking, 60)], passed(), changed: 4),
-            messages[1]: .init([(.working, 1_800), (.checking, 60), (.working, 1_020)], .init(turn: "t", check: CheckRun(npm, state: .failed(1)), tries: 3), changed: 11),
+            messages[1]: .init([(.working, 1_800), (.checking, 60), (.working, 1_020)], .init(turn: "t", check: CheckRun(npm, state: .failed(1), output: "\u{1B}[31m FAIL \u{1B}[0m a.test.ts\n\nexpected 3 to be 4\nTests  1 failed (1)\n"), tries: 3), changed: 11),
             messages[2]: .init([(.waiting("shop"), 600), (.working, 1_860)], passed(), changed: 2),
             messages[3]: .init([(.working, 540)], .init(turn: "t"), changed: 3),
             messages[4]: .init([(.working, 1_020)], passed(["a.test.ts"]), changed: 6),
@@ -331,6 +334,12 @@ extension Tests {
         check(said == ["Passed its check · 4 files · 22 min", "Still failing after 3 tries · 11 files · 48 min", "Passed its check · 2 files · 31 min", "Done, not checked · 3 files · 9 min", "Passed, but tests changed · 6 files · 17 min", nil],
               "A whole night: each task's row says what came of it: \(said)")
         check(stage.told == ["Run Later is done|2 of 5 passed their check"], "One notification in the morning: \(stage.told)")
+        check(later.list.news == "Run Later is done: 2 of 5 passed their check", "The window says the same: \(later.list.news ?? "-")")
+        later.seen()
+        check(later.list.news == nil && stage.saved.last?.news == nil, "until the list has been looked at")
+        let notes = later.list.tasks.map { $0.result?.note }
+        check(notes.compactMap { $0 }.count == 1 && notes[1]?.hasSuffix("a.test.ts\nexpected 3 to be 4\nTests  1 failed (1)") == true && notes[1]?.contains("\u{1B}") == false,
+              "What the failed check said last stays with its task, as plain text: \(notes)")
         check(stage.opened.map(\.task.name) == messages && stage.together == 1, "One after the other, in their order")
         check(stage.opened.allSatisfy { $0.sent == [$0.task.message + "\n\n" + LaterTask.alone] }, "Each got its message once, with the line that nobody can answer")
         check(stage.opened.allSatisfy(\.ended) && stage.opened.allSatisfy(\.blocked), "Each program was ended when its task was over, and all were kept off the internet")
@@ -373,6 +382,8 @@ extension Tests {
         (stage, result) = await run { $0.openFault = .start("Claude Code", "no") }
         check(result?.kind == .unstarted(.fault(.start("Claude Code", "no"))) && stage.told == ["Run Later is done|0 of 1 passed its check"], "A chat that can't be kept is not opened")
 
+        (stage, result) = await run { $0.instead = LaterSight(doing: .asking, asks: "Which colour? (Red, Blue)", blocked: true) }
+        check(result?.kind == .asks && result?.note == "Which colour? (Red, Blue)", "What it asked stays with the task: \(String(describing: result))")
         (stage, result) = await run { $0.instead = LaterSight(doing: .asking, proof: .nothing) }
         check(stage.opened[0].sent.isEmpty && stage.opened[0].ended && result?.words() == "Not started: Claude Code asked something before it could start", "One that asks before it starts, as whether the folder is trusted, gets no answer and no message: \(result?.words() ?? "-")")
 

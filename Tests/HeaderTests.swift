@@ -399,8 +399,17 @@ extension Tests {
         // What the plan reckons with is what the views take.
         func taken(_ view: some View) -> CGFloat { NSHostingView(rootView: view).fittingSize.width }
         let pairs = [false, true].map { taken(ChatSurfacePicker(state: state, chat: long, compact: $0)) }
-        check(pairs[0] <= ChatSurfacePicker.width && ChatSurfacePicker.width - pairs[0] < 26 && pairs[1] <= ChatSurfacePicker.compactWidth
-              && ChatSurfacePicker.compactWidth - pairs[1] < 26, "Chat | Terminal takes what the bar reckons with, in words, \(pairs[0]) points, and in symbols, \(pairs[1])")
+        check(pairs[0] <= ChatSurfacePicker.width && ChatSurfacePicker.width - pairs[0] < 12 && pairs[1] <= ChatSurfacePicker.compactWidth
+              && ChatSurfacePicker.compactWidth - pairs[1] < 12, "Chat | Terminal takes what the bar reckons with, in words, \(pairs[0]) points, and in symbols, \(pairs[1])")
+        // A move that waits for the reply's end has its clock on the other mode.
+        long.movesLater = true
+        let waiting = [false, true].map { taken(ChatSurfacePicker(state: state, chat: long, compact: $0)) }
+        check(zip(waiting, pairs).allSatisfy { $0 > $1 && $0 - $1 <= ChatSurfacePicker.clock }, "And with the clock of a move that waits, \(waiting[0]) and \(waiting[1])")
+        try await settled()
+        found = elements(window)
+        check(inView() && picker()?.view?.fittingSize.width == waiting[0] && found.contains { $0.help.hasPrefix("The chat moves when the reply ends") },
+              "The clock is in the bar, and everything stays in view")
+        long.movesLater = false
         for said in 0 ... 3 {
             let reckoned = HeaderFacts.width(HeaderFact.allCases, said: said), real = taken(HeaderFacts(state: state, chat: long, facts: HeaderFact.allCases, said: said))
             check(reckoned >= real - 1 && reckoned - real < 12, "The facts take what the bar reckons with, \(said) of them in words: \(real) points of \(reckoned)")
@@ -455,6 +464,25 @@ extension Tests {
         narrowest.contentViewController = nil
         narrowest.close()
 
+        // The menu under the name, drawn as a column, as a menu is only there while it is open.
+        func menu(_ chat: OpenChat) async throws -> [Element] {
+            let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
+            list.isReleasedWhenClosed = false
+            list.contentView = NSHostingView(rootView: VStack { HeaderMenu(state: state, chat: chat) {} })
+            defer { list.contentView = nil; list.close() }
+            try await settle(list)
+            return elements(list).filter { ["AXButton", "AXCheckBox"].contains($0.role) }
+        }
+        let offers = try await menu(chat)
+        check(["Keep Mac Awake", "Block Internet", "Show in Finder", "Copy Path", "Close Chat"].allSatisfy { name in offers.contains { $0.text.hasPrefix(name) } }
+              && offers.contains { $0.text.hasPrefix("Keep to This Folder") } && !offers.contains { $0.text.hasPrefix("Rename") || $0.text.hasPrefix("Review") },
+              "The menu under a terminal chat's name: Keep Mac Awake, Block Internet, Keep to This Folder, Show in Finder, Copy Path and Close Chat · \(offers.map(\.text))")
+        check(HeaderMenu.waits(chat) == nil, "Block Internet can be switched while no reply is written")
+        let board = NSPasteboard(name: NSPasteboard.Name("header-check-\(UUID().uuidString)"))
+        HeaderMenu.copy(folder, to: board)
+        check(board.string(forType: .string) == folder, "Copy Path copies the folder's whole path")
+        board.releaseGlobally()
+
         // No model, and no chat.
         state.catalog = Catalog(state: .ready)
         let bare = OpenChat.still(folder: folder, model: "", tool: "openclaw", phase: .running)
@@ -488,7 +516,7 @@ extension Tests {
     static func surfaceItem(_ window: NSWindow) -> NSToolbarItem? {
         guard let toolbar = window.toolbar, let pane = ToolbarMarker.item(window, .tools), let last = toolbar.items.firstIndex(of: pane),
               let item = toolbar.items[..<last].last(where: { $0.view != nil }), let view = item.view, !ToolbarMarker.marks(view, .engine),
-              !ToolbarMarker.marks(view, .title), view.fittingSize.width > 70, view.fittingSize.width <= ChatSurfacePicker.width else { return nil }
+              !ToolbarMarker.marks(view, .title), view.fittingSize.width > 70, view.fittingSize.width <= ChatSurfacePicker.width + ChatSurfacePicker.clock else { return nil }
         return item
     }
 

@@ -103,11 +103,11 @@ struct HeaderPlan: Equatable {
     static let spare: CGFloat = 12
 
     /// `room`: from where the name starts to the last item's end. `wanted`: what the name and its line would take.
-    /// `capsule`: the engine's, 0 without one. `offered`: the chat has Chat | Terminal.
-    static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: CGFloat, offered: Bool) -> HeaderPlan {
+    /// `capsule`: the engine's, 0 without one. `offered`: the chat has Chat | Terminal. `waits`: with the clock of a move.
+    static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: CGFloat, offered: Bool, waits: Bool = false) -> HeaderPlan {
         func left(_ said: Int, _ compact: Bool) -> CGFloat {
             var taken = pane + gap + spare
-            if offered { taken += (compact ? ChatSurfacePicker.compactWidth : ChatSurfacePicker.width) + gap }
+            if offered { taken += (compact ? ChatSurfacePicker.compactWidth : ChatSurfacePicker.width) + (waits ? ChatSurfacePicker.clock : 0) + gap }
             if capsule > 0 { taken += capsule + gap }
             if !facts.isEmpty { taken += HeaderFacts.width(facts, said: said) + gap }
             return (room - taken).rounded(.down)
@@ -138,7 +138,7 @@ struct HeaderToolbar: ToolbarContent {
         let name = SidebarWords.title(chat), line = state.headerLine(chat)
         let facts = HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen)
         let plan = HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(name, line), facts: facts,
-                                 capsule: capsule ? EngineCapsule.width(ChatHeader.Facts(state)) : 0, offered: ChatSurfacePicker.offered(chat))
+                                 capsule: capsule ? EngineCapsule.width(ChatHeader.Facts(state)) : 0, offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater)
         let title = HeaderTitle(name: name, line: line, help: "\(chat.harness.name) in \(shortened(chat.folder))", width: plan.title) {
             HeaderMenu(state: state, chat: chat, review: review)
         }

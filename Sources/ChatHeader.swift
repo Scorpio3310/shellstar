@@ -318,8 +318,8 @@ struct ChatSurfacePicker: View {
     let chat: OpenChat
     var compact = false
 
-    /// What it takes of the bar at most, drawn in words and in symbols, with the clock of a move that waits (`HeaderPlan`).
-    static let width: CGFloat = 152, compactWidth: CGFloat = 98
+    /// What it takes of the bar at most, drawn in words and in symbols (`HeaderPlan`), and the clock of a move that waits.
+    static let width: CGFloat = 134, compactWidth: CGFloat = 84, clock: CGFloat = 20
 
     static func offered(_ chat: OpenChat) -> Bool { ChatSurface.offered(chat.tool) && chat.mode != .update }
 

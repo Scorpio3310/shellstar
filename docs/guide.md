@@ -711,7 +711,7 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
   - **Standard** has eleven: Quick's and seven more.
   - **Full** has twenty: Standard's and nine more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
   - **Hard** is a suite of its own: six tasks meant to be harder, to tell harnesses apart by what they solve. How hard they are is not yet measured.
-  - **Classic** is the eight tasks of before, for comparing with older results. It stays for one release.
+  - **Classic** has the eight tasks of earlier versions. Choose it to compare with a result from then. It stays for one release.
   - **My Tasks** are your own, kept from your chats ([My Tasks](#my-tasks)).
 
   A task this Mac lacks a program for, or has it only in an older version than the task needs, is left out, and the window says so before the start: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.

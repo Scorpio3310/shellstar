@@ -237,7 +237,7 @@ final class BenchWindowModel {
         }
         guard let work else { return "" }
         return "Preview: the \(work.title) suite is new, and how hard its tasks are is still being checked against real models. "
-            + "Read its results as a first look. Classic is the suite of before."
+            + "Read its results as a first look. Classic has the tasks of earlier versions, to compare with a result from then."
     }
     /// What the engine measured of each model's speed, for the estimates.
     var speeds: [String: Speed] { state?.speeds ?? [:] }
@@ -888,7 +888,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
+                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic has the tasks of earlier versions, to compare with a result from then.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
                     Label(model.preview, systemImage: "flask")

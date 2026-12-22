@@ -805,6 +805,29 @@ struct Tests {
                 state.catalog = Catalog(state: .ready, models: [Model(id: "Qwen4-4B-oQ4", alias: "", loaded: false, loading: false, favorite: false, limit: 32768,
                                                                       reason: "Requires 48K", blocked: true, estimated: false)])
                 try render(PickerView(state: state), "Welcome-" + suffix + "-SmallModels", LauncherLayout.standard, appearance)
+                // A custom endpoint at a wrong address, and what Settings says of one that answers and tells little.
+                try store.setEngine(.endpoint)
+                try store.saveEndpoint(EndpointSettings(url: "http://127.0.0.1:8080", preset: .generic, wires: ["chat"]))
+                state.readEngines()
+                // The window looks at another engine anew. What it finds there is set here.
+                settle(0.4) { state.catalog.state == .checking }
+                var astray = Catalog(state: .invalid)
+                astray.engine = EngineKind.endpoint.name
+                state.catalog = astray
+                check(state.requirements[0].text == "Check the endpoint's address in Settings" && state.requirements[0].remedy == .configure,
+                      "A first start whose endpoint is at a wrong address · " + suffix)
+                try render(PickerView(state: state), "Welcome-" + suffix + "-Endpoint", LauncherLayout.standard, appearance)
+                try render(PickerView(state: state), "Welcome-" + suffix + "-Endpoint-Small", LauncherLayout.minimum, appearance)
+                state.endpointFinding = EndpointEngine.finding(EndpointExamination(state: .ready, preset: .generic, unsure: [.chat], models: ["qwen", "gemma", "phi"]))
+                for pane in [SettingsPane.engine, .harnesses] {
+                    state.settingsNavigation.show(pane)
+                    try render(SettingsView(state: state), "Welcome-Settings-" + pane.rawValue + "-" + suffix, LauncherLayout.settings, appearance)
+                }
+                state.settingsNavigation.show(.general)
+                state.endpointFinding = ""
+                try store.saveEndpoint(nil)
+                try store.setEngine(.standard)
+                state.readEngines()
                 list(nil)
                 // A project with no model to choose, and a wide window too short for its page, whose buttons are at its foot.
                 (state.projects, state.path) = (kept.0, kept.1)

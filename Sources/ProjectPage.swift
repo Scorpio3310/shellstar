@@ -50,6 +50,10 @@ struct ProjectPage: View {
 
     /// How far the words stand in from the field's edge: under its first letter.
     static let inset: CGFloat = 14
+    /// Whether the shown project has chats to list, open or earlier ones.
+    static func lists(_ state: PickerState, _ path: String) -> Bool {
+        !state.chats.isEmpty || state.sidebar.first { $0.project.path == path }?.chats.isEmpty == false
+    }
     /// The room over the question, here and in a chat without a message.
     static let top: CGFloat = 26
 
@@ -177,8 +181,9 @@ struct ProjectPage: View {
     @ViewBuilder private var chats: some View {
         if state.readingChats {
             Text("Reading the chats…").font(.system(size: 13)).foregroundStyle(ChatInk.secondary).padding(.horizontal, Self.inset)
-        } else if state.chats.isEmpty, state.sidebar.first(where: { $0.project.path == project.path })?.chats.isEmpty != false, !loose {
-            if let draft = state.draft, let conversation = draft.conversation, let folder, state.takesWords, state.available(project.path) {
+        } else if !Self.lists(state, project.path) {
+            // Chats without a project have nothing to begin with, and no heading over nothing.
+            if !loose, let draft = state.draft, let conversation = draft.conversation, let folder, state.takesWords, state.available(project.path) {
                 ChatStarters(starters: ChatStarter.all(folder, repository: state.repository, file: ChatCommand.instructions[draft.tool]), conversation: conversation)
             }
         } else {

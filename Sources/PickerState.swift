@@ -2848,6 +2848,11 @@ final class PickerState {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         if LooseChats.is(project.path) {
+            // Without a project a chat begins with what is said: until then there is the page to say it on.
+            if mode == "new", replacing == nil, words.isEmpty, takesWords, !loose.starting, draft?.conversation?.firstMessage == nil {
+                if draft == nil { chatWithoutProject() }
+                return
+            }
             do { try LooseChats.prepare() } catch { loose.refusal = error; return }
         }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }

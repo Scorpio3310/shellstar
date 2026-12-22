@@ -803,6 +803,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             state.settingsNavigation.searching = true
             return
         }
+        // Its page is there to be written on: the window comes with it when it is closed, or behind another of the app's.
+        if command == .looseChat, state.enabled(command), let window, keyWindow() !== window { showWindow(forward: true) }
         state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -900,7 +902,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers }
+    /// AppKit asks this too when the small window closes while this one is hidden or in the Dock, as it counts only windows
+    /// that are in sight. This one is there all the same: only once it goes, with `leave`, does the app.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers && (window == nil || leaving) }
     /// The chats are gone with the app, and so is what was said about them.
     func applicationWillTerminate(_ notification: Notification) {
         // After Install and Relaunch the worker takes over from here: it waits for this process to end.

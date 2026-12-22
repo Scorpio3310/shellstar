@@ -513,6 +513,7 @@ enum Fence {
             lines.append("(allow network-outbound (remote ip \"localhost:*\"))")
             lines.append("(allow network-bind (local ip \"localhost:*\"))")
             lines.append("(allow network-inbound (local ip \"localhost:*\"))")
+            lines += LocalServices.ports(tool: plan.harness, home: home)
             lines.append("(allow network-bind (local unix-socket \(try sub(cache))))")
             say("allow network-outbound", ["(remote unix-socket \(try sub(cache)))"] + sockets)
         } else {

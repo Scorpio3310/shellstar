@@ -718,7 +718,7 @@ net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
     # whatever the shell files say.
     if ((NET_BLOCKED)) && [ -n "${SHELLSTAR_BLOCK_SETS:-}" ]; then
       NET_FENCE+=(/usr/bin/env)
-      while IFS= read -r line; do case $line in TMPDIR=/*|XDG_STATE_HOME=/*) NET_FENCE+=("$line") ;; esac; done <<< "$SHELLSTAR_BLOCK_SETS"
+      while IFS= read -r line; do case $line in TMPDIR=/*|XDG_STATE_HOME=/*|JUPYTER_RUNTIME_DIR=/*) NET_FENCE+=("$line") ;; esac; done <<< "$SHELLSTAR_BLOCK_SETS"
     fi
   fi
   # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.

@@ -9,6 +9,7 @@ extension Tests {
         let root = temp.appendingPathComponent("block")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try await blockProfile(root)
+        try await blockServices(root)
         await blockSelfTest()
         try quietSwitches(root)
         toolReports()
@@ -65,6 +66,42 @@ extension Tests {
         BenchSandbox.Helpers.checks([:]).map(\.name)
             .filter { $0 != "connect to an SMB folder" || FileManager.default.fileExists(atPath: "/dev/nsmb0") }.map { "could " + $0 }
     }
+    /// The person's services on this Mac that would run a command for a blocked chat, outside its sandbox.
+    static func blockServices(_ root: URL) async throws {
+        let home = root.appendingPathComponent("services"), server = try StubServer(), other = try StubServer()
+        defer { server.stop(); other.stop() }
+        for one in [server, other] { one.answers.withLock { $0["GET /v1/models"] = (200, "{}") } }
+        let files = [".openclaw/openclaw.json": "{gateway: {port: \(server.port), auth: {token: 'x'}}}", ".hermes/.env": "API_SERVER_KEY=x", ".claude/ide/4711.lock": "{}",
+                     "Library/Jupyter/runtime/kernel-1.json": "{}", ".claude/settings.json": "{}", "Library/LaunchAgents/mine.plist": "<plist/>", ".hermes/config.yaml": "a: 1"]
+        for (path, text) in files {
+            let file = home.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        }
+        /// What a program of a blocked chat of a harness gets: which files it reads, which it can write, and which ports it reaches.
+        func seen(_ tool: String) async throws -> (read: Set<String>, written: Set<String>, ports: Set<Int>) {
+            let made = try NetworkBlock.environment(tool: tool, switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)
+            let script = "for f in " + files.keys.sorted().joined(separator: " ") + "; do cat \"$HOME/$f\" > /dev/null 2>&1 && echo \"read $f\"; done; "
+                + "for f in Library/LaunchAgents/new.plist Library/new.txt; do echo x 2> /dev/null > \"$HOME/$f\" && echo \"wrote $f\"; done; "
+                + "for p in \(server.port) \(other.port); do /usr/bin/curl -s -m 5 -o /dev/null http://127.0.0.1:$p/v1/models && echo \"port $p\"; done; true"
+            let result = await BenchProcess.run([NetworkBlock.sandbox, "-p", made[NetworkBlock.profileVariable] ?? "", "/bin/sh", "-c", script], environment: ["PATH": "/usr/bin:/bin", "HOME": home.path], patience: .seconds(60))
+            let lines = (result?.output ?? "").split(separator: "\n").map(String.init)
+            func said(_ word: String) -> Set<String> { Set(lines.filter { $0.hasPrefix(word + " ") }.map { String($0.dropFirst(word.count + 1)) }) }
+            return (said("read"), said("wrote"), Set(said("port").compactMap(Int.init)))
+        }
+        let open: Set<String> = [".claude/settings.json", "Library/LaunchAgents/mine.plist", ".hermes/config.yaml"]
+        let claude = try await seen("claude"), claw = try await seen("openclaw"), hermes = try await seen("hermes")
+        check(claude.read == open && claude.ports == [other.port], "A blocked chat reads no key of a service that would run its commands, and does not reach OpenClaw's gateway: \(claude.read.sorted()), \(claude.ports)")
+        check(claw.read == open.union([".openclaw/openclaw.json"]) && claw.ports == [server.port, other.port] && hermes.read == open.union([".hermes/.env"]) && hermes.ports == [other.port],
+              "The harness whose own it is has it: \(claw.read.sorted()), \(claw.ports), \(hermes.read.sorted())")
+        check(claude.written == ["Library/new.txt"], "Nothing is left for launchd to start at the next sign-in: \(claude.written)")
+        let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)[NetworkBlock.profileVariable] ?? ""
+        check(profile.contains(#"(deny network-outbound (remote tcp "*:22"))"#) && profile.contains(#"(deny network-outbound (remote tcp "*:2375"))"#), "Nor is SSH to this Mac, or Docker's port")
+        let held = try NetworkBlock.program(in: root.path, home: home.path, temporary: home.path)
+        check(held.command.prefix(2) == [NetworkBlock.sandbox, "-p"] && held.command.last?.contains("*:22") == true && held.environment["TMPDIR"]?.hasSuffix("/shellstar-block/") == true
+              && held.environment["JUPYTER_RUNTIME_DIR"]?.hasSuffix("/shellstar-block/jupyter") == true, "A project's check runs under the same, with a temporary folder of its own")
+    }
+
     static func blockSelfTest() async {
         let clock = ContinuousClock(), began = clock.now
         let test = await answered { await NetworkBlock.selfTest() }

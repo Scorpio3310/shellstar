@@ -465,8 +465,8 @@ extension Tests {
         check(blocks == [block(["type": "text", "text": element.line + "\nMake it blue\n\n[File: \(notes)]"]), shown, shown],
               "For ACP: words as text, each picture in base64 with its media type, the element's first, and a file by its path in the words: \(blocks.map { $0["type"]?.string ?? "" })")
         agent.images = false
-        check(try AcpEngine.prompt(acp, agent: agent)[1] == block(["type": "resource_link", "uri": URL(fileURLWithPath: picture).absoluteString, "name": "small.png"]),
-              "An agent that takes no pictures gets a link to the file")
+        let unpictured = try AcpEngine.prompt(acp, agent: agent)
+        check(unpictured.map { $0["type"]?.string } == ["text"] && unpictured[0]["text"]?.string?.contains("[File: \(picture)]") == true, "An agent that takes no pictures gets the picture's path in the words")
         agent.images = true
         do {
             _ = try AcpEngine.prompt(message, agent: agent)

@@ -720,15 +720,15 @@ A list of tasks that run while nobody is there, each as a chat in the Chat view,
 
 **Every step has an end.** Making the worktree, starting the harness, asking the engine and ending the program each have a limit (`RunLater.bounded`). A harness that starts after its limit is ended and gets nothing. A program that nothing ends stops the list, as it would work on beside the next task.
 
-**The worktree** is made by `LaterGround` from the project's last commit with `git worktree add`, on a branch `later/<words>`. It takes along what git leaves out and a check needs (`ProjectNeeds`). What changed is all that differs from that commit, committed or not, and the files that are new.
+**The worktree** is made by `LaterGround` from the project's last commit with `git worktree add`, on a branch `later/<words>`. It takes along what git leaves out and a check needs (`ProjectNeeds`); of Swift's `.build` only the fetched packages, as what was built names the old folder and does not compile in another. What changed is all that differs from that commit, committed or not, and the files that are new.
 
 **Trust** (`LaterTrust`). The person's yes for the project counts in the worktree while every file there that can run something, as `ChatFolderTrust.found` names them, with the hooks' own files, is byte for byte the project's. A link has to say the same and lead to the same, and not out of the worktree. The chat asks this at every start through a gate of its own. In the evening the list names a file that is changed and not committed, as the worktree would have the old one.
 
-**The file.** `run-later.json` is written before each step that could go wrong; a list that can't be written is not run. As the app starts, `LaterList.recovered` turns what ran into an interruption, and a start that was to come into a line that says so. `PickerState.freeze` closes the list before the chats are ended.
+**The file.** `run-later.json` is written before each step that could go wrong; a list that can't be written is not run. As the app starts, `LaterList.recovered` turns what ran into an interruption, and a start that was to come into a line that says so. `PickerState.freeze` closes the list before the chats are ended. `LaterList.news` has the notification's words until the sheet has shown, also across a quit: the bell counts it (`PickerState.callers`). A question and the last lines of a failed check are kept with the result (`LaterResult.note`), as the chat's own cards are gone after a restart.
 
 **Its check** is the project's (`ChatChecker`), in the worktree and inside the chat's own fence. A task is over only once the checker rests: the files of its last turn are known, no check runs, and no failure is on its way back. Where the project sends no failures back, a task sends three (`RunLater.tries`), as long as the chat is the list's. "Passed its check" needs a run that saw the last change (`ChatChecker.seen`), whose own output agrees with it, and no changed test, by the chat's record or by what differs from the commit.
 
-**In the sidebar** the tasks that wait stand under their project, after its chats (`SidebarRow.task`). A click shows the task's card in the project's place (`LaterTaskPage`).
+**In the sidebar** the tasks that wait stand under their project, after its chats (`SidebarRow.task`). A click shows the task's card in the project's place (`LaterTaskPage`). The chat of a task that is over has the list's sign, until the person writes in it (`PickerState.laterResults`).
 
 **On the engine** a task's chat waits as any other, and always behind the person's (`ChatWaiter.later`). It calls nobody while it works (`OpenChat.unattended`).
 

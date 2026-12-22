@@ -200,6 +200,8 @@ struct LaterResult: Equatable, Sendable, Codable {
         case unchecked(String?)
         case failing(tries: Int, same: Bool)
         case asks
+        /// It asked, and its program went with the app before anybody answered.
+        case unanswered
         case late(minutes: Int)
         case circles(String)
         case nothing
@@ -237,13 +239,21 @@ struct LaterResult: Equatable, Sendable, Codable {
     var seconds: TimeInterval = 0
     var ended = Date()
     var slept: [Sleep] = []
+    /// What it asked, or the end of what the failed check printed. The chat has both only until the app quits.
+    var note: String?
+
+    /// The last lines a failed check printed, as plain text.
+    static func tail(_ output: String) -> String? {
+        let lines = output.split(separator: "\n").map { TerminalText.plain(String($0), limit: 200) }.filter { !$0.allSatisfy(\.isWhitespace) }
+        return lines.isEmpty ? nil : lines.suffix(12).joined(separator: "\n")
+    }
 
     var tone: Tone {
         switch kind {
         case .passed: .good
         case .unchecked: .plain
         case .failing: .bad
-        case .testsChanged, .doubtful, .asks, .late, .circles, .interrupted, .fault, .halted: .warning
+        case .testsChanged, .doubtful, .asks, .unanswered, .late, .circles, .interrupted, .fault, .halted: .warning
         case .nothing, .yours, .stopped, .unstarted: .quiet
         }
     }
@@ -252,7 +262,7 @@ struct LaterResult: Equatable, Sendable, Codable {
         case .passed, .unchecked: [.review, .commit]
         case .testsChanged, .doubtful: [.review]
         case .failing, .asks, .circles, .nothing, .yours: [.open]
-        case .late, .stopped, .interrupted, .fault, .halted: [.open, .runAgain]
+        case .unanswered, .late, .stopped, .interrupted, .fault, .halted: [.open, .runAgain]
         case .unstarted: [.runAgain]
         }
     }
@@ -267,6 +277,7 @@ struct LaterResult: Equatable, Sendable, Codable {
         case .failing(let tries, let same):
             facts(same ? "Still failing: the same failure twice" : tries == 0 ? "Its check fails" : "Still failing after \(tries) \(tries == 1 ? "try" : "tries")")
         case .asks: "Waits for your answer"
+        case .unanswered: "Stopped with a question nobody answered"
         case .late(let minutes): "Stopped after " + LaterClock.length(TimeInterval(minutes * 60))
         case .circles(let what): "Stopped: " + what
         case .nothing: "Changed nothing"
@@ -280,6 +291,8 @@ struct LaterResult: Equatable, Sendable, Codable {
         case .unstarted(.needs(let why)): "Not started: " + why
         }
     }
+    /// The same without its figures, where there is little room.
+    var head: String { words().components(separatedBy: " · ")[0] }
     private func facts(_ head: String) -> String {
         [head, files.map { $0 == 1 ? "1 file" : "\($0) files" }, LaterClock.length(seconds)].compactMap { $0 }.joined(separator: " · ")
     }
@@ -403,6 +416,12 @@ struct LaterList: Equatable, Sendable, Codable {
     var night: [UUID]?
     /// How the last run ended, or why it never began, until the next one.
     var word: Word?
+    /// What the window says of a run that ended with nobody there, in the notification's words, until the list has been
+    /// looked at. Also after a quit or a crash.
+    var news: String?
+    static func news(_ title: String, _ text: String) -> String {
+        title + ": " + text.prefix(1).lowercased() + (text.hasSuffix(".") ? text.dropFirst().dropLast() : text.dropFirst())
+    }
 
     enum Word: Equatable, Sendable, Codable {
         /// It stopped, after so many tasks.
@@ -458,11 +477,16 @@ struct LaterList: Equatable, Sendable, Codable {
         for index in list.tasks.indices {
             if list.tasks[index].running {
                 list.tasks[index].state = .over(LaterResult(kind: .interrupted))
+            } else if var result = list.tasks[index].result, result.kind == .asks {
+                // The program that asked is gone, and with it the card to answer on.
+                result.kind = .unanswered
+                list.tasks[index].state = .over(result)
             } else if list.tasks[index].waiting, night?.contains(list.tasks[index].id) == true {
                 list.tasks[index].state = .over(LaterResult(kind: .unstarted(.halted(.closed))))
             }
         }
         if night != nil { list.word = .stopped(.closed, after: ran) } else if let armed { list.word = .missed(armed, closed: true) }
+        if night != nil || armed != nil, let word = list.word { list.news = Self.news("Run Later", word.words()) }
         list.night = nil
         list.armed = nil
         return list
@@ -479,7 +503,7 @@ enum LaterFile {
             var task: LaterTask?
             init(from decoder: Decoder) throws { task = try? LaterTask(from: decoder) }
         }
-        var tasks: [Entry], settings: LaterSettings?, armed: Date?, night: [UUID]?, word: LaterList.Word?
+        var tasks: [Entry], settings: LaterSettings?, armed: Date?, night: [UUID]?, word: LaterList.Word?, news: String?
     }
 
     /// What the file has, and whether that is all of it: one that can't be read, or has an entry that can't, is set aside
@@ -500,6 +524,7 @@ enum LaterFile {
         list.armed = raw.armed
         list.night = raw.night
         list.word = raw.word
+        list.news = raw.news.map { TerminalText.plain($0, limit: 300) }
         return (list, tasks.count == raw.tasks.count)
     }
 
@@ -673,6 +698,8 @@ struct LaterSight: Equatable, Sendable {
         var same = false
     }
     var doing: Doing
+    /// What it asks, while it does.
+    var asks: String?
     var proof = LaterProof.holds
     /// The chat is kept off the internet.
     var blocked = true

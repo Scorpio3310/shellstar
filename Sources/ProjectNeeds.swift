@@ -17,6 +17,10 @@ enum ProjectNeeds {
     static let names = ["node_modules", "bower_components", "vendor", "Pods", "Carthage", ".build", "deps"]
     /// Folders of the same kind that name their own place inside, and are of no use in another.
     static let placed = [".venv", "venv"]
+    /// What of a folder works in another place, where not all of it does. What Swift has built names the folder it was
+    /// built in, and the compiler refuses it elsewhere ("compiled with module cache path …"): only the packages it fetched go
+    /// along, and it builds anew.
+    static let parts = [".build": ["checkouts", "repositories", "artifacts", "workspace-state.json"]]
 
     enum Fault: LocalizedError, Equatable {
         /// Not a name on the list, or something else than a folder has it.
@@ -49,8 +53,17 @@ enum ProjectNeeds {
         return there.filter(ignored.contains)
     }
 
-    /// How many bytes the files in it have together.
+    /// How many bytes the files in it have together, as far as they are taken along.
     @concurrent static func size(of name: String, in project: String) async -> Int64 {
+        if let parts = parts[name] {
+            var bytes: Int64 = 0
+            for part in parts.map({ name + "/" + $0 }) {
+                var info = stat()
+                if kind(project + "/" + part) == .file { bytes += lstat(project + "/" + part, &info) == 0 ? Int64(info.st_size) : 0 }
+                else { bytes += await size(of: part, in: project) }
+            }
+            return bytes
+        }
         guard let items = fm.enumerator(atPath: project + "/" + name) else { return 0 }
         var bytes: Int64 = 0
         while items.nextObject() != nil {
@@ -68,7 +81,19 @@ enum ProjectNeeds {
     static func take(_ name: String, from project: String, to copy: String) throws -> [String] {
         guard names.contains(name), kind(project + "/" + name) == .folder else { throw Fault.none(name) }
         let target = copy + "/" + name
-        try clone(project + "/" + name, to: target)
+        if let parts = parts[name] {
+            guard kind(target) == .nothing else { throw Fault.taken(name) }
+            guard mkdir(target, 0o755) == 0 else { throw Fault.copy(name, errno) }
+            do {
+                // Never a link in the place of one of them, as with the folder itself.
+                for part in parts where [.file, .folder].contains(kind(project + "/" + name + "/" + part)) {
+                    try clone(project + "/" + name + "/" + part, to: target + "/" + part)
+                }
+            } catch {
+                BenchSandbox.remove(URL(fileURLWithPath: target))
+                throw error
+            }
+        } else { try clone(project + "/" + name, to: target) }
         // Swift's build folder holds the packages as repositories, and needs them to be some.
         return prune(target, above: name, repositories: name != ".build").map { name + "/" + $0 }
     }

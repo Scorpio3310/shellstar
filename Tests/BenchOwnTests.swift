@@ -97,7 +97,7 @@ extension Tests {
         let project = try files(root.appendingPathComponent("needs/shop"), [
             ".gitignore": "node_modules/\n.build/\n.venv/\nother/\n", "vendor/own.txt": "tracked", "node_modules/x/ok": "dep", "node_modules/x/.npmrc": "//r/:_authToken=planted",
             "node_modules/y/server.PEM": "planted", "node_modules/y/credentials/k": "planted", "node_modules/y/credentials/index.js": "code", "node_modules/y/call-credentials.js": "code", "node_modules/y/credentials.json": "planted", "node_modules/y/.env.example": "KEY=", "node_modules/y/.git/config": "url = https://planted@x",
-            ".build/checkouts/z/.git/config": "x", ".venv/bin/python": "x", "other/x": "x", "src/a": "a"])
+            ".build/checkouts/z/.git/config": "x", ".build/workspace-state.json": "{}", ".build/debug.yaml": "/old/place", ".build/arm64-apple-macosx/debug/ModuleCache/a.pcm": "/old/place", ".venv/bin/python": "x", "other/x": "x", "src/a": "a"])
         try fm.createSymbolicLink(atPath: project.path + "/node_modules/link", withDestinationPath: "x/ok")
         try fm.createSymbolicLink(atPath: project.path + "/Pods", withDestinationPath: "node_modules")
         check(await ProjectNeeds.find(in: project.path, git: nil) == ["node_modules", "vendor", ".build"], "Without git every folder on the list, and no link that has such a name")
@@ -115,6 +115,8 @@ extension Tests {
               "The rest is there, code that only sounds like a secret too, and links as links: \(all(copy))")
         check(all(project).count { $0.hasPrefix("node_modules") } == 10, "And the project has all of its own still")
         check(try ProjectNeeds.take(".build", from: project.path, to: copy.path).isEmpty && fm.fileExists(atPath: copy.path + "/.build/checkouts/z/.git/config"), "Swift's build folder keeps its repositories")
+        check(((try? fm.contentsOfDirectory(atPath: copy.path + "/.build")) ?? []).sorted() == ["checkouts", "workspace-state.json"], "and nothing that was built, which names the folder it was built in")
+        check(await ProjectNeeds.size(of: ".build", in: project.path) == 3, "and its size is that of what goes along")
         for name in ["node_modules", "Pods", "src", "../shop", ".venv"] {
             check((try? ProjectNeeds.take(name, from: project.path, to: copy.path)) == nil, "Not taken: \(name)")
         }
@@ -549,8 +551,8 @@ extension Tests {
         check(model.listing.tasks.count == 2 && model.detail(.own).hasPrefix("2 tasks · about ") && model.blocker.isEmpty && model.plan?.suite.id == "own" && model.plan?.suite.tasks.map(\.id) == ["own-1", "own-2"],
               "The window has them when it is shown again: \(model.detail(.own)) \(model.blocker)")
         check(model.harnesses.count > 1 && model.weak == OwnNote.text(2) && model.power.isEmpty && model.cautions.contains(OwnNote.text(2)), "It says that two tasks compare nobody: \(model.weak)")
-        check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == "py-paginate",
-              "In a result they have the names that the person gave them")
+        check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == "Fix pagination" && BenchGrid.name("py-gone", model.tasks) == "py-gone",
+              "In a result they have the names that the person gave them: \(["own-1", "own-9", "py-paginate", "py-gone"].map { BenchGrid.name($0, model.tasks) })")
 
         // One more, from a chat's sheet.
         let said = Shared<[OwnTrial.Step]>([])

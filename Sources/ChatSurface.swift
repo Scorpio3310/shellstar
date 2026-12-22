@@ -165,6 +165,8 @@ struct ChatModeHost {
     /// What waits for the end of the chat's reply and comes before its next message: Block Internet and Quiet as the person
     /// switched them meanwhile. It returns once that is done, or can't be.
     var beforeNext: (@MainActor (_ chat: OpenChat) async -> Void)?
+    /// Something is asked before the chat's program may start (`beforeNext`): it does not start by itself.
+    var asksFirst: (@MainActor (_ chat: OpenChat) -> Bool)?
     /// The lines of the engines, where a chat's messages wait for the others (see `ChatTurns`). `OpenChats` sets it.
     var turns: ChatTurns?
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).

@@ -56,7 +56,11 @@ extension PickerState {
             // Switched since its engine was made: that one never starts, and the switch starts another.
             return chat.madeWith.map { $0 == self.network.next(chat.id) } ?? true ? nil : "Its switches changed as it was starting. Send the message again."
         }
-        host.beforeNext = { [weak self] chat in _ = await self?.switchWaiting(chat) }
+        host.beforeNext = { [weak self] chat in
+            await self?.settleOlder(chat)
+            _ = await self?.switchWaiting(chat)
+        }
+        host.asksFirst = { [weak self] chat in self?.network.older.contains(chat.id) == true }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in

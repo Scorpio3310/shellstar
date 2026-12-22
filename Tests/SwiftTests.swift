@@ -1139,6 +1139,7 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "scrolling" { try await chatScrolling(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "menubar" { try await menuBarMark(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "diffs" { try await chatDiffs(temp); return }
         // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
@@ -2068,6 +2069,7 @@ struct Tests {
         try await checkSetup(temp)
         try await contextReports(temp)
         try await chatModel(temp)
+        try await chatDiffs(temp)
         try await chatCodex()
         try await chatCommands(temp)
         try await acp()
@@ -4879,7 +4881,7 @@ struct Tests {
         }
         let question = ["--git-dir=\(repo)/.git", "--work-tree=\(repo)", "-c", "core.fsmonitor=false", "-c", "core.attributesFile=/dev/null",
                         "--no-optional-locks", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-                        "status", "--porcelain", "--ignore-submodules=dirty", "--", "."]
+                        "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."]
         var counted = await Git.changes(repo + "/src/deep", tool: three)
         check(counted == 3 && Array(recorded().prefix(question.count + 2)) == ["-C", repo + "/src/deep"] + question,
               "Changes are the lines of git status, asked for this folder, with the repository's own helper programs switched off")

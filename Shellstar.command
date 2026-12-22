@@ -1918,6 +1918,8 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
        && [[ ${MODEL_LIMITS[MODEL_INDEX]} =~ ^[0-9]+$ ]]; then
       RUN_OUT=$(( MODEL_LIMITS[MODEL_INDEX] / 4 )); ((RUN_OUT > 32000)) && RUN_OUT=32000; ((RUN_OUT < 1024)) && RUN_OUT=1024
     fi
+    RUN_AGENTS=""
+    if [ "$ENGINE" = omlx ] && [ "$TOOL" = claude ] && [ -z "${CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS:-}" ]; then RUN_AGENTS=$(agents_at_once); fi
     # What follows "--" goes to the harness as it is: first the launcher's own words for going on
     # with a conversation, then the app's for the browser, its hooks, Quiet and the Chat view's mode, then the folder's.
     words=()
@@ -1964,7 +1966,8 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     stand_in "$TOOL" || { TOAST="Could not prepare the start. Nothing was started."; return 1; }
     # Ctrl+C and Ctrl+\ belong to the tool. The launcher stays, and shows its menu when the tool is gone.
     trap ':' INT QUIT
-    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } && network_proxy &&
+    ( cd "$dir" && { [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT; } &&
+      { [ -z "$RUN_AGENTS" ] || export CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS=$RUN_AGENTS; } && network_proxy &&
       engine_only && clear_of_project "$dir" && exec "${LAUNCHER[@]}" "${args[@]}" )
     rc=$?
     drop_stand_in
@@ -2029,9 +2032,17 @@ embedded_chat() {  # DIR ARGS… — does not return
   exit "$rc"
 }
 
+# How many agents of a Claude Code workflow work at once on this Mac's engine, by its memory: the helper's steps for the
+# other engines (EngineRun.agents).
+agents_at_once() {
+  local memory; memory=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
+  if ((memory <= 32)); then echo 1; elif ((memory <= 64)); then echo 2; else echo 4; fi
+}
+
 # Runs beside the script, in a subshell of its own, and becomes the tool.
 embedded_tool() {  # DIR ARGS…
   [ -z "$RUN_OUT" ] || export CLAUDE_CODE_MAX_OUTPUT_TOKENS=$RUN_OUT
+  [ -z "${RUN_AGENTS:-}" ] || export CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS=$RUN_AGENTS
   # The engine runs outside the chat's sandbox, and would send a cloud model's prompts out all the same. The helper refuses
   # such a model when it is told, and tells the harness nothing of it. oMLX has none.
   if ((NET_BLOCKED)) && ! runs_omlx; then export SHELLSTAR_FENCED=1; fi

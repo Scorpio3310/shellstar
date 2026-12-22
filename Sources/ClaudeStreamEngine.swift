@@ -86,6 +86,10 @@ actor ClaudeStreamEngine: ChatEngine {
     /// What Claude Code says of its effort, for `effortStanding`, and the level the chat asked for.
     private let stands = Mutex(ChatEffort.Standing(returns: true))
     private var askedEffort: String?
+    /// Whether ultracode is on, for `ultracode`. Nil until Claude Code has said that it has it.
+    private let ultra = Mutex<Bool?>(nil)
+    /// A command of the person's that may change the effort or ultracode is under way.
+    private var retold = false
     /// How often the effort was asked about: only the last answer counts.
     private var effortAsks = 0
     /// The commands `initialize` listed, and the skills and command names the last `system/init` said.
@@ -143,6 +147,14 @@ actor ClaudeStreamEngine: ChatEngine {
 
     /// The open turn's id.
     private var turn: String?
+    /// The subagents and workflows that work on in the background. A turn is over only when its reply is and none of them is
+    /// left: they are the turn's work, they change files, and the engine is busy with them.
+    private var crew = ClaudeCrew()
+    /// The turn's reply is over and its agents were at work then: how it ended, and what it took so far.
+    private var held: (stop: ChatTurn.Stop, usage: ChatUsage)?
+    /// Nothing but the agents works for the turn: the main conversation says nothing and has been asked nothing.
+    private var rests = false
+    private var lulls = 0
     private var turns = 0
     /// The app asked to stop the turn, or Claude Code said it was stopped.
     private var interrupted = false
@@ -186,7 +198,10 @@ actor ClaudeStreamEngine: ChatEngine {
     /// Claude Code's own variables for a chat in the Chat view: its task list, and the copies of files that going back
     /// to an earlier message puts back. 2.1.353 has no TodoWrite with `-p`, and with this it has TaskCreate, TaskUpdate,
     /// TaskList and TaskGet, whose list is the plan (see `ClaudeStreamTasks`).
-    static let environment = ["CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", checkpoints: "true"]
+    static let environment = ["CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", checkpoints: "true", states: "1"]
+    /// Makes Claude Code say when it has nothing left to do (`session_state_changed`): the end of a turn whose agents were
+    /// stopped has no `result`.
+    static let states = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"
 
     /// The words that make Claude Code speak stream-json on its pipes and ask the app for permissions, with the
     /// chat's permission mode, which `-p` does not keep for a chat it resumes. A new conversation the app has an id for
@@ -236,6 +251,8 @@ actor ClaudeStreamEngine: ChatEngine {
         let id = requestIDs.next()
         controls[id] = .initialize
         if !write(.control(requestID: id, .initialize)) { controls[id] = nil }
+        // Before the first message, which may come at once. A conversation gone on with has it off, whatever it was before.
+        if let ultracode = start.ultracode { _ = write(.control(requestID: requestIDs.next(), .ultracode(ultracode))) }
         let patience = patience * 8
         Task {
             try? await Task.sleep(for: patience)
@@ -269,6 +286,7 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         sent.append((uuid, text))
         if text.trimmingCharacters(in: .whitespaces).hasPrefix("/compact") { compactingByHand = true }
+        if text.trimmingCharacters(in: .whitespaces).hasPrefix("/effort") { retold = true }
         open(uuid)
         item(.user(id: uuid, message))
     }
@@ -308,6 +326,13 @@ actor ClaudeStreamEngine: ChatEngine {
             try? await Task.sleep(for: grace * 2)
             if self.turn == turn, interrupted, !signalled { signal() }
         }
+    }
+
+    /// Stop beside a subagent or a workflow that works on: that one alone ends (`stop_task`), and the turn goes on without it.
+    func end(command id: String) async -> Bool {
+        guard let task = crew.task(of: id) else { return true }
+        _ = try? await request(.other("stop_task", ["task_id": .string(task)]))
+        return !crew.works(id)
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
@@ -427,19 +452,26 @@ actor ClaudeStreamEngine: ChatEngine {
 
     nonisolated var effortStanding: ChatEffort.Standing { stands.withLock { $0 } }
 
-    /// Whether ultracode is on beside the effort, however it was turned on: Claude Code is asked, since `/effort ultracode`
-    /// typed in the chat and a settings file turn it on too. False for a Claude Code that doesn't say, and for one before
-    /// 2.1.284, where ultracode is a level of its own: said again with another, it would keep that one from being taken.
-    private func ultracode() async -> Bool {
-        let applied = try? await request(.settings, patience: min(patience, .seconds(3)))?["applied"]
-        return applied?["ultracode"]?.bool == true && applied?["ultracodeAvailable"]?.bool == true
+    nonisolated var ultracode: Bool? { ultra.withLock { $0 } }
+    func setUltracode(_ on: Bool) async throws {
+        guard ultracode != nil else { throw ChatEngineError.unsupported("use Ultracode with this model") }
+        _ = try await request(.ultracode(on))
+        ultra.withLock { $0 = on }
+        learnEffort()
+    }
+    /// What `applied` says of ultracode: nil where it is not to be had, and of a Claude Code before 2.1.284, which had it as a
+    /// level of its own.
+    private static func ultracode(_ applied: ClaudeStreamJSON?) -> Bool? {
+        applied?["ultracodeAvailable"]?.bool == true ? applied?["ultracode"]?.bool ?? false : nil
     }
 
     /// From the next request to the model on (the `apply_flag_settings` request, which `--effort` is at the start).
     func setEffort(_ effort: String?) async throws {
         if let effort, !efforts.contains(effort) { throw ChatEngineError.unsupported("think at “\(effort)” with this model") }
-        let ultracode = await ultracode()
-        _ = try await request(.effort(effort, ultracode: ultracode))
+        // A level alone turns ultracode off, however it was turned on: Claude Code is asked, since `/effort ultracode` typed
+        // in the chat and a settings file turn it on too.
+        let applied = try? await request(.settings, patience: min(patience, .seconds(3)))?["applied"]
+        _ = try await request(.effort(effort, ultracode: Self.ultracode(applied) == true))
         askedEffort = effort
         stands.withLock { $0.now = effort ?? $0.own }
         learnEffort()
@@ -447,7 +479,8 @@ actor ClaudeStreamEngine: ChatEngine {
 
     /// Asks Claude Code which effort the next request goes with: its own until the chat asked for one, by its settings and
     /// the model. A Claude Code that doesn't know the question says nothing, and the menu has a Default then.
-    private func learnEffort() {
+    /// `typed`: after the person's own `/effort`, whose level is not Claude Code's own.
+    private func learnEffort(typed: Bool = false) {
         effortAsks += 1
         let asked = askedEffort, ask = effortAsks
         Task {
@@ -456,10 +489,14 @@ actor ClaudeStreamEngine: ChatEngine {
             let news = stands.withLock { stands in
                 let before = stands
                 stands.now = level
-                if asked == nil { stands.own = level }
+                if asked == nil, !typed { stands.own = level }
                 return stands != before
             }
-            if news { say(.session(id: nil, model: nil, permission: nil)) }
+            let turned = Self.ultracode(applied), switched = ultra.withLock { ultra in
+                defer { ultra = turned }
+                return ultra != turned
+            }
+            if news || switched { say(.session(id: nil, model: nil, permission: nil)) }
         }
     }
 
@@ -617,6 +654,9 @@ actor ClaudeStreamEngine: ChatEngine {
         turn = id
         interrupted = false
         signalled = false
+        held = nil
+        rests = false
+        crew.begin()
         say(.turnStarted(id: id))
     }
 
@@ -646,6 +686,7 @@ actor ClaudeStreamEngine: ChatEngine {
         for change in assembler.take(message) { take(change) }
         switch message {
         case .initialized(let start):
+            wake()
             session = start.sessionID.isEmpty ? session : start.sessionID
             abilities = Set(start.capabilities)
             model = start.model.isEmpty ? model : start.model
@@ -695,6 +736,10 @@ actor ClaudeStreamEngine: ChatEngine {
             }
         case .system("session_title_changed", let raw):
             if let title = raw["title"]?.string { say(.title(title)) }
+        case .system("session_state_changed", let raw):
+            if raw["state"]?.string == "idle" { settle() }
+        case .system(let line, let raw) where ClaudeCrew.lines.contains(line):
+            crewed(line, raw)
         case .unknown("conversation_reset", let raw):
             // /clear: Claude Code goes on in a new conversation, whose `system/init` follows.
             let id = raw["new_conversation_id"]?.string
@@ -716,6 +761,7 @@ actor ClaudeStreamEngine: ChatEngine {
         switch change {
         case .started(let id):
             open()
+            wake()
             if id.isEmpty {
                 replies += 1
                 reply = "\(tag)-reply-\(replies)"
@@ -916,7 +962,8 @@ actor ClaudeStreamEngine: ChatEngine {
             return
         }
         // Claude Code's own words in the conversation, a skill's instructions and a subagent's prompt are not shown.
-        if text.hasPrefix("[Request interrupted by user") { interrupted = true }
+        // One agent that was stopped alone has the same words in its own conversation.
+        if user.parentToolUseID == nil, text.hasPrefix("[Request interrupted by user") { interrupted = true }
     }
 
     /// Whether Claude Code's echo is of a message the app sent, which is shown already.
@@ -962,7 +1009,10 @@ actor ClaudeStreamEngine: ChatEngine {
             let line = patch.hunks.first.map { max($0.newStart, 1) }
             item(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs, locations: [ChatLocation(path: patch.filePath, line: line)])), parent: call.parent)
         }
-        item(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError), parent: call.parent)
+        // A subagent or a workflow that works on: the result is a note to the model that it does, and no more.
+        let works = !result.isError && crew.works(id)
+        item(.toolFinished(id: id, output: works ? nil : ClaudeStreamTools.output(result), failed: result.isError), parent: call.parent)
+        if works { item(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn)), parent: call.parent) }
         if result.isError, let refused = ClaudeStreamTools.refused(result.text, live: true) { item(.toolUpdated(id: id, refused), parent: call.parent) }
     }
 
@@ -982,7 +1032,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private func ask(_ id: String, _ permission: ClaudeStreamPermission, request: String? = nil) {
         let request = request ?? id
         let tool = permission.toolUseID.flatMap { calls[$0] }
-        let parent = tool?.parent
+        // What a workflow's agent asks is asked under the call that began the workflow, as a subagent's is.
+        let parent = tool.map(\.parent) ?? permission.agentID.flatMap(crew.call(of:))
         if let toolID = permission.toolUseID { calls[toolID]?.asked = true }
         let questions = permission.questions
         if !questions.isEmpty {
@@ -1004,6 +1055,7 @@ actor ClaudeStreamEngine: ChatEngine {
         var approval = ChatApproval(tool: permission.toolUseID, kind: ClaudeStreamTools.kind(permission.toolName),
                                     summary: summary, detail: plan == nil ? detail : nil, options: options)
         approval.plan = plan
+        approval.starts = permission.toolName == "Workflow"
         approval.rules = ClaudeStreamTools.rules(permission.suggestions)
         item(.approval(id: id, approval), parent: parent)
     }
@@ -1042,6 +1094,12 @@ actor ClaudeStreamEngine: ChatEngine {
 
     /// The end of a turn, with how it stopped and what it took.
     private func finish(_ result: ClaudeStreamResult) {
+        if retold {
+            retold = false
+            learnEffort(typed: true)
+        }
+        // Claude Code gives each agent that ended a result of its own, and speaks once for all of them.
+        if held != nil, result.turns == 0 { return }
         let stop: ChatTurn.Stop
         if (interrupted || signalled) && (result.subtype == "error_during_execution" || result.stopReason == nil) {
             stop = .cancelled
@@ -1066,8 +1124,76 @@ actor ClaudeStreamEngine: ChatEngine {
             window = size
         }
         let usage = result.usage
-        say(.turnEnded(stop, usage: ChatUsage(input: usage.flatMap(Self.fresh), cachedInput: usage?.cacheRead, output: usage?.output,
-                                               context: context, window: window, cost: cost(of: result))))
+        var took = ChatUsage(input: usage.flatMap(Self.fresh), cachedInput: usage?.cacheRead, output: usage?.output,
+                             context: context, window: window, cost: cost(of: result))
+        if let held { took = held.usage.and(took) }
+        guard crew.isEmpty else {
+            hold(stop, took)
+            return
+        }
+        end(stop, took)
+    }
+
+    // MARK: Agents that work on
+
+    /// The reply is over and its agents work on: the turn stays open. Claude Code speaks again by itself once one is done,
+    /// and takes what the person writes meanwhile.
+    private func hold(_ stop: ChatTurn.Stop, _ usage: ChatUsage) {
+        held = (stop, usage)
+        rests = true
+        passed = [:]
+        retrying = nil
+        // What an agent asks still waits for the person. The rest is answered with no, as at a turn's end.
+        for (id, ask) in asked.sorted(by: { $0.key < $1.key }) where ask.parent == nil && ask.permission.agentID == nil {
+            asked[id] = nil
+            _ = write(.permission(requestID: ask.request, ask.permission.deny(ClaudeStreamTools.unanswered)))
+            say(ask.question ? .questionResolved(id: id, .cancelled) : .approvalResolved(id: id, .cancelled))
+        }
+        if context != nil { say(.usage(ChatUsage(context: context, window: window))) }
+        say(.crew(crew.roll))
+    }
+
+    /// The main conversation is at work again.
+    private func wake() {
+        guard rests else { return }
+        rests = false
+        say(.crew(nil))
+    }
+
+    /// What Claude Code says of the work in the background.
+    private func crewed(_ line: String, _ raw: ClaudeStreamJSON) {
+        let before = crew.roll
+        for ended in crew.take(line, raw) {
+            guard let call = calls[ended.call], !call.hidden, call.finished else { continue }
+            if let says = ended.says { say(.toolOutputDelta(id: ended.call, says), parent: call.parent) }
+            let status: ChatToolCall.Status = switch ended.end { case .done: .done; case .failed: .failed; case .stopped: .cancelled }
+            say(.toolUpdated(id: ended.call, ChatToolUpdate(status: status)), parent: call.parent)
+        }
+        guard rests else { return }
+        // Stop ends them one after another, and that is no news of how they get on.
+        if interrupted || signalled { return settle() }
+        if crew.roll != before { say(.crew(crew.roll)) }
+        guard crew.isEmpty else { return }
+        // Claude Code tells the model of it at once, in a turn of its own (`system/init`). One that has nothing to tell
+        // says that it is idle; one that says neither does not hold the chat for ever.
+        lulls += 1
+        let lull = lulls, grace = grace
+        Task {
+            try? await Task.sleep(for: grace)
+            if lull == lulls { settle() }
+        }
+    }
+
+    /// Nothing is left to wait for: the turn ends as its reply did.
+    private func settle() {
+        guard let held, rests, crew.isEmpty else { return }
+        end(interrupted || signalled ? .cancelled : held.stop, held.usage)
+    }
+
+    private func end(_ stop: ChatTurn.Stop, _ usage: ChatUsage) {
+        held = nil
+        rests = false
+        say(.turnEnded(stop, usage: usage))
         // Nothing of this turn waits any longer, but a subagent that works on in the background does: its question goes to
         // the person again, in a turn of its own, where the card of the ended one is gone. What is left is answered with
         // no, as Claude Code waits for an answer to everything it asks.
@@ -1292,10 +1418,17 @@ enum ClaudeStreamTools {
     /// the model (`ChatNetwork.Core.answer`): it reads as a sentence that says where to look.
     static func output(_ result: ClaudeStreamToolResult) -> String {
         if result.isError, cutOff(result.text) { return ChatToolCall.neverAnswered }
+        if !result.isError, launched(result.text) { return "" }
         guard result.isError, result.text.count < 2_000, let start = result.text.firstIndex(of: "{"), ["", "Error: "].contains(result.text[..<start]),
               let told = try? JSONSerialization.jsonObject(with: Data(result.text[start...].utf8)) as? [String: Any],
               told["error_type"] as? String == "EGRESS_BLOCKED", let site = told["domain"] as? String, !site.isEmpty, site.count < 254 else { return result.text }
         return "\(site) is blocked for this chat. See its Network page."
+    }
+
+    /// The result of a subagent or a workflow that works on in the background: a note to the model that it does, with ids and
+    /// paths, and nothing of what comes of it.
+    static func launched(_ text: String) -> Bool {
+        text.hasPrefix("Async agent launched successfully") || text.hasPrefix("Workflow launched in background")
     }
 
     static func kind(_ name: String) -> ChatToolCall.Kind {
@@ -1326,6 +1459,7 @@ enum ClaudeStreamTools {
         case "WebFetch": field("url")
         case "WebSearch", "web_search": field("query")
         case "Task", "Agent": field("description")
+        case "Workflow": field("script").flatMap(ClaudeCrew.about) ?? field("name") ?? field("scriptPath").map { ($0 as NSString).lastPathComponent }
         case "Skill": field("skill") ?? field("command")
         case "ExitPlanMode": "Plan"
         default: nil
@@ -1365,14 +1499,16 @@ enum ClaudeStreamTools {
         case "Glob", "Grep", "LS": named ? "Look for \(title)" : "Look through files"
         case "ExitPlanMode": "Start on the plan"
         case "Task", "Agent": named ? "Start an agent: \(title)" : "Start an agent"
+        case "Workflow": named ? "Run a workflow: \(title)" : "Run a workflow"
         default: permission.title.map { TerminalText.plain($0, limit: 200) }.flatMap { $0.isEmpty ? nil : $0 }
             ?? "Use \(permission.displayName ?? (named ? title : name))"
         }
         var more: [String] = []
+        if name == "Workflow" { more.append("Its agents ask as this chat does. The line above has its script.") }
         if name == "ExitPlanMode", let plan = input["plan"]?.string { more.append(plan) }
         // A command that does not fit on one line is given whole.
         if let command = input["command"]?.string, command.contains("\n") || command.count > 200 { more.append(command) }
-        if let text = permission.description ?? input["description"]?.string, !text.isEmpty { more.append(text) }
+        if let text = permission.description ?? input["description"]?.string, !text.isEmpty, name != "Workflow" || text != title { more.append(text) }
         if let reason = permission.decisionReason, !reason.isEmpty { more.append(reason) }
         // Claude Code names the path a call would touch also when it is in the project, where it says nothing more.
         if let path = permission.blockedPath, !path.isEmpty,

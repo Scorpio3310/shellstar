@@ -79,7 +79,7 @@ struct ChatToolRow: View {
                     Button("Stop") { Task { await conversation.end(command: id) } }
                         .buttonStyle(.plain).font(type.stepFont).foregroundStyle(Color(nsColor: .linkColor)).fixedSize()
                         .frame(minHeight: ChatStep.height(type))
-                        .help("Ends this command and what it started").accessibilityLabel("Stop " + ChatToolWords.title(call, folder: conversation.folder))
+                        .help(call.kind == .execute ? "Ends this command and what it started" : "Ends this and leaves the rest at work").accessibilityLabel("Stop " + ChatToolWords.title(call, folder: conversation.folder))
                 }
             }
             // Under the words of its line, clear of the marks' column.
@@ -295,6 +295,7 @@ struct ChatOutputView: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .shadedSideways()
             }
             // A command's result is at its end: the box opens there.
             .defaultScrollAnchor(tail ? .bottomLeading : .topLeading)
@@ -408,13 +409,7 @@ struct ChatDiffView: View {
     /// The most lines it shows, until all are asked for.
     var limit = 80
     @State private var all = false
-    /// Whether more of a line that scrolls sideways is to the right: the box's edge fades over it, so that a line cut
-    /// there does not look ended.
-    @State private var beyond = true
     @Environment(\.chatType) private var type
-
-    /// How wide the fade at the right edge is. The lines that scroll end this far in, clear of it once scrolled.
-    static let fade: CGFloat = 28
 
     var body: some View {
         let headed = path || tabs != nil
@@ -440,22 +435,7 @@ struct ChatDiffView: View {
             if diff.binary {
                 Text("A binary file changed.").font(type.stepFont).foregroundStyle(ChatInk.secondary).padding(8)
             }
-            // Lines that fit stand in the column; longer ones scroll sideways, their grounds as wide as the longest.
-            ViewThatFits(in: .horizontal) {
-                rows(lines)
-                ScrollView(.horizontal, showsIndicators: false) { rows(lines, end: Self.fade) }
-                    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.x + $0.containerSize.width < $0.contentSize.width - 1 } action: {
-                        beyond = $1
-                    }
-                    .mask {
-                        HStack(spacing: 0) {
-                            Rectangle()
-                            LinearGradient(colors: [.black, beyond ? .clear : .black], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: Self.fade)
-                        }
-                    }
-            }
-            .padding(.vertical, 5)
+            if !lines.isEmpty { ChatDiffText(content: ChatDiffText.Content(lines: lines, path: diff.path, numbered: diff.numbered, size: type.code)) }
             if more > 0 {
                 Text(more == 1 ? "1 more line" : "\(more) more lines").font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.horizontal, 12).padding(.bottom, 8)
             }
@@ -465,24 +445,14 @@ struct ChatDiffView: View {
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .chatInset()
     }
-
-    /// The lines, each ending `end` in from the right of its ground.
-    private func rows(_ lines: [ChatDiffLine], end: CGFloat = 10) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(lines) { ChatDiffRow(row: $0, path: diff.path, numbered: diff.numbered, end: end) }
-        }
-    }
 }
 
-/// A line of a diff on its ground, with its number where the numbers are the file's. `wraps`: it goes on in the next line
-/// where it is longer than the box, for a box that has to show all of it.
+/// A line of a diff on its ground, with its number where the numbers are the file's, for a card that has to show all of it:
+/// it goes on in the next line where it is longer than the box.
 struct ChatDiffRow: View {
     let row: ChatDiffLine
     let path: String
     let numbered: Bool
-    var wraps = false
-    /// How far it ends from the right of its ground.
-    var end: CGFloat = 10
     @Environment(\.chatType) private var type
 
     var body: some View {
@@ -499,8 +469,8 @@ struct ChatDiffRow: View {
                     .frame(width: 14, alignment: .leading)
                 // An empty line is as tall as the others.
                 Text(ChatSyntax.line(line.text.isEmpty ? " " : ChatMarks.shown(line.text), path: path))
-                    .lineLimit(wraps ? nil : 1).fixedSize(horizontal: !wraps, vertical: true)
-                    .padding(.trailing, end)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.trailing, 10)
             }
             .padding(.leading, numbered ? 0 : 12)
             .padding(.vertical, 1.5)
@@ -824,7 +794,7 @@ private struct ChatCardChange: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows.prefix(lines)) { row in
                         if let line = row.line {
-                            ChatDiffRow(row: line, path: row.diff.path, numbered: row.diff.numbered, wraps: true)
+                            ChatDiffRow(row: line, path: row.diff.path, numbered: row.diff.numbered)
                         } else {
                             header(row.diff)
                         }
@@ -1280,10 +1250,17 @@ struct ChatChangesCard: View {
     /// Review is there to take changes back, which needs the folder: without it the card still opens to what was changed.
     /// With nothing taken back, what the harness said of this turn stands. The whole chat's changes are not worked out for
     /// that: they are other ones at every word that comes.
-    var reviews: Bool { !files.isEmpty && state.available(conversation.folder) && (conversation.reverted.isEmpty || !conversation.standing.isEmpty) }
+    var reviews: Bool {
+        guard !files.isEmpty || (conversation.undo.turns[turn] ?? conversation.undo.without[turn]).map({ $0.count > 0 }) == true else { return false }
+        return state.available(conversation.folder) && (conversation.reverted.isEmpty || !conversation.standing.isEmpty)
+    }
 
     var body: some View {
-        let undo = conversation.undo, changes = undo.card(turn, files: files, busy: busy)
+        let undo = conversation.undo, changes = undo.card(turn, files: files, said: conversation.said(turn), busy: busy, taken: conversation.taken)
+        // An open card shows what is left of a file too.
+        let read = conversation.taken.turns.isEmpty ? read : Dictionary(uniqueKeysWithValues: read.map { path, diff in
+            (path, (undo.turns[turn] ?? undo.without[turn]).map { conversation.taken.left(diff, $0.id, path, conversation.reverted) } ?? diff)
+        })
         let id = "changes:" + turn, open = conversation.folds.shows(id, standard: false)
         ChatTurnCard(changes: changes, folder: conversation.folder, open: open, read: read,
                      toggle: { scroll.fold(opens: !open) { conversation.folds.flip(id) } },
@@ -1304,7 +1281,7 @@ struct ChatChangesCard: View {
                      })
             // Also for one that stayed when an open card's turn was undone.
             .task(id: open ? changes.rows.compactMap(\.kept) : []) {
-                for path in open ? changes.rows.compactMap(\.kept) : [] where read[path] == nil { read[path] = await undo.difference(path, in: turn) }
+                for path in open ? changes.rows.compactMap(\.kept) : [] where self.read[path] == nil { self.read[path] = await undo.difference(path, in: turn) }
             }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
                 ChatReviewSheet(state: state, conversation: conversation)

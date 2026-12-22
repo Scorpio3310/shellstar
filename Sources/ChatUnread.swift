@@ -179,7 +179,7 @@ struct ChatFollowing: Equatable, Sendable {
         case .notice(_, let note):
             // A warning may come with every turn, as Codex's of a model it does not know.
             if note.level != .warning { shown = true }
-        case .user, .thinking, .thinkingDelta, .thinkingSummaryDelta:
+        case .user, .thinking, .thinkingDelta, .thinkingSummaryDelta, .crew:
             said(words: false)
         case .cleared:
             turns = [:]

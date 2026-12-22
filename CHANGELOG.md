@@ -3,7 +3,8 @@
 ## 1.0.1
 
 - **Block Internet closes more.** A chat with it no longer reaches a name server on this Mac, such as the one Laravel Valet and Herd install, nor your own proxy here, and its Network page lists it when a program tries. What it shuts on this Mac, such as SSH and Docker, is now shut in every way a chat can ask for it, and so it is for a chat that is kept to its folder.
-- **Ultracode stays on when you change the effort.** Turned on in a Claude Code chat with `/effort ultracode`, it went off without a word as soon as you chose another effort in the model's menu.
+- **Ultracode for Claude Code.** A switch in the model's menu has it split a big task among several agents by itself. It stays on for the chat, also when you change the effort, which turned it off before. On a Mac with one engine for all of them a workflow runs one to four agents at a time, by its memory.
+- **A chat is at work until its agents are.** Claude Code's subagents and workflows go on in the background after its reply, and the chat looked finished meanwhile. Now it says how many agents work and how many are done, other chats wait their turn, Stop ends them all, and Undo takes back what they changed.
 
 ## 1.0.0
 

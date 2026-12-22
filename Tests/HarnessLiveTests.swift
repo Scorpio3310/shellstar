@@ -1055,6 +1055,13 @@ extension Tests {
                 let said = "[\(command) sh probe.sh \(name)] Run it", turn = Task { @MainActor in await run.turn(chat, said) }
                 let seen = await look(name, kind, launched, within: .seconds(100))
                 let went = seen == nil ? (asked: 0, ended: false) : await turn.value
+                // A workflow's agent, which works on after the reply: the same sandbox and the same proxy hold it.
+                if harness == "claude" {
+                    let name = "\(kind)-workflow", turn = Task { @MainActor in await run.turn(chat, "[workflow 1 sh probe.sh \(name)] Run it") }
+                    let seen = await look(name, kind, launched, within: .seconds(100))
+                    let went = seen == nil ? (asked: 0, ended: false) : await turn.value
+                    run.say("shared, \(kind), a workflow's agent", seen?.fine == true, "asked \(went.asked) \(seen?.words ?? "no command ran: \(chat.phase) \(run.last(chat))")")
+                }
                 run.say("shared, \(kind), Chat view", seen?.fine == true, "asked \(went.asked) \(seen?.words ?? "no command ran: \(chat.phase) \(run.last(chat))")")
 
                 // In the terminal: Return answers what a harness asks there first, and lets the command run.
@@ -1428,6 +1435,51 @@ extension Tests {
             run.say("deny rule, \(name)", went.ended && went.asked == 0 && run.file(name + "/forbidden-1.txt") == nil, "asked \(went.asked) \(run.last(ruled))")
             await run.end(ruled)
         }
+        await liveCrew(run)
+    }
+
+    /// Ultracode, and a workflow whose agents work on after the reply: the chat is at work until they are done, Stop ends
+    /// them, and a chat that goes on begins with ultracode again.
+    @MainActor private static func liveCrew(_ run: LiveRun) async {
+        let chat = run.chat()
+        _ = await run.turn(chat, "Say hello")
+        _ = await run.until { chat.ultracode != nil }
+        do { try await chat.setUltracode(true) } catch { print("LIVE claude ultracode: \(error)") }
+        try? await chat.setEffort("low")
+        _ = await run.turn(chat, "Say hello again")
+        run.say("ultracode", chat.ultracode == true && chat.effortStanding.now == "low" && run.told("Ultracode is on") && !run.told("Ultracode is off"),
+                "on \(chat.ultracode.map(String.init) ?? "not to be had") effort \(chat.effortStanding.now ?? "-")")
+        var crews: [String] = [], rested = false
+        func workflow() -> ChatToolCall? { chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content, call.name == "Workflow" { call } else { nil } }.last }
+        let watching = Task { @MainActor in
+            while !Task.isCancelled {
+                if let words = chat.transcript.crew?.words, crews.last != words { crews.append(words) }
+                // The turn's end is after the workflow's.
+                if !crews.isEmpty, !chat.busy, workflow()?.status != .done { rested = true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let turns = chat.turns.count
+        var went = await run.turn(chat, "[workflow 3 sleep 1; echo agent >> agents.txt] Do it")
+        watching.cancel()
+        let made = run.file("agents.txt")?.split(separator: "\n").count ?? 0, call = workflow()
+        run.say("workflow", went.ended && made == 3 && went.asked == 4 && chat.turns.count == turns + 1 && crews.contains { $0.contains("at work") } && crews.last?.contains("done") == true && !rested && call?.status == .done,
+                "asked \(went.asked) made \(made) turns \(chat.turns.count - turns) said \(crews) rested before its end \(rested) call \(call.map { "\($0.status) \($0.title)" } ?? "-") \(run.last(chat))")
+        let session = chat.session
+        let stopping = Task { @MainActor in await run.turn(chat, "[workflow 2 echo begun >> begun-agents.txt; sleep 8; echo ended >> ended-agents.txt] Do it") }
+        _ = await run.until(.seconds(40)) { run.file("begun-agents.txt") != nil && chat.transcript.crew != nil }
+        await chat.stop()
+        went = await stopping.value
+        try? await Task.sleep(for: .seconds(9))
+        run.say("stop a workflow", went.ended && !chat.busy && chat.turns.last?.stop == .cancelled && run.file("begun-agents.txt") != nil && run.file("ended-agents.txt") == nil && chat.running,
+                "went on \(run.file("ended-agents.txt") != nil) \(chat.turns.last?.stop.map { "\($0)" } ?? "open") running \(chat.running) \(run.last(chat))")
+        await run.end(chat)
+        let again = run.chat(session)
+        again.keep(ChatLeft(session: session ?? "", ultracode: true))
+        _ = await run.turn(again, "After going on, say hello")
+        _ = await run.until { again.ultracode != nil }
+        run.say("ultracode, gone on", again.ultracode == true && again.session == session, "on \(again.ultracode.map(String.init) ?? "not to be had")")
+        await run.end(again)
     }
 
     // MARK: What Codex alone has

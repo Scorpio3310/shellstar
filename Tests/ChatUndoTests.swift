@@ -105,8 +105,8 @@ extension Tests {
         check(plain.undo == .none && plain.heading == "2 files changed" && plain.added == 4 && plain.foot == nil, "A turn without pictures has the card it had, and no Undo")
         let turn = undoTurn([undoFile("src/a.ts"), undoFile("src/b.ts"), undoFile("package-lock.json", 18, 4)])
         let mixed = ChatTurnChanges(edited, turn, folder: folder)
-        check(mixed.undo == .can && mixed.count == 3 && mixed.rows.map(\.path) == ["src/a.ts", "src/b.ts", "package-lock.json"] && mixed.added == 22 && mixed.removed == 4 && mixed.foot == nil,
-              "What commands changed counts with what the harness said it edited")
+        check(mixed.undo == .can && mixed.count == 3 && mixed.rows.map(\.path) == ["src/a.ts", "src/b.ts", "package-lock.json"] && mixed.added == 20 && mixed.removed == 4 && mixed.foot == nil,
+              "What commands changed counts with what the harness said it edited, in the numbers that Undo has")
         let commands = ChatTurnChanges([], undoTurn([undoFile("package-lock.json", 18, 4)], aside: [.init(shown: ".env", why: .secret)]), folder: folder)
         check(commands.undo == .can && commands.heading == "1 file changed" && commands.foot == "By a command it ran, or by you meanwhile. Never copied, so not undone: .env.", "A turn whose commands alone changed files has a card, which names what is never copied")
         let only = ChatTurnChanges([], undoTurn([], aside: [.init(shown: "vendor/lib", why: .repository)]), folder: folder)

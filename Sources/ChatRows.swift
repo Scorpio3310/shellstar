@@ -19,6 +19,8 @@ final class ChatRowHeights: Sendable {
         /// What each row measured last, or the one guess at it. Kept for rows that are folded away too.
         var heights: [String: CGFloat] = [:]
         var measured: Set<String> = []
+        /// The guesses of a list that says each time how tall a row should be (see `LongRows`).
+        var guesses: [String: CGFloat] = [:]
         /// Where each row begins, and after the last one the length of all. Right up to `sound`.
         var tops: [CGFloat] = [0]
         var sound = 0
@@ -149,6 +151,21 @@ final class ChatRowHeights: Sendable {
             return renamed
         }
     }
+    /// A row whose guess is another than before has changed, as one that was folded: what it measured then is not true any
+    /// more, also where it is not built. Says whether there was one.
+    fileprivate func guess(_ ids: [String], _ guesses: [CGFloat]) -> Bool {
+        known.withLock { known in
+            var changed = false
+            for (place, id) in ids.enumerated() where known.guesses.updateValue(guesses[place], forKey: id).map({ $0 != guesses[place] }) == true {
+                known.heights[id] = guesses[place]
+                known.measured.remove(id)
+                known.sound = min(known.sound, known.places[id] ?? 0)
+                known.stopped = false
+                changed = true
+            }
+            return changed
+        }
+    }
     /// Something moved the column: what was stopped may be laid out again.
     fileprivate func go() { known.withLock { $0.stopped = false } }
 
@@ -235,6 +252,13 @@ final class ChatRowHeights: Sendable {
             DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.changed() } }
         }
         return ids.indices.filter { built.contains($0) || waiting.contains($0) }
+    }
+
+    /// The same for a list that says at each change how tall every row should be.
+    func places(of ids: [String], guesses: [CGFloat]) -> [Int] {
+        // Before the rows are drawn: where some were folded, others are in view with them, and not one look later.
+        if heights.guess(ids, guesses) { choose() }
+        return places(of: ids) { guesses[$0] }
     }
 
     /// The rows from a screen over what shows to a screen under it.
@@ -376,24 +400,26 @@ struct ChatRows: Layout {
 struct LongRows<Item, Row: View>: View {
     let items: [Item]
     let id: (Item) -> String
-    /// About how tall a row is, before it is known.
+    /// About how tall a row is, before it is known, and another number once the row has changed: a file that was folded.
     let guess: (Item) -> CGFloat
     @ViewBuilder let row: (Item) -> Row
     @State private var table = ChatRowTable(ended: false)
     @State private var scrolls = true
 
     private struct Built: Identifiable { let place: Int; let id: String }
+    private struct Stand: Equatable { let shown: CGRect?; let length: CGFloat }
 
     var body: some View {
-        let ids = items.map(id), places = table.places(of: ids) { guess(items[$0]) }
+        let ids = items.map(id), places = table.places(of: ids, guesses: items.map(guess))
         ChatRows(heights: table.heights) {
             ForEach((scrolls ? places : Array(ids.indices)).map { Built(place: $0, id: ids[$0]) }) { built in
                 row(items[built.place]).layoutValue(key: ChatRowPlace.self, value: ChatRowPlace(id: built.id, place: built.place))
             }
         }
-        .onGeometryChange(for: CGRect?.self) { $0.bounds(of: .scrollView(axis: .vertical)) } action: { shown in
-            scrolls = shown != nil
-            if let shown { table.stand(top: shown.minY, room: shown.height, over: 0, ended: false, moved: true) }
+        // Its length too: where a row gets shorter, others come into view with nothing scrolled.
+        .onGeometryChange(for: Stand.self) { Stand(shown: $0.bounds(of: .scrollView(axis: .vertical)), length: $0.size.height) } action: { now in
+            scrolls = now.shown != nil
+            if let shown = now.shown { table.stand(top: shown.minY, room: shown.height, over: 0, ended: false, moved: true) }
         }
     }
 }

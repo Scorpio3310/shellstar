@@ -24,6 +24,8 @@ struct ChatTranscript: Equatable, Sendable {
     private var places: [String: Place] = [:]
     /// The program said that it waits to try a request again, and nothing has come since.
     private var retrying = false
+    /// The agents the open turn waits for, while nothing else of it is at work (`ChatEvent.crew`).
+    private(set) var crew: ChatCrew?
     /// The person stopped the open turn, which has not ended yet.
     private var stopping = false
     private var notes = 0
@@ -88,6 +90,9 @@ struct ChatTranscript: Equatable, Sendable {
             guard openTurn != nil else { return }
             if let usage { turns[turns.count - 1].usage = usage }
             close(stop)
+        case .crew(let news):
+            guard parent == nil else { return }
+            crew = openTurn == nil ? nil : news
         case .time(let date):
             guard parent == nil, !turns.isEmpty else { return }
             let last = turns.count - 1
@@ -111,6 +116,7 @@ struct ChatTranscript: Equatable, Sendable {
             guard parent == nil else { return }
             turns = []
             places = [:]
+            crew = nil
             retrying = false
             usage = nil
             if let id { session.id = id }
@@ -317,6 +323,7 @@ struct ChatTranscript: Equatable, Sendable {
         }
         for item in turns[last].items { if case .approval(let approval) = item.content, let tool = approval.tool { refused(tool) } }
         turns[last].stop = stop
+        crew = nil
         retrying = false
         stopping = false
     }

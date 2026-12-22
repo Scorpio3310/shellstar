@@ -18,6 +18,8 @@ struct ChatStart: Equatable, Sendable {
     /// with Trust and Continue. For Claude Code that is a folder the person trusts, in its own record or the app's; a folder
     /// Codex was told not to trust is not asked about either. False where there is no question, as in the checks.
     var trusted = false
+    /// Ultracode on or off from the first message on (`ChatEngine.ultracode`). Nil leaves it to the harness.
+    var ultracode: Bool? = nil
 }
 
 enum ChatEngineError: LocalizedError, Equatable {
@@ -88,6 +90,11 @@ protocol ChatEngine: AnyObject, Sendable {
     var effortStanding: ChatEffort.Standing { get }
     /// The reasoning effort for the next turns, one of `efforts`. Nil goes back to the harness's own.
     func setEffort(_ effort: String?) async throws
+    /// Whether Claude Code's ultracode is on, as it says itself: it splits larger tasks among several agents by itself. It
+    /// stands beside the effort, at any level. Nil where it is not to be had: another harness, a Claude Code from before it was
+    /// a switch, workflows turned off. It changes with `effortStanding`.
+    var ultracode: Bool? { get }
+    func setUltracode(_ on: Bool) async throws
     /// Ends the program and everything it started, as closing a chat in the window does.
     func stop() async
     /// The run's hooks that wait for the person's trust before the harness runs them, as Codex asks "Hooks need review"
@@ -152,6 +159,8 @@ extension ChatEngine {
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     nonisolated var effortStanding: ChatEffort.Standing { .init() }
+    nonisolated var ultracode: Bool? { nil }
+    func setUltracode(_ on: Bool) async throws { throw ChatEngineError.unsupported("split a task among agents by itself") }
     func setEffort(_ effort: String?) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }
     func startsAgain(for permission: ChatPermission) async -> Bool { false }
     func end(command id: String) async -> Bool { false }

@@ -550,7 +550,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
     var body: some View {
         let room = width.map {
             Room.of($0, mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, short: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0,
-                    effort: ChatMenuLabel.width(after: conversation.effortNamed))
+                    effort: ChatMenuLabel.width(after: ChatModelMenu.after(conversation)))
         } ?? .whole
         HStack(spacing: 2) {
             Button(action: attach) {
@@ -559,7 +559,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
             .buttonStyle(ChatActionStyle())
             .help("Add files or pictures to the message")
             .accessibilityLabel("Add Files…")
-            ChatModelMenu(state: state, chat: chat, conversation: conversation)
+            ChatModelMenu(state: state, chat: chat, conversation: conversation, least: room == .least)
             if let mode { ChatModeMenu(state: state, conversation: conversation, current: mode, short: room != .whole).layoutPriority(1) }
             Spacer(minLength: 8)
             HStack(spacing: 8) {
@@ -841,24 +841,27 @@ struct ChatModelMenu: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
+    /// The column is so narrow that the button has room for one word after the model's name.
+    var least = false
 
     var body: some View {
         let current = conversation.model, effort = conversation.capabilities.effort ? conversation.effortChoices.first(where: \.on) : nil
         let profile: ModelProfile? = current.isEmpty ? nil : state.profile(of: chat, model: current), badges = profile?.badges ?? []
-        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window), effort.map { "effort " + $0.title }]
+        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window), effort.map { "effort " + $0.title },
+                               conversation.ultracode == true ? "Ultracode" : nil]
         let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
                                    small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         // The effort only while it isn't the harness's own: that one goes without saying.
-        let named = conversation.effortNamed
+        let named = conversation.effortNamed, splits = conversation.ultracode == true
         Menu { ChatModelItems(state: state, chat: chat, conversation: conversation) } label: {
-            ChatMenuLabel(title: current.isEmpty ? "Model" : current, after: named, symbol: "cube", badges: telling)
+            ChatMenuLabel(title: current.isEmpty ? "Model" : current, after: Self.after(conversation, least: least), symbol: "cube", badges: telling)
         }
         .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(fixed)
-        .help((fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message" + (named.map { ", at the effort " + $0 } ?? ""))
+        .help((fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message" + (named.map { ", at the effort " + $0 } ?? "") + (splits ? ", with Ultracode on" : ""))
               + (telling.contains { $0.kind == .blind } ? ". This one can’t see pictures" : ""))
         .accessibilityLabel("Model")
         .accessibilityValue(said.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
@@ -893,6 +896,16 @@ struct ChatModelMenu: View {
     static func models(_ state: PickerState, _ chat: OpenChat) -> [Model] {
         let fenced = state.network.switches(of: chat.id).blocked
         return state.catalog(of: chat).models.filter { !$0.blocked && !($0.cloud && fenced) }
+    }
+
+    /// What the button says after the model's name: the effort where it isn't the harness's own, and that Ultracode is on. In
+    /// the narrowest column one of them, and the menu and the tooltip say the other.
+    static func after(_ conversation: ChatSessionController, least: Bool = false) -> String? {
+        after(effort: conversation.effortNamed, ultracode: conversation.ultracode == true, least: least)
+    }
+    static func after(effort: String?, ultracode: Bool, least: Bool) -> String? {
+        guard ultracode else { return effort }
+        return least ? effort ?? "Ultra" : [effort, ChatEffort.ultracode].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where
@@ -937,6 +950,14 @@ struct ChatModelItems: View {
                 }
             }
         }
+        // A switch and no level: it is on at any of them. The divider before it says so, and it is not there for a harness that
+        // doesn't have it.
+        if let on = conversation.ultracode {
+            Section {
+                MenuSwitch(title: ChatEffort.ultracode, note: ChatEffort.splits(here: engine.local && models.first { $0.id == current }?.cloud != true),
+                           on: Binding(get: { on }, set: { next in Task { await conversation.asked { try await conversation.setUltracode(next) } } }))
+            }
+        }
     }
 
     private func choose(effort: String?) {
@@ -949,6 +970,10 @@ struct ChatModelItems: View {
 }
 
 extension ChatEffort {
+    static let ultracode = "Ultracode"
+    /// What it does and what it costs, always under it. `here`: the model runs on this Mac.
+    static func splits(here: Bool) -> String { "Splits big tasks among agents" + (here ? ". Slow on this Mac" : "") }
+
     /// What another effort costs, in the model's menu. Models' templates put the effort at the head of the prompt, so
     /// that after a change nothing the engine kept of the prompt fits any more. On a model that runs on this Mac,
     /// reading a long conversation again takes minutes, and the menu says so before.

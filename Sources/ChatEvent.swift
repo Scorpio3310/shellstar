@@ -66,6 +66,13 @@ struct ChatUsage: Equatable, Sendable {
     var window: Int?
     /// What the program says the turn cost, in US dollars.
     var cost: Double?
+
+    /// What two parts of a turn took together. The context is what the later one left.
+    func and(_ later: ChatUsage) -> ChatUsage {
+        func sum<Number: AdditiveArithmetic>(_ one: Number?, _ other: Number?) -> Number? { one.map { $0 + (other ?? .zero) } ?? other }
+        return ChatUsage(input: sum(input, later.input), cachedInput: sum(cachedInput, later.cachedInput), output: sum(output, later.output),
+                         context: later.context ?? context, window: later.window ?? window, cost: sum(cost, later.cost))
+    }
 }
 
 /// A file or picture sent with a message, or an element of the browser's page the person pointed at. How each engine
@@ -303,6 +310,8 @@ struct ChatApproval: Equatable, Sendable {
     var rules: [String] = []
     /// The app allowed it by itself, as the chat is kept to its folder and in Don't Ask in This Folder.
     var unasked = false
+    /// It does nothing but set agents to work, whose own calls are asked about as any other: a workflow of Claude Code's.
+    var starts = false
 
     var pending: Bool { resolution == nil }
 }
@@ -428,6 +437,9 @@ enum ChatEvent: Equatable, Sendable {
     /// A turn begins. Items that come while no turn is open begin one of their own.
     case turnStarted(id: String)
     case turnEnded(ChatTurn.Stop, usage: ChatUsage?)
+    /// The turn's own reply is over, and the agents it set to work go on in the background: the turn stays open until they
+    /// are done, and this says how they are. Nil once the main conversation is at work again.
+    case crew(ChatCrew?)
     /// When the records say a step of the newest turn was: it began at the first, and ended at the last.
     case time(Date)
     /// The latest usage, while a turn runs or after it.

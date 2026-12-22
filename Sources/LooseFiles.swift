@@ -232,9 +232,12 @@ extension ChatSessionController {
         if kept.tells, !told.isEmpty { toldOf = (toldOf ?? []) + told }
         return given
     }
+    /// These open a picture themselves, also where it comes with the message: Codex by its path, and Copilot CLI 1.0.129 by
+    /// the address beside its bytes. Where that is shut to it, it says to the model that there is one, and sends none (VM).
+    static let opensPictures: Set<String> = ["codex", "copilot"]
     /// Whether the harness opens an attachment itself, from a place that is shut to it.
     private func needsCopy(_ one: ChatAttachment, _ kept: KeptFiles, opened: Bool = false) -> Bool {
-        !one.path.isEmpty && (one.kind == .file || opened || sight == .blind || harness == "codex") && kept.shuts(one.path)
+        !one.path.isEmpty && (one.kind == .file || opened || sight == .blind || Self.opensPictures.contains(harness)) && kept.shuts(one.path)
     }
     /// What the composer says, before the message goes, of the person's files that go as copies. A picture that was pasted, or
     /// made smaller, is the app's own already.

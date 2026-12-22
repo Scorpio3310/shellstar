@@ -770,6 +770,22 @@ extension Tests {
         check(await until { session.answer("alone") != nil }
               && ((session.answer("alone")?["result"] as? [String: Any])?["tools"] as? [Any])?.count == BrowserTool.all.count, "Without the app's word every tool is listed")
         app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+        // The short list, behind its switch: about half the size, each tool and parameter one of the whole list's.
+        let shorter = try HelperSession(helper, ["--mcp", "--tools", "short", "--socket", socket], environment: base)
+        defer { shorter.stop() }
+        shorter.send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1"}}}"#)
+        shorter.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        check(await until { shorter.answer("2") != nil }, "The server lists the short list")
+        let few = (shorter.answer("2")?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
+        let known = few.allSatisfy { entry in
+            guard let tool = BrowserTool.all.first(where: { $0.command.toolName == entry["name"] as? String }) else { return false }
+            return ((entry["inputSchema"] as? [String: Any])?["properties"] as? [String: Any] ?? [:]).keys.allSatisfy { name in tool.listed.contains { $0.name == name } }
+        }
+        let sizes = [shorter.output.get().first { $0.contains(#""id":2"#) }?.count ?? 0, session.output.get().first { $0.contains(#""id":2"#) }?.count ?? 0]
+        check(few.count == 15 && known && sizes[0] * 5 < sizes[1] * 3, "Fifteen tools of the \(BrowserTool.all.count), in \(sizes[0]) characters for \(sizes[1])")
+        shorter.send(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_scroll","arguments":{"direction":"up","tab":"t1"}}}"#)
+        check(await until { shorter.answer("3") != nil } && app.last?.command == .scroll && app.last?.arguments == BrowserArguments(direction: "up", tab: "t1"),
+              "A tool the short list leaves out still works for who calls it")
         let listLine = session.output.get().first { $0.contains(#""id":2"#) } ?? ""
         check(listLine.contains(#""name":"browser_snapshot","description":"#) && listLine.contains(#""properties":{"scope":{"#)
               && listLine.contains(#""properties":{"direction":{"#),

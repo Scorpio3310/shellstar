@@ -13,7 +13,7 @@ enum CLI {
     enum Plan: Equatable {
         case help(BrowserCommand?)
         case version
-        case mcp(socket: String?)
+        case mcp(socket: String?, brief: Bool = false)
         /// A page a program in the chat opens as it would open a web browser.
         case browser(String, socket: String?)
         /// `said`: how words were taken that are not this command's own, for the reply's first lines.
@@ -25,7 +25,7 @@ enum CLI {
 
     static func parse(_ words: [String]) throws(Usage) -> Plan {
         var socket: String?, browser: String?
-        var json = false, mcp = false, help = false, version = false
+        var json = false, mcp = false, help = false, version = false, brief = false
         var command: String?
         var positional: [String] = []
         var options: [JSONValue.Member] = [], said: [String] = []
@@ -57,6 +57,10 @@ enum CLI {
             case "browser":
                 guard browser == nil else { throw Usage(words: "--browser is given twice.") }
                 browser = try value(for: name, inline: inline)
+            case "tools" where command == nil:
+                let list = try value(for: name, inline: inline)
+                guard ["short", "all"].contains(list) else { throw Usage(words: "--tools is short or all.") }
+                brief = list == "short"
             case "json", "mcp", "help", "version":
                 guard inline == nil else { throw Usage(words: "--\(name) takes no value.") }
                 switch name {
@@ -106,7 +110,7 @@ enum CLI {
         }
         if mcp {
             guard command == nil, !json else { throw Usage(words: "--mcp takes no command: the MCP client sends them.") }
-            return .mcp(socket: socket)
+            return .mcp(socket: socket, brief: brief)
         }
         guard let command else {
             if help { return .help(nil) }
@@ -195,8 +199,8 @@ enum CLI {
         case .browser(let address, let socket):
             let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)
             return Opener.run(address, link: link, environment: environment)
-        case .mcp(let socket):
-            MCPServer(link: BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)).run()
+        case .mcp(let socket, let brief):
+            MCPServer(link: BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment), brief: brief).run()
         case .request(let command, let arguments, let socket, let json, let said):
             let link = BrowserLink(socket: BrowserLink.socketPath(option: socket, environment: environment, directory: directory), environment: environment)
             let request = BrowserRequest(id: 1, command: command, arguments: arguments, client: HelperInfo.name)
@@ -255,8 +259,9 @@ enum CLI {
         Usage:
           shellstar-browser <command> [words…] [--option value…] [--json] [--socket <path>]
           shellstar-browser help [<command>]
-          shellstar-browser --mcp [--socket <path>]
+          shellstar-browser --mcp [--socket <path>] [--tools short]
               A stdio MCP server with the same commands as tools named browser_<command>.
+              --tools short lists the ones most tasks need. The others go on working.
           shellstar-browser --browser <url> [--socket <path>]
               Opens a page on this Mac beside the chat, for programs that open a web browser ($BROWSER).
               Any other page goes to $\(Opener.fallbackVariable), else to open.

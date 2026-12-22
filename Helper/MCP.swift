@@ -34,8 +34,12 @@ final class MCPServer: @unchecked Sendable {
     /// Every message still being answered. Standard input closing waits for them.
     private let pending = DispatchGroup()
 
-    init(link: BrowserLink, output: Output = Output(descriptor: 1)) {
+    /// Lists the short list of tools (`--tools short`).
+    private let brief: Bool
+
+    init(link: BrowserLink, brief: Bool = false, output: Output = Output(descriptor: 1)) {
         self.link = link
+        self.brief = brief
         self.output = output
     }
 
@@ -189,14 +193,14 @@ final class MCPServer: @unchecked Sendable {
     }
 
     /// The tools, without those the app says are of no use in this chat. The app is asked once a list, for two seconds at
-    /// most: without its word every tool is listed. A chat's list stays as it is, since a model reads its whole prompt
+    /// most: without its word every tool is listed. The whole list keeps `eval`, which the person may allow while the chat runs. A chat's list stays as it is, since a model reads its whole prompt
     /// again when it changes.
     private func list(_ id: JSONValue, answer: @escaping @Sendable (JSONValue?) -> Void) {
         let request = BrowserRequest(id: lock.withLock { counter += 1; return counter }, command: .status, client: BrowserWire.listingClient)
-        let link = link
+        let link = link, brief = brief
         Thread.detachNewThread {
             let without = Set((try? link.send(request, patience: 2).get())?.without ?? [])
-            answer(Self.result(id, Self.toolList(BrowserTool.all.filter { !without.contains($0.command.rawValue) })))
+            answer(Self.result(id, Self.toolList(brief ? BrowserTool.brief(without: without) : BrowserTool.all.filter { $0.command == .eval || !without.contains($0.command.rawValue) })))
         }
     }
 

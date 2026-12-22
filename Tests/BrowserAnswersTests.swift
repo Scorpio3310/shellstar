@@ -223,11 +223,12 @@ extension Tests {
         }
         let steps = bench.steps.count
         var told = await without()
-        check(told == [], "Of a model nobody knows, nothing is left out")
+        check(told == ["eval"], "Of a model nobody knows, only scripts are left out, which are off")
         bench.hub.sees = { $0.model == "mini" ? false : nil }
         told = await without()
-        check(told == ["screenshot"] && bench.steps.count == steps, "A model that takes no pictures is not offered one")
+        check(told == ["screenshot", "eval"] && bench.steps.count == steps, "A model that takes no pictures is not offered one")
         bench.hub.sees = { _ in true }
+        bench.hub.policy.scripts = true
         told = await without()
         check(told == [], "One that sees is")
     }

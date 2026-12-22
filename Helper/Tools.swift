@@ -17,6 +17,43 @@ extension BrowserTool {
         parameters.first { $0.name == name }
     }
 
+    // MARK: The short list
+
+    /// The same tool with other words and fewer parameters listed. It takes the ones that are left out all the same.
+    private func short(_ summary: String? = nil, _ names: [String], _ words: [String: String] = [:]) -> BrowserTool {
+        let listed = names.compactMap { name in
+            parameter(name).map { Parameter(name: $0.name, type: $0.type, required: $0.required, summary: words[name] ?? $0.summary, standard: nil, minimum: nil) }
+        }
+        return BrowserTool(command: command, summary: summary ?? self.summary, parameters: listed, positional: positional)
+    }
+    /// The tools most tasks need, at about half the tokens, for `--mcp --tools short`: to be compared with the whole
+    /// list on real small models before any chat gets it. What it does not list goes on working for who calls it.
+    static func brief(without: Set<String>) -> [BrowserTool] {
+        let sees = !without.contains(BrowserCommand.screenshot.rawValue)
+        let list: [(BrowserCommand, String?, [String], [String: String])] = [
+            (.open, nil, ["url"], [:]),
+            (.reload, "Load the page again, as after a change to the code.", [], [:]),
+            (.snapshot, "List the whole page again: its controls, each with a ref.", ["scope", "all", "tab"], ["scope": "ref of a part"]),
+            (.find, "Find elements by their text, name or label. One in a table comes with its row's controls.", ["text"], ["text": "what to look for"]),
+            (.click, sees ? nil : "Click an element.", ["ref"] + (sees ? ["x", "y"] : []) + ["wait_for", "dialog"],
+             ["dialog": "answer to a page dialog you were told of: accept, or a prompt's text"]),
+            (.fill, nil, ["fields", "ref", "text"], [:]),
+            (.press, nil, ["key", "wait_for"], [:]),
+            (.wait, "Wait until the page shows a text.", ["text", "timeout"], ["timeout": "seconds, 10 unless given"]),
+            (.text, "The page's readable text, or the parts that have some words.", ["find", "scope", "tab"], ["scope": "ref of a part"]),
+            (.console, "New console messages, page errors and failed requests.", ["tab"], [:]),
+            (.network, "The page's requests: status, URL, time, and why one failed.", ["failed", "tab"], [:]),
+            (.screenshot, nil, ["all", "tab"], [:]),
+            (.resize, "Lay the page out at another size, and say whether it fits.", ["device", "width", "height"], ["device": "phone, tablet, laptop, desktop, or fit for the pane's own size"]),
+            (.tabs, "List the browser's tabs, or open, select or close one.", ["action", "tab", "url"], ["tab": "such as t2", "url": "for new"]),
+            (.eval, nil, ["expression"], [:]),
+        ]
+        return list.compactMap { command, summary, names, words in
+            guard !without.contains(command.rawValue), let tool = all.first(where: { $0.command == command }) else { return nil }
+            return tool.short(summary, names, words)
+        }
+    }
+
     // MARK: What other browser tools call the same things
 
     /// A name without its case, blanks and marks: `take_screenshot`, `takeScreenshot`.

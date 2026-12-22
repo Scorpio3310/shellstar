@@ -718,7 +718,7 @@ struct BrowserDoing: Sendable, Equatable {
         if request.command == .status, request.client == BrowserWire.listingClient {
             var reply = BrowserReply.success(request.id, "")
             // A picture is no use to a model that takes none, and some engines refuse the whole request for it.
-            reply.without = sees(chat) == false ? [BrowserCommand.screenshot.rawValue] : []
+            reply.without = (sees(chat) == false ? [BrowserCommand.screenshot.rawValue] : []) + (policy.scripts ? [] : [BrowserCommand.eval.rawValue])
             return reply
         }
         prune()

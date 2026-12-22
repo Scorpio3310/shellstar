@@ -115,6 +115,8 @@ struct ChatListed {
     var reverted: Set<String>
     var files: [ChatChangedFile]
     var standing: [DiffModel]
+    /// Of these, the ones outside the project, by their paths. The pictures have none: only for the others the disk is asked.
+    var outside: Set<String>
 }
 
 extension ChatUndo {
@@ -217,9 +219,16 @@ extension ChatSessionController {
         let turns = turns, stamp = undo.stamp, reverted = reverted
         // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
         if let made = changeList, made.stamp == stamp, made.reverted == reverted, made.turns == turns { return made }
-        let files = gathered(turns), list = ChatListed(turns: turns, stamp: stamp, reverted: reverted, files: files, standing: files.compactMap { $0.left(reverted) })
+        let files = gathered(turns)
+        let outside = files.filter { $0.steps.isEmpty && ChatChanges.outside($0.file.path, folder: folder) }.map(\.file.path)
+        let list = ChatListed(turns: turns, stamp: stamp, reverted: reverted, files: files, standing: files.compactMap { $0.left(reverted) }, outside: Set(outside))
         changeList = list
         return list
+    }
+    /// The same, the ones in the project, which Review takes back, apart from the ones outside it, which it only shows.
+    var standingParted: (inside: [DiffModel], outside: [DiffModel]) {
+        let list = list
+        return (list.standing.filter { !list.outside.contains($0.path) }, list.standing.filter { list.outside.contains($0.path) })
     }
     private func gathered(_ turns: [ChatTurn]) -> [ChatChangedFile] {
         var files: [ChatChangedFile] = [], places: [UndoPath: Int] = [:], seen: [String: Int] = [:]

@@ -3,8 +3,9 @@ import AppKit
 import CryptoKit
 
 // What the chat changed, for every harness: a strip over the composer, "3 files changed +24 −7", and a sheet to read the
-// changes file by file and to take back a part of a file, a whole file, or all of it. The changes are what the harness
-// said its tools did (an edit's diff, Codex's turn diff); a part that was taken back is left out of them from then on.
+// changes file by file and to take back a part of a file, a whole file, or all of it. The changes are the ones on the turns'
+// cards (ChatChangeList.swift), and here is how one of them is taken back by its lines; a part that was taken back is left
+// out of them from then on.
 
 /// Takes a change back in the file on disk: the lines it made are found and put back as they were. A file that has
 /// changed there since is left as it is, and so is one where it is not sure which lines the change made, one outside the
@@ -372,6 +373,8 @@ struct ChatReviewSheet: View {
     @State private var folded: Set<String> = []
     @State private var problem: String?
     @State private var asking: Asking?
+    /// Whole files are being put back.
+    @State private var working = false
 
     /// A revert of more than a part, which is asked about first.
     enum Asking: Identifiable, Equatable {
@@ -382,13 +385,13 @@ struct ChatReviewSheet: View {
 
     var body: some View {
         let files = conversation.standing
-        let (inside, outside) = Self.parted(files, folder: conversation.folder)
+        let (inside, outside) = conversation.standingParted
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Changes in This Chat").font(.headline)
                     HStack(spacing: 6) {
-                        Text(files.count == 1 ? "1 file" : "\(files.count) files").foregroundStyle(ChatInk.secondary)
+                        Text(files.count == 1 ? "1 file" : ChatCounts.words(files.count) + " files").foregroundStyle(ChatInk.secondary)
                         ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
                         if files.count > 1 {
                             let every = Set(files.map(\.path)), shut = every.isSubset(of: folded)
@@ -400,8 +403,9 @@ struct ChatReviewSheet: View {
                     .font(.callout)
                 }
                 Spacer()
+                if working { ProgressView().controlSize(.small).accessibilityLabel("Putting files back") }
                 if inside.count > 1 {
-                    Button("Revert All…") { asking = .all }
+                    Button("Revert All…") { asking = .all }.disabled(working || inside.allSatisfy { $0.stays != nil })
                 }
                 if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
                     GitCommitButton(desk: state.git, chat: state.gitChat(chat), leave: { dismiss() })
@@ -437,6 +441,11 @@ struct ChatReviewSheet: View {
                             .accessibilityElement(children: .combine)
                             cards(outside, outside: true)
                         }
+                        // What changed and has no copy is no file of the list. It is named all the same.
+                        if let aside = ChatTurnChanges.aside(conversation.asides) {
+                            Text(aside).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 12).padding(.bottom, 12)
+                        }
                     }
                     .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 4)
                     .background { ScrollKeys() }
@@ -445,6 +454,9 @@ struct ChatReviewSheet: View {
         }
         .frame(minWidth: 640, idealWidth: 760, minHeight: 420, idealHeight: 620)
         .background(ChatColumn.page)
+        // Of very many files the names come first.
+        .onAppear { if files.count > Self.many { folded = Set(files.map(\.path)) } }
+        .task(id: conversation.undo.carded) { await conversation.undo.read() }
         .environment(\.chatLinks, ChatLinks(folder: conversation.folder, editor: state.editor))
         .confirmationDialog(asking.map(title) ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                             presenting: asking) { asked in
@@ -464,7 +476,8 @@ struct ChatReviewSheet: View {
         }) { file in fileCard(file, outside: outside).padding(.bottom, 12) }
     }
     /// What a file's card says in place of its lines.
-    private static func words(_ file: DiffModel) -> String? { file.binary ? "Not text, so there are no lines to show." : nil }
+    private static func words(_ file: DiffModel) -> String? { file.words }
+    private static let many = 100
     /// How far a file's head has gone down its card to stay in view: at the top of the sheet while any of the card is there.
     nonisolated private static func kept(_ head: GeometryProxy) -> CGFloat {
         guard let shown = head.bounds(of: .scrollView(axis: .vertical)), let card = head.bounds(of: .named("card")) else { return 0 }
@@ -498,7 +511,8 @@ struct ChatReviewSheet: View {
                 if !outside {
                     Button("Revert File…") { asking = .file(file) }
                         .controlSize(.small)
-                        .disabled(file.binary)
+                        .disabled(working || file.stays != nil)
+                        .help(file.stays ?? "Put this file back as it was before the chat changed it")
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
@@ -528,9 +542,9 @@ struct ChatReviewSheet: View {
                 Text(file.numbered ? ChatReviewSheet.place(hunk) : "Change \(index + 1)")
                     .font(.caption).foregroundStyle(ChatInk.secondary)
                 Spacer()
-                if !outside {
+                if !outside, file.parts, file.stays == nil {
                     Button("Revert") { revert([index], of: file) }
-                        .controlSize(.small)
+                        .controlSize(.small).disabled(working)
                         .help("Put these lines back as they were")
                 }
             }
@@ -566,7 +580,7 @@ struct ChatReviewSheet: View {
     private func message(_ asked: Asking) -> String {
         switch asked {
         case .all:
-            let (inside, outside) = Self.parted(conversation.standing, folder: conversation.folder), stay = inside.filter { $0.stays != nil }
+            let (inside, outside) = conversation.standingParted, stay = inside.filter { $0.stays != nil }
             return [inside.count == stay.count ? nil : "Every file goes back as it was before the chat changed it, and files the chat made go to the Trash.",
                     stay.isEmpty ? nil : ChatUndo.list(stay.map { ChatRevert.relative($0.path, folder: conversation.folder) }) + (stay.count == 1 ? " can’t be put back and stays as it is." : " can’t be put back and stay as they are."),
                     outside.isEmpty ? nil : "Files outside the project stay as they are.", ChatTurnChanges.aside(conversation.asides)].compactMap(\.self).joined(separator: " ")
@@ -591,10 +605,12 @@ struct ChatReviewSheet: View {
 
     private func revert(_ asked: Asking) {
         let files: [DiffModel] = switch asked {
-        case .all: Self.parted(conversation.standing, folder: conversation.folder).inside
+        case .all: conversation.standingParted.inside
         case .file(let file): [file]
         }
+        working = true
         Task {
+            defer { working = false }
             let failed = await conversation.takeBack(files)
             problem = failed.isEmpty ? nil : failed.joined(separator: " ")
         }

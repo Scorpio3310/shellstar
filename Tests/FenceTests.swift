@@ -390,12 +390,15 @@ extension Tests {
             var world = try await fenceWorld(root.appendingPathComponent("sockets-" + harness))
             world.plan.harness = harness
             world.plan.sockets = ["/private/tmp/hooks.sock"]
-            let open = try Fence.profile(world.plan).components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } }
+            // A rule that only refuses opens nothing. One line may hold two rules, so what allows anything is looked at whole.
+            let open = try Fence.profile(world.plan).split(separator: "\n").filter { !$0.hasPrefix("(deny ") || $0.contains("(allow ") }
+                .flatMap { $0.components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } } }
             let known = [world.project.path, world.cache.path, "/private/tmp/hooks.sock", "/private/var/run/mDNSResponder"]
             let judged = try Fence.profile(world.plan).contains("(global-name \"\(Fence.certificates)\")")
             check(judged == (Fence.harnesses[harness]?.offline != true), "\(harness): macOS judges certificates for a kept chat unless its internet is shut, as Codex's always is")
             check(open.filter { !$0.hasPrefix(")") }.allSatisfy { rule in known.contains { rule.contains("\"" + $0 + "\"") } || rule.isEmpty },
                   "\(harness): only the project's sockets, the chat's own, the app's and the resolver's are open: \(open)")
+            check(open.contains { $0.contains(world.project.path) || $0.contains(world.cache.path) } && open.contains { $0.contains("hooks.sock") }, "\(harness): and those are seen")
         }
         for row in table {
             // The harness's folder is a link to another one in the home folder, as dotfiles often are, for two of them.

@@ -543,9 +543,14 @@ struct ShortcutRow: View {
             summon()
             guard case .started(_, took: true) = await state.startLoose(words) else { return }
             // Opened again meanwhile, it may hold the next message: only what went is taken out.
-            let now = self.composer
-            if now.draft.trimmingCharacters(in: .whitespacesAndNewlines) == words.text { now.draft = "" }
-            now.attachments.removeAll { file in words.attachments.contains { $0.id == file.id } }
+            let now = self.composer, left = now.attachments.filter { file in !words.attachments.contains { $0.id == file.id } }
+            if now.draft.trimmingCharacters(in: .whitespacesAndNewlines) == words.text, left.isEmpty {
+                // A field of its own for the next message: one whose input method was put away with Esc keeps showing the
+                // old words, whatever becomes of them.
+                self.composer = Self.blank(now.harness, now.model)
+            } else {
+                now.attachments = left
+            }
         }
     }
 
@@ -594,6 +599,7 @@ struct QuickChatView: View {
                     .textFieldStyle(.plain).font(.system(size: 17)).lineLimit(1 ... 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .focused($focused)
+                    .id(ObjectIdentifier(composer))
                     .onKeyPress(.return, phases: .down) { press in
                         switch ChatComposerKeys.enter(press.modifiers, composing: ChatComposerKeys.composing()) {
                         case .send: chat.send()
@@ -651,6 +657,7 @@ struct QuickChatView: View {
         }
         .onChange(of: ObjectIdentifier(composer), initial: true) {
             paste.start(composer)
+            focused = true
             composer.vision = ChatAttachments.vision(of: composer.model, in: chat.state.catalog.models)
         }
         // The window opens again: the keys go to the field.
@@ -699,7 +706,10 @@ final class QuickPanel: NSPanel {
     // A window without a title bar takes no keys otherwise.
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    override func cancelOperation(_ sender: Any?) { dismiss() }
+    override func cancelOperation(_ sender: Any?) {
+        // An input method puts away what it composes with Esc.
+        if (firstResponder as? NSTextView)?.hasMarkedText() != true { dismiss() }
+    }
 
     /// The app's menus are the main window's: ⌘W would close the chat shown there, and ⌘Q end them all, from a window that
     /// belongs to none of them. Of their keys only the Edit menu's are for this one, and ⌘W closes it.
@@ -761,6 +771,8 @@ final class QuickPanel: NSPanel {
         shown = true
         put(panel)
         ChatAttachments.focus(chat.composer)
+        // Also where the field had the keyboard all along, and its words were given to it anew.
+        Task { QuickChatView.toEnd(in: panel) }
     }
     /// What was written stays for the next time.
     func close() {

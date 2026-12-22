@@ -1824,7 +1824,7 @@ extension Tests {
         spin { piAsks.pendingApproval != nil && piAsks.usage != nil }
         piAsks.turnBegan = Date().addingTimeInterval(-6)
         state.show(piAsking)
-        check(piAsking.surface == .chat && piAsks.permissionMode.title == "Ask First" && piAsks.permissionModes.map(\.title) == PiChat.modes.map(\.name)
+        check(piAsking.surface == .chat && piAsks.permissionMode.title == "Ask First" && piAsks.permissionModes.filter { $0.permission != .inFolder }.map(\.title) == PiChat.modes.map(\.name)
               && state.status(of: piAsking).contains { $0.text == "14K of 128K" } && state.contextPanel(piAsking).window == 128 * 1024
               && piAsks.pendingApproval.map({ ChatApprovalWords.answers($0.approval, harness: "pi").buttons.map(\.title) })
                 == ["Allow All Commands for This Chat", "Allow Once"],

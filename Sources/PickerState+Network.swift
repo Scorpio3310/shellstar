@@ -32,11 +32,17 @@ extension PickerState {
             Task { await switchInChat(chat, switches) }
             return
         }
+        startAgain(chat, with: switches)
+    }
+    /// Starts a chat in its terminal again with other switches, or with Keep to This Folder switched: with its own
+    /// conversation where that can go on. False when nothing starts, and the window says why.
+    @discardableResult func startAgain(_ chat: OpenChat, with switches: NetSwitches) -> Bool {
+        let id = chat.id
         guard chatPlace == .window else {
             notice = "New chats open in Terminal, so this chat can't start again here with the new setting. Choose This Window for chats first."
-            return
+            return false
         }
-        guard !launchPending else { notice = "A chat is starting. Switch again once it runs."; return }
+        guard !launchPending else { notice = "A chat is starting. Switch again once it runs."; return false }
         let harness = harness(chat.tool)
         if goesOn(chat) {
             networkRestarts[id] = NetworkRestart(switches: switches)
@@ -47,7 +53,8 @@ extension PickerState {
             if adopt(chat) { launch("new", tool: chat.tool, replacing: chat) }
         }
         // Nothing is to start, and the window says why: the chat goes on as it ran.
-        if !launchPending { unswitch(id) }
+        if !launchPending { unswitch(id); return false }
+        return true
     }
     /// Block Internet or Quiet for a chat whose program runs in Chat mode: its engines start the harness through the
     /// launcher with the chat's switches, so the program is ended and started again with the new ones, and the chat

@@ -120,6 +120,8 @@ struct SidebarList: View {
                 GitMenuItems(desk: state.git, chat: state.gitChat(chat))
                 Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
                 KeepAwakeToggle(state: state, chat: chat)
+                // The Chat view has it in the composer's mode menu.
+                if chat.conversation == nil, chat.mode != .update, !chat.over { FenceToggle(state: state, chat: chat, on: chat.fence?.on == true) }
                 // What it sent and got, in the Network History window.
                 Button("Network…", systemImage: NetworkStatus.symbol) { state.openNetworkHistory(NetworkHistoryChat(chat)) }
                 Divider()

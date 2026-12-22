@@ -203,9 +203,9 @@ actor ClaudeStreamEngine: ChatEngine {
     /// The launch of a chat of Claude Code's, made as a terminal chat's is: a new conversation, or the one
     /// `start.resume` names, which the launcher script opens with `--resume` and the id after the pipe words.
     static func launch(_ start: ChatStart, engine: (any Engine)? = nil, switches: NetSwitches = NetSwitches(),
-                       setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                       fence: Fence.Word = .unsaid, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
         try ChatLaunch.make(mode: start.resume == nil ? .new : .resume, path: start.folder, model: start.model, tool: "claude",
-                            session: start.resume, engine: engine, switches: switches, setup: setup)
+                            session: start.resume, engine: engine, switches: switches, fence: fence, setup: setup)
     }
 
     // MARK: Commands

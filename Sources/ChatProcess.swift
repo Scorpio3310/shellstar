@@ -59,7 +59,7 @@ enum ChatEnvironment {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS", "SHELLSTAR_PIPE_READY",
-        "SHELLSTAR_MOVE_WORDS", InstructionWiring.wordsVariable,
+        "SHELLSTAR_MOVE_WORDS", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
         "SHELLSTAR_BROWSER_PATH",
@@ -125,6 +125,9 @@ struct ChatSetup: Sendable {
     var instructions: @Sendable (String, String, [String: String]) -> [String: String] = {
         InstructionWiring.environment(tool: $0, path: $1, base: $2)
     }
+    /// Whether the chats of a folder are to be kept to it (Keep to This Folder), asked only of a launch that does not say
+    /// (see `Fence.Word`).
+    var kept: @Sendable (String) -> Bool = { Store().fence(for: $0).on }
 }
 
 /// Everything that is needed to start one chat, checked before anything runs.
@@ -149,13 +152,15 @@ struct ChatLaunch: Equatable, Sendable {
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
     /// `engine` is the chat's: what goes to it is the local model's, and passes around the chat's proxy.
     /// `switches`: Block Internet and Quiet. A chat that is to be blocked and cannot be is not started.
+    /// `fence`: Keep to This Folder. A launch that does not say it starts nothing in a project whose chats are to be kept.
     /// The words for the harness of a chat that moved from the Chat view to its terminal, one a line: its mode and
     /// effort there (see `ChatSurface.terminalWords`). The launcher script puts them after its own.
     static let moveWordsVariable = "SHELLSTAR_MOVE_WORDS"
 
     static func make(mode: ChatMode, path: String, model: String, tool: String = Harness.standard, session: String? = nil,
                      engine: (any Engine)? = nil, switches: NetSwitches = NetSwitches(), words: [String] = [],
-                     setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+                     fence: Fence.Word = .unsaid, setup: ChatSetup = ChatSetup()) throws -> ChatLaunch {
+        if fence == .unsaid, setup.kept(path) { throw Fence.Refused(errorDescription: "This chat was to be kept to its folder, and its start did not say so. Nothing was started.") }
         guard let script = setup.script(), script.hasPrefix("/"), printable(script), !folder(script),
               fm.isExecutableFile(atPath: script) else { throw LauncherError.script }
         guard path.hasPrefix("/"), printable(path), printable(model), !model.hasPrefix("-"), Harness.valid(tool),
@@ -164,8 +169,21 @@ struct ChatLaunch: Equatable, Sendable {
         guard words.allSatisfy(printable) else { throw LauncherError.invalid }
         let command = [script, "--native", mode.rawValue, path, model, tool] + (session.map { [$0] } ?? [])
         var values = ChatEnvironment.make(setup.environment, version: setup.release)
-        if !words.isEmpty { values[moveWordsVariable] = words.joined(separator: "\n") }
         let browsing = setup.browser(), hooking = setup.hooks()
+        // Before the instructions, which tell the model of it, and the hooks, whose settings for Claude Code turn its own
+        // sandbox off.
+        // The fence's words are of this start alone: `moveWords`, which the chat's next start has again, stay as they were
+        // given. Codex's sandbox must never be off in a chat that is not kept.
+        var said = words, kept = false
+        if case .kept(var ask) = fence {
+            ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
+            ask.offline = switches.blocked
+            values[Fence.Ask.variable] = ask.words
+            said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil)
+            kept = true
+        }
+        guard said.allSatisfy(printable) else { throw LauncherError.invalid }
+        if !said.isEmpty { values[moveWordsVariable] = said.joined(separator: "\n") }
         // The app's sockets stay within reach of a chat with Block Internet.
         let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 })
         var pass: HermesBrowser.Pass?
@@ -178,7 +196,7 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // After the browser's: OpenCode's inline configuration then has both.
         if let hooks = hooking {
-            let wired = HookWiring.environment(tool: tool, setup: hooks, base: values)
+            let wired = HookWiring.environment(tool: tool, setup: hooks, base: values, kept: kept)
             values.merge(wired) { $1 }
             // Notice Stuck Chats: a key of this run's own for the fingerprints of its tool calls. The app does not keep it.
             if wired[HookWire.helperVariable] != nil, HookWiring.harnesses.contains(tool), setup.steps() {

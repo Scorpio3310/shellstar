@@ -1,9 +1,9 @@
 import SwiftUI
 import AppKit
 
-// The project page's row for Keep to This Folder, the line in the Chat view that says what the fence kept the chat out
-// of, the cards for a chat that did not start, and Check Setup's row. The sheet that edits the setting is in
-// FenceSheet.swift.
+// The project page's row for Keep to This Folder, its switch in a chat's mode menu, the line in the Chat view that says
+// what the fence kept the chat out of, and the card for a chat that did not start. The sheet that edits the setting is in
+// FenceSheet.swift, and Check Setup's row in CheckSetup.swift.
 
 /// The project page's row, in the second card: a lock, "Keep to This Folder", what it is set to, and Edit…, which opens
 /// the sheet. "Not available" with a reason and no button for a harness that cannot be fenced. An orange line when the
@@ -11,18 +11,32 @@ import AppKit
 struct FenceRow: View {
     let state: PickerState
     @State private var editing = false
-    /// Re-read after the sheet closes, so the row shows what was just chosen.
-    @State private var reload = 0
 
     var body: some View {
-        let availability = Fence.availability(state.tool)
-        let setting = { _ = reload; return state.store.fence(for: state.path) }()
+        FenceRowContent(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: state.path),
+                        terminal: state.chatPlace == .terminal) { editing = true }
+            .sheet(isPresented: $editing) { FenceSheet(state: state) }
+            // Read again for another project or harness: the file may have changed since, by another window or by hand.
+            .task(id: state.path + "\n" + state.tool) { state.setFence(state.path) }
+    }
+}
+
+struct FenceRowContent: View {
+    /// The harness's.
+    let name: String
+    let availability: Fence.Availability
+    let setting: Fence.Setting
+    /// New chats open in Terminal.
+    var terminal = false
+    var edit: () -> Void = {}
+
+    var body: some View {
         LabeledContent {
             switch availability {
             case .available, .firstStart:
                 HStack(spacing: 8) {
-                    Text(value(setting)).foregroundStyle(.secondary).lineLimit(1)
-                    Button("Edit…") { editing = true }
+                    Text(value).foregroundStyle(.secondary).lineLimit(1)
+                    Button("Edit…", action: edit)
                         .controlSize(.small).padding(.vertical, -2)
                         .help("Choose whether chats keep to this folder")
                 }
@@ -33,12 +47,12 @@ struct FenceRow: View {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Keep to This Folder")
-                    if let note = note(availability) {
+                    if let note {
                         Label {
                             Text(note).font(.subheadline).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         } icon: {
-                            if availability.offered { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
+                            if availability.offered { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                         }
                         .labelStyle(FenceNoteLabel())
                     }
@@ -47,25 +61,24 @@ struct FenceRow: View {
                 Image(systemName: Fence.lockSymbol)
             }
         }
-        .help(help(availability, setting))
-        .sheet(isPresented: $editing) {
-            FenceSheet(state: state) { reload += 1 }
-        }
+        .help(help)
     }
 
-    private func value(_ setting: Fence.Setting) -> String {
+    private var value: String {
         switch setting.choice { case .off: "Off"; case .keep: "On"; case .keepUnasked: "On · doesn't ask" }
     }
     /// The second line under the title: why the harness can't be fenced, what to do first, or that a Terminal chat can't
-    /// be held. What to do first only matters once this is on.
-    private func note(_ availability: Fence.Availability) -> String? {
+    /// be held. The last two only matter once this is on.
+    private var note: String? {
         switch availability {
-        case .gateway(let why), .pending(let why): why
-        case .firstStart(let what): state.store.fence(for: state.path).on ? what : nil
-        case .available: state.chatPlace == .terminal ? "Chats that open in Terminal can't be kept to a folder" : nil
+        // The whole of it is the help over "Not available".
+        case .gateway: "\(name) runs its tools outside the chat"
+        case .pending(let why): why
+        case .firstStart(let what): setting.on ? what : nil
+        case .available: terminal && setting.on ? "Chats that open in Terminal can't be kept to a folder" : nil
         }
     }
-    private func help(_ availability: Fence.Availability, _ setting: Fence.Setting) -> String {
+    private var help: String {
         if availability.offered {
             return setting.on ? "Chats change files only in this folder and in temporary folders"
                 : "Chats can read and change whatever you can"
@@ -81,12 +94,31 @@ private struct FenceNoteLabel: LabelStyle {
     }
 }
 
+/// Keep to This Folder for one chat, at the end of its mode menu. Where it can't be switched it says why.
+struct FenceToggle: View {
+    let state: PickerState
+    let chat: OpenChat
+    let on: Bool
+    var body: some View {
+        let why = state.unfenceable(chat)
+        Toggle(isOn: Binding(get: { on }, set: { state.switchFence(chat, on: $0) })) {
+            Text("Keep to This Folder")
+            Text(Self.note(why, on: on, folder: chat.name))
+        }
+        .disabled(why != nil)
+    }
+    /// `why`: what speaks against switching it.
+    static func note(_ why: String?, on: Bool, folder: String) -> String {
+        why ?? (on ? "Changes files only in \(folder)" : "Starts the chat again; the conversation stays")
+    }
+}
+
 /// The line under a turn in the Chat view: a small lock, "Kept out of N places", and a chevron that unfolds the list.
 /// Each place is a monospaced path with a bar at its left and "read" or "write" at its right. Left out when the fence
 /// kept the chat out of nothing a person would see.
 struct FenceKeptOut: View {
     let refusals: [Fence.Refusal]
-    @State private var open = false
+    @State var open = false
 
     var body: some View {
         if !refusals.isEmpty {
@@ -96,22 +128,29 @@ struct FenceKeptOut: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "lock").font(.caption).accessibilityHidden(true)
-                        Text(count).font(.subheadline)
+                        Text(count).font(.callout)
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).accessibilityHidden(true)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ChatInk.secondary)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(count)
+                .accessibilityValue(open ? "open" : "closed")
                 if open {
-                    ForEach(refusals) { refusal in
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 1).frame(width: 2, height: 14).foregroundStyle(.tertiary)
-                            Text(refusal.path).font(.system(.caption, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            Text(refusal.access == .read ? "read" : "write").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(refusals) { refusal in
+                            HStack(spacing: 8) {
+                                Text(refusal.path).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                                    .textSelection(.enabled)
+                                Spacer(minLength: 8)
+                                Text(refusal.access == .read ? "read" : "write").font(.callout)
+                            }
                         }
                     }
+                    .foregroundStyle(ChatInk.secondary)
+                    .padding(.leading, 9)
+                    .overlay(alignment: .leading) { Rectangle().fill(ChatColumn.line).frame(width: 2) }
                 }
             }
         }
@@ -119,90 +158,40 @@ struct FenceKeptOut: View {
     private var count: String { refusals.count == 1 ? "Kept out of 1 place" : "Kept out of \(refusals.count) places" }
 }
 
-/// The cards the Chat view shows in place of a kept chat that did not start, each with its own buttons.
-enum FenceNotice {
-    /// The harness has never been started without the fence, so its own files are not set up. Nothing is wrong with the fence.
-    struct FirstStart: View {
-        let harness: String
-        /// What to do, as `Fence.availability` says it.
-        let what: String
-        var startOnce: () -> Void
-        var tryAgain: () -> Void
-        var body: some View {
-            FenceCard(symbol: "info.circle.fill", tint: .accentColor, title: "\(harness) was not started yet", detail: what) {
-                Button("Start Once Without It", action: startOnce)
-                Button("Try Again", action: tryAgain).keyboardShortcut(.defaultAction)
-            }
-        }
-    }
-    /// A chat that could not be kept to its folder, so it was not started.
-    struct NotStarted: View {
-        let folder: String
-        var startAnyway: () -> Void
-        var tryAgain: () -> Void
-        var body: some View {
-            FenceCard(symbol: "exclamationmark.triangle.fill", tint: .orange, title: "This chat was not started",
-                      detail: "It could not be kept to \(URL(fileURLWithPath: folder).lastPathComponent) on this Mac: a test file outside the folder could be written.") {
-                Button("Start Without It", action: startAnyway)
-                Button("Try Again", action: tryAgain).keyboardShortcut(.defaultAction)
-            }
-        }
-    }
-}
+/// The card the Chat view shows in place of a kept chat that did not start, with ways on of its own: once without the fence,
+/// or again. The first start of a harness that sets up files of its own is nothing wrong with the fence, and is told so.
+struct FenceNotice: View {
+    let state: PickerState
+    let chat: OpenChat
+    let problem: ChatSetupProblem
+    let stop: Fence.Stop
 
-/// The shape both cards share: a symbol, a title, a line of detail, and the buttons at the foot.
-private struct FenceCard<Buttons: View>: View {
-    let symbol: String
-    let tint: Color
-    let title: String
-    let detail: String
-    @ViewBuilder var buttons: Buttons
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).foregroundStyle(tint).font(.title2).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.headline)
-                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack { Spacer(); buttons }.padding(.top, 2)
+        let first = if case .firstStart = stop { true } else { false }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: first ? "info.circle.fill" : "exclamationmark.triangle.fill").font(.system(size: 14))
+                .foregroundStyle(first ? AnyShapeStyle(.tint) : AnyShapeStyle(.orange)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(problem.title).fontWeight(.semibold)
+                Text(problem.words).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Spacer()
+                    if !state.alwaysKept(chat) {
+                        Button(first ? "Start Once Without It" : "Start Without It") { state.startUnfenced(chat) }
+                            .help("This once: the chat can read and change whatever you can")
+                    }
+                    // A conversation begun elsewhere is there the next time too.
+                    if stop != .elsewhere { Button("Try Again") { chat.conversation?.begin() }.buttonStyle(.borderedProminent) }
+                }
+                .padding(.top, 6)
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 10).fill(tint.opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(tint.opacity(0.25)))
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// Check Setup's row. Green when the fence was tried and held; a plain line while it has not been tried; orange with the
-/// reason when it did not hold on this Mac. The row view and the words are here; Check Setup lists it (see the report).
-struct FenceCheckRow: View {
-    let trial: Fence.Trial?
-    var body: some View {
-        switch trial {
-        case .held:
-            FenceCheckLine(symbol: "checkmark.circle.fill", tint: .green, title: "Keep to This Folder holds",
-                           detail: "It was tried: a chat could write in its folder and nowhere else.")
-        case .failed(let why):
-            FenceCheckLine(symbol: "exclamationmark.triangle.fill", tint: .orange, title: "Keep to This Folder did not hold", detail: why)
-        case nil:
-            FenceCheckLine(symbol: "circle", tint: .secondary, title: "Keep to This Folder", detail: "Not tried yet.")
-        }
-    }
-}
-
-private struct FenceCheckLine: View {
-    let symbol: String
-    let tint: Color
-    let title: String
-    let detail: String
-    var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(tint)
-        }
+        .font(.callout)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(problem.title)
     }
 }

@@ -293,8 +293,7 @@ struct ChatStopBar: View {
                 .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
         }
         if Self.offersCheck(cause) {
-            Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
-                .help("Checks this project's engine, model and harness")
+            CheckSetupButton(state: state, chat: chat)
         }
     }
     /// Whether the stop is the engine's, which Check Setup looks into: its server, its connection or its memory.

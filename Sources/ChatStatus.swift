@@ -140,7 +140,7 @@ struct StatusItem: Identifiable, Equatable {
         var help: String {
             switch self {
             case .model: "The model that gave the newest reply"
-            case .effort: "The reasoning effort of the newest reply"
+            case .effort: "The reasoning effort of the newest reply, under a terminal. In the Chat view the composer says it"
             case .context: "How much of the context window the conversation takes"
             case .speed: "Tokens the engine generates a second: live while the model writes, else as it usually is"
             case .prefill: "Prompt tokens the engine reads a second (prefill): live while it reads, else as it usually is"
@@ -217,7 +217,8 @@ struct StatusItem: Identifiable, Equatable {
         case .prefill: "Reads"
         case .modelMemory: named ?? "Model"
         case .memory: "Memory"
-        case .model, .effort, .cpu, .gpu: nil
+        case .effort: "Effort"
+        case .model, .cpu, .gpu: nil
         }
     }
     /// What the bar says: "Context 52K of 256K", "Writes 58 tok/s", "Memory 38 of 64 GB".
@@ -225,12 +226,13 @@ struct StatusItem: Identifiable, Equatable {
     /// The same in a bar with less and less room: the figure alone, without its word, then in its short form.
     func said(tight: Bool, short: Bool, brief: Bool = false) -> String {
         if short { return self.short ?? text }
-        guard brief, let figure = self.brief else { return tight ? text : said }
+        // "low" alone says nothing.
+        guard brief, let figure = self.brief else { return tight && kind != .effort ? text : said }
         return tight ? figure : [word, figure].compactMap { $0 }.joined(separator: " ")
     }
     /// Whether the bar draws the symbol. A fact whose words say what it is has none, so that the bar is a line of words
-    /// and figures; a warning always has its mark, and the effort's one word, "high", says nothing by itself.
-    var marked: Bool { pressure != .normal || [.model, .effort].contains(kind) }
+    /// and figures; a warning always has its mark.
+    var marked: Bool { pressure != .normal || kind == .model }
     var symbol: String {
         switch kind {
         case .model: "cube"

@@ -36,8 +36,18 @@ private final class ScrollWatch: @unchecked Sendable {
     func done() { lock.lock(); over = true; lock.unlock() }
 }
 
+/// Whether the side pane is open beside a chat, as the app's own split has it.
+@MainActor @Observable private final class Beside { var open = false }
+private struct BesideView: View {
+    let beside: Beside, state: PickerState, chat: OpenChat, conversation: ChatSessionController
+    var body: some View {
+        BrowserSplitView(open: beside.open) { ChatConversationView(state: state, chat: chat, conversation: conversation) } pane: { Color.clear }
+    }
+}
+
 /// A chat in a window that is never shown, and its column.
 @MainActor private final class ScrolledChat {
+    let beside = Beside()
     let name: String, state: PickerState, chat: OpenChat, conversation: ChatSessionController, fake = FakeChatEngine(), window: NSWindow, watch: ScrollWatch
     private(set) var column: NSScrollView!
     /// How long the column has been.
@@ -56,7 +66,7 @@ private final class ScrollWatch: @unchecked Sendable {
         conversation.load(ChatHistory(turns: turns))
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        window.contentView = NSHostingView(rootView: BesideView(beside: beside, state: state, chat: chat, conversation: conversation))
         watch.at(self.name + ", as it opens")
         for _ in 0 ..< 60 {
             try await rest(10)
@@ -71,6 +81,19 @@ private final class ScrollWatch: @unchecked Sendable {
         window.contentView = nil
         window.close()
         await conversation.end()
+    }
+    /// The same chat, shown anew.
+    func again() async throws {
+        window.contentView = nil
+        try await Task.sleep(for: .milliseconds(20))
+        window.contentView = NSHostingView(rootView: BesideView(beside: beside, state: state, chat: chat, conversation: conversation))
+        for _ in 0 ..< 60 {
+            try await rest(10)
+            column = views(ChatScrollWatch.Finder.self).first?.enclosingScrollView
+            if let column, column.documentView!.frame.height > 300 { break }
+        }
+        try await rest(900)
+        try await rest(100)
     }
     func rest(_ milliseconds: Int = 2) async throws {
         try await Task.sleep(for: .milliseconds(milliseconds))
@@ -115,6 +138,8 @@ extension Tests {
         try await chatScrollRead(root, watch)
         try await chatScrollOpened(root, watch)
         try await chatScrollLong(root, watch)
+        try await chatScrollBeside(root, watch)
+        try await chatScrollAsked(root, watch)
         try await chatScrollNet(watch)
         try await chatScrollOthers(watch)
     }
@@ -425,6 +450,145 @@ extension Tests {
         }
         check(most > 0 && most < 120, "Only the rows near what shows are built: \(most) texts of \(open.conversation.turns.count) turns")
         print("       500 turns, opened and thrown to six places in \(String(format: "%.1f", Date().timeIntervalSince(started))) s, \(most) texts at most")
+        await open.close()
+    }
+
+    // MARK: Asked
+
+    /// Forty edits asked at once: the first card, which has the keys, stays in view, and wherever the person is one press
+    /// leads to it.
+    @MainActor private static func chatScrollAsked(_ root: URL, _ watch: ScrollWatch) async throws {
+        let open = try await ScrolledChat(root, "A chat that asks forty times", kinds(6), size: CGSize(width: 824, height: 640), watch: watch), talk = open.conversation
+        func rest(_ times: Int = 12) async throws { for _ in 0 ..< times { try await open.rest(20) } }
+        /// How much of the card shows between the toolbar and the composer, and how tall it is.
+        func shows(_ row: String) -> (part: CGFloat, whole: CGFloat) {
+            guard let top = talk.rows.heights.top(row), let height = talk.rows.heights.height(row) else { return (0, 1) }
+            let from = open.end.offset + open.end.top, to = open.end.offset + open.end.room - open.column.contentView.contentInsets.bottom, first = ChatColumn.over + top
+            return (min(first + height, to) - max(first, from), height)
+        }
+        func seen(_ row: String) -> Bool { let now = shows(row); return now.part >= now.whole - 26 }
+        /// The button over the composer. The elements are made for as long as they are looked at: with forty cards that takes its time.
+        func button() async throws -> Element? {
+            enhancedAccessibility(true)
+            defer { enhancedAccessibility(false) }
+            try await open.rest(20)
+            return elements(open.window).first { [ChatLatestButton.asks, ChatLatestButton.words].contains($0.text) }
+        }
+        try await open.toEnd()
+        try await talk.send("Change them all")
+        for number in 0 ..< 40 {
+            let path = "/tmp/coffee-store/src/file-\(number).js"
+            for event in [ChatEvent.toolStarted(id: "e\(number)", name: "Edit", kind: .edit, title: path), .toolInput(id: "e\(number)", "{\"file_path\":\"\(path)\"}"),
+                          .toolUpdated(id: "e\(number)", ChatToolUpdate(diffs: [change("src/file-\(number).js", 2)])),
+                          .approval(id: "ask-\(number)", ChatApproval(tool: "e\(number)", kind: .edit, summary: "Edit " + path, options: [.once, .deny]))] { await open.fake.say(event) }
+            if number == 0 || number == 3 { try await rest() }
+            if number == 0 { check(seen("ask-0") && abs(open.end.gap) <= 1, "One card stands at the end, whole: \(shows("ask-0")), \(open.end.gap) under it") }
+        }
+        try await rest(30)
+        check(talk.question == "ask-0" && seen("ask-0") && open.length > 4_000, "With forty asked at once the first is still in view: \(shows("ask-0")) of a column of \(open.length)")
+        var found = try await button()
+        check(found?.text == ChatLatestButton.words && found?.value == "", "While it is, no button leads to it: \(found?.text ?? "none"), \(found?.value ?? "")")
+
+        // The person goes to the end by themselves, and is left there; the way back points up.
+        for _ in 0 ..< 60 where open.end.gap > 0.5 { try await open.go(open.end.offset + 400, rest: 8) }
+        try await rest()
+        found = try await button()
+        check(abs(open.end.gap) <= 1 && shows("ask-0").part < 0 && found?.text == ChatLatestButton.asks && found?.value == "Waiting for You, above", "At the end the way to it points up: \(found?.text ?? "none"), \(found?.value ?? "")")
+        check(found?.press() == true, "It can be pressed")
+        try await rest(40)
+        found = try await button()
+        check(seen("ask-0") && found?.text != ChatLatestButton.asks, "One press, and it is there: \(shows("ask-0"))")
+        // Up in what was said before: it points down, and the bell and the chat's row lead there too.
+        try await open.go(open.end.offset - 1_600, rest: 30)
+        try await rest()
+        found = try await button()
+        check(shows("ask-0").part < 0 && found?.value == "Waiting for You, below", "Scrolled up, it points down: \(found?.value ?? "none")")
+        open.state.terminals.add(open.chat)
+        open.state.show(open.chat)
+        try await rest()
+        check(!seen("ask-0"), "The arrows go through the chats and move nothing in them")
+        open.state.answerBell()
+        try await rest(40)
+        check(seen("ask-0"), "The bell leads to the question of the chat that is shown: \(shows("ask-0")), \(SidebarMood.of(open.chat))")
+
+        // Answered one after another, the next is in view each time; after the last the column goes on with what comes.
+        for number in 0 ..< 40 {
+            await open.fake.say(.approvalResolved(id: "ask-\(number)", .chosen(.once)))
+            await open.fake.say(.toolFinished(id: "e\(number)", output: "", failed: false))
+            try await rest(number < 3 || number > 36 ? 30 : 3)
+            if number < 3 || number == 37 { check(seen("ask-\(number + 1)"), "Answered, the next stands in view: \(number + 1), \(shows("ask-\(number + 1)"))") }
+        }
+        await open.fake.say(.text(id: "all", String(repeating: "All are changed.\n\n", count: 30)))
+        try await rest(30)
+        found = try await button()
+        check(talk.question == nil && abs(open.end.gap) <= 1 && found == nil, "With all answered the column keeps to its end: \(open.end.gap) under it")
+
+        // Shown again, as after a look at another chat, it opens at the question.
+        for number in 0 ..< 12 {
+            await open.fake.say(.toolStarted(id: "f\(number)", name: "Edit", kind: .edit, title: "b-\(number).js"))
+            await open.fake.say(.toolUpdated(id: "f\(number)", ChatToolUpdate(diffs: [change("b-\(number).js", 3)])))
+            await open.fake.say(.approval(id: "more-\(number)", ChatApproval(tool: "f\(number)", kind: .edit, summary: "Edit b-\(number).js", options: [.once, .deny])))
+        }
+        try await rest(20)
+        try await open.again()
+        check(seen("more-0"), "A chat that asks opens at its question: \(shows("more-0"))")
+        await open.close()
+    }
+
+    // MARK: The pane beside it
+
+    /// The browser or the Network page opens beside a chat, and goes: the column gets narrower and longer, and its end stays
+    /// over the composer.
+    @MainActor private static func chatScrollBeside(_ root: URL, _ watch: ScrollWatch) async throws {
+        var off: [String] = []
+        for (name, turns) in [("long", kinds(12)), ("many short", talk(30) { [.user(id: "u\($0)", ChatUserMessage(text: "Question \($0)")), .text(id: "a\($0)", "An answer that takes a line and a half where the column is as wide as it gets, and more beside a pane.")] })] {
+            for width in [900.0, 1110, 1360] {
+                for opened in [true, false] {
+                    let open = try await ScrolledChat(root, "A \(name) chat with a pane", turns, size: CGSize(width: width, height: 640), watch: watch)
+                    // As it was opened, at its last question; and at its end.
+                    if !opened { open.conversation.sends += 1 }
+                    for _ in 0 ..< 10 { try await open.rest(20) }
+                    let ends = abs(open.end.gap) <= 1
+                    for now in [true, false] {
+                        open.beside.open = now
+                        for _ in 0 ..< 25 { try await open.rest(20) }
+                        if ends, abs(open.end.gap) > 1 { off.append("\(open.name), \(opened ? "as opened" : "at its end"), \(now ? "opened" : "closed"): \(open.end.gap) under it") }
+                    }
+                    print("       \(open.name) \(opened ? "as opened" : "at its end"): \(ends ? "at the end" : "not at the end")")
+                    await open.close()
+                }
+            }
+        }
+        check(off.isEmpty, "A pane beside a chat leaves its last lines over the composer: \(off.joined(separator: "; "))")
+
+        // In a window with a toolbar AppKit moves the column up as it gets narrower, with nobody's hand on it (seen on macOS 26.6).
+        let open = try await ScrolledChat(root, "A chat that AppKit moves", kinds(12), size: CGSize(width: 1110, height: 640), watch: watch)
+        try await open.toEnd()
+        for _ in 0 ..< 10 { try await open.rest(20) }
+        for now in [true, false] {
+            open.beside.open = now
+            for _ in 0 ..< 3 {
+                try await open.rest(12)
+                open.column.contentView.setBoundsOrigin(NSPoint(x: 0, y: open.end.offset - 56))
+            }
+            for _ in 0 ..< 15 { try await open.rest(20) }
+            check(abs(open.end.gap) <= 1, "Moved by AppKit while a pane \(now ? "opens" : "closes"), the column goes back to its end: \(open.end.gap) under it")
+        }
+        // Afterwards a move is the person's again, and so is one with the wheel in the middle of it.
+        for _ in 0 ..< 30 { try await open.rest(20) }
+        try await open.go(open.end.offset - 300, rest: 30)
+        for _ in 0 ..< 5 { try await open.rest(20) }
+        check(open.end.gap > 250, "Scrolled up later, it stays where the person took it: \(open.end.gap)")
+        try await open.toEnd()
+        for _ in 0 ..< 5 { try await open.rest(20) }
+        open.beside.open = true
+        try await open.rest(12)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: open.column)
+        try await open.go(open.end.offset - 300, rest: 5)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: open.column)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: open.column)
+        for _ in 0 ..< 15 { try await open.rest(20) }
+        check(open.end.gap > 200, "And a wheel turned while the pane opens is the person's: \(open.end.gap)")
         await open.close()
     }
 

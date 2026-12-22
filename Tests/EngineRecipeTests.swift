@@ -404,9 +404,9 @@ extension Tests {
         let keyedEngine = FakeEngine(kind: .endpoint, answer: { _ in catalog }, target: keyedTarget)
         // As the app has them: the hooks' files in the settings folder's own folder.
         let ownHooks = HookWiring.Setup(helper: hookSetup.helper, socket: hookSetup.socket, files: store.file("hooks").path)
-        func chat(_ tool: String, adding extra: [String] = [], environment base: [String: String] = values) async -> (arguments: [String], environment: [String: String])? {
+        func chat(_ tool: String, adding extra: [String] = [], environment base: [String: String] = values, kept: Bool = false, blocked: Bool = false) async -> (arguments: [String], environment: [String: String])? {
             var given = base
-            given.merge(HookWiring.environment(tool: tool, setup: ownHooks, base: base)) { $1 }
+            given.merge(HookWiring.environment(tool: tool, setup: ownHooks, base: base, kept: kept, blocked: blocked)) { $1 }
             let words = (given.removeValue(forKey: HookWire.wordsVariable)?.split(separator: "\n").map(String.init) ?? []) + extra
             let step = await EngineRun.step(["launch", tool, "--model", "qwen3-0.6b"] + (words.isEmpty ? [] : ["--"] + words),
                                             engine: keyedEngine, store: store, environment: given)
@@ -430,6 +430,13 @@ extension Tests {
               && written?["useAutoModeDuringPlan"] as? Bool == false && written?["pluginConfigs"] != nil,
               "In a chat in the window Claude Code gets the endpoint's key from apiKeyHelper, in the app's settings with its status line, "
               + "and no variable or file carries the key, nor a token of the chat's own that would win")
+        for (kept, blocked) in [(true, false), (false, true), (true, true)] {
+            let held = await chat("claude", kept: kept, blocked: blocked), file = folder.appendingPathComponent(Recipe.claudeName(kept: kept, blocked: blocked))
+            let settings = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            check(held?.arguments.last == "--settings=" + file.path && file != endpointSettings && settings?["apiKeyHelper"] != nil && !secret(held)
+                  && settings?["skipWebFetchPreflight"] as? Bool == (blocked ? true : nil) && ((settings?["sandbox"] as? [String: Any])?["enabled"] as? Bool == false) == kept,
+                  "A chat that is held has settings of its own there, with the key's too: kept \(kept), blocked \(blocked)")
+        }
         let theirsLast = await chat("claude", adding: ["--settings", "{}"])
         check(theirsLast?.environment["ANTHROPIC_AUTH_TOKEN"] == "s3cret" && theirsLast?.arguments.suffix(2) == ["--settings", "{}"]
               && theirsLast?.arguments.contains("--settings=" + store.file("hooks").appendingPathComponent(HookWiring.claudeFile).path) == true,

@@ -208,6 +208,9 @@ extension CodexAppServer {
         /// Another reasoning effort for this turn and the turns after it. Codex 0.179.0 takes any word and sends it to the
         /// provider as the request's `reasoning.effort`; `model/list` gives the ones Codex's own models take.
         var effort: String?
+        /// Codex's own effort again, for this turn and the turns after it. `effort` left out or null changes nothing: the
+        /// one way back is the mode the thread is in already, with its settings, and `reasoning_effort` null among them.
+        var collaborationMode: CollaborationMode?
         /// How the model's reasoning is summed up: `auto`, `concise`, `detailed` or `none`.
         var summary: String?
         var cwd: String?
@@ -218,18 +221,34 @@ extension CodexAppServer {
         /// The app's own id for the message, which the user message item of the turn carries back as `clientId`.
         var clientUserMessageId: String?
 
-        init(threadId: String, input: [UserInput], model: String? = nil, effort: String? = nil, summary: String? = nil,
-             cwd: String? = nil, approvalPolicy: ApprovalPolicy? = nil, sandboxPolicy: SandboxPolicy? = nil,
+        init(threadId: String, input: [UserInput], model: String? = nil, effort: String? = nil,
+             collaborationMode: CollaborationMode? = nil, summary: String? = nil, cwd: String? = nil, approvalPolicy: ApprovalPolicy? = nil, sandboxPolicy: SandboxPolicy? = nil,
              clientUserMessageId: String? = nil) {
             self.threadId = threadId
             self.input = input
             self.model = model
             self.effort = effort
+            self.collaborationMode = collaborationMode
             self.summary = summary
             self.cwd = cwd
             self.approvalPolicy = approvalPolicy
             self.sandboxPolicy = sandboxPolicy
             self.clientUserMessageId = clientUserMessageId
+        }
+    }
+
+    /// Codex's default mode, with no effort of its own: the server's or the model's then holds.
+    struct CollaborationMode: Encodable, Sendable {
+        var model: String
+        private enum Key: String, CodingKey { case mode, settings, model, reasoning_effort, developer_instructions }
+        func encode(to encoder: Encoder) throws {
+            var mode = encoder.container(keyedBy: Key.self)
+            try mode.encode("default", forKey: .mode)
+            var settings = mode.nestedContainer(keyedBy: Key.self, forKey: .settings)
+            try settings.encode(model, forKey: .model)
+            try settings.encodeNil(forKey: .reasoning_effort)
+            // Null: the mode's own instructions, as the thread has them.
+            try settings.encodeNil(forKey: .developer_instructions)
         }
     }
 

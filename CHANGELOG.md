@@ -6,6 +6,7 @@
 - **Allow single sites with Block Internet on.** Click **Allow…** at a site the chat was kept from, or use **Add Site…**: for this chat, or always in its project. It counts at once. The app tries the site first and tells you when its provider would let other sites through with it.
 - **Your own local names just work.** With Block Internet on, a chat reaches `shop.test` and the like: the names in your `/etc/hosts`, and those of Laravel Valet, Herd or your own `dnsmasq`.
 - **The Network page says more:** that Claude Code renews its sign-in, and which plugin an MCP server comes from.
+- **Ultracode stays on when you change the effort.** Turned on in a Claude Code chat with `/effort ultracode`, it went off without a word as soon as you chose another effort in the model's menu.
 
 ## 1.0.0
 

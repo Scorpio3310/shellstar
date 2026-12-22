@@ -34,13 +34,16 @@ private final class ClaudeRecording: Sendable {
         var log: [String] = []
         var mismatches: [String] = []
         var ended = false
+        /// The effort of the next request, as `get_settings` says it.
+        var effort: String?
     }
     private let state: Mutex<State>
     let output: AsyncStream<ChatPipe.Output>
     private let continuation: AsyncStream<ChatPipe.Output>.Continuation
 
-    init(_ steps: [Step]) {
-        state = Mutex(State(steps: steps))
+    /// `effort`: the level Claude Code is at when it is asked. The question is not in the recordings, which are older.
+    init(_ steps: [Step], effort: String? = nil) {
+        state = Mutex(State(steps: steps, effort: effort))
         (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self)
         state.withLock { play(&$0) }
     }
@@ -79,6 +82,20 @@ private final class ClaudeRecording: Sendable {
         state.withLock { state in
             guard !state.ended else { return false }
             let line = String(decoding: data, as: UTF8.self)
+            if let asked = ClaudeStreamJSON.parse(line), let id = asked["request_id"]?.string {
+                let request = asked["request"]
+                if request?["subtype"]?.string == "get_settings" {
+                    let level = state.effort.map { "\"\($0)\"" } ?? "null"
+                    continuation.yield(.line(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"effective":{},"applied":{"model":"demo-model","effort":\#(level)}}}}"#.utf8)))
+                    return true
+                }
+                if request?["subtype"]?.string == "apply_flag_settings" { state.effort = request?["settings"]?["effortLevel"]?.string ?? "high" }
+                // After the recording's end, another effort or model is taken as Claude Code takes one.
+                if state.next == state.steps.count, ["apply_flag_settings", "set_model"].contains(request?["subtype"]?.string ?? "") {
+                    continuation.yield(.line(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{}}}"#.utf8)))
+                    return true
+                }
+            }
             state.log.append(line)
             guard state.next < state.steps.count, case .app(let expected) = state.steps[state.next] else {
                 state.mismatches.append("not in the recording: " + line)
@@ -237,7 +254,7 @@ private struct Replay {
 /// and the engine sends none. Ends with `stop` unless the program ended by itself.
 private func replayed(_ name: String, permission: ChatPermission = .ask, resume: String? = nil, effort: String? = nil,
                       grace: Duration = .seconds(5), stopping: Bool = true) async throws -> Replay {
-    let recording = ClaudeRecording(try ClaudeRecording.steps(name))
+    let recording = ClaudeRecording(try ClaudeRecording.steps(name), effort: effort ?? "high")
     let engine = ClaudeStreamEngine(patience: .seconds(5), grace: grace) { start, words in recording.connect(start, words) }
     var replay = Replay(recording: recording, log: RecordedLog(engine), engine: engine)
     let log = replay.log
@@ -413,6 +430,25 @@ extension Tests {
         check(replay.mismatches.isEmpty && replay.done, "The engine changes the effort as the app did in the recording: \(replay.mismatches.prefix(2))")
         check(replay.engine.efforts == ["low", "medium", "high", "xhigh", "max"],
               "The efforts are the levels initialize says the model takes: \(replay.engine.efforts)")
+        check(replay.engine.effortStanding == .init(now: "max", own: nil, returns: true),
+              "Begun with a level, Claude Code says the one it is at and not its own: \(replay.engine.effortStanding)")
+        let plain = try await replayed("session")
+        check(plain.mismatches.isEmpty && plain.engine.effortStanding == .init(now: "high", own: "high", returns: true),
+              "Begun without one, the level it says is its own: \(plain.engine.effortStanding) \(plain.mismatches.prefix(1))")
+        // And on from the recording's end: back to its own, another, and another model.
+        let further = try await replayed("effort", effort: "low", stopping: false).engine
+        func stands(_ wanted: ChatEffort.Standing) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while further.effortStanding != wanted, clock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+            return further.effortStanding == wanted
+        }
+        try await further.setEffort(nil)
+        check(await stands(.init(now: "high", own: "high", returns: true)), "Back at its own, Claude Code says which that is: \(further.effortStanding)")
+        try await further.setEffort("medium")
+        check(await stands(.init(now: "medium", own: "high", returns: true)), "Its own is known from then on: \(further.effortStanding)")
+        try await further.setModel("demo-two")
+        check(await stands(.init(now: "medium", own: nil, returns: true)), "Another model keeps the effort asked for, and has one of its own that isn't known: \(further.effortStanding)")
+        await further.stop()
         do {
             try await replay.engine.setEffort("turbo")
             check(false, "A level the model does not take is refused, which Claude Code would answer success to and pass over")

@@ -105,6 +105,9 @@ extension Tests {
         check(says(stand(passed.name, .allowed(npm.filter(\.commands))), blocked: true) == "Allowed for commands" && says(stand(passed.name, .allowed(npm.filter { !$0.commands })), blocked: true) == "Allowed for Claude Code"
               && says(stand(passed.name, .allowed(npm), shares: true), blocked: true) == "Allowed, with others at its provider" && says(stand("shop.test", .blocked, here: true), blocked: true, from: "this chat") == "On this Mac, always reached",
               "and for whom, and what else comes with it; a name of this Mac is always reached")
+        check(NetworkWords.from(nil, .waiting, passes: true) == "this chat, stored once your Keychain is open" && NetworkWords.from(nil, .waiting) == "this chat" && NetworkWords.from(nil, .kept, passes: true) == "this chat"
+              && NetworkWords.untold(.reading, locked: true) == "Your Keychain is locked. This chat stays blocked until it is open." && NetworkWords.untold(.reading, new: true, locked: true) == NetworkWords.untold(.reading, locked: true)
+              && NetworkWords.untold(.read, locked: true) == NetworkWords.untold(.read) && NetworkWords.untold(.refused, locked: true) == NetworkWords.untold(.refused), "While the Keychain is locked the page says so, of what waits for it alone")
         check(NetworkWords.from(nil, .unkept, passes: true) == "this chat, only until Shellstar quits" && NetworkWords.from(nil, .unkept) == "this chat" && NetworkWords.from("coffee-store", .unkept, passes: true) == "coffee-store, only until Shellstar quits", "What the Keychain didn't take says so")
         let reach = { (stand: SiteStand, blocked: Bool) in stand.reached(blocked: blocked, above: nil) }
         check([(shut, false, false), (shut, true, false), (said, false, true), (said, true, false), (passed, true, true), (passed, false, true), (stand("shop.test", .unsaid, here: true), true, true)].allSatisfy { reach($0.0, $0.1) == $0.2 }

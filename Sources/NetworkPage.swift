@@ -129,8 +129,9 @@ struct NetworkAnswer: Equatable {
     }
     /// Under Block Internet, for a chat that is blocked because nobody can say whether the person had blocked it, or for a `new`
     /// one whether new chats are to begin so.
-    static func untold(_ reading: NetworkBook.Reading, new: Bool = false) -> String {
+    static func untold(_ reading: NetworkBook.Reading, new: Bool = false, locked: Bool = false) -> String {
         switch reading {
+        case .reading where locked: "Your Keychain is locked. This chat stays blocked until it is open."
         case .reading: new ? "Blocked until the Keychain says whether you want new chats blocked." : "Blocked until the Keychain says whether you had blocked this chat."
         case .refused: "The Keychain can’t be read. " + (new ? "You may want new chats blocked, so this one is." : "You may have blocked this chat, so it is blocked.")
         case .read: "Blocked because the Keychain hadn’t answered when the chat started."
@@ -258,7 +259,7 @@ struct NetworkPage: View {
         let idle = NetworkWords.idle(runs: runs, wanted: wanted, place: place)
         return VStack(alignment: .leading, spacing: 0) {
             control("Block Internet",
-                    hub.untold[id].flatMap { runs.blocked && wanted.blocked ? state.networks.replaced ? NetworkBook.replacedWords : NetworkWords.untold(state.networks.reading, new: $0.new) : nil } ?? NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, shares: shares, lan: hub.lan(id) == true, harness: chat.tool),
+                    hub.untold[id].flatMap { runs.blocked && wanted.blocked ? state.networks.replaced ? NetworkBook.replacedWords : NetworkWords.untold(state.networks.reading, new: $0.new, locked: state.networks.locked) : nil } ?? NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, shares: shares, lan: hub.lan(id) == true, harness: chat.tool),
                     help: NetworkWords.blockHelp, on: wanted.blocked, waits: wanted.blocked != runs.blocked, now: wanted.blocked ? "Block Now" : "Now") {
                 hub.change(id, blocked: $0, quiet: wanted.quiet)
             }

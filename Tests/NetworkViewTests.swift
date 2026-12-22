@@ -13,6 +13,7 @@ extension Tests {
         try await networkViewQuestion()
         try await networkViewNames()
         try await networkViewMany(temp)
+        try await networkViewLocked(temp)
         try await networkViewHistorySums()
         try await networkViewWindow(temp)
         try await networkViewHistoryWindow(temp)
@@ -455,6 +456,30 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         check(!QuestionKeys.takes(enter, in: behind), "and with the question gone Return is everybody's again")
     }
 
+    /// The Keychain is locked as the app starts: the page says so, in the narrowest pane too, and no longer once it is open.
+    private static func networkViewLocked(_ temp: URL) async throws {
+        let vault = NetworkVaultStandIn()
+        vault.state.withLock { $0.locked = true }
+        NetworkBook.vault = vault
+        defer { NetworkBook.vault = nil }
+        let state = PickerState(store: Store(temp.appendingPathComponent("network-locked")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        state.networks.patience = .milliseconds(20)
+        let chat = OpenChat.still(folder: home + "/Sites/network-locked", model: large, tool: "claude", phase: .running), hub = NetworkHub()
+        hub.set(chat.id, NetSwitches(blocked: true))
+        hub.untold[chat.id] = .init()
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: BrowserSplit.pane, height: 420), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = NSHostingView(rootView: NetworkPage(state: state, chat: chat).environment(\.networkHub, hub))
+        func says(_ words: String) -> Bool { elements(window).contains { $0.text == "Block Internet" && $0.help.contains(words) } }
+        let sentence = NetworkWords.untold(.reading, locked: true)
+        check(await networkWaitUntil(.seconds(20)) { says(sentence) }, "Under Block Internet stands that the Keychain is locked: \(elements(window).filter { $0.text == "Block Internet" }.map(\.help))")
+        vault.state.withLock { $0.locked = false }
+        check(await networkWaitUntil(.seconds(20)) { !says(sentence) }, "and once it is open that is gone by itself")
+    }
+
     /// A chat that tried 500 sites: a card shows the first few and the rest as asked for, and stays quick with all of them.
     private static func networkViewMany(_ temp: URL) async throws {
         let state = PickerState(store: Store(temp.appendingPathComponent("network-many")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
@@ -709,9 +734,9 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
 
         // Its switches ask the window to start the chat again.
         func control(_ name: String) -> Element? { found.first { $0.text == name && $0.role == "AXCheckBox" } }
-        check(control("Block Internet")?.value == "0" && control(NetworkWords.skip)?.value == "0" && control("Block Internet")?.help == NetworkWords.blockHelp
+        check(control("Block Internet")?.value == "0" && control(NetworkWords.skip)?.value == "0" && control("Block Internet")?.help == "Keeps the chat to this Mac and the model on it. " + NetworkWords.blockHelp
               && !found.contains { $0.text == "Quiet" },
-              "Block Internet and Skip Statistics and Updates are switches, off at first, each with a tooltip that says what switching costs")
+              "Block Internet and Skip Statistics and Updates are switches, off at first, and VoiceOver says the words under each and what switching costs")
         check(control("Block Internet")?.press() == true, "Block Internet can be switched")
         try await settled()
         check(asked.count == 1 && asked.last.map { $0 == (true, false) } == true, "Switching Block Internet asks for the chat with it on")
@@ -757,7 +782,7 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         hub.arrange(chat.id) { $0.set("shop.test", on: false) }
         try await settled()
         found = elements(window)
-        check(control("shop.test").map { $0.enabled && $0.value == "0" && $0.help == "Unblock shop.test" } == true && control("video.example.com")?.help == "Allow video.example.com…" && control("shop.test")?.press() == true
+        check(control("shop.test").map { $0.enabled && $0.value == "0" && $0.help.hasSuffix(". Unblock shop.test") && $0.help.hasPrefix("Blocked") } == true && control("video.example.com")?.help.hasSuffix(". Allow video.example.com…") == true && control("shop.test")?.press() == true
               && hub.list(chat.id).on.contains("shop.test"), "A name of this Mac that was blocked is unblocked by its switch, at once and without a question: \(hub.list(chat.id))")
         func allow() { state.allow(NetAllowance.both("mcp.example.com"), in: chat, always: false, shares: false, on: hub) }
         func told(_ value: String) -> Bool { found.contains { $0.text == "mcp.example.com, figma, a tool you added" && $0.value == value } }
@@ -789,7 +814,7 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         hub.arrange(chat.id) { $0.set("youtube.com", on: false, given: true) }
         try await settled()
         found = elements(window)
-        check(control("youtube.com")?.value == "0" && control("youtube.com")?.help == "Unblock youtube.com" && found.contains { $0.text == "Add Site…" && $0.role == "AXButton" }
+        check(control("youtube.com")?.value == "0" && control("youtube.com")?.help.hasSuffix(". Unblock youtube.com") == true && found.contains { $0.text == "Add Site…" && $0.role == "AXButton" }
               && found.contains { $0.text == "Your Sites" } && !found.contains { $0.text.contains("proxy") }, "Your Sites is a list with a switch for each")
         check(control("youtube.com")?.press() == true && hub.list(chat.id) == ChatSites(on: ["youtube.com"]), "Switched on, the site may be reached, and stays in the list as this chat's own: \(hub.list(chat.id))")
         try await settled()

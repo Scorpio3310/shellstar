@@ -19,7 +19,14 @@ extension NetworkWords {
     /// Whose word a site is: the project's only once it is stored as that.
     /// `passes`: it is let through, which is kept nowhere but in the Keychain.
     static func from(_ project: String?, _ keeping: NetworkBook.Keeping, passes: Bool = false) -> String {
-        guard let project else { return passes && keeping == .unkept ? "this chat, only until \(appName) quits" : "this chat" }
+        guard let project else {
+            guard passes else { return "this chat" }
+            return switch keeping {
+            case .kept: "this chat"
+            case .waiting: "this chat, stored once your Keychain is open"
+            case .unkept: "this chat, only until \(appName) quits"
+            }
+        }
         return switch keeping {
         case .kept: project
         case .waiting: "this chat, storing it for \(project)…"
@@ -76,7 +83,8 @@ struct NetworkSwitch: View {
                     .accessibilityLabel(now.title == "Now" ? "Restart Now" : now.title)
             }
             Toggle(title, isOn: Binding(get: { on }, set: set)).toggleStyle(.switch).controlSize(.mini).labelsHidden()
-                .accessibilityHint(line).help(help)
+                // In this order: a tooltip takes the place of a hint before it, and the words under the switch would never be said.
+                .help(help).accessibilityHint([line, help].filter { !$0.isEmpty }.joined(separator: " "))
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
@@ -169,8 +177,9 @@ struct YourSites: View {
                     .opacity(over == stand.id ? 1 : 0).accessibilityLabel("More for \(stand.name)")
             }
             if switches {
+                let does = on ? "Block \(stand.name)" : asks ? "Allow \(stand.name)…" : "Unblock \(stand.name)"
                 Toggle(stand.name, isOn: Binding(get: { on }, set: { on in if on, asks { asked = stand.id } else { set(stand, on) } })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
-                    .accessibilityHint(line).help(on ? "Block \(stand.name)" : asks ? "Allow \(stand.name)…" : "Unblock \(stand.name)")
+                    .help(does).accessibilityHint("\(line). \(does)")
                     .panel(isPresented: Binding(get: { asked == stand.id }, set: { if !$0 { asked = nil } }), arrowEdge: .bottom) { question(stand) { asked = nil } }
             }
         }

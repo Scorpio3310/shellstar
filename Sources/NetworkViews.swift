@@ -1,9 +1,9 @@
 import SwiftUI
 import AppKit
 
-// What the person sees of a chat's connections: the toolbar's Network button, which shows them beside the terminal; the
-// header over them, with Block Internet and Quiet; and the chips that say why a connection was made, which the Network
-// tab and the history share. The tab is in NetworkTab.swift, the history in NetworkHistoryWindow.swift.
+// What the window says of a chat's connections outside the page that lists them: sizes, the toolbar's Network button, and
+// the chips by which the history tells causes apart. The page is in NetworkPage.swift, which of the pane's pages shows in
+// NetworkTab.swift, the history in NetworkHistoryWindow.swift.
 
 // MARK: Words and numbers
 
@@ -161,11 +161,11 @@ struct NetCauseChip: View {
     static func help(_ cause: NetCause) -> String {
         switch cause {
         case .model: "To the chat's model on this Mac. It never leaves the Mac."
-        case .harness(let what): "The harness's own" + (what.map { ": \($0)" } ?? ", such as telemetry or an update check")
+        case .harness(let what): "The harness's own" + (what.map { ": " + NetCause.said($0).lowercased() } ?? ", such as statistics or a look for updates")
         case .tool(let name): "A tool of the harness that reads the web: \(name)"
         case .command(let words): "A command the agent ran: \(words)"
         case .mcp(let name): "An MCP server: \(name)"
-        case .unknown: "Why is not known"
+        case .unknown: "The reason is not known"
         }
     }
 }
@@ -225,171 +225,13 @@ struct NetworkButton: View {
     }
 }
 
-// MARK: The tab's header
+// MARK: Colours
 
-/// On top of the Network tab: its name, how the chat is doing in a capsule, and Block Internet and Quiet as buttons
-/// that fill with their colour while they are on, orange and indigo. A line under them says what being on means for
-/// the chat's harness. Under it all, the filters. In a narrow pane the buttons go under the name.
-struct NetworkHeader: View {
-    let state: PickerState
-    let chat: OpenChat
-    @Binding var filter: NetFilter
-    @Environment(\.networkHub) private var standIn
-
-    static let blockLine = "Only the local model stays reachable. Switching restarts the chat."
-    static let quietLine = "Asks the harness not to send telemetry or look for updates. Switching restarts the chat."
-    /// Block Internet's tooltip for a harness, with what it does not reach of that harness.
-    static func blockWords(_ harness: String) -> String {
-        [blockLine, NetworkHub.blockGaps[harness], NetworkHub.gap(of: harness)].compactMap { $0 }.joined(separator: " ")
-    }
-    /// Quiet's tooltip for a harness, with what its own switches leave on.
-    static func quietWords(_ harness: String) -> String {
-        [quietLine, NetworkHub.quietGaps[harness]].compactMap { $0 }.joined(separator: " ")
-    }
-    /// Under the buttons: where the model is when it is not on this Mac, and what being on means, with what each leaves out
-    /// for the harness. Nil while there is nothing to say.
-    static func line(blocked: Bool, quiet: Bool, harness: String, name: String, model: String? = nil) -> String? {
-        var parts: [String?] = []
-        if let model { parts.append("This chat's model is at \(model), not on this Mac.") }
-        if blocked { parts += [model == nil ? "Only this Mac and the local model can be reached." : "Block Internet keeps only the chat's programs on it.", NetworkHub.blockGaps[harness], NetworkHub.gap(of: harness)] }
-        if quiet { parts += ["\(name) is asked not to send telemetry or look for updates.", NetworkHub.quietGaps[harness]] }
-        let words = parts.compactMap { $0 }
-        return words.isEmpty ? nil : words.joined(separator: " ")
-    }
-
-    /// What waits for the end of the chat's reply, in a sentence.
-    static func waits(_ wait: NetworkWait, now: NetSwitches) -> String {
-        let when = wait.ends ? "From the next message on" : "Once the chat starts again"
-        var parts: [String] = []
-        if wait.switches.blocked != now.blocked { parts.append(wait.switches.blocked ? "the internet is blocked" : "the internet is open") }
-        if wait.switches.quiet != now.quiet { parts.append(wait.switches.quiet ? "Quiet is on" : "Quiet is off") }
-        return when + " " + parts.joined(separator: " and ") + "."
-    }
-
-    var body: some View {
-        let hub = standIn ?? state.network
-        let status = NetworkStatus(hub, chat: chat.id)
-        let blocked = hub.blocked.contains(chat.id), quiet = hub.quiet.contains(chat.id), wanted = hub.wanted(chat.id)
-        let block = NetworkSwitchButton(title: "Block Internet", onTitle: "Internet Blocked", symbol: "shield", tint: NetworkSwitchButton.orange,
-                                        help: Self.blockWords(chat.tool), on: blocked) { _ in hub.change(chat.id, blocked: !wanted.blocked, quiet: wanted.quiet) }
-        let calm = NetworkSwitchButton(title: "Quiet", symbol: "moon", tint: NetworkSwitchButton.indigo,
-                                       help: Self.quietWords(chat.tool), on: quiet) { _ in hub.change(chat.id, blocked: wanted.blocked, quiet: !wanted.quiet) }
-        VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    title
-                    NetworkStatusPill(status: status)
-                    Spacer(minLength: 8)
-                    block
-                    calm
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        title
-                        NetworkStatusPill(status: status)
-                    }
-                    HStack(spacing: 8) {
-                        block
-                        calm
-                    }
-                }
-            }
-            if let line = Self.line(blocked: blocked, quiet: quiet, harness: chat.tool, name: chat.harness.name, model: hub.summary(chat.id).modelHost) {
-                Text(line).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let wait = hub.waiting[chat.id] {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(Self.waits(wait, now: hub.switches(of: chat.id))).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    Button("Restart Now") { state.switchNow(chat.id) }.controlSize(.small)
-                        .help("Ends the reply that is being written and starts \(chat.harness.name) again")
-                }
-            }
-            NetFilterPicker(filter: $filter)
-                .padding(.leading, -2)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, BrowserTabStrip.inset + 2).padding(.top, 10).padding(.bottom, 8)
-    }
-
-    private var title: some View {
-        Text("Network").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// How the chat is doing, in a capsule of its colour: green while online, orange while Block Internet is on, grey
-/// otherwise.
-struct NetworkStatusPill: View {
-    let status: NetworkStatus
-
-    var body: some View {
-        let dot: Color = switch status.mode {
-        case .online: .green
-        case .offline: .orange
-        case .local, .unwatched: .gray
-        }
-        let words: AnyShapeStyle = switch status.mode {
-        case .online: AnyShapeStyle(NetTone.green)
-        case .offline: AnyShapeStyle(NetTone.orange)
-        case .local, .unwatched: AnyShapeStyle(.secondary)
-        }
-        HStack(spacing: 6) {
-            Circle().fill(dot).frame(width: 7, height: 7)
-            Text(status.words).lineLimit(1)
-        }
-        .font(.system(size: 12, weight: .semibold)).foregroundStyle(words)
-        .padding(.horizontal, 9).frame(height: 22)
-        .background(Capsule().fill(dot.opacity(0.15)))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isStaticText)
-        .accessibilityLabel(status.words)
-        .help(status.help)
-    }
-}
-
-/// A switch as a button: its symbol and name in a grey capsule while off; filled with its colour, with the symbol
-/// filled and white words, while on. The colour stays when the window is not in front, as a state's colour should.
-/// VoiceOver has it as the switch it is.
-struct NetworkSwitchButton: View {
-    let title: String
-    /// What it says while on, if not its name: "Internet Blocked".
-    var onTitle: String? = nil
-    let symbol: String
-    /// The fill while on, dark enough for white words in either appearance.
-    let tint: Color
-    let help: String
-    let on: Bool
-    let set: (Bool) -> Void
-
-    /// Block Internet's orange and Quiet's indigo.
-    static let orange = Color(nsColor: NSColor(srgbRed: 0.75, green: 0.33, blue: 0, alpha: 1))
-    static let indigo = Color(nsColor: .systemIndigo)
-
-    var body: some View {
-        Button { set(!on) } label: {
-            Label(on ? onTitle ?? title : title, systemImage: on ? symbol + ".fill" : symbol)
-                .fixedSize()
-        }
-        .buttonStyle(Style(on: on, tint: tint))
-        .help(help)
-        .accessibilityRepresentation {
-            Toggle(title, isOn: Binding(get: { on }, set: { set($0) })).help(help)
-        }
-    }
-
-    private struct Style: ButtonStyle {
-        let on: Bool
-        let tint: Color
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .font(.system(size: 13, weight: on ? .semibold : .regular))
-                .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                .padding(.horizontal, 11).frame(height: 24)
-                .background { Capsule().fill(on ? AnyShapeStyle(tint) : AnyShapeStyle(.quaternary)) }
-                .opacity(configuration.isPressed ? 0.7 : 1)
-                .contentShape(Capsule())
-        }
-    }
+/// Colours for words in the Network views: the window's ink for a warning, and a green that reads as text too, which the
+/// system's does not on a light surface.
+enum NetTone {
+    static let green = Color(nsColor: NSColor(name: "NetGreen") {
+        $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .systemGreen : NSColor(srgbRed: 0.1, green: 0.52, blue: 0.2, alpha: 1)
+    })
+    static let orange = ChatInk.warning
 }

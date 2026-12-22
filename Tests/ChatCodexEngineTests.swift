@@ -1059,5 +1059,36 @@ extension Tests {
               && !blocks.contains { if case .notice(_, let note) = $0 { note.level == .error } else { false } },
               "Codex: a turn OpenAI refused for want of a sign-in has the sign-in card, in place of the error's note: \(blocks)")
         await signIn.stop()
+
+        // A reply that reached the longest it may be, as 0.179.0 tells of an engine's `response.incomplete` (VM, 2026-12-22): the card with Continue, and
+        // no note beside it. Its records say it too.
+        let sentence = "Incomplete response returned, reason: max_output_tokens"
+        let short = CodexScript(try CodexScript.handshake() + [
+            .app(#"{"id":3,"method":"turn/start","params":{}}"#),
+            .server(#"{"id":3,"result":{"turn":{"id":"cut","items":[],"status":"inProgress"}}}"#),
+            .server(#"{"method":"turn/started","params":{"threadId":"\#(codexThread)","turn":{"id":"cut","items":[],"status":"inProgress"}}}"#),
+            .server(#"{"method":"item/started","params":{"threadId":"\#(codexThread)","turnId":"cut","item":{"type":"agentMessage","id":"half","text":""}}}"#),
+            .server(#"{"method":"item/agentMessage/delta","params":{"threadId":"\#(codexThread)","turnId":"cut","itemId":"half","delta":"The first half"}}"#),
+            .server(#"{"method":"error","params":{"error":{"message":"\#(sentence)","codexErrorInfo":"other"},"willRetry":false,"threadId":"\#(codexThread)","turnId":"cut"}}"#),
+            .server(#"{"method":"turn/completed","params":{"threadId":"\#(codexThread)","turn":{"id":"cut","items":[],"status":"failed","error":{"message":"\#(sentence)","codexErrorInfo":"other"}}}}"#),
+        ])
+        let (limited, _) = codexEngine(short)
+        let limitedWatch = CodexWatch(limited, model: codexModel)
+        try await limited.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto, resume: nil))
+        try await limited.send(ChatUserMessage(text: "Write a book"))
+        let half = ChatBlock.of(await limitedWatch.wait { $0.turns.first?.stop != nil }.turns)
+        check(half.last.map { if case .problem(_, .cut) = $0 { true } else { false } } == true && half.contains { if case .text(_, let text) = $0 { text.text == "The first half" } else { false } }
+              && !half.contains { if case .notice = $0 { true } else { false } }, "Codex: a reply that was cut at its longest has the card for it, and no note: \(half)")
+        await limited.stop()
+        for (error, stop) in [(#","error":{"message":"\#(sentence)","codex_error_info":"other"}"#, ChatTurn.Stop.maxTokens), ("", .endTurn)] {
+            var past = ChatTranscript(session: ChatSession(harness: "codex", folder: codexProject, model: codexModel, permission: .auto))
+            for event in CodexHistory.events([
+                #"{"timestamp":"2026-12-22T09:03:11.400Z","type":"event_msg","payload":{"type":"task_started","turn_id":"cut"}}"#,
+                #"{"timestamp":"2026-12-22T09:03:11.489Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"cut","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"Write a book"}]}}}"#,
+                #"{"timestamp":"2026-12-22T09:03:11.536Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"cut","item":{"type":"AgentMessage","id":"half","content":[{"type":"Text","text":"The first half"}]}}}"#,
+                #"{"timestamp":"2026-12-22T09:03:11.545Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"cut","last_agent_message":null\#(error)}}"#,
+            ].map { Substring($0) }) { past.apply(event) }
+            check(past.turns.last?.stop == stop, "Codex: and so after the app has been quit: \(String(describing: past.turns.last?.stop))")
+        }
     }
 }

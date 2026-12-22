@@ -90,6 +90,11 @@ extension Tests {
         check(ProcessKin.engine("/Applications/Ollama.app/Contents/Resources/ollama", ["ollama", "serve"]) && ProcessKin.engine("/opt/homebrew/bin/ollama", ["ollama", "runner"])
               && ProcessKin.engine("/Applications/oMLX.app/Contents/Resources/Python/bin/python3", ["python3", "-m", "omlx.cli", "serve"]) && !ProcessKin.engine("/usr/bin/python3", ["python3", "ollama_test.py"]),
               "oMLX and Ollama are known by their programs")
+        check(ProcessKin.kind("/opt/homebrew/bin/ollama", ["ollama", "serve"]) == .person && ProcessKin.kind("/usr/local/bin/omlx-cli", ["omlx-cli", "launch", "codex"]) == .person,
+              "One that a chat was seen to start is named and not ended: the person's model may run in it")
+        check(ProcessKin.serves("/opt/homebrew/bin/ollama", ["ollama", "serve"]) && ProcessKin.serves("/Applications/oMLX.app/Contents/Resources/Python/bin/python3", ["python3", "-m", "omlx.cli", "serve"])
+              && !ProcessKin.serves("/usr/local/bin/omlx-cli", ["omlx-cli", "launch", "codex", "--", "serve"]) && !ProcessKin.serves("/Users/me/shop/ollama", ["ollama"]),
+              "and only one that serves is left out by its name, never one that starts a harness")
         check(!ProcessKin.app(xcode) && ProcessKin.app(person[0]), "macOS's python3 is no app of the person's, though it is in one")
     }
 
@@ -195,6 +200,23 @@ extension Tests {
         await OpenChats.sweep(id, kin: theirs)
         check(mistaken && !theirs.strays(of: id).contains { $0.entry == serving } && !page.contains { $0.id == NetStray.id(serving) } && ProcessTree.alive(serving),
               "An engine that the app started is no chat's, is not named and is never ended, by the port it serves at")
+
+        // Programs that only have an engine's name: one of the project's, and oMLX's tool as it starts a harness. Copies of this
+        // program, which only wait.
+        let me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        for name in ["ollama", "omlx-cli"] { try fm.copyItem(at: me, to: folder.appendingPathComponent(name)) }
+        let named2 = try chat("export SHELLSTAR_TEST_STANDIN=wait; nohup \"$KIN/ollama\" >/dev/null 2>&1 & echo $! > \"$KIN/one\"; SHELLSTAR_TEST_STANDIN=wait nohup \"$KIN/omlx-cli\" launch codex >/dev/null 2>&1 & echo $! > \"$KIN/two\"; sleep 2", folder)
+        let names = ProcessKin(), row = UUID()
+        names.start()
+        defer { names.stop() }
+        if let leader = named2.leader { names.follow(leader, chat: row, folder: folder.path) }
+        let one = await number("one", in: folder).flatMap(ProcessTree.entry), two = await number("two", in: folder).flatMap(ProcessTree.entry)
+        await over(named2)
+        defer { end(one); end(two) }
+        await OpenChats.sweep(row, kin: names)
+        let shown = Set((await NetStray.outside([row], kin: names, fenced: { _ in false })[row] ?? []).map(\.id))
+        check([one, two].allSatisfy { entry in entry.map { ProcessTree.alive($0) && shown.contains(NetStray.id($0)) } ?? false },
+              "A program called ollama that serves at no engine's port, and omlx-cli launch, are named to the window, and the switch leaves them")
 
         // Without macOS's word nothing breaks, and the app says that it is not sure.
         let blind = ProcessKin(responsible: { _ in nil })

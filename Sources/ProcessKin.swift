@@ -261,9 +261,10 @@ final class ProcessKin: Sendable {
         }
         for entry in unknown(in: table, state) where entry.started >= family.began && !tree.contains(entry.pid) { found.append(ProcessStray(entry: entry, kind: .unclear)) }
         guard !found.isEmpty else { return [] }
-        // The engine, and what works below it.
+        // The engine, and what works below it: what serves at an engine's port. By its name alone only one that nobody saw start
+        // and whose words say that it serves: any other is named, as the chat may have started it, and with it a harness.
         var engine = Set(found.filter { stray in
-            Self.engine(ProcessTree.executable(of: stray.entry.pid) ?? "", ProcessTree.arguments(of: stray.entry.pid))
+            stray.kind == .unclear && Self.serves(ProcessTree.executable(of: stray.entry.pid) ?? "", ProcessTree.arguments(of: stray.entry.pid))
                 || !state.engines.isEmpty && NetSockets.tcp(of: stray.entry.pid).contains { $0.tcp && $0.remotePort == 0 && state.engines.contains($0.localPort) }
         }.map(\.entry.pid))
         var grew = !engine.isEmpty
@@ -371,11 +372,15 @@ final class ProcessKin: Sendable {
     /// What a program is by its file and its words, when it is one that others may count on.
     static func kind(_ path: String, _ words: [String]) -> ProcessStray.Kind? {
         if let name = harness(path, words) { return .shared(name) }
-        if app(path) { return .person }
+        if app(path) || engine(path, words) { return .person }
         let name = (path as NSString).lastPathComponent.lowercased()
         return holders.contains(name) || name.hasPrefix("qemu-system-") ? .person : nil
     }
-    /// Whether a program is oMLX or Ollama, or one that they start.
+    /// Whether an engine's program was started to serve, and not to start a harness, as `omlx-cli launch codex` does.
+    static func serves(_ path: String, _ words: [String]) -> Bool {
+        engine(path, words) && !words.contains("launch") && words.dropFirst().prefix(4).contains { $0 == "serve" || $0 == "start" }
+    }
+    /// Whether a program is oMLX or Ollama, or one that they start, by its name. The person's model may run in it.
     static func engine(_ path: String, _ words: [String]) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()
         return ["ollama", "omlx", "omlx-cli"].contains(name) || ["/ollama.app/", "/omlx.app/"].contains(where: path.lowercased().contains)

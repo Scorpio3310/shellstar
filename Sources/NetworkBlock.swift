@@ -78,9 +78,7 @@ enum NetworkBlock {
             "(allow network-outbound (remote ip \"localhost:*\"))",
             "(allow network-bind (local ip \"localhost:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
-        ] + databases + services + allowed + helpers + shut).joined(separator: "
-") + "
-"
+        ] + databases + services + allowed + helpers + shut).joined(separator: "\n") + "\n"
     }
     /// The sockets of a database on this Mac, where `psql` and `mysql` look first. Their ports are open to the chat anyway.
     /// No others in the shared folders: Docker's starts containers that have the internet, tmux's and an editor's run

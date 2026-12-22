@@ -985,10 +985,15 @@ actor AcpEngine: ChatEngine {
         endSegment()
         replayed = nil
         let name = AcpHarness.toolName(update)
-        let title = update["title"]?.string.flatMap {
+        var title = update["title"]?.string.flatMap {
             AcpHarness.title($0, harness: harness, tool: name ?? tools[id]?.name, input: update["rawInput"] ?? tools[id]?.input)
         }
         var kind = Acp.kind(update["kind"]?.string)
+        // A program that the model wrote runs commands and calls tools: OpenCode 2's "execute", which it calls `other`.
+        if Self.program(update["rawInput"]) != nil, kind == nil || kind == .other {
+            kind = .execute
+            if let said = title, said.lowercased() == (name ?? tools[id]?.name)?.lowercased() { title = "a program" }
+        }
         // An agent that calls every tool `other` says what it is in its name.
         if kind == nil || kind == .other, let guess = (name ?? title).map(Acp.kind(named:)), guess != .other { kind = guess }
         let fresh = tools[id] == nil
@@ -1117,6 +1122,13 @@ actor AcpEngine: ChatEngine {
         } else {
             renew(toolID, call)
         }
+        // Qwen Code reaches a tool it keeps back through another one, "tool_call", and names it only as it asks.
+        if let named = AcpHarness.toolName(call), let known = tools[toolID], named != known.name,
+           let said = ChatMCPTool.summary(named, input: Self.arguments(known, call)) {
+            tools[toolID]?.name = named
+            tools[toolID]?.title = said
+            emit(.toolUpdated(id: toolID, ChatToolUpdate(title: said)))
+        }
         // A call whose title was only its tool's name ("bash") has the request's, which says what it does.
         if let known = tools[toolID], !known.title.isEmpty, known.title.lowercased() == known.name.lowercased(),
            let said = call["title"]?.string.flatMap({ AcpHarness.title($0, harness: harness, tool: known.name, input: known.input) }),
@@ -1167,7 +1179,7 @@ actor AcpEngine: ChatEngine {
         }
         let reason = Acp.text(call["content"])
         let approval = ChatApproval(tool: toolID, kind: known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
-                                    summary: summary(known, call: call), detail: detail(known) ?? reason,
+                                    summary: summary(known, call: call), detail: detail(known) ?? given(known, call, reason),
                                     options: ChatApprovalChoice.options(choices), choices: choices)
         let id = unique("approval:" + toolID)
         let vague = Self.said(approval.kind, input: known?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) == nil
@@ -1256,10 +1268,19 @@ actor AcpEngine: ChatEngine {
         if let said = Self.said(tool?.kind, input: tool?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) {
             return said
         }
+        // A tool of an MCP server, as Codex's card says it.
+        if let tool, let said = ChatMCPTool.summary(tool.name, input: Self.arguments(tool, call)) { return "Use " + said }
         // A call whose title said only its verb, and that names no file (Oh My Pi's "edit" with a patch alone).
         if let title = tool?.title, !title.isEmpty { return title }
         if let title = call["title"]?.string, !title.isEmpty { return title }
         return tool?.kind == .edit ? "Edit a file" : tool?.kind == .read ? "Read a file" : "Use a tool"
+    }
+    /// What a tool that the app has no words for is given, after the agent's own reason: that is what the person decides on.
+    /// Nil for a step in the app's browser, whose line says it.
+    private func given(_ tool: Tool?, _ call: AcpJSON, _ reason: String?) -> String? {
+        guard let tool, tool.kind == .other, ChatMCPTool.step(tool.name, input: Self.arguments(tool, call)) == nil,
+              case .object(let members)? = tool.input ?? call["rawInput"], !members.isEmpty, let input = Acp.plain(.object(members)), reason != input else { return reason }
+        return [reason, input].compactMap { $0 }.joined(separator: "\n\n")
     }
     /// A call's input, as it was said with the call or with the request to allow it.
     private static func arguments(_ tool: Tool, _ call: AcpJSON) -> [String: Any]? {
@@ -1270,6 +1291,7 @@ actor AcpEngine: ChatEngine {
         switch kind {
         case .execute?:
             if let command = input?["command"]?.string ?? input?["cmd"]?.string { return "Run " + command }
+            if program(input) != nil { return ChatApprovalWords.program }
         case .edit?:
             if let path = input?["path"]?.string ?? input?["file_path"]?.string ?? input?["filePath"]?.string ?? input?["fileName"]?.string
                 ?? Acp.locations(locations)?.first?.path {
@@ -1284,7 +1306,12 @@ actor AcpEngine: ChatEngine {
     }
     private func detail(_ tool: Tool?) -> String? {
         guard tool?.kind == .execute else { return nil }
-        return tool?.input?["command"]?.string
+        return tool?.input?["command"]?.string ?? Self.program(tool?.input)
+    }
+    /// The program that a call runs, where its input is one and no command.
+    static func program(_ input: AcpJSON?) -> String? {
+        guard input?["command"] == nil, input?["cmd"] == nil, let code = input?["code"]?.string, !code.isEmpty else { return nil }
+        return code
     }
     /// A path inside the project as the project names it.
     static func named(_ path: String, in folder: String) -> String {

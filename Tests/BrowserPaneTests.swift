@@ -470,7 +470,37 @@ extension Tests {
         check(back?.help == "Show the chat beside the browser (⇧⌥⌘B)" && back?.press() == true && hub.expanded.isEmpty,
               "Then it is Show Chat Beside Browser, which gives the terminal its share back")
 
-        // The window's bar has one button for the pane, which says that the browser is there. Expand Browser is over the page.
+        // While the agent works in a browser that nobody sees, the globe in the bar has a dot in the agent's colour.
+        func dotted(_ page: SidePane.Page?) async throws -> Int {
+            let connections = NetworkHub()
+            NetworkTab.show(chat.id, false, network: connections, browsers: hub)
+            if let page { SidePane(chat: chat.id, network: connections, browsers: hub).show(page) }
+            let bar = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+            bar.isReleasedWhenClosed = false
+            bar.appearance = NSAppearance(named: .aqua)
+            let view = NSHostingView(rootView: SidePanePicker(state: state, chat: chat).frame(width: 100, height: 40).environment(\.browserHub, hub).environment(\.networkHub, connections))
+            bar.contentView = view
+            defer { bar.contentView = nil; bar.close() }
+            try await settle(bar)
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return -1 }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            var count = 0
+            for y in 0 ..< rep.pixelsHigh {
+                for x in 0 ..< rep.pixelsWide {
+                    guard let colour = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), colour.alphaComponent > 0.9 else { continue }
+                    if colour.saturationComponent > 0.3 { count += 1 }
+                }
+            }
+            return count
+        }
+        check(try await dotted(nil) == 0, "Before the agent does anything the globe has no dot")
+        _ = await hub.perform(BrowserRequest(id: 1, command: .status, client: chat.harness.name), for: chat)
+        check(BrowserBusyDot.latest(hub, chat.id) != nil, "A step of the agent's counts")
+        let unseen = try await dotted(nil), behind = try await dotted(.network), seen = try await dotted(.browser)
+        check(unseen > 20 && behind > 20 && seen == 0, "The dot is there with the pane closed, \(unseen) pixels, and with the network in view, \(behind), and not while the browser is: \(seen)")
+        hub.shown.insert(chat.id)
+
+        // The window's bar has a sign for each of the pane's pages, and the browser's says that it is open. Expand Browser is over the page.
         state.terminals.add(chat)
         state.show(chat)
         state.browsers.shown.insert(chat.id)
@@ -483,11 +513,11 @@ extension Tests {
         defer { launcher.contentViewController = nil; launcher.close() }
         launcher.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
-        let items = (launcher.toolbar?.items ?? []).map { [$0.label, $0.paletteLabel, $0.itemIdentifier.rawValue].joined(separator: " ") }
-        let sides = elements(launcher).filter { $0.text == SidePane.title && ["AXButton", "AXCheckBox"].contains($0.role) }
-        check(state.browserShown && sides.count == 1 && sides[0].value == "Browser" && items.last?.contains(SidePane.title) == true
-              && !items.contains { $0.contains("Expand") || $0.contains("Beside") || $0.contains("Browser") },
-              "With the browser shown, the bar ends with the side pane's one button, which says Browser, and has neither a Browser button nor Expand Browser: \(sides.map(\.value)), \(items)")
+        let bar = elements(launcher), items = (launcher.toolbar?.items ?? []).map { [$0.label, $0.paletteLabel, $0.itemIdentifier.rawValue].joined(separator: " ") }
+        let signs = SidePane.Page.allCases.map { paneSign(bar, $0)?.value ?? "none" }
+        check(state.browserShown && signs[0].hasPrefix("Open") && signs[1].hasPrefix("Closed") && launcher.toolbar?.items.last == ToolbarMarker.item(launcher, .tools)
+              && bar.filter { $0.text == "Browser" && ["AXButton", "AXCheckBox"].contains($0.role) }.count == 1 && !items.contains { $0.contains("Expand") || $0.contains("Beside") },
+              "With the browser shown, the bar ends with the side pane's two signs, of which the browser's is open, and Expand Browser is not among them: \(signs), \(items)")
     }
 
     // MARK: Pictures
@@ -580,6 +610,8 @@ extension Tests {
             }
             var shot: NSImage?
             if let webView = page?.tab?.webView {
+                // A page that was just laid out narrower is blank for a moment.
+                turn(0.5)
                 shot = picture(webView)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError("FAILED: No picture of the window") }
@@ -593,8 +625,9 @@ extension Tests {
                 return rect
             }
             appearance?.performAsCurrentDrawingAppearance {
-                // Off screen the sidebar's glass leaves its rows out. They are drawn by themselves, as the other pictures do.
-                if let list = all(output).compactMap({ $0 as? NSOutlineView }).first,
+                // Off screen the sidebar's glass leaves its rows out. They are drawn by themselves, as the other pictures do. A
+                // sidebar that gave way keeps its list, hidden: not drawn.
+                if state.columns != .detailOnly, let list = all(output).compactMap({ $0 as? NSOutlineView }).first,
                    let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds) {
                     let selected = list.selectedRow >= 0 ? list.rowView(atRow: list.selectedRow, makeIfNecessary: false) : nil
                     selected?.isSelected = false
@@ -878,6 +911,8 @@ extension Tests {
             NSApp.appearance = appearance
             try picture("Browser-" + suffix, LauncherLayout.browsing, appearance, chat: chat)
             try picture("Browser-Empty-" + suffix, LauncherLayout.chat, appearance, chat: fresh)
+            try picture("Browser-Narrowest-" + suffix, LauncherLayout.minimum, appearance, chat: chat)
+            state.columns = .all
             hub.expanded.insert(chat.id)
             try picture("Browser-Expanded-" + suffix, LauncherLayout.browsing, appearance, chat: chat)
             hub.expanded.remove(chat.id)

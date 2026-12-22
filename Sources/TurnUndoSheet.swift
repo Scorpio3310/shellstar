@@ -3,9 +3,9 @@ import SwiftUI
 // What Undo a Turn shows: the card a turn ends with, the sheet "Undo This Turn?", the line under a message that told
 // the harness, the line over the composer of a folder without Undo, and the row in Settings.
 
-/// The card a turn ends with: what it changed, and what can be done with that. `extra` are more buttons beside Undo and
-/// Review, which go into the menu with Undo where the column is narrow; `check` is a line of its own at the foot, set off
-/// by a divider.
+/// The card a turn ends with: what it changed, and what can be done with that. One file is named on the first line, and
+/// has no line of its own under it. `extra` are more buttons after Undo and Review, which go into the menu with Undo where
+/// the column is narrow; `check` is a line of its own at the foot, set off by a divider.
 struct ChatTurnCard<Extra: View, Check: View>: View {
     let changes: ChatTurnChanges
     let folder: String
@@ -19,37 +19,38 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
     var review: (() -> Void)?
     @ViewBuilder var extra: Extra
     @ViewBuilder var check: Check
+    @Environment(\.chatType) private var type
+
+    private var one: ChatTurnChanges.Row? { changes.rows.count == 1 && changes.more == 0 && changes.undo != .partly ? changes.rows[0] : nil }
+    private func shown(_ row: ChatTurnChanges.Row) -> String { row.diff.map { ChatToolWords.short($0.path, folder: folder) } ?? row.path }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                // What gives way in a narrow column: the sum of the counts first, as each file has its own below, and only
-                // then Undo and the rest, into a menu. Review stays.
-                ViewThatFits(in: .horizontal) {
-                    top(counts: true, menu: false)
-                    top(counts: false, menu: false)
-                    top(counts: true, menu: true)
-                    top(counts: false, menu: true)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(changes.rows) { row in
-                        HStack {
-                            ChatPathLink(path: row.diff?.path ?? row.path, shown: row.diff.map { ChatToolWords.short($0.path, folder: folder) } ?? row.path)
-                                .font(.system(.callout, design: .monospaced)).foregroundStyle(ChatInk.secondary)
-                                .lineLimit(1).truncationMode(.middle)
-                            if let badge = row.badge { ChatFileBadge(words: badge) }
-                            Spacer(minLength: 8)
-                            if let added = row.added, let removed = row.removed { ChatCounts(added: added, removed: removed) }
+                if let one {
+                    ViewThatFits(in: .horizontal) {
+                        top(counts: true, menu: false, naming: one)
+                        top(counts: false, menu: false, naming: one)
+                        top(counts: false, menu: true, naming: one)
+                        // Too narrow for its name beside the buttons.
+                        VStack(alignment: .leading, spacing: 8) {
+                            title
+                            line(one).padding(.leading, ChatStep.indent).opacity(changes.undo == .undone ? 0.5 : 1)
                         }
                     }
-                    if changes.more > 0 { Text("And \(changes.more) more").foregroundStyle(ChatInk.secondary) }
-                    if let foot = changes.foot {
-                        Text(foot).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+                } else { title }
+                if one == nil || changes.foot != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if one == nil { ForEach(changes.rows) { line($0) } }
+                        if changes.more > 0 { Text("And \(changes.more) more").foregroundStyle(ChatInk.secondary) }
+                        if let foot = changes.foot {
+                            Text(foot).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+                        }
                     }
+                    .padding(.leading, ChatStep.indent)
+                    .opacity(changes.undo == .undone ? 0.5 : 1)
                 }
-                .padding(.leading, 24)
-                .opacity(changes.undo == .undone ? 0.5 : 1)
-                if let trouble = changes.trouble { ChatUndoTrouble(words: trouble).padding(.leading, 24) }
+                if let trouble = changes.trouble { ChatUndoTrouble(words: trouble).padding(.leading, ChatStep.indent) }
                 if open {
                     ForEach(changes.rows) { row in
                         if let diff = row.diff ?? row.kept.flatMap({ read[$0] }) { ChatDiffView(diff: diff, path: true, folder: folder) }
@@ -59,17 +60,43 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
             .padding(12)
             check
         }
-        .font(.callout)
+        .font(type.stepFont)
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
     }
 
-    private func top(counts: Bool, menu: Bool) -> some View {
+    private func line(_ row: ChatTurnChanges.Row) -> some View {
+        HStack {
+            ChatPathLink(path: row.diff?.path ?? row.path, shown: shown(row))
+                .font(type.codeFont).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
+            if let badge = row.badge { ChatFileBadge(words: badge) }
+            Spacer(minLength: 8)
+            if let added = row.added, let removed = row.removed { ChatCounts(added: added, removed: removed) }
+        }
+    }
+    /// What gives way in a narrow column: the sum of the counts first, as each file has its own below, and only then Undo
+    /// and the rest, into a menu. Review stays.
+    private var title: some View {
+        ViewThatFits(in: .horizontal) {
+            top(counts: true, menu: false)
+            top(counts: false, menu: false)
+            top(counts: true, menu: true)
+            top(counts: false, menu: true)
+        }
+    }
+    private func top(counts: Bool, menu: Bool, naming one: ChatTurnChanges.Row? = nil) -> some View {
         HStack(spacing: 8) {
             Button(action: toggle) {
                 HStack(spacing: 8) {
-                    Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
-                    Text(changes.heading).fontWeight(.semibold).lineLimit(menu ? 2 : 1).multilineTextAlignment(.leading)
+                    Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: ChatStep.mark).accessibilityHidden(true)
+                    if let one {
+                        Text(changes.undo == .undone ? "Undone" : "Changed").fontWeight(.medium).fixedSize()
+                        // A long path gives way before the buttons do.
+                        Text(shown(one)).font(type.outputFont).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
+                            .frame(idealWidth: 130, alignment: .leading).opacity(changes.undo == .undone ? 0.5 : 1)
+                    } else {
+                        Text(changes.heading).fontWeight(.medium).lineLimit(menu ? 2 : 1).multilineTextAlignment(.leading)
+                    }
                     if counts, changes.undo == .none || changes.undo == .can, changes.added + changes.removed > 0 {
                         ChatCounts(added: changes.added, removed: changes.removed)
                     }
@@ -81,6 +108,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint(open ? "Hides the changes" : "Shows the changes")
+            if let badge = one?.badge { ChatFileBadge(words: badge).fixedSize() }
             Spacer(minLength: 4)
             HStack(spacing: 8) {
                 if changes.slow { ProgressView().controlSize(.mini).accessibilityLabel("At work") }
@@ -123,7 +151,6 @@ struct ChatUndoTrouble: View {
 
     var body: some View {
         Label { Text(words).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            .font(.callout)
     }
 }
 
@@ -186,7 +213,7 @@ struct ChatUndoSheet: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !over { quiet(ask.intro(ticked.count, harness: harness)) }
-            if let trouble = ask.trouble { ChatUndoTrouble(words: trouble) }
+            if let trouble = ask.trouble { ChatUndoTrouble(words: trouble).font(.callout) }
             if !over {
                 let said = ask.plan.files(.said), unsaid = ask.plan.files(.unsaid), since = ask.plan.files(.since)
                 if !said.isEmpty { box(said) }
@@ -264,6 +291,7 @@ struct ChatUndoSheet: View {
 struct ChatUndoTold: View {
     /// One line each, as `ChatUndo.parted` gives them.
     let notes: [String]
+    @Environment(\.chatType) private var type
 
     var body: some View {
         if !notes.isEmpty {
@@ -272,8 +300,8 @@ struct ChatUndoTold: View {
                     Label { Text(note) } icon: { Image(systemName: "arrow.uturn.backward").imageScale(.small) }
                 }
             }
-            .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
-            .padding(.top, 6)
+            .font(type.metaFont).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+            .padding(.top, 2)
             .help("The message told the harness of this, so that it reads those files again")
         }
     }
@@ -309,7 +337,8 @@ struct UndoCopiesLine: View {
     var body: some View {
         SettingLine(text: SettingText(id: text.id, pane: text.pane, section: text.section, title: text.title, detail: Self.detail(text.detail, size), help: text.help, keywords: text.keywords)) {
             HStack(spacing: 12) {
-                Button("Delete Copies…") { asking = true }.disabled(size == 0)
+                // Without copies there is nothing to delete, and the line has the room.
+                if size ?? 0 > 0 { Button("Delete Copies…") { asking = true } }
                 Toggle(text.title, isOn: $keeps).labelsHidden()
             }
         }
@@ -323,7 +352,7 @@ struct UndoCopiesLine: View {
 
     /// The row's words, for the catalog.
     nonisolated static let words = SettingText(id: "undo-copies", pane: .chats, section: "Undo", title: "Keep Copies for Undo",
-                                   detail: "Keeps the files each turn changed for 7 days, so that it can be undone.",
+                                   detail: "Keeps the files each turn changed for 7 days, so it can be undone.",
                                    help: "Before each message in the Chat view, and at the end of each turn, \(appName) keeps a copy of what changed in the project, on this Mac and for your account only, and in no backup. Files that git ignores, files whose names say that they hold secrets, such as .env, and files over 20 MB are never copied. Copies go after 7 days, or sooner when they take more than 5 GB together.",
                                    keywords: ["undo", "redo", "revert", "restore", "copies", "snapshot", "checkpoint", "disk", "delete"])
 }

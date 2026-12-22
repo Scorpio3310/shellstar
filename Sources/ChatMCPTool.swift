@@ -15,18 +15,22 @@ enum ChatMCPTool {
     static func name(server: String, tool: String) -> String { "mcp__\(server)__\(tool)" }
 
     /// The server and the tool of a name. The app's own browser is known in the other spellings harnesses have for a
-    /// server's tools too, such as OpenCode's `shellstar-browser_browser_click`.
+    /// server's tools too: OpenCode's `shellstar-browser_browser_click`, Copilot CLI's with a dash, Goose's with two
+    /// underscores, Oh My Pi's `mcp__shellstar_browser_browser_click`, and Hermes Agent's own name around the server's.
     static func parts(_ name: String) -> (server: String, tool: String)? {
         let parts = name.components(separatedBy: "__")
         if parts.count >= 3, parts[0] == "mcp", !parts[1].isEmpty {
             let tool = parts[2...].joined(separator: "__")
             return tool.isEmpty ? nil : (parts[1], tool)
         }
-        let mark = "_" + BrowserWire.toolPrefix
-        for server in own where name.hasPrefix(server) {
-            let rest = name.dropFirst(server.count)
-            if rest.hasPrefix(mark) || rest.dropFirst().hasPrefix(BrowserWire.toolPrefix), let start = rest.range(of: BrowserWire.toolPrefix)?.lowerBound {
-                return (server, String(rest[start...]))
+        let bare = name.hasPrefix("mcp__") ? name.dropFirst(5) : name[...]
+        for server in own where bare.hasPrefix(server) {
+            let rest = bare.dropFirst(server.count), tool = rest.drop { !$0.isLetter && !$0.isNumber }
+            guard tool.count < rest.count else { continue }
+            if tool.hasPrefix(BrowserWire.toolPrefix) { return (server, String(tool)) }
+            // A step of a subagent of Goose's has only its title: "shellstar-browser: browser open · http://…".
+            if rest.hasPrefix(": browser "), let words = tool.components(separatedBy: " · ").first {
+                return (server, words.replacingOccurrences(of: " ", with: "_"))
             }
         }
         return nil
@@ -35,10 +39,29 @@ enum ChatMCPTool {
     /// The names the app gives its own browser's server (see `BrowserWiring`).
     static let own = [BrowserWiring.server, BrowserWiring.identifier]
 
-    /// The browser command a tool is, when it is one of the app's own.
+    /// The browser command a tool is, when it is one of the app's own. Hermes Agent names a session's server
+    /// `editor_shellstar_browser_02874d31`, and says a call's argument after its name (`browser_fill: Ada`).
     static func browser(_ name: String) -> BrowserCommand? {
-        guard let (server, tool) = parts(name), own.contains(server), tool.hasPrefix(BrowserWire.toolPrefix) else { return nil }
-        return BrowserCommand(rawValue: String(tool.dropFirst(BrowserWire.toolPrefix.count)))
+        guard let (server, tool) = parts(name), own.contains(server) || server.hasPrefix("editor_" + BrowserWiring.identifier),
+              tool.hasPrefix(BrowserWire.toolPrefix) else { return nil }
+        return BrowserCommand(rawValue: String(tool.dropFirst(BrowserWire.toolPrefix.count).prefix { $0.isLetter || $0 == "_" }))
+    }
+    /// The same, with its arguments, also where the step is a command for the harness's shell: the helper's, which the
+    /// skill teaches, or one of those that Oh My Pi makes of a server's tools. Only a command that is this one step.
+    static func browser(_ name: String, input: [String: Any]?) -> (command: BrowserCommand, input: [String: Any])? {
+        if let command = browser(name) { return (command, input ?? [:]) }
+        guard let line = (input?["command"] ?? input?["cmd"]) as? String else { return nil }
+        return BrowserStepCommand.parse(line)
+    }
+
+    /// Whether a call is a step in the app's own browser for certain, which Use Browser Tools Without Asking lets through. Its
+    /// name may be a title that the model had a part in, so its arguments have to be that tool's and no others, as a shell's
+    /// command is not; and one without arguments has to be named as the tool and nothing after it.
+    static func certain(_ name: String, input: [String: Any]?) -> Bool {
+        if let line = input?["command"] ?? input?["cmd"] { return (line as? String).map { BrowserStepCommand.parse($0, given: true) != nil } ?? false }
+        guard let command = browser(name), let tool = BrowserTool.all.first(where: { $0.command == command }) else { return false }
+        guard let input else { return parts(name)?.tool == BrowserWire.toolPrefix + command.rawValue && !name.contains("·") }
+        return input.keys.allSatisfy { key in tool.parameters.contains { $0.name == key } }
     }
 
     /// The words of a call's row. Nil for a tool that is no MCP server's.
@@ -52,8 +75,8 @@ enum ChatMCPTool {
     enum Stage { case asked, running, done }
 
     static func words(_ name: String, input: [String: Any]?, output: String = "", stage: Stage = .done) -> Words? {
+        if let (command, input) = browser(name, input: input) { return step(command, input, output, stage) }
         guard let (server, tool) = parts(name) else { return nil }
-        if let command = browser(name) { return step(command, input ?? [:], output, stage) }
         return Words(verb: line(tool), title: [line(server), input.flatMap(telling)].compactMap { $0 }.joined(separator: " · "))
     }
 
@@ -61,8 +84,12 @@ enum ChatMCPTool {
     /// the browser", "create_issue (github)".
     static func summary(_ name: String, input: [String: Any]?) -> String? {
         guard let (server, tool) = parts(name) else { return nil }
-        guard let command = browser(name) else { return "\(line(tool)) (\(line(server)))" }
-        let words = step(command, input ?? [:], "", .asked)
+        return step(name, input: input) ?? "\(line(tool)) (\(line(server)))"
+    }
+    /// The same for a step of the app's own browser alone, however the harness takes it.
+    static func step(_ name: String, input: [String: Any]?) -> String? {
+        guard let (command, input) = browser(name, input: input) else { return nil }
+        let words = step(command, input, "", .asked)
         return (words.verb + " " + words.title).trimmingCharacters(in: .whitespaces) + " in the browser"
     }
 
@@ -172,4 +199,100 @@ enum ChatMCPTool {
     }
 
     private static func line(_ text: String, _ limit: Int = 80) -> String { TerminalText.plain(text, limit: limit) }
+}
+
+/// A step in the browser as a command for a shell: `"$SHELLSTAR_BROWSER_HELPER" click e3`, as the app's skill teaches it, or Oh
+/// My Pi's `mcp__shellstar_browser_browser_click e3`. The words go to the tool's parameters by the table that the helper reads.
+///
+/// Only a command that is one such step and nothing else: no second command, no redirection, nothing the shell would
+/// run or fill in. Then its row can say the step, and Use Browser Tools Without Asking can let it through.
+enum BrowserStepCommand {
+    /// `given`: only by the variable the app gives the chat, not by a name that a program of the project's could have.
+    static func parse(_ line: String, given: Bool = false) -> (command: BrowserCommand, input: [String: Any])? {
+        guard line.count <= 20_000, line.contains(BrowserWire.helperVariable) || line.contains("shellstar"), let words = words(line),
+              let first = words.first else { return nil }
+        let rest: ArraySlice<String>, command: BrowserCommand
+        if first == helper || !given && first == BrowserWiring.server {
+            guard words.count > 1, let named = BrowserCommand(rawValue: words[1]) else { return nil }
+            (command, rest) = (named, words[2...])
+        } else if !given, first.hasPrefix("mcp__"), let named = ChatMCPTool.browser(first), first.hasSuffix(BrowserWire.toolPrefix + named.rawValue) {
+            (command, rest) = (named, words[1...])
+        } else { return nil }
+        guard let tool = BrowserTool.all.first(where: { $0.command == command }) else { return nil }
+        var input: [String: Any] = [:], positional = tool.positional[...], index = rest.startIndex
+        while index < rest.endIndex {
+            let word = rest[index]
+            index += 1
+            guard word.hasPrefix("--"), word.count > 2 else {
+                guard let name = positional.popFirst() else { return nil }
+                input[name] = value(word, tool, name)
+                continue
+            }
+            // `--name value`, `--name=value`, or a switch alone.
+            let cut = word.firstIndex(of: "="), name = String(word[word.index(word.startIndex, offsetBy: 2) ..< (cut ?? word.endIndex)])
+            guard let parameter = tool.parameters.first(where: { $0.name == name }) else { return nil }
+            if let cut { input[name] = value(String(word[word.index(after: cut)...]), tool, name) }
+            else if parameter.type == "boolean", index == rest.endIndex || !["true", "false"].contains(rest[index]) { input[name] = true }
+            else {
+                guard index < rest.endIndex else { return nil }
+                input[name] = value(rest[index], tool, name)
+                index += 1
+            }
+        }
+        return (command, input)
+    }
+
+    /// What the helper's variable reads as here, the one word that a shell fills in: nothing that a line can say itself.
+    private static let helper = "\u{1}"
+
+    private static func value(_ word: String, _ tool: BrowserTool, _ name: String) -> Any {
+        switch tool.parameters.first(where: { $0.name == name })?.type {
+        case "integer", "number": Double(word).map { NSNumber(value: $0) } ?? word
+        case "boolean": word == "true"
+        case "object": ChatToolCall.object(word) ?? word
+        default: word
+        }
+    }
+
+    /// The line's words as a shell cuts them, or nil for a line that is more than one plain command. It is read by Unicode
+    /// scalars, as the shell reads bytes: a `;` with an accent on it, or a return with its line feed, is one Character here.
+    private static func words(_ line: String) -> [String]? {
+        var words: [String] = [], word = String.UnicodeScalarView(), open = false, quote: Unicode.Scalar?
+        var scalars = Array(line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n")).unicodeScalars)[...]
+        let name = Array(BrowserWire.helperVariable.unicodeScalars)
+        func end() { if open || !word.isEmpty { words.append(String(word)); word = String.UnicodeScalarView(); open = false } }
+        while let next = scalars.popFirst() {
+            // A line break or another control character, also in quotes: more than one line is no plain step.
+            guard next.value >= 0x20 && next.value != 0x7F || next == "\t" else { return nil }
+            if quote == "'" {
+                if next == "'" { quote = nil } else { word.append(next) }
+                continue
+            }
+            switch next {
+            case "\"": (quote, open) = (quote == nil ? "\"" : nil, true)
+            case "'" where quote == nil: (quote, open) = ("'", true)
+            case "\\":
+                guard let escaped = scalars.popFirst(), escaped.value >= 0x20, escaped.value != 0x7F else { return nil }
+                // In double quotes the backslash stays before anything but these.
+                if quote != nil, !["\"", "\\", "$", "`"].contains(escaped) { word.append("\\") }
+                word.append(escaped)
+                open = true
+            case "$":
+                // The helper's variable, as the first word whole. Anything else the shell would fill in is not read here.
+                guard words.isEmpty, word.isEmpty else { return nil }
+                if scalars.starts(with: ["{"] + name + ["}"]) { scalars = scalars.dropFirst(name.count + 2) }
+                else if scalars.starts(with: name) { scalars = scalars.dropFirst(name.count) } else { return nil }
+                if let after = scalars.first, quote == nil ? ![" ", "\t"].contains(after) : after != "\"" { return nil }
+                word.append(contentsOf: helper.unicodeScalars)
+                open = true
+            case "`": return nil
+            case _ where quote == nil && ";&|<>()#".unicodeScalars.contains(next): return nil
+            case " " where quote == nil, "\t" where quote == nil: end()
+            default: word.append(next)
+            }
+        }
+        guard quote == nil else { return nil }
+        end()
+        return words
+    }
 }

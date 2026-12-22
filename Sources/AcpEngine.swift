@@ -27,9 +27,11 @@ actor AcpEngine: ChatEngine {
         var stop: @Sendable () async -> Void
         /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
         var ready: @Sendable () async throws -> Void = {}
+        /// The app's browser, for an agent that is told of it with its session.
+        var browser = BrowserWiring.Session()
 
-        static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
+        static func pipe(_ pipe: ChatPipe, browser: BrowserWiring.Session = BrowserWiring.Session()) -> Connection {
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, browser: browser)
         }
     }
 
@@ -222,7 +224,7 @@ actor AcpEngine: ChatEngine {
         guard spoken == Acp.protocolVersion || spoken == nil && hello["agentCapabilities"] != nil else { throw ChatEngineError.unread(.shape) }
         greeted = true
         agent = Acp.Agent(hello)
-        let cwd = AcpJSON.string(start.folder), servers = AcpJSON.array([])
+        let cwd = AcpJSON.string(start.folder), servers = AcpJSON.array(connection.browser.servers)
         // A program started again on the session is in the mode and on the model it says, not in the last one's.
         mode = nil
         model = nil
@@ -1145,6 +1147,13 @@ actor AcpEngine: ChatEngine {
         }
         if !choices.contains(where: { $0.option == .deny }), options.count < all.count || all.isEmpty { choices.append(Self.denial) }
         let known = tools[toolID]
+        // Use Browser Tools Without Asking: for this once each time, so that the agent keeps no rule of its own.
+        if connection?.browser.unasked == true, let known, ChatMCPTool.certain(known.name, input: Self.arguments(known, call)),
+           let once = choices.first(where: { $0.option == .once }) {
+            write(Acp.result(request, .object(["outcome": .object(["outcome": .string("selected"), "optionId": .string(once.id)])])))
+            settle(toolID, allowed: true)
+            return
+        }
         let reason = Acp.text(call["content"])
         let approval = ChatApproval(tool: toolID, kind: known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
                                     summary: summary(known, call: call), detail: detail(known) ?? reason,
@@ -1231,6 +1240,8 @@ actor AcpEngine: ChatEngine {
 
     /// One line about what an approval would let the agent do.
     private func summary(_ tool: Tool?, call: AcpJSON) -> String {
+        // The app's own browser says what the step would do, as Claude Code's and Codex's cards do.
+        if let tool, let said = ChatMCPTool.step(tool.name, input: Self.arguments(tool, call)) { return said }
         if let said = Self.said(tool?.kind, input: tool?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) {
             return said
         }
@@ -1238,6 +1249,10 @@ actor AcpEngine: ChatEngine {
         if let title = tool?.title, !title.isEmpty { return title }
         if let title = call["title"]?.string, !title.isEmpty { return title }
         return tool?.kind == .edit ? "Edit a file" : tool?.kind == .read ? "Read a file" : "Use a tool"
+    }
+    /// A call's input, as it was said with the call or with the request to allow it.
+    private static func arguments(_ tool: Tool, _ call: AcpJSON) -> [String: Any]? {
+        ChatToolCall.object(Acp.plain(tool.input ?? call["rawInput"]) ?? "")
     }
     /// What a call's input says it does: the command it runs, the file it edits, the page it fetches. Nil when it says none.
     static func said(_ kind: ChatToolCall.Kind?, input: AcpJSON?, locations: AcpJSON?, folder: String?) -> String? {

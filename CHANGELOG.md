@@ -17,17 +17,22 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 ### New since the last beta
 
 - **The Chat view.** Every harness but OpenClaw now opens as a conversation, and new chats begin there. If you'd rather have the terminal, choose it in **Settings › Chats › Open New Chats In**, or hold ⌥ as you start a chat.
+- **Keep to This Folder.** Turned on for a project, its chats change files only there and can't read your keys or your other projects. Then you can let them work without asking. Not for Hermes Agent and OpenClaw.
+- **Undo a turn.** One click on a turn's card puts back the files it changed, in every harness the Chat view shows, also the ones its commands changed. What you changed since stays, and **Redo** takes it back.
 - **A harness can update without breaking your chats.** Shellstar says when yours is newer than the one it was checked with. When the Chat view can't follow a version, the chat goes on in its terminal, and new ones begin there until either is updated.
+- **Chats take turns.** On one engine a message waits until the chat before it is done, says for whom, and goes by itself. Three chats at once were slow in all three.
+- **Search Inside Chats.** Once you turn it on, the sidebar's search finds what was said, in the chats of every harness but OpenClaw, and opens the chat at that place. The index stays on this Mac, and one button deletes it.
 - **Instructions for a project,** once for every harness: its `AGENTS.md`, and notes that are yours alone.
 - **What fills the context.** Click it in the status bar, for Claude Code and Codex. When it is almost full, compact it or go on in a new chat with a summary.
 
 ### Better than in the betas
 
 - **Safer to say yes.** A command is there whole, and ⌘↩ allows a long one only at its end. Characters that don't show are marked, and a command with a key in it is never remembered. In the Chat view, nothing a project brings along runs before you trust its folder.
-- **Block Internet holds in more places:** background downloads, web views, another chat's proxy and the browser beside the chat. A model that runs elsewhere is named as one, and with Block Internet on a chat on it doesn't start.
+- **Block Internet holds in more places:** background downloads, web views, another chat's proxy, Hermes Agent's tools and the browser beside the chat. It stays with a chat after a quit. A model that runs elsewhere is named as one, and with Block Internet on a chat on it doesn't start.
 - **A failure is said once,** in plain words, with the step that helps: "oMLX did not answer", and **Start oMLX**.
 - **Nothing gets lost on the way.** Resume opens the right conversation, and moving a chat between its two views asks before it stops a reply and keeps your draft.
 - **Easier to read.** Each step is one quiet line, a finished turn's work folds into one, a long command shows its newest lines and its time, and ⌘+ and ⌘− change the whole conversation.
+- **A browser for ten harnesses.** Qwen Code, Oh My Pi and Goose have it too, and Hermes Agent needs no skill for it in the Chat view. A step is answered as soon as the page is ready, not after a fixed wait, and a whole form goes in at once.
 - **A calmer composer.** One card over it with at most one notice, a word on the button when it does something else than send, and a few ideas to begin a new chat with.
 - **A status bar in words:** "Writes 58 tok/s", "Memory 38 of 64 GB".
 - **Quicker.** Long code and long conversations keep up with the model, and the marks of a chat at work hardly cost the Mac anything.
@@ -37,7 +42,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 ### Good to know
 
 - **Updating.** From beta 3 to beta 8, **Shellstar › Check for Updates…** installs this version. From beta 1, beta 2 or 0.6.1, download the disk image below and drag Shellstar to Applications. It takes nothing over from 0.6.1, and leaves that version's folder as it is. From now on your copy gets final versions only, unless you choose Beta in **Settings › About › Update Channel**.
-- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous; [the guide](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#network) says what else that leaves open. A chat that opens in Terminal can't be kept off the internet. Qwen Code, Oh My Pi, Goose and OpenClaw have no browser for agents.
+- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous. OpenClaw stays in its terminal and has no browser for agents. A chat that opens in Terminal can't be kept off the internet or to its folder. What [Block Internet](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#network) and [Keep to This Folder](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#keep-to-this-folder) leave open is in the guide.
 
 [Every change since 0.6.1, in full](https://github.com/Scorpio3310/shellstar/blob/main/docs/history/1.0.0-betas.md) has the rest.
 

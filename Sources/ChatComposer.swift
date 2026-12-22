@@ -61,6 +61,13 @@ struct ChatComposer: View {
             Group {
                 if let held {
                     ChatHeldLine(held: held)
+                } else if conversation.resting {
+                    HStack(spacing: 8) {
+                        Text(ChatQueuedRow.resting(queued.count))
+                        Button("Send") { conversation.sendResting() }.buttonStyle(.bordered).controlSize(.small).fixedSize()
+                            .foregroundStyle(Color.primary)
+                            .help(queued.count == 1 ? "Sends the message below" : "Sends the messages below, in their order")
+                    }
                 } else {
                     Text(ChatQueuedRow.header(queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
                 }
@@ -217,6 +224,10 @@ struct ChatComposer: View {
             conversation.requestedPanel = nil
         }
         // Edit on a message of the person's puts it here: the field takes the keys.
+        // A draft that is there already goes on at its end (see `ChatComposerKeys.toEnd`).
+        .onChange(of: focused, initial: true) { _, now in
+            if now { Task { ChatComposerKeys.toEnd() } }
+        }
         .onChange(of: conversation.editing?.message) { _, now in
             if now != nil { focused = true }
         }
@@ -576,6 +587,8 @@ struct ChatQueuedRow: View {
     /// A row's height with the text at its size.
     private var height: CGFloat { max(Self.height, type.step + 16) }
 
+    /// The line over messages that were kept, which nothing sends by itself: "3 not sent yet".
+    static func resting(_ count: Int) -> String { count == 1 ? "Not sent yet" : "\(count) not sent yet" }
     /// The line over the queue: "2 queued · sent when Claude Code finishes".
     static func header(_ count: Int, harness: String, starting: Bool = false) -> String {
         "\(count) queued · sent when \(harness) " + (starting ? "has started" : "finishes")
@@ -672,6 +685,16 @@ enum ChatComposerKeys {
     @MainActor static var writing: () -> NSTextView? = { NSApp.keyWindow?.firstResponder as? NSTextView }
     /// Whether an input method composes in the field that has the keyboard.
     @MainActor static func composing() -> Bool { writing()?.hasMarkedText() ?? false }
+
+    /// The cursor at the end of the field's text. AppKit chooses all of it as a field gets the keys, and the next letter
+    /// would take the place of a draft that waited there.
+    @MainActor static func toEnd() {
+        // A window that is only about to have the keys, as at the app's start, has the field's text chosen already.
+        guard let text = writing() ?? NSApp.mainWindow?.firstResponder as? NSTextView, text.isEditable else { return }
+        let length = text.string.utf16.count
+        guard length > 0, text.selectedRange() == NSRange(location: 0, length: length) else { return }
+        text.setSelectedRange(NSRange(location: length, length: 0))
+    }
 
     /// A new line where the text is being written, or at its end when the field cannot say where that is.
     @MainActor static func newline(in draft: Binding<String>) {

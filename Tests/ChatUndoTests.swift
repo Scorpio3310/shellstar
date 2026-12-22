@@ -8,6 +8,7 @@ extension Tests {
         undoCards()
         undoPlaces()
         try await undoInAChat(root)
+        try await undoWired(root)
     }
 
     // MARK: What the harness is told
@@ -123,6 +124,8 @@ extension Tests {
         let keeper = UndoKeeper(base.appendingPathComponent("Undo"), limits: limits, tools: UndoFuzz.tools(base))
         func write(_ name: String, _ text: String) throws { try text.write(toFile: project + "/" + name, atomically: false, encoding: .utf8) }
         func read(_ name: String) -> String? { try? String(contentsOfFile: project + "/" + name, encoding: .utf8) }
+        /// What the harness says of an edit of a file.
+        func edit(_ name: String, _ old: String, _ new: String) -> [DiffModel] { [.writing(new, path: project + "/" + name, previous: old)] }
         try write("a.txt", "1\n")
         let chat = ChatUndo(harness: "h", folder: project, keeper: keeper), other = ChatUndo(harness: "h", folder: project, keeper: keeper)
         chat.name = { "Add codes" }
@@ -147,7 +150,7 @@ extension Tests {
         check(try await chat.result(of: "2").get() == nil && chat.turns["2"] == nil, "A turn that changed nothing")
         check(await chat.result(of: "never") == .failure(.gone), "One that nobody knows")
 
-        await chat.undo("1", said: [project + "/a.txt"])
+        await chat.undo("1", edits: edit("a.txt", "1\n", "2\n"))
         check(read("a.txt") == "1\n" && chat.asking == nil && chat.card("1", files: [], busy: false).undo == .undone && chat.working == nil, "When all of it is what the harness said, it is undone at once")
         let told = chat.untold
         check(told.undone == ["a.txt"] && told.redone.isEmpty && told.ids.count == 1, "The next message has something to tell")
@@ -156,33 +159,57 @@ extension Tests {
         await chat.redo("1")
         check(read("a.txt") == "2\n" && chat.untold.redone == ["a.txt"] && chat.untold.undone.isEmpty, "Redone, and the harness that was told of the undo is told of that too")
         chat.told(chat.untold.ids)
-        await chat.undo("1", said: [project + "/a.txt"])
+        await chat.undo("1", edits: edit("a.txt", "1\n", "2\n"))
         await chat.redo("1")
         check(chat.untold.ids.isEmpty, "Undone and redone between two messages, there is nothing to tell")
+
+        // The person changed the file that the harness edited, during the turn: it asks, and names the file as one that
+        // changed without the harness's saying so.
+        try write("both.txt", "one\ntwo\nthree\n")
+        turns.append(try await turn("b", "edit both") { try write("both.txt", "one\n2\nthree, and mine\n") })
+        _ = await chat.result(of: "b")
+        let half = edit("both.txt", "one\ntwo\nthree\n", "one\n2\nthree\n")
+        await chat.undo("b", edits: half)
+        check(chat.asking?.id == "b" && chat.asking?.plan.files(.said).isEmpty == true && chat.asking?.plan.files(.unsaid).map(\.shown) == ["both.txt"] && chat.asking?.plan.ticked == [UndoPath("both.txt")]
+              && read("both.txt") == "one\n2\nthree, and mine\n", "A file the harness edited and somebody else too is not taken back without a question")
+        chat.asking = nil
+        await chat.undo("b", edits: half + edit("both.txt", "one\n2\nthree\n", "one\n2\nthree, and mine\n"))
+        check(chat.asking == nil && read("both.txt") == "one\ntwo\nthree\n", "When the harness said that edit as well, it goes back at once")
+        chat.told(chat.untold.ids)
+        // So too when a command made the file a program, whose words are the harness's.
+        turns.append(try await turn("p", "edit both again") {
+            try write("both.txt", "one\n2\nthree\n")
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: project + "/both.txt")
+        })
+        _ = await chat.result(of: "p")
+        await chat.undo("p", edits: half)
+        check(chat.asking?.plan.files(.unsaid).map(\.shown) == ["both.txt"], "One whose permissions somebody changed is asked about")
+        chat.asking = nil
+        try fm.removeItem(atPath: project + "/both.txt")
 
         // A command changed something too: it asks.
         turns.append(try await turn("3", "yes") { try write("a.txt", "3\n"); try write("lock.json", "x\n") })
         _ = await chat.result(of: "3")
-        await chat.undo("3", said: [project + "/a.txt"])
+        await chat.undo("3", edits: edit("a.txt", "2\n", "3\n"))
         check(chat.asking?.id == "3" && read("a.txt") == "3\n" && chat.asking?.plan.files(.unsaid).map(\.shown) == ["lock.json"], "It asks when a command changed files too, and touches nothing before")
         await chat.confirm([UndoPath("a.txt")])
         check(chat.asking == nil && read("a.txt") == "2\n" && read("lock.json") == "x\n" && chat.card("3", files: [], busy: false).heading == "Undone, except 1 file", "And puts back what was ticked")
         await chat.redo("3")
         try write("a.txt", "mine\n")
         try write("lock.json", "mine\n")
-        await chat.undo("3", said: [project + "/a.txt"])
+        await chat.undo("3", edits: edit("a.txt", "2\n", "3\n"))
         check(chat.asking?.plan.ticked.isEmpty == true && read("a.txt") == "mine\n", "It asks too when all of it has changed since")
         chat.asking = nil
         try fm.removeItem(atPath: project + "/lock.json")
         try write("a.txt", "2\n")
-        await chat.undo("3", said: [])
+        await chat.undo("3", edits: [])
         check(chat.asking == nil && chat.refused["3"] == ChatUndo.nothing, "Files that are as they were already are said to be")
 
         // While a turn is at work, nothing moves.
         let ticket = chat.before()
         check(ticket != nil && chat.before() == nil, "A message into a turn at work has no picture of its own")
         await chat.wait(ticket)
-        await chat.undo("1", said: [])
+        await chat.undo("1", edits: [])
         check(read("a.txt") == "2\n" && chat.working == nil, "Nor can anything be undone meanwhile")
         // Another chat's undo and turn count as company.
         let theirs = other.before()
@@ -259,7 +286,7 @@ extension Tests {
         // The kept turns come from the disk, on a queue of their own.
         while again.kept.isEmpty { await Task.yield() }
         check(again.turns.mapValues(\.turn) == ["x": "1", "z": "3", "w": "4"], "At the next start each turn has its Undo again: \(again.turns.mapValues(\.turn))")
-        await again.undo("w", said: [project + "/a.txt"])
+        await again.undo("w", edits: edit("a.txt", "2\n", "4\n"))
         check(read("a.txt") == "2\n" || again.asking != nil, "And can be undone")
 
         // Switched off in Settings.
@@ -267,7 +294,7 @@ extension Tests {
         check(chat.before() == nil, "With Keep Copies for Undo off no picture is taken")
         await keeper.deleteAll()
         keeper.keeps = true
-        await chat.undo("4", said: [])
+        await chat.undo("4", edits: [])
         check(chat.refused["4"] == UndoReason.gone.words, "After Delete Copies an older turn can't be undone, and says so")
     }
 }

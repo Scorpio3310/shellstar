@@ -173,6 +173,7 @@ extension OpenChat {
             guard let self else { return }
             self.chatMode.lost?(self, loss)
         }
+        controller.undo.name = { [weak self] in self.map { $0.title.isEmpty ? $0.tool : $0.title } ?? "Another chat" }
         if let left {
             controller.reverted = left.reverted
             controller.untold = left.untold

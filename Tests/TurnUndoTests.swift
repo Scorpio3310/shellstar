@@ -8,6 +8,7 @@ extension Tests {
         let root = temp.appendingPathComponent("undo")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         undoPaths()
+        undoEdits()
         try await undoWhole(root)
         try await undoStays(root)
         try await undoLetters(root)

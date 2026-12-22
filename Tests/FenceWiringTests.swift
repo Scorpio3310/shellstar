@@ -286,6 +286,29 @@ extension Tests {
         check(await until { other.pendingApproval?.id == "a" }, "An answer that never reached the harness leaves the card to the person")
         await other.end()
 
+        // Real agents, as Tests/live/run.sh wrote them down. Their engine says an approval once more as its answer goes.
+        for (harness, folder) in [("copilot", "/Users/someone/project"), ("qwen", "/Users/someone/project")] {
+            let steps = try AcpScript.programs(harness + "-kept")[0], script = AcpScript(steps)
+            func said(_ method: String) -> AcpJSON? {
+                steps.lazy.compactMap { if case .app(let line) = $0, let value = AcpJSON.parse(line), value["method"]?.string == method { value["params"] } else { nil } }.first
+            }
+            let session = said("session/load")?["sessionId"]?.string, prompt = Acp.text(said("session/prompt")?["prompt"]) ?? ""
+            let real = ChatSessionController(harness: harness, folder: folder, model: "demo-model", permission: .inFolder, session: session) { _ in
+                AcpEngine(harness: harness, messages: "message", grace: .seconds(30)) { _, _ in script.connection }
+            }
+            real.keeping = keeping
+            let calls = Shared(0)
+            real.heard = { if case .activity(let activity, _) = $0, "\(activity)".contains("waiting") { calls.set(calls.get() + 1) } }
+            try await real.send(prompt)
+            _ = await until { real.turns.last?.stop == .endTurn }
+            try await Task.sleep(for: .milliseconds(100))
+            let approvals = (real.turns.last?.items ?? []).compactMap { item -> ChatApproval? in if case .approval(let approval) = item.content { approval } else { nil } }
+            check(real.turns.last?.stop == .endTurn && script.mismatches.isEmpty && approvals.count == 1 && approvals[0].resolution == .chosen(.once) && approvals[0].unasked
+                  && real.pendingApproval == nil && calls.get() == 0,
+                  "\(harness): what the app allowed is answered once, and its card doesn't come back: \(approvals.map { "\($0.resolution.map { "\($0)" } ?? "waits") \($0.unasked)" }) called \(calls.get()) \(script.mismatches.prefix(1))")
+            await real.end()
+        }
+
         // The run that the fence kept from starting.
         let stop = Fence.problem(.open, harness: "claude", folder: "/x/shop")
         var stopping = keeping

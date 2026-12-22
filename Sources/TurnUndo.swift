@@ -377,6 +377,34 @@ struct UndoPlan: Equatable, Identifiable, Sendable {
     }
 }
 
+/// What a turn changed in one of its files, as git writes a change down, or the words for why no lines can be shown.
+enum UndoLines: Equatable, Sendable {
+    case text(String)
+    case words(String)
+
+    /// A file larger than this, one with more changed lines, and all of a turn's files together: nobody reads on.
+    static let large = 1_000_000, rows = 5_000, most = 8_000_000
+    static let binary = "Not text, so there are no lines to show."
+    static let long = "Too long to show here."
+    static let many = "This turn changed too much to show all of it here."
+    static let link = "A link to another file."
+    static let perms = "Only its permissions changed."
+    static let name = "Only its name changed."
+    static let empty = "An empty file."
+    static let unread = "Its lines could not be read."
+}
+/// A file that Review takes back, by its place in the pictures, and the turns that changed it, oldest first.
+struct UndoBack: Equatable, Sendable {
+    var path: UndoPath
+    var turns: [UUID]
+}
+/// How that went: what is back as it was, what stayed as it is not as the chat left it, and what could not be put back.
+struct UndoTaken: Sendable {
+    var done: [UndoPath] = []
+    var stayed: [UndoPath] = []
+    var failed: [(path: UndoPath, words: String)] = []
+}
+
 /// How an undo or a redo went.
 struct UndoOutcome: Equatable, Sendable {
     struct Failure: Equatable, Sendable {
@@ -793,6 +821,100 @@ actor TurnUndo {
                 let said = try git(["diff-tree", "-p", "-r", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", turn.before + ":files", turn.after + ":files", "--", path.text],
                                    until: .now + limits.later)
                 return String(decoding: said.prefix(2_000_000), as: UTF8.self)
+            })
+        } catch { return .failure(error) }
+    }
+
+    /// What the turn changed in each of its files, line by line, for Review. A file whose lines can't be shown has the words
+    /// for it. Of all of them only so much is read as somebody reads through.
+    func lines(of id: UUID) -> Result<[UndoPath: UndoLines], UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                guard var turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
+                let before = try scene(turn.before), after = try scene(turn.after)
+                try sum(&turn, before, after, most: .max)
+                let blobs = turn.files.flatMap { [before.files[$0.path], after.files[$0.path]].compactMap(\.self) }, sizes = try sizes(of: blobs.map(\.blob))
+                var lines: [UndoPath: UndoLines] = [:], open: [UndoPath] = [], left = UndoLines.most
+                for file in turn.files {
+                    let old = before.files[file.path], new = after.files[file.path]
+                    let size = [old, new].compactMap { $0.flatMap { sizes[$0.blob] } }.reduce(0, +), rows = (file.added ?? 0) + (file.removed ?? 0)
+                    if old?.kind == .link || new?.kind == .link { lines[file.path] = .words(UndoLines.link) } else if let old, let new, old.blob == new.blob {
+                        lines[file.path] = .words(old.kind != new.kind || old.perms != new.perms ? UndoLines.perms : UndoLines.name)
+                    } else if file.added == nil { lines[file.path] = .words(UndoLines.binary) } else if rows == 0 { lines[file.path] = .words(UndoLines.empty) } else if size > UndoLines.large || rows > UndoLines.rows {
+                        lines[file.path] = .words(UndoLines.long)
+                    } else if left < size { lines[file.path] = .words(UndoLines.many) } else {
+                        left -= size
+                        open.append(file.path)
+                    }
+                }
+                // git says them in the order of their bytes, which is how a name with odd letters is known again.
+                open.sort()
+                for start in stride(from: 0, to: open.count, by: 200) {
+                    let batch = Array(open[start ..< min(start + 200, open.count)])
+                    let said = try git(["diff-tree", "-p", "-r", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", turn.before + ":files", turn.after + ":files", "--"] + batch.map(\.text),
+                                       until: .now + limits.later)
+                    let parts = Self.parts(said)
+                    for (index, path) in batch.enumerated() { lines[path] = parts.count == batch.count ? .text(parts[index]) : .words(UndoLines.unread) }
+                }
+                return lines
+            })
+        } catch { return .failure(error) }
+    }
+    /// A patch of many files, taken apart by file. A line of a file never begins as a header does.
+    private static func parts(_ patch: [UInt8]) -> [String] {
+        let header = Array("diff --git ".utf8)
+        var starts: [Int] = [], at = 0
+        while at < patch.count {
+            if patch[at...].starts(with: header) { starts.append(at) }
+            guard let end = patch[at...].firstIndex(of: 0x0A) else { break }
+            at = end + 1
+        }
+        return starts.indices.map { String(decoding: patch[starts[$0] ..< ($0 + 1 < starts.count ? starts[$0 + 1] : patch.count)], as: UTF8.self) }
+    }
+
+    /// Puts files back as they were before the first of the turns that changed them, through all of these, the last first:
+    /// what Review takes back. The turns can still be undone, for the rest of their files. A file that somebody changed in
+    /// between or since stays as it is, and so does one that can only go back together with another that was not chosen.
+    func takeBack(_ files: [UndoBack]) -> Result<UndoTaken, UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                var taken = UndoTaken(), scenes: [String: UndoScene] = [:], open: [UndoBack] = []
+                func picture(_ id: String) throws(UndoReason) -> UndoScene {
+                    if let known = scenes[id] { return known }
+                    let read = try scene(id)
+                    scenes[id] = read
+                    return read
+                }
+                let turns = Dictionary(try opened().turns.map { ($0.id, $0) }) { first, _ in first }
+                for file in files {
+                    let steps = file.turns.compactMap { turns[$0] }.filter { $0.missing == nil && $0.undone == nil && !$0.switched }
+                    // What one turn left has to be what the next one found.
+                    var whole = steps.count == file.turns.count && !steps.isEmpty
+                    for (one, next) in zip(steps, steps.dropFirst()) where whole { whole = try picture(one.after).files[file.path] == picture(next.before).files[file.path] }
+                    if whole { open.append(file) } else { taken.stayed.append(file.path) }
+                }
+                let order = Set(open.flatMap(\.turns)).compactMap { turns[$0] }.sorted { $0.ended > $1.ended }
+                for turn in order {
+                    let chosen = Set(open.filter { $0.turns.contains(turn.id) }.map(\.path))
+                    guard !chosen.isEmpty else { continue }
+                    var stopped = chosen
+                    switch undo(turn.id, only: chosen) {
+                    case .failure(let reason): taken.failed += chosen.sorted().map { ($0, reason.words) }
+                    case .success(let outcome):
+                        // An undo names files as the project does. What was as it was before already has gone back too.
+                        let names = Dictionary(chosen.map { (turn.shown($0), $0) }) { first, _ in first }
+                        let failed = outcome.failed.compactMap { one in names[one.shown].map { ($0, "\(one.shown) could not be put back: \(one.reason).") } }
+                        taken.failed += failed
+                        let stayed = outcome.stayed.compactMap { names[$0] }
+                        taken.stayed += stayed
+                        stopped = Set(failed.map(\.0) + stayed)
+                        // The card's own Undo is another matter: it is there for what is left.
+                        if let index = book?.turns.firstIndex(where: { $0.id == turn.id }) { update { $0.turns[index].undone = nil } }
+                    }
+                    open.removeAll { stopped.contains($0.path) }
+                }
+                taken.done = open.map(\.path)
+                return taken
             })
         } catch { return .failure(error) }
     }

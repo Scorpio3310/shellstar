@@ -1279,10 +1279,17 @@ struct ChatChangesCard: View {
     /// Review is there to take changes back, which needs the folder: without it the card still opens to what was changed.
     /// With nothing taken back, what the harness said of this turn stands. The whole chat's changes are not worked out for
     /// that: they are other ones at every word that comes.
-    var reviews: Bool { !files.isEmpty && state.available(conversation.folder) && (conversation.reverted.isEmpty || !conversation.standing.isEmpty) }
+    var reviews: Bool {
+        guard !files.isEmpty || (conversation.undo.turns[turn] ?? conversation.undo.without[turn]).map({ $0.count > 0 }) == true else { return false }
+        return state.available(conversation.folder) && (conversation.reverted.isEmpty || !conversation.standing.isEmpty)
+    }
 
     var body: some View {
-        let undo = conversation.undo, changes = undo.card(turn, files: files, busy: busy)
+        let undo = conversation.undo, changes = undo.card(turn, files: files, busy: busy, taken: conversation.taken)
+        // An open card shows what is left of a file too.
+        let read = conversation.taken.turns.isEmpty ? read : Dictionary(uniqueKeysWithValues: read.map { path, diff in
+            (path, (undo.turns[turn] ?? undo.without[turn]).map { conversation.taken.left(diff, $0.id, path, conversation.reverted) } ?? diff)
+        })
         let id = "changes:" + turn, open = conversation.folds.shows(id, standard: false)
         ChatTurnCard(changes: changes, folder: conversation.folder, open: open, read: read,
                      toggle: { scroll.fold(opens: !open) { conversation.folds.flip(id) } },
@@ -1303,7 +1310,7 @@ struct ChatChangesCard: View {
                      })
             // Also for one that stayed when an open card's turn was undone.
             .task(id: open ? changes.rows.compactMap(\.kept) : []) {
-                for path in open ? changes.rows.compactMap(\.kept) : [] where read[path] == nil { read[path] = await undo.difference(path, in: turn) }
+                for path in open ? changes.rows.compactMap(\.kept) : [] where self.read[path] == nil { self.read[path] = await undo.difference(path, in: turn) }
             }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
                 ChatReviewSheet(state: state, conversation: conversation)

@@ -81,7 +81,7 @@ enum ChatRevert {
         return files.compactMap { file in
             if file.hunks.isEmpty { return reverted.contains(whole(file.path)) ? nil : file }
             var kept = file
-            kept.hunks = keyed(file, seen: &seen).filter { !reverted.contains($0.key) }.map(\.hunk)
+            kept.hunks = keyed(file, seen: &seen).filter { !reverted.contains($0.key) && !reverted.contains(ChatTaken.beside + $0.key) }.map(\.hunk)
             return kept.hunks.isEmpty ? nil : kept
         }
     }
@@ -289,32 +289,6 @@ enum ChatRevert {
         }
     }
     private static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
-}
-
-extension ChatSessionController {
-    /// What the chat changed that has not been taken back, file by file.
-    var standing: [DiffModel] { ChatRevert.remaining(chatDiff, reverted: reverted) }
-
-    /// When the chat began, as far as the app saw it: its first message of the app's runs.
-    var began: Date? { seen.values.min() }
-
-    /// Takes back parts of one of the `standing` files, by their places in it, or the whole file, and leaves them out
-    /// of the changes from then on. The next message tells the harness.
-    func revert(_ parts: [Int], of file: DiffModel, whole: Bool = false) throws {
-        guard let full = chatDiff.first(where: { $0.path == file.path }) else { return }
-        let keyed = ChatRevert.keyed(full), left = keyed.indices.filter { !reverted.contains(keyed[$0].key) }
-        let chosen = whole ? left : parts.filter(left.indices.contains).map { left[$0] }
-        try ChatRevert.revert(chosen.map { keyed[$0].hunk }, of: file, folder: folder, whole: whole, since: began,
-                              places: ChatRevert.places(chosen, of: full.hunks, reverted: Set(keyed.indices).subtracting(left)))
-        reverted.formUnion(chosen.map { keyed[$0].key })
-        // A file with parts goes by them alone, so that what is changed in it from here on shows (`ChatRevert.remaining`).
-        if whole, full.hunks.isEmpty { reverted.insert(ChatRevert.whole(file.path)) }
-        for path in [file.path] + (whole ? [file.oldPath].compactMap { $0 } : []) {
-            let path = ChatRevert.relative(path, folder: folder)
-            if !untold.contains(path) { untold.append(path) }
-        }
-        undo.moved()
-    }
 }
 
 /// The strip over the composer: how many files the chat changed and by how many lines, and Review.
@@ -566,13 +540,16 @@ struct ChatReviewSheet: View {
     private func message(_ asked: Asking) -> String {
         switch asked {
         case .all:
-            let outside = !Self.parted(conversation.standing, folder: conversation.folder).outside.isEmpty
-            return "Every file goes back as it was before the chat changed it, and files the chat made go to the Trash."
-                + (outside ? " Files outside the project stay as they are." : "")
+            let (inside, outside) = Self.parted(conversation.standing, folder: conversation.folder), stay = inside.filter { $0.stays != nil }
+            return [inside.count == stay.count ? nil : "Every file goes back as it was before the chat changed it, and files the chat made go to the Trash.",
+                    stay.isEmpty ? nil : ChatUndo.list(stay.map { ChatRevert.relative($0.path, folder: conversation.folder) }) + (stay.count == 1 ? " can’t be put back and stays as it is." : " can’t be put back and stay as they are."),
+                    outside.isEmpty ? nil : "Files outside the project stay as they are.", ChatTurnChanges.aside(conversation.asides)].compactMap(\.self).joined(separator: " ")
         case .file(let file):
             if file.created { return "The chat made this file. It goes to the Trash." }
             let moved = file.oldPath.map { "The chat moved this file. It goes back to \(ChatRevert.relative($0, folder: conversation.folder))." }
             if let moved, file.hunks.isEmpty { return moved }
+            if file.deleted { return "The chat deleted this file. It comes back as it was." }
+            if file.words != nil || !file.parts { return "It goes back as it was before the chat changed it." }
             return (moved.map { $0 + " " } ?? "") + "Its \(file.hunks.count == 1 ? "change goes" : "\(file.hunks.count) changes go") back as they were before the chat made them."
         }
     }
@@ -591,12 +568,9 @@ struct ChatReviewSheet: View {
         case .all: Self.parted(conversation.standing, folder: conversation.folder).inside
         case .file(let file): [file]
         }
-        var failed: [String] = []
-        for file in files {
-            do { try conversation.revert([], of: file, whole: true) } catch {
-                failed.append((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-            }
+        Task {
+            let failed = await conversation.takeBack(files)
+            problem = failed.isEmpty ? nil : failed.joined(separator: " ")
         }
-        problem = failed.isEmpty ? nil : failed.joined(separator: " ")
     }
 }

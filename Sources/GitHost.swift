@@ -11,7 +11,8 @@ extension PickerState {
         var git = GitChat(folder: chat.folder)
         git.loose = LooseChats.is(chat.folder)
         let conversation = chat.conversation
-        git.changes = { [weak conversation] in conversation?.standing }
+        // What a command changed is `commanded`.
+        git.changes = { [weak conversation] in conversation?.standingSaid }
         git.fence = { [weak self, weak chat] in chat.flatMap { self?.gitFence($0) } }
         git.chats = { [weak self] in self?.chats(within: $0).map { GitChat.Other(title: SidebarWords.title($0), harness: $0.harness.name) } ?? [] }
         git.working = { [weak self] in self?.chats(within: $0).contains(where: Self.atWork) ?? true }

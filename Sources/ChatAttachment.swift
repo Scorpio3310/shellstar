@@ -450,9 +450,14 @@ extension ChatSessionController {
     var sight: ChatVision { capabilities.images && !withheld ? vision : .blind }
     /// These give a model pictures only where they are told that it sees them, which the app says only of a model known to
     /// (`Recipe.plan`): to another Mistral Vibe sends "[Image]", Qwen Code "[image: image/png]", and the picture is lost.
-    /// They go as their paths then, and the composer says so. Hermes Agent 1.0.4 leaves none out: it has the chat's model
-    /// describe the picture in a request of its own, and says so in the message when that fails.
-    static let seesWhenTold: Set<String> = ["codex", "copilot", "pi", "opencode", "omp", "qwen", "vibe"]
+    /// They go as their paths then, and the composer says so.
+    ///
+    /// Hermes Agent loses none. It has a model describe the picture in a request of its own, the chat's own unless its
+    /// settings say that one can't see: then OpenRouter's, Nous's or DeepInfra's, where the person has set one up, and a
+    /// request that fails goes on to the providers of their `fallback_providers`. Nothing a run can say changes that: the
+    /// side tasks run in its gateway and go by its config.yaml alone (source of 1.0.4 and 1.0.8). So a picture is handed to
+    /// it only where the chat's model surely takes it.
+    static let seesWhenTold: Set<String> = ["codex", "copilot", "pi", "opencode", "omp", "qwen", "vibe", "hermes"]
     private var withheld: Bool { unlisted || vision != .sees && Self.seesWhenTold.contains(harness) }
     /// Goose 1.63.0 gives pictures to the models it knows from a list of its own, and only a file in the person's settings
     /// could add one: a local model gets "[image omitted: model does not support vision]" (VM), also one that sees.
@@ -462,7 +467,10 @@ extension ChatSessionController {
     var blindness: String? {
         if !capabilities.images { return ChatAttachmentWords.unpictured(Harness.named(harness).name) }
         if vision != .blind, unlisted { return ChatAttachmentWords.unlisted(Harness.named(harness).name) }
-        if vision != .blind, withheld { return ChatAttachmentWords.withheld(Harness.named(harness).name) }
+        if vision != .blind, withheld {
+            let name = Harness.named(harness).name
+            return harness == "hermes" ? ChatAttachmentWords.elsewhere(name) : ChatAttachmentWords.withheld(name)
+        }
         return vision == .blind ? ChatAttachmentWords.blind(model) : nil
     }
 

@@ -1281,6 +1281,9 @@ struct ChatChangesCard: View {
                         .controlSize(.small)
                         .help("Read what the chat changed, and take back what you don’t want")
                 }
+                if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
+                    GitCommitButton(desk: state.git, chat: state.gitChat(chat)).controlSize(.small)
+                }
             }
             .font(type.stepFont)
             if one == nil { VStack(alignment: .leading, spacing: 4) {
@@ -1306,7 +1309,7 @@ struct ChatChangesCard: View {
         .padding(12)
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
-        .sheet(isPresented: $reviewing) {
+        .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
             ChatReviewSheet(state: state, conversation: conversation)
         }
     }

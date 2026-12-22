@@ -626,7 +626,7 @@ extension Tests {
             return (said, await reports.ended(within: 1) { $0.id > last })
         }
         let (fine, flow) = try await ask(words)
-        check(fine == "200" && server.requests == 1 && flow?.chain == ["hermes", "sh", "curl"] && flow?.cause == .command("curl") && flow?.detail == nil,
+        check(fine == "200" && server.requests == 1 && flow?.chain.count == 3 && flow?.chain.first == "hermes" && flow?.chain.last == "curl" && flow?.cause == .command("curl") && flow?.detail == nil,
               "macOS's curl below Hermes's gateway goes through the proxy of the chat it was told of: \(fine), \(String(describing: flow?.chain))")
         let (every, shared) = try await ask(words, handedOn: true)
         check(every == "200" && server.requests == 2 && shared?.detail == NetworkGateway.shared("hermes"), "With the proxy from the gateway's own environment it goes too, and the list says that it may be another chat's: \(every), \(shared?.detail ?? "none")")

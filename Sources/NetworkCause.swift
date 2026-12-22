@@ -55,15 +55,16 @@ enum NetChain {
             // macOS shows the environment of none of its own programs, such as its curl and git. One below the gateway of the
             // chat's harness, which launchd starts, was told of this proxy by the chat it runs for: nothing else names the port.
             guard let gateway = NetworkGateway.above(entry, tool: tool, table: table) else { return nil }
-            var found = origin(entry.pid, leader: leader.pid, table: table, tool: tool)
+            var found = origin(entry.pid, leader: gateway.pid, table: table, tool: tool, harness: true)
             found.shared = ProcessTree.environment(of: gateway.pid).contains(mark)
             return found
         }
         return nil
     }
 
-    /// The programs from the harness down to `pid`, and the command it is part of.
-    static func origin(_ pid: pid_t, leader: pid_t, table: [ProcessEntry], tool: String) -> NetOrigin {
+    /// The programs from the harness down to `pid`, and the command it is part of. `harness`: the leader is the harness's own
+    /// program, and all below it is what it runs.
+    static func origin(_ pid: pid_t, leader: pid_t, table: [ProcessEntry], tool: String, harness: Bool = false) -> NetOrigin {
         let parents = Dictionary(table.map { ($0.pid, $0.parent) }, uniquingKeysWith: { first, _ in first })
         var path: [pid_t] = []
         var current = pid
@@ -74,7 +75,7 @@ enum NetChain {
         path.reverse()
         let names = path.map { name(of: $0) }
         // The launchers above the harness go: the first other program is the harness.
-        let start = names.firstIndex { !launchers.contains($0) && $0 != helper } ?? names.count
+        let start = harness ? -1 : names.firstIndex { !launchers.contains($0) && $0 != helper } ?? names.count
         var chain = [tool]
         var command: String?
         var shell = false

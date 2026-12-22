@@ -66,9 +66,8 @@ extension Tests {
               && ["qwen", "omp", "goose", "pi", "vibe"].allSatisfy { BrowserPane.emptyLine(Harness.named($0)).hasPrefix(Harness.named($0).name + " opens pages here") }
               && BrowserPane.emptyLine(Harness.named("hermes"), chatView: true) == "Hermes Agent opens pages here. You can also type an address above.",
               "Before any page the pane says how pages are opened, in words for the harness at hand")
-        check(BrowserPane.words(BrowserError.navigation("Could not connect to the server")) == "Could not connect to the server."
-              && BrowserPane.words(BrowserError.timeout("The page did not open within 5 minutes.")) == "The page did not open within 5 minutes."
-              && BrowserPane.words(CancellationError()) == nil,
+        check(BrowserHub.reason(BrowserError.navigation("Could not connect to the server.")) == "Could not connect to the server."
+              && BrowserHub.reason(BrowserError.timeout("The page did not open within 5 minutes.")) == "The page did not open within 5 minutes.",
               "A failed navigation, and one that never answered, is said in the engine's words")
         let symbols = BrowserCommand.allCases.map(BrowserStepRow.symbol)
         check(Set(symbols).count == symbols.count && symbols.allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil },
@@ -253,8 +252,10 @@ extension Tests {
         check(field.alignment == .left, "Edited, the address starts at the left, as Safari's does")
         editor?.string = "what is this"
         _ = (field.delegate as? BrowserAddress.Coordinator)?.control(field, textView: editor!, doCommandBy: #selector(NSResponder.insertNewline(_:)))
-        check(window.firstResponder !== editor && field.stringValue == "localhost:5173/cart" && tab.webView.url?.absoluteString == "http://localhost:5173/cart",
-              "Return with words that are no address leaves the field, which shows the page's address again, and opens nothing")
+        check(await until { window.firstResponder !== editor && field.stringValue == "what is this" } && tab.webView.url?.absoluteString == "http://localhost:5173/cart",
+              "Return with words that are no address leaves the field, where they stay to be corrected, and opens nothing: \(field.stringValue)")
+        hub.tabProblems[chat.id] = nil
+        check(await until { field.stringValue == "localhost:5173/cart" }, "Once the pane's line about them is closed, the field has the page's address again: \(field.stringValue)")
         let styled = field.attributedStringValue
         let hostColour = styled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         let restColour = styled.attribute(.foregroundColor, at: styled.length - 1, effectiveRange: nil) as? NSColor

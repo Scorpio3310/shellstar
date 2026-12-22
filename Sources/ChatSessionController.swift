@@ -173,6 +173,12 @@ final class ChatSessionController {
     /// Says whether to ask about the folder before the harness starts, and keeps a yes: the app's (`ChatFolderGate`).
     /// Nil asks nothing, as for the checks' chats.
     @ObservationIgnored var gate: ChatFolderGate?
+    /// What the chat can read while it is kept to its folder: a file from elsewhere is copied to where it can as its
+    /// message goes (LooseFiles.swift). Nil copies nothing.
+    @ObservationIgnored var keptTo: @MainActor () -> KeptFiles? = { nil }
+    /// The copies made for the chat, by the files' own paths, and those the conversation has yet to tell of.
+    @ObservationIgnored var copies: [String: LooseFiles.Copy] = [:]
+    @ObservationIgnored var toldOf: [(name: String, copy: String)]?
     /// Why the program can't start as the chat is to run, asked before each start (`ChatModeHost.startRefusal`).
     @ObservationIgnored var startRefusal: (@MainActor () async -> String?)?
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
@@ -635,11 +641,13 @@ final class ChatSessionController {
         guard mayGo(text, attachments) else { return }
         let files = untold
         do {
+            // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
+            let given = Self.seen(try await brought(attachments), by: sight)
             try await pictured {
                 // What was undone until now: an undo made while the picture is taken is told with the next message.
                 let undone = undo.untold
                 let words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
-                try await engine.send(ChatUserMessage(text: words, attachments: Self.seen(attachments, by: sight)))
+                try await engine.send(ChatUserMessage(text: words, attachments: given))
                 undo.told(undone.ids)
             }
         } catch {
@@ -1017,6 +1025,11 @@ final class ChatSessionController {
         let event = answering(event, run: run)
         transcript.apply(event)
         if !replaying { follow(event, run: run) }
+        // Under the message whose files were copied in, once: which name each has there.
+        if !replaying, case .user = event, let told = toldOf {
+            toldOf = nil
+            transcript.apply(.notice(id: nil, ChatNote(level: .info, text: LooseFiles.words(told))))
+        }
         time(event, at: came)
         if !replaying {
             stamp(event)

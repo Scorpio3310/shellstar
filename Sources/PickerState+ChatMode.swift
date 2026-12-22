@@ -37,6 +37,12 @@ extension PickerState {
         host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.keptTo = { [weak self] chat in
+            // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
+            // chat that was started without it.
+            guard let self, LooseChats.is(chat.folder), self.keeping(chat).on() else { return nil }
+            return KeptFiles(readable: [chat.folder] + self.fence(of: chat).also, into: chat.folder)
+        }
         host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
             return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)

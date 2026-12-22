@@ -317,7 +317,7 @@ struct ChatFolderGate {
     /// person's own home, and has none: its checks give the chats a gate of their own, on folders of their own.
     @MainActor static var standard: ChatFolderGate? {
         guard Bundle.main.bundlePath.hasSuffix(".app") else { return nil }
-        return ChatFolderGate(ask: { ChatFolderTrust.needed(harness: $0, folder: $1) }, keep: { ChatFolderTrust.Record().keep($0) })
+        return ChatFolderGate(ask: { LooseChats.asked(ChatFolderTrust.needed(harness: $0, folder: $1), in: $1) }, keep: { ChatFolderTrust.Record().keep($0) })
     }
 }
 

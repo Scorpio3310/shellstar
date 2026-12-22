@@ -1279,6 +1279,8 @@ struct ChatChangesCard: View {
                     ChatUndoSheet(ask: ask, project: URL(fileURLWithPath: conversation.folder).lastPathComponent, harness: Harness.named(conversation.harness).name,
                                   working: undo.working == turn, slow: undo.slow) { only in Task { await undo.confirm(only) } } close: { undo.asking = nil }
                 }
+                // In a chat without a project, where a project's card has Commit….
+                GoOnButton(state: state, conversation: conversation)
             }
     }
 }

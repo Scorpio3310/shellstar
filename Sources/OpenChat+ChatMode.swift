@@ -159,6 +159,7 @@ extension OpenChat {
             return self.chatMode.writing?(self, session)
         }
         controller.gate = chatMode.trust
+        controller.keptTo = { [weak self] in self.flatMap { $0.chatMode.keptTo?($0) } }
         controller.startRefusal = { [weak self] in
             guard let self, let ask = self.chatMode.startRefusal else { return nil }
             return await ask(self)

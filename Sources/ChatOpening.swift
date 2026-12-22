@@ -95,12 +95,14 @@ struct ChatOpening: View {
     static func begins(_ conversation: ChatSessionController) -> Bool { shows(conversation) && conversation.active && !conversation.recorded }
 
     var body: some View {
-        let starters = Self.begins(conversation) ? project.map {
+        // One without a project is for anything: nothing in its folder is what it is about.
+        let loose = LooseChats.is(chat.folder)
+        let starters = Self.begins(conversation) && !loose ? project.map {
             ChatStarter.all($0, repository: state.path == chat.folder ? state.repository : nil,
                             file: conversation.commands.contains { $0.named("init") } ? ChatCommand.instructions[chat.tool] : nil)
         } ?? [] : []
         VStack(alignment: .leading, spacing: 10) {
-            Text("What should \(chat.harness.name) do in \(chat.name)?")
+            Text(loose ? "Ask anything" : "What should \(chat.harness.name) do in \(chat.name)?")
                 .font(.system(size: type.words + 6, weight: .semibold))
                 // Two lines at most: with no limit it wraps letter by letter at the least width, and the window takes
                 // that for its least height.
@@ -121,7 +123,7 @@ struct ChatOpening: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // At once with what the folder holds, a moment later: a question that came first would move up for it.
-        .opacity(project == nil ? 0 : 1)
+        .opacity(project == nil && !loose ? 0 : 1)
         .task(id: chat.folder) {
             let folder = chat.folder
             project = await Task.detached { ChatProject.read(folder) }.value

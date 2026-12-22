@@ -310,6 +310,7 @@ struct SettingsRow: View {
             }
         case "restore-chats":
             toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+        case ShortcutRow.text.id: ShortcutRow(keeper: state.shortcut)
         default:
             toggle(Binding(get: { state.menuBar }, set: state.setMenuBar))
         }

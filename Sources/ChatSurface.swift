@@ -167,6 +167,9 @@ struct ChatModeHost {
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
     /// Nil asks nothing: the app sets it.
     var trust: ChatFolderGate?
+    /// What a chat that is kept to its folder can read, and where copies of what it can't go
+    /// (`ChatSessionController.keptTo`).
+    var keptTo: (@MainActor (_ chat: OpenChat) -> KeptFiles?)?
     /// What the chat's conversation asks of Keep to This Folder. Nil: nothing is kept.
     var keeping: (@MainActor (_ chat: OpenChat) -> ChatKeeping)?
     /// Whether the chat begins in Don't Ask in This Folder, as its project says.

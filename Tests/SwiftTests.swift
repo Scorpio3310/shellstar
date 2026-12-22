@@ -359,7 +359,8 @@ struct Tests {
         _ = NSApplication.shared
         var services = inert
         // The first project is in a repository with three changes. The others are plain folders.
-        services.repository = { $0.hasSuffix("/shellstar") ? Repository(branch: "main") : nil }
+        let pagesOnly = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"] == "page"
+        services.repository = { $0.hasSuffix("/shellstar") || pagesOnly && $0.hasSuffix("/coffee-store") ? Repository(branch: "main") : nil }
         services.changes = { _ in 3 }
         // Where a worktree of the first project would go. Nothing of it is on the disk.
         services.plan = { path, branch in
@@ -392,7 +393,7 @@ struct Tests {
         /// project with no model.
         /// =projectcheck draws only those of a project's own check after a turn.
         /// =gitwork draws only those of that group.
-        /// =loosechats draws only those of that group.
+        /// =loosechats draws only those of that group, and =page only a project's page in its states.
         /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         // The folder of the chats without a project, for as long as the pictures are drawn: what the ones of those chats
@@ -526,7 +527,7 @@ struct Tests {
         func render<Content: View>(_ root: Content, _ name: String, _ size: CGSize, _ appearance: NSAppearance?, ready: () -> Bool = { true }) throws {
             let window: NSWindow
             if name.hasPrefix("Projects") || name.hasPrefix("Open") || name.hasPrefix("Header") || name.hasPrefix("Welcome") || name.hasPrefix("Settings")
-                || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") {
+                || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar") || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") || name.hasPrefix("Page-") {
                 window = LauncherWindow.make(root: root, size: size, appearance: appearance)
             } else {
                 window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
@@ -633,7 +634,7 @@ struct Tests {
                 // The pictures of open chats, Settings and the benchmark are about the sidebar's rows too, so they take
                 // this path with a display as well: there the glass layer leaves the list out of an off-screen picture.
                 let rowsMatter = name.hasPrefix("Open") || name.hasPrefix("Settings") || name.hasPrefix("Benchmark") || name.hasPrefix("Sidebar")
-                    || name.hasPrefix("Stuck") || name.hasPrefix("ChatView")
+                    || name.hasPrefix("Stuck") || name.hasPrefix("ChatView") || name.hasPrefix("Page-")
                 // The sidebar's list is the leftmost: a SwiftUI table, as the benchmark's results have, is an outline too.
                 let lists = controls.compactMap { $0 as? NSOutlineView }
                 if NSScreen.screens.isEmpty || rowsMatter,
@@ -861,6 +862,10 @@ struct Tests {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "page" {
+                try renderProjectPage(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "loosechats" {
                 try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1059,6 +1064,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
+        // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "page" { try await projectPage(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
@@ -1392,16 +1399,21 @@ struct Tests {
         await send("\r",36)
         check(commands.last == ["--native","new",project.path,large, "claude"] && quits == 1,
               "Quick window Enter launches new chat, and the app is done once Terminal has it")
-        await send("m")
+        /// A command of the menu bar's.
+        func menu(_ command: Command) async {
+            picker.perform(command)
+            await picker.settled()
+        }
+        await menu(.changeModel)
         await send("",125)
         await send("\r",36)
-        check(commands.count == 1 && picker.chosen?.context == "256K", "M changes only the model")
-        await send("c")
-        check(commands.last == ["--native","continue",project.path,medium, "claude"], "Quick window C continues the last chat")
+        check(commands.count == 1 && picker.chosen?.context == "256K", "Change Model changes only the model")
+        await menu(.continueChat)
+        check(commands.last == ["--native","continue",project.path,medium, "claude"], "Quick window Continue continues the last chat")
         picker.chats = sample
-        await send("r")
+        await menu(.resume)
         check(picker.screen == .chats && picker.highlightedChat == sample[0].key && commands.count == 2,
-              "R lists earlier chats without launching")
+              "Resume lists earlier chats without launching")
         check(picker.oversized(sample[0]) && !picker.oversized(sample[1]), "A chat larger than the model's window is flagged")
         await send("1")
         check(picker.screen == .chats && commands.count == 2, "Digits do not resume a chat")
@@ -1419,7 +1431,7 @@ struct Tests {
         await send("\r", 36)
         check(commands.last == ["--native","resume",project.path,medium, "claude",sample[1].id]
               && picker.screen == .projects, "Return resumes the highlighted chat by its session id")
-        await send("r")
+        await menu(.resume)
         await send("", 53)
         check(picker.screen == .projects && commands.count == 3, "Escape closes the chat list")
         picker.searching = true
@@ -1461,7 +1473,7 @@ struct Tests {
         check(mini?.menuTitle == "mini (Requires 48K)" && picker.catalog.models.first { $0.id == large }?.menuTitle == large
               && unserved.menuTitle == "Codex (not available)" && Harness.named("codex").menuTitle == "Codex",
               "A menu names a model with why it cannot be chosen, and a harness the engine cannot set up as not available")
-        await send("m")
+        await menu(.changeModel)
         await send("/")
         await send("1")
         check(picker.screen == .models && picker.modelSearching && picker.modelID == large,
@@ -1511,8 +1523,13 @@ struct Tests {
               "With VoiceOver on, letters and digits are not commands")
         let repeats = [await send("\r", 36, repeated: true), await send("c", repeated: true), await send("2", repeated: true),
                        await send("/", repeated: true)]
-        check(repeats == [true, true, true, true] && commands.count == 4 && picker.path == project.path && !picker.searching,
+        check(repeats == [true, false, true, true] && commands.count == 4 && picker.path == project.path && !picker.searching,
               "A held key does not start a second chat, and its repeats are not passed on either")
+        var letters: [Bool] = []
+        let pins = picker.projects.map(\.pinned)
+        for letter in "mlcroenfu," { letters.append(await send(String(letter))) }
+        check(!letters.contains(true) && commands.count == 4 && picker.screen == .projects && picker.path == project.path && picker.projects.map(\.pinned) == pins,
+              "One writes on a project's page: no letter there is a command of the window's")
         // Page Down, Page Up, Home, End, Tab, Space, Left and Right belong to the list, held or not.
         var passed: [Bool] = []
         for (code, text) in [(121, "\u{F72D}"), (116, "\u{F72C}"), (115, "\u{F729}"), (119, "\u{F72B}"), (48, "\t"), (49, " "),
@@ -1621,7 +1638,8 @@ struct Tests {
         for item in fleeting { try fm.removeItem(at: item) }
         check(fading.path == fleeting[1].path && fading.available(fading.path) && fading.enabled(.newChat) && fading.enabled(.showInFinder),
               "A folder that has just gone is not known to be missing yet")
-        await send("o", to: fading)
+        fading.perform(.showInFinder)
+        await fading.settled()
         check(fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path) && !fading.enabled(.showInFinder),
               "Show in Finder for a folder that has vanished says so and marks the folder")
         fading.select(Project(path: fleeting[0].path))
@@ -1629,8 +1647,8 @@ struct Tests {
         check(started == 0 && left == 0 && fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path)
               && !fading.enabled(.newChat), "A launch for a folder that has vanished starts nothing, says so and marks the folder")
         fading.notice = ""
-        let ignored = [await send("c", to: fading), await send("o", to: fading)]
-        check(ignored == [true, true] && started == 0 && left == 0 && fading.notice.isEmpty,
+        for command in [Command.continueChat, .showInFinder] { fading.perform(command); await fading.settled() }
+        check(started == 0 && left == 0 && fading.notice.isEmpty,
               "Continue and Show in Finder are not tried on a folder that is marked as missing")
 
         // The Terminal menu changes the shared files through its own helper process.
@@ -1782,9 +1800,9 @@ struct Tests {
         check(!([.newChat, .continueChat, .resume] as [Command]).contains(where: picker.enabled) && picker.enabled(.changeModel)
               && picker.enabled(.openFolder), "Without oMLX no chat can start")
         picker.notice = ""
-        let offline = [await send("r"), await send("c")]
-        check(offline == [true, true] && picker.screen == .projects && commands.count == 7 && picker.catalog.state == .offline
-              && picker.notice.isEmpty, "R and C do nothing without oMLX, like the menu commands they stand for")
+        for command in [Command.resume, .continueChat] { await menu(command) }
+        check(picker.screen == .projects && commands.count == 7 && picker.catalog.state == .offline
+              && picker.notice.isEmpty, "Resume and Continue do nothing without oMLX")
         picker.apply(result)
         picker.fallbackTool = "openclaw"
         check(picker.enabled(.newChat) && !picker.enabled(.continueChat) && picker.enabled(.resume) && !picker.chats.isEmpty
@@ -1818,8 +1836,7 @@ struct Tests {
         var settingsOpened = 0
         picker.openSettings = { settingsOpened += 1 }
         picker.perform(.settings)
-        await send(",")
-        check(settingsOpened == 2, "Settings opens from the menu and from the comma key")
+        check(settingsOpened == 1, "Settings opens from the menu")
         picker.perform(.newChat)
         picker.perform(.continueChat)
         await picker.settled()
@@ -1828,7 +1845,7 @@ struct Tests {
         check(picker.screen == .chats, "Resume from the menu lists the chats")
         picker.show(.projects)
 
-        // Removing a project can be undone from Edit > Undo, the Undo link and U.
+        // Removing a project can be undone from Edit > Undo and the Undo link.
         picker.select(Project(path: other.path))
         picker.perform(.remove)
         await picker.settled()
@@ -1840,9 +1857,10 @@ struct Tests {
               && !picker.undoManager.canUndo, "Edit > Undo restores the project and its pin")
         picker.perform(.remove)
         await picker.settled()
-        await send("u")
+        picker.undo()
+        await picker.settled()
         check(picker.projects.contains { $0.path == other.path } && !picker.undoManager.canUndo && picker.notice.isEmpty,
-              "U restores it too, and leaves nothing to undo twice")
+              "The Undo link restores it too, and leaves nothing to undo twice")
 
         // Open in an editor: the one named in the config, else the first that is installed.
         check(Editor.choose("Nova", installed: { _ in false }) == "Nova" && Editor.choose("/Apps/My Editor.app", installed: { _ in true })
@@ -1856,14 +1874,13 @@ struct Tests {
               && Editor.name(".app") == ".app", "The command is titled with the editor's name, not its path")
         picker.select(Project(path: project.path))
         check(picker.editor == "Zed" && picker.title(.editor) == "Open in Zed" && picker.enabled(.editor), "The one installed editor is offered")
-        picker.perform(.editor)
-        await send("e")
-        check(opened.get() == [[project.path, "Zed"], [project.path, "Zed"]] && picker.notice.isEmpty && commands.count == 8,
-              "The menu and the E key open the project in the editor, and start no chat")
+        await menu(.editor)
+        check(opened.get() == [[project.path, "Zed"]] && picker.notice.isEmpty && commands.count == 8,
+              "The menu opens the project in the editor, and starts no chat")
         try "TOOL=\"claude\"\nEDITOR_APP=\"Visual Studio Code\"\n".write(to: store.file("config"), atomically: true, encoding: .utf8)
         await picker.sync()
         editorWorks.set(false)
-        await send("e")
+        await menu(.editor)
         check(picker.title(.editor) == "Open in Visual Studio Code" && opened.get().last == [project.path, "Visual Studio Code"]
               && picker.notice.contains("Visual Studio Code") && picker.notice.contains("EDITOR_APP"),
               "EDITOR_APP is read from the config, and an editor that does not open is named")
@@ -1874,13 +1891,8 @@ struct Tests {
             .write(to: quoted.file("config"), atomically: true, encoding: .utf8)
         check(quoted.config == ["TOOL": "codex", "MODEL": "plain", "EDITOR_APP": "My $HOME/Editor", "OMLX_CLI": home + "/bin/omlx-cli"],
               "A value in single quotes is read as the shell reads it: without the quotes, and with $HOME left as written")
-        picker.searching = true
         await send("e")
-        picker.searching = false
-        picker.show(.models)
-        await send("e")
-        picker.show(.projects)
-        check(opened.get().count == 3, "E typed into a search or over a sheet opens nothing")
+        check(opened.get().count == 2, "An E that is typed opens nothing")
         let bare = PickerState(store: Store(temp.appendingPathComponent("bare")), handoff: { _ in }, chats: { _ in [] },
                                fetch: { _, _ in result }, services: inert)
         bare.catalog = result
@@ -1942,6 +1954,7 @@ struct Tests {
         try await gitWork(temp)
         try await gitSheets(temp)
         try await looseChats(temp)
+        try await projectPage(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
         try await gitCrashes(temp)
@@ -3957,11 +3970,11 @@ struct Tests {
         func project(_ path: String) -> Project { window.projects.first { $0.path == path } ?? Project(path: path) }
         func listed() -> [String] { window.projects.map(\.path) }
 
-        // F on A, Down to B and M, all before the pin is saved.
+        // Pin on A, Down to B and Change Model, all before the pin is saved.
         window.select(project(a))
-        press("f")
+        window.perform(.pin)
         press("", 125)
-        press("m")
+        window.perform(.changeModel)
         await window.settled()
         check(window.path == b && window.screen == .models && listed().first == a && window.projects[0].pinned,
               "A pin that lands after the selection moved on leaves it, and the sheet opened since, where they are")
@@ -3988,10 +4001,10 @@ struct Tests {
         slow.select(project(b))
         check(await until { !slow.readingChats } && slow.chatOptions.isEmpty, "Of a folder without any it is said once they were looked for")
 
-        // A model picked in place, then R before it is saved.
+        // A model picked in place, then Resume before it is saved.
         window.select(project(a))
         window.pickModel(medium)
-        press("r")
+        window.perform(.resume)
         await window.settled()
         check(window.screen == .chats && window.saved[a] == medium && store.assignments()[a] == medium,
               "A model that is saved after the chat list opened does not close it")
@@ -4017,19 +4030,19 @@ struct Tests {
         check(commands.count == 1 && window.screen == .projects && !window.pendingLaunch && store.assignments()[c] == medium,
               "Escape before the model is saved stops the launch, and the model is saved all the same")
 
-        // Remove C. When that is done, remove B and press U before B's removal has landed.
+        // Remove C. When that is done, remove B and take it back before B's removal has landed.
         window.edit(project(c), remove: true)
         await window.settled()
         window.select(project(b))
         window.edit(project(b), remove: true)
-        press("u")
+        window.undo()
         await window.settled()
         check(try listed() == [a, b] && store.projects().map(\.path) == [a, b] && window.path == b && !window.undoManager.canUndo
-              && window.notice.isEmpty, "U pressed before a removal has landed undoes that removal, not the one before it")
+              && window.notice.isEmpty, "Undo before a removal has landed undoes that removal, not the one before it")
         window.edit(project(b), remove: true)
         await window.settled()
         // Only A is left, so Down stays on it. It is a choice all the same.
-        press("u")
+        window.undo()
         press("", 125)
         await window.settled()
         check(listed() == [a, b] && window.path == a, "A project that comes back does not take the selection from one chosen meanwhile")
@@ -4037,7 +4050,7 @@ struct Tests {
         window.edit(project(b), remove: true)
         window.show(.models)
         await window.settled()
-        let offered = window.notice.contains("undo") && window.screen == .models && listed() == [a]
+        let offered = window.offersUndo && window.screen == .models && listed() == [a]
         window.undo()
         await window.settled()
         check(offered && listed() == [a, b] && window.path == a && window.screen == .models && window.notice.isEmpty
@@ -4389,14 +4402,14 @@ struct Tests {
               "Load applies to a model on disk. One that is loading is left alone, and so is one too small for Claude Code")
         // oMLX does one thing at a time. An unload asked for while "warming" loads would wait behind that load,
         // longer than the app waits for an answer, and be reported as failed although oMLX still does it.
-        let free = "Free the memory this model uses (L)", wait = "oMLX is loading a model. Unload this one when that has finished."
+        let free = "Free the memory this model uses", wait = "oMLX is loading a model. Unload this one when that has finished."
         window.toggleLoaded("big")
         window.show(.models)
         window.highlightedModel = "big"
         press("l")
         window.show(.projects)
         check(!window.canChange(current("big")) && !window.canChange(current("tiny")) && window.hint(current("big")) == wait
-              && window.hint(current("idle")) == "Load the model now (L)" && window.hint(current("idle"), load: "Sooner") == "Sooner"
+              && window.hint(current("idle")) == "Load the model now" && window.hint(current("idle"), load: "Sooner") == "Sooner"
               && window.transitions.isEmpty && calls().isEmpty,
               "While oMLX loads a model, no other can be unloaded: not by the button, not by L, and the tooltip says why")
         // The rest is tried without that load, until the checks that are about it.
@@ -4414,7 +4427,7 @@ struct Tests {
               "While it loads the row says so, with an estimate from oMLX's own measurements, and offers nothing")
         window.perform(.load)
         window.toggleLoaded("idle")
-        press("l")
+        window.perform(.load)
         window.toggleLoaded("big")
         try await Task.sleep(for: .milliseconds(60))
         check(calls() == ["load idle"] && window.enabled(.newChat) && window.transitions["idle"] == .loading
@@ -4518,7 +4531,7 @@ struct Tests {
         fake.asking.withLock { $0 = true }
         window.perform(.load)
         check(window.transitions["idle"] == .checking && window.unloadRequest == nil, "While oMLX is asked, the model is marked and nothing is shown")
-        press("r")
+        window.perform(.resume)
         fake.asking.withLock { $0 = false }
         await window.settled()
         check(window.screen == .chats && window.unloadRequest == nil && window.transitions.isEmpty && calls().last == "load idle"
@@ -4610,10 +4623,10 @@ struct Tests {
         fake.catalog.withLock { $0.mark("warming", loaded: false) }
         await window.refresh()
 
-        // L in the window and in the model list.
-        press("l")
+        // Load Model in the menu, and L in the model list.
+        window.perform(.load)
         await window.settled()
-        check(calls().last == "unload idle" && window.chosen?.loaded == false, "L loads or unloads the selected project's model")
+        check(calls().last == "unload idle" && window.chosen?.loaded == false, "Load Model loads or unloads the selected project's model")
         window.show(.models)
         window.highlightedModel = "big"
         press("l")

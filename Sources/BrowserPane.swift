@@ -1145,6 +1145,7 @@ struct BrowserStepRow: View {
 struct BrowserViewportMenu: View {
     let state: PickerState
     let chat: OpenChat
+    var width = BrowserToolbar.button.width
     @Environment(\.browserHub) private var standIn
     @State private var choosing = false
 
@@ -1214,7 +1215,7 @@ struct BrowserViewportMenu: View {
             }
         } label: {
             Label("Page Size", systemImage: layout.size == nil ? "aspectratio" : "aspectratio.fill").labelStyle(.iconOnly)
-                .frame(width: BrowserToolbar.button.width, height: BrowserToolbar.button.height).contentShape(Rectangle())
+                .frame(width: width, height: BrowserToolbar.button.height).contentShape(Rectangle())
         }
         .menuStyle(.button).buttonStyle(BrowserChromeButtonStyle()).menuIndicator(.hidden).fixedSize()
         .help(layout.size == nil ? "Lay the page out at the size of a phone, a tablet or a computer"

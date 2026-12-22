@@ -90,9 +90,15 @@ enum ChatHeader {
 
     /// The window's subtitle: where the shown chat works, as the line under its name says it (`HeaderLine`). The bar draws
     /// that line itself, with its name, so the system's title and subtitle are not drawn over a chat; macOS and VoiceOver
-    /// have them.
+    /// have them. Without a chat the system draws them, and the subtitle says of the selected project where its folder is,
+    /// its branch and what is uncommitted there.
     @MainActor static func subtitle(_ state: PickerState) -> String {
-        guard let chat = state.terminals.shown else { return "" }
+        guard let chat = state.terminals.shown else {
+            guard let project = state.selected else { return "" }
+            if LooseChats.is(project.path) { return "Chats without a project" }
+            guard state.available(project.path) else { return "The folder isn’t there" }
+            return [shortened(project.path), state.repository?.summary].compactMap { $0 }.joined(separator: " · ")
+        }
         return state.headerLine(chat).words
     }
 

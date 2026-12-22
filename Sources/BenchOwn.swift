@@ -574,6 +574,7 @@ enum OwnVerifier {
     /// Makes the copy the check runs in. Whether the harness had changed a test.
     static func prepare(_ task: OwnTask, cell: BenchSandbox.Cell) throws -> Bool {
         let own = task.origin, repository = task.task.repository, taken = Set(own.taken)
+        guard BenchSandbox.settle(cell) else { throw OwnFault.write("The run left no copy of the task to check.") }
         BenchSandbox.remove(cell.verify)
         try fm.createDirectory(at: cell.verify, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)

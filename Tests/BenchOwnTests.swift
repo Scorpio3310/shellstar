@@ -18,6 +18,7 @@ extension Tests {
         try await ownMaking(root)
         try await ownTrials(root)
         try await ownVerdicts(root)
+        try await ownLinks(root)
         try await ownPlaces(root)
         try await ownSeals(root)
         try await ownListing(root)
@@ -360,6 +361,79 @@ extension Tests {
         let verdict = await OwnVerifier.verify(fewer, cell: cell, shell: plain, environment: try bare(root)).verdict
         check(verdict.passed && !fm.fileExists(atPath: cell.verify.path + "/test/wrong.sh"), "A test that the turn deleted is gone for every harness: \(verdict)")
         own.drop(fewer)
+    }
+
+    // MARK: Links that a run leaves
+
+    /// A harness writes to its own folders, so it can leave a link where the app expects a folder. The app works outside the
+    /// sandbox: nothing it does afterwards goes through one, for the benchmark's own tasks and the person's.
+    private static func ownLinks(_ root: URL) async throws {
+        let base = try files(root.appendingPathComponent("links")), path = "internal/sweeper/sweeper_test.go"
+        let folder = try files(base.appendingPathComponent("task"), ["repo/" + path: "given\n", "repo/internal/sweeper/sweeper.go": "x\n", "tests/run.sh": "x\n", "solution/x": "x\n"])
+        var number = 0
+        /// A run's folders after `work` had its way with them, scored by a command that says what it could do.
+        func score(_ command: String = "echo 'SCORE: 1/1'", _ work: (BenchSandbox.Cell, URL) throws -> Void) async throws -> (verdict: BenchVerdict, cell: BenchSandbox.Cell, outside: URL) {
+            number += 1
+            let cell = BenchSandbox.Cell(run: "run-\(number)", task: "t", harness: "pi", repeat: 1, root: base.appendingPathComponent("cells"))
+            let outside = try files(base.appendingPathComponent("outside-\(number)"), ["sweeper_test.go": "mine\n", "sweeper/sweeper_test.go": "mine\n", "hidden_tests/keep": "mine\n", "copilot/pkg/keep": "mine\n"])
+            try fm.createDirectory(at: cell.folder, withIntermediateDirectories: true)
+            try ProjectNeeds.clone(folder.path + "/repo", to: cell.work.path)
+            try BenchSandbox.makeFolders(cell)
+            try work(cell, outside)
+            let task = BenchTask(id: "t", title: "T", version: 1, language: "sh", difficulty: "easy", timeout: 10, maxTurns: 1, protected: [path],
+                                 verify: .init(command: ["/bin/sh", "-c", command.replacingOccurrences(of: "$OUT", with: outside.path)], timeout: 60), folder: folder)
+            return (await BenchVerifier.verify(task, cell: cell, shell: plain, environment: try bare(root)), cell, outside)
+        }
+        func link(_ place: URL, to target: URL) throws { BenchSandbox.remove(place); try fm.createSymbolicLink(at: place, withDestinationURL: target) }
+        func untouched(_ outside: URL) -> Bool { all(outside) == ["copilot/pkg/keep", "hidden_tests/keep", "sweeper/sweeper_test.go", "sweeper_test.go"] && all(outside).allSatisfy { read(outside.appendingPathComponent($0)) == "mine\n" } }
+
+        for (place, target) in [("internal/sweeper", ""), ("internal", ""), (path, "sweeper_test.go")] {
+            let result = try await score { try link($0.work.appendingPathComponent(place), to: target.isEmpty ? $1 : $1.appendingPathComponent(target)) }
+            check(untouched(result.outside), "A protected file is not put back through a link in the place of \(place): \(all(result.outside))")
+            check(result.verdict.editedTests && read(result.cell.verify.appendingPathComponent(path)) == "given\n" && ProjectNeeds.kind(result.cell.verify.path + "/internal/sweeper") == .folder,
+                  "It is put back in the copy all the same, and noticed")
+        }
+        // The temporary folder: the tests' own sandbox would open where it leads, for what the harness wrote.
+        var result = try await score("echo x > $OUT/planted; echo x > \"$TMPDIR/own\" && echo 'SCORE: 1/1'") { try link($0.temporary, to: $1) }
+        check(untouched(result.outside) && result.verdict.passed, "A link in the place of the temporary folder opens nothing to the tests, which have one of their own: \(all(result.outside)) \(result.verdict)")
+        // The whole copy.
+        result = try await score { try link($0.work, to: $1) }
+        check(untouched(result.outside) && !result.verdict.passed && result.verdict.problem == "The run left no copy of the task to check.", "Nor is a link in the place of the copy scored: \(result.verdict)")
+        check(await BenchSandbox.review(result.cell) == nil, "Or looked through for what it changed")
+        result = try await score { cell, _ in BenchSandbox.remove(cell.work) }
+        check(!result.verdict.passed && result.verdict.problem == "The run left no copy of the task to check.", "A run that removed its copy solved nothing")
+        // What a harness unpacked into its home goes, and not what a link there leads to.
+        for place in ["home", "home/cache"] {
+            result = try await score { try link($0.folder.appendingPathComponent(place), to: $1) }
+            BenchSandbox.removeUnpacked([result.cell.home.appendingPathComponent("cache/copilot/pkg"), result.cell.home.appendingPathComponent("copilot/pkg")], home: result.cell.home)
+            check(untouched(result.outside), "What a harness unpacked is not removed through a link in the place of \(place): \(all(result.outside))")
+        }
+        result = try await score { cell, _ in try files(cell.home, ["cache/copilot/pkg/x": "x", "cache/copilot/keep": "x"]) }
+        BenchSandbox.removeUnpacked([result.cell.home.appendingPathComponent("cache/copilot/pkg")], home: result.cell.home)
+        check(all(result.cell.home) == ["cache/copilot/keep"], "What it really unpacked is")
+
+        // And from inside its sandbox a run can't take one of the folders away at all. What is in them is its own.
+        let cell = result.cell
+        try files(cell.repository)
+        let profile = try BenchSandbox.agentProfile(cell: cell, port: nil, hidden: [], root: base)
+        for place in [cell.work, cell.temporary, cell.home] {
+            let words = "cd / && echo x > '\(place.path)/f' && mkdir '\(place.path)/d' && mv '\(place.path)/f' '\(place.path)/d/' && /bin/rm -r '\(place.path)'/* && echo inside; mv '\(place.path)' '\(place.path)/../gone'; /bin/rmdir '\(place.path)' && ln -s '\(result.outside.path)' '\(place.path)'"
+            let run = await BenchProcess.run([BenchSandbox.sandbox, "-p", profile, "/bin/sh", "-c", words], environment: ["PATH": "/usr/bin:/bin"], directory: "/")
+            check(run?.output == "inside\n" && ProjectNeeds.kind(place.path) == .folder, "A run does as it likes in \(place.lastPathComponent), and can't put a link in its place: \(run?.output ?? "") \(run?.errors ?? "")")
+        }
+
+        // The person's own tasks: a link to the project in the copy's place would hand in the answer.
+        let world = try world(root, "links/world"), own = BenchOwn(base.appendingPathComponent("store")), task = try await own.make(draft(world.project, world.pictures), id: "own-1")
+        for swap in ["work", "tmp"] {
+            let cell = BenchSandbox.Cell(run: "own-" + swap, task: task.id, harness: "pi", repeat: 1, root: base.appendingPathComponent("cells"))
+            try fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
+            try ProjectNeeds.clone(task.task.repository.path, to: cell.work.path)
+            let before = all(world.project)
+            try link(cell.folder.appendingPathComponent(swap), to: world.project)
+            let verdict = await OwnVerifier.verify(task, cell: cell, shell: plain, environment: try bare(root)).verdict
+            check(!verdict.passed && all(world.project) == before, "A link in the place of \(swap) solves nothing of the person's own either, and leaves the project alone: \(verdict)")
+        }
+        own.drop(task)
     }
 
     // MARK: Where the answer is

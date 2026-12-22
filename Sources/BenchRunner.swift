@@ -772,7 +772,8 @@ struct BenchRunner: Sendable {
         peaks.thermal(heat())
         watch.cancel()
         let trace = await stream.finish()
-        for folder in harness.unpacked(home: folders.home) { BenchSandbox.remove(folder) }
+        BenchSandbox.settle(folders)
+        BenchSandbox.removeUnpacked(harness.unpacked(home: folders.home), home: folders.home)
         var result = Execution(ending: ending, trace: trace, wall: Self.seconds(wall), memory: peaks.memory, server: nil,
                                errors: (try? String(contentsOf: folders.errors, encoding: .utf8)) ?? "",
                                launcher: Self.launcher(launch, of: harness.id), thermal: peaks.thermal)
@@ -1121,18 +1122,20 @@ enum BenchVerifier {
         var verdict = BenchVerdict()
         let clock = BenchClock.awake, began = clock.now()
         defer { verdict.seconds = clock.seconds(since: began) }
+        guard BenchSandbox.settle(cell) else {
+            verdict.problem = "The run left no copy of the task to check."
+            return verdict
+        }
         do {
             try? fm.removeItem(at: cell.verify)
             try fm.copyItem(at: cell.work, to: cell.verify)
             try? fm.createDirectory(at: cell.temporary, withIntermediateDirectories: true)
             for path in task.protected {
-                let original = task.repository.appendingPathComponent(path), copy = cell.verify.appendingPathComponent(path)
+                let original = task.repository.appendingPathComponent(path)
                 if !same(original, cell.work.appendingPathComponent(path)) { verdict.editedTests = true }
-                try? fm.removeItem(at: copy)
-                if fm.fileExists(atPath: original.path) {
-                    try fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.copyItem(at: original, to: copy)
-                }
+                // The copy is the harness's work: a link that it left in a folder's place is taken away, never followed.
+                try ProjectNeeds.clear(path, in: cell.verify.path)
+                if fm.fileExists(atPath: original.path) { try ProjectNeeds.clone(original.path, to: cell.verify.appendingPathComponent(path).path) }
             }
             let tests = cell.verify.appendingPathComponent("hidden_tests")
             try? fm.removeItem(at: tests)

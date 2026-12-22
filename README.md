@@ -127,7 +127,7 @@ A new chat opens as a conversation. Its steps fold into rows that say what each 
 
 ### Many chats at once
 
-Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. **Recent Chats** has the earlier conversations of every harness, each one click away. **Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project.
+Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. **Recent Chats** has the earlier conversations of every harness, and **Search Inside Chats**, once you turn it on, finds what was said in them. Chats on one engine take turns, so that each is answered at full speed. **Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
@@ -158,7 +158,7 @@ The model list (M) shows every model with its size and speed, the memory in use,
 
 ### Browser for agents
 
-A chat can have a browser beside it (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types and reads the console, while a second pointer with the harness's name shows each step. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) tells the agent which element you mean. Pages on your Mac open at once; any other site asks you first. OpenClaw, Qwen Code, Oh My Pi and Goose can't use it yet.
+A chat can have a browser beside it (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types and reads the console, while a second pointer with the harness's name shows each step. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) tells the agent which element you mean. Pages on your Mac open at once; any other site asks you first. Every harness but OpenClaw can use it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
@@ -167,7 +167,9 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 ### Network
 
-The Network button shows the hosts a chat has reached, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover Hermes Agent's tools, which run outside the chat, or a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates.
+The Network button shows the hosts a chat has reached, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates.
+
+**Keep to This Folder** holds a project's chats in a sandbox of their own: they change files only in the project, and read neither your keys nor your other projects. Then they can also work without asking. [What it holds, and what it doesn't](docs/guide.md#keep-to-this-folder), is in the guide.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
@@ -189,8 +191,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 
 - **Your code and your conversations.** The model runs on your Mac, and the app itself sends neither anywhere. Ollama's cloud models are marked **Cloud** and never chosen for you. A server of yours on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
 - **What the app reads.** The harnesses' records of conversations and oMLX's usage history, read-only. It takes what it shows, such as titles, sizes, models and token counts. For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off.
-- **What it keeps.** Its state is in `~/.config/shellstar`, readable by you alone: your projects and their settings, the open chats with what each composer holds and their last turns that failed or were stopped, and the pictures you add to a chat, for 30 days. For **Undo** it keeps copies of a project's files from before and after each turn, for 7 days, until you switch that off. The network history and the benchmark's results stay on this Mac as well, until you export one.
-- **Search Inside Chats**, if you turn it on, keeps an index of what you and the models wrote in `~/Library/Application Support/Shellstar/Search`, readable by you alone. Tools' output, thinking and what looks like a key stay out, a chat that goes from its harness's records goes from the index, and **Delete Index…** in Settings removes all of it. It does not find the middle of a word, nor what comes before the newest 16 MB of a chat's record.
+- **What it keeps.** Its state is in `~/.config/shellstar`, readable by you alone: your projects and their settings, the open chats with what each composer holds and their last turns that failed or were stopped, and the pictures you add to a chat, for 30 days. For **Undo** it keeps copies of a project's files from before and after each turn, for 7 days, until you switch that off. The network history and the benchmark's results stay on this Mac as well, until you export one. If you turn on **Search Inside Chats**, it also keeps an index of what you and the models wrote, readable by you alone, without tools' output, thinking or what looks like a key; **Delete Index…** in Settings removes it.
 - **What it asks the internet by itself.** Two things a day, each with its switch in Settings: the npm registry for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or the repository and Shellstar's version, and nothing else.
 - **What harnesses report to it.** That a chat works, waits, finished or failed, with one short line and token counts, and of a tool call its name, a command's first words, an edited file's name and a fingerprint. Never a prompt, a reply or a tool's output. It comes over a socket that only your user can open.
 - **The agent's browser** keeps each project's website data apart from Safari and from other projects, and clears it when you ask.

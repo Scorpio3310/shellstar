@@ -425,7 +425,7 @@ What each engine tells the window:
 
 | | oMLX | Ollama | llama-server | LM Studio | Other servers |
 | --- | --- | --- | --- | --- | --- |
-| Context window of each model | Yes | Yes | Yes | Yes | No: the window says to check the server's |
+| Context window of each model | Yes | Yes | Yes | Yes | Where its list says one, as vLLM's does; else the window says to check the server's |
 | Load and Unload | Yes | Yes | In router mode | Yes | No buttons |
 | Memory a model takes | Yes, of the limit | Yes, a loaded one's with its context; no limit | A loaded one's size, without its context | Each one's size, without its context | No |
 | Live speed in the status bar | Yes, writing and reading | No | Yes, writing | No | No |
